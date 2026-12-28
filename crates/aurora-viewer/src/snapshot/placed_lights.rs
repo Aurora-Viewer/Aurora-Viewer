@@ -497,6 +497,18 @@ impl PlacedLight {
         (self.tilt, self.turn) = (0.0, 0.0);
     }
 
+    /// A subject on the light itself (a file: [`DISTANCE`] keeps them apart)
+    /// goes a little away, the way the light points from there, straight down
+    /// when they are on the very same place ([`PlacedLight::aim`]): down is
+    /// another way in a space that leans. The light and its beam stay.
+    fn part_from_subject(&mut self) {
+        let least = f64::from(*DISTANCE.start());
+        if self.offset().length() < least {
+            let ahead = (-self.offset()).try_normalize().unwrap_or(DVec3::NEG_Z);
+            self.target = (DVec3::from(self.position) + ahead * least).to_array();
+        }
+    }
+
     /// The beam of its type ([`BEAM`]); a bulb has none, and gives the spot's.
     pub fn beam_mut(&mut self) -> &mut f32 {
         match self.kind {
@@ -736,6 +748,7 @@ impl PlacedLights {
             self.put(light);
             return;
         };
+        light.part_from_subject();
         let moved = |p: [f64; 3]| to.store(from.render(p));
         let rotation = to.turn().inverse() * from.turn() * light.rotation();
         (light.position, light.target) = (moved(light.position), moved(light.target));
@@ -869,8 +882,7 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
 
 /// Lights kept in an earlier session, as read from their file: [`mend`],
 /// [`MOST_READ`] at most. One measured from the avatar or the podium and
-/// nowhere near it is damaged: it would never be seen, nor found to be
-/// removed.
+/// further than anything can be put from there ([`HELD_REACH`]) is damaged.
 pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     mend(lights);
     let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
@@ -1378,6 +1390,54 @@ mod tests {
                 assert!(before.angle_between(after) < 2e-3, "{tilt} {turn}: {before:?} {after:?}");
             }
         }
+    }
+
+    /// A light on its very subject, as only a file has it, points straight
+    /// down: it still does once it follows an avatar that is upside down.
+    #[test]
+    fn a_light_on_its_subject_points_the_same_way_with_the_avatar() {
+        let lean = Quat::from_rotation_x(180f32.to_radians());
+        let stage = Stage {
+            avatar: (Vec3::new(128.0, 128.0, 25.0), lean),
+            ..STAGE
+        };
+        // (from its position to its subject; the second is lost in rounding)
+        for apart in [0.0, 1e-7] {
+            let mut lights = PlacedLights::default();
+            let slot = add(&mut lights, EYE, SUBJECT).unwrap();
+            let light = lights.current().unwrap();
+            light.kind = Kind::Spot;
+            light.target = light.position;
+            light.target[0] += apart;
+            let (before, place) = (light.rotation(), Space::World { origin: STAGE.origin }.render(light.position));
+            lights.stay(&stage, slot, Stays::Avatar);
+            let light = *lights.current().unwrap();
+            let after = lean * light.rotation();
+            assert!(before.angle_between(after) < 2e-3, "{apart}: {before:?} {after:?}");
+            let now = stage.space(Stays::Avatar).unwrap().render(light.position);
+            assert!(place.distance(now) < 1e-3, "{apart}: it stays where it is, {place} {now}");
+        }
+    }
+
+    /// Kept with the avatar from as far as the camera goes, a light is back
+    /// at the next login.
+    #[test]
+    fn a_light_kept_far_from_the_avatar_comes_back() {
+        let stage = Stage {
+            near: Vec3::new(128.0, 128.0, 4000.0),
+            ..STAGE
+        };
+        let mut lights = PlacedLights::default();
+        let slot = lights
+            .add(&stage, Vec3::new(124.0, 128.0, 4000.0), Vec3::new(128.0, 128.0, 4000.0))
+            .unwrap();
+        lights.stay(&stage, slot, Stays::Avatar);
+        let light = lights.current().unwrap();
+        light.keep = true;
+        let light = *light;
+        let mut read = vec![light];
+        mend_kept(&mut read);
+        assert_eq!(read, [light]);
     }
 
     /// A light that follows the avatar is on both stages: it takes a number

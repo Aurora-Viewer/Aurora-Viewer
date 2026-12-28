@@ -152,10 +152,13 @@ pub fn out_of_frame(position: Vec3, rotation: Quat, local: [f32; 3]) -> Vec3 {
     position + rotation * Vec3::from(local)
 }
 
-/// How far from the avatar or the object that holds its camera a preset's
-/// studio light may be (m): wide of any draw distance, and far under the
-/// grid's own metres.
-pub(crate) const HELD_REACH: f64 = 2048.0;
+/// How far a studio light may be from what its place is measured from (m):
+/// the avatar or the object that holds a preset's camera, our avatar or the
+/// podium for a light that stays with it. Wide of any place the camera
+/// reaches from there (the highest skybox is 4,096 m up, the largest region
+/// of OpenSimulator 8,192 m wide), and far under the grid's own metres, which
+/// a damaged file may have there.
+pub(crate) const HELD_REACH: f64 = 16_384.0;
 
 /// What a preset's studio lights (`CameraShot::placed`) are placed in: what
 /// holds its camera, so that they stay around the subject with it. Those of
