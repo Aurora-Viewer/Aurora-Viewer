@@ -469,10 +469,12 @@ impl WebView {
             match launched {
                 Some(launched) => match launched {
                     Ok(mut p) => {
-                        // LLViewerMedia::getOpenIDCookie before the first page, like
-                        // Firestorm's LLFloaterMarketplace::postBuild
-                        // (newview/llfloatermarketplace.cpp): set the OpenID cookie
-                        // before navigation so the SSO redirect can complete.
+                        // LLViewerMedia::injectOpenIDCookie before the first page
+                        // (Firestorm, llviewermedia.cpp): set the OpenID cookie on a
+                        // new browser so the SSO redirect can complete.
+                        // LLFloaterMarketplace::postBuild
+                        // (newview/llfloatermarketplace.cpp) navigates then hands the
+                        // cookie over.
                         if let Some(c) = cookie {
                             p.set_cookie(c);
                             self.cookie_set = true;
@@ -513,10 +515,10 @@ impl WebView {
         }
         // A cookie that arrived after the browser started (the OpenID
         // sign-in takes a moment): install it and navigate again so the SSO
-        // redirect runs. A plain reload leaves a logged-out Marketplace page
-        // because the page never re-enters the SSO flow; Firestorm avoids this
-        // by injecting the cookie into every new media instance and by pushing
-        // it to named browsers when it arrives (getOpenIDCookieCoro).
+        // redirect can run. Firestorm's getOpenIDCookieCoro only sets the
+        // cookie and loads nothing (llviewermedia.cpp); this fresh navigation
+        // is Aurora's own recovery so a page that already loaded signed out
+        // can re-enter the SSO flow.
         let late_cookie = !self.cookie_set && cookie.is_some();
         if let Some(c) = cookie.filter(|_| late_cookie) {
             p.set_cookie(c);
