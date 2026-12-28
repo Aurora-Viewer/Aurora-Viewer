@@ -23404,6 +23404,10 @@ impl App {
                 }
                 self.mic_on = mic.on;
                 self.mic_button_held = mic.held;
+                if mic.tapped {
+                    // (as the talk key: `on_input`)
+                    self.game_control.speaking = false;
+                }
                 if mic.mode_changed || mic.devices_changed || mic.voice_output_changed || mic.processing_changed {
                     // the audio engine and the voice follow the settings
                     self.settings.audio.mic_hold = mic.hold;
