@@ -17791,6 +17791,7 @@ impl Backend {
         if let Some(c) = &capture {
             let mut cf = f.clone();
             cf.shadows = false;
+            cf.lights.clone_from(&f.probes.lights);
             // RenderReflectionProbeDrawDistance only culls: setup3DRender keeps
             // the far clip at MAX_FAR_CLIP * 2, so the terrain goes on past it.
             // The objects stop at the probe's reach (below)
@@ -17838,7 +17839,7 @@ impl Backend {
                 self.probe_irr_faces = 0;
             }
             if irr_capture && c.pass.irradiance() {
-                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
+                irradiance_pass_uniforms(&mut u, c.light_scale, cf.lights.len().min(MAX_LIGHTS));
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
@@ -18455,7 +18456,12 @@ impl Backend {
         }
         if let Some(vp) = &probe_shadow_now {
             let inside = |c: &&ShadowCaster| crate::gpu_cull::in_cascade(vp, c.center, c.radius);
-            let casters: Vec<DrawCmd> = lists.shadow_casters.iter().filter(inside).map(|c| c.cmd).collect();
+            // what the capture draws, not what casts around the camera (cull.wgsl)
+            let casters: Vec<DrawCmd> = (lists.probe.iter().chain(&lists.probe_blend))
+                .filter(|c| c.radius >= crate::probes::CASTER_MIN)
+                .filter(inside)
+                .map(|c| c.cmd)
+                .collect();
             let terrain: Vec<DrawCmd> = lists.terrain_shadow_casters.iter().filter(inside).map(|c| c.cmd).collect();
             rg.probe_shadow = push(cpu, &casters);
             rg.probe_shadow_terrain = push(cpu, &terrain);

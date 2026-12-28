@@ -656,7 +656,10 @@ respects the complete storage binding and dispatch limits, and retains its
 working allocation with backoff after failure. Scenes beyond those limits
 select the existing CPU draw lists before list construction.
 A reflection-probe capture lights its surfaces from the other probes and has
-one sun shadow map of its own, centred on the probe (`probes::shadow_matrix`);
+one sun shadow map of its own, centred on the probe (`probes::shadow_matrix`),
+and a list of local lights of its own, the nearest to the probe, chosen at the
+first face and held for the cube (`Scene::probe_lights`): neither follows the
+camera;
 under the rim of the dome the sky gives way to a mirror of it, for the sea.
 The views of a capture are mirrored (`probes::face_view`), so captures count
 as mirrored passes (`misc.w` 2).

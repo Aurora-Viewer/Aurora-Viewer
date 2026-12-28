@@ -869,6 +869,9 @@ pub struct DrawLists {
     /// `reflection` without avatars, their attachments and animesh: what a
     /// static reflection probe captures (LLViewerWindow::cubeSnapshot).
     pub probe: Vec<ShadowCaster>,
+    /// The blended faces of those objects: a capture does not draw them, its
+    /// shadow map does.
+    pub probe_blend: Vec<ShadowCaster>,
     pub reflection_terrain: Vec<DrawCmd>,
     /// `reflection_terrain` of the PBR regions (their own shader).
     pub reflection_terrain_pbr: Vec<DrawCmd>,
@@ -3075,6 +3078,10 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The local lights of the probe being captured, chosen from its place
+    /// and held for its whole cube: `FrameParams::lights` are the camera's,
+    /// and would light the capture as the view happens to be turned.
+    pub lights: Vec<PointLight>,
     /// The captures draw one pass a frame (`CapturePass`), as by default,
     /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
     /// this frame's GPU time with.

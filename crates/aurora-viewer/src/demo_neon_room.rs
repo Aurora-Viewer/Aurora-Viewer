@@ -19,6 +19,13 @@
 //! walled up and the neons plain, no light at all: the traced light must
 //! leave the room black (no light the bounces make up).
 //!
+//! `lamps`: walled up, the neons plain, and more lamps than the shaders hold:
+//! `LAMPS_DIM` faint blue ones along the east wall, `LAMPS_BRIGHT` strong
+//! warm ones along the west wall, none reaching the middle of the room. The
+//! room's probe alone lights the middle: its light must stay the same
+//! whichever end the camera faces. The camera looks east, turns on the spot
+//! to the west for `TURNED`, and comes back to the very same view.
+//!
 //! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
 //! ray-traced reflections in a resident's dark room: four polished panels
 //! with a fine grain normal map on the south wall, three thin polished rods
@@ -31,6 +38,7 @@
 use super::{height, prim, shape, te};
 use aurora_net::objects::ObjectUpdate;
 use aurora_prim::ExtraParams;
+use aurora_prim::extra::LightParams;
 use aurora_prim::params::*;
 use glam::{Quat, Vec3};
 use rayon::prelude::*;
@@ -86,6 +94,15 @@ const DOOR_HEIGHT: f32 = 2.4;
 /// How far the walls and the porch's floor go under the floor level, so
 /// that the ground's slope shows nowhere under them.
 const FOUNDATION: f32 = 1.0;
+/// `lamps`: the faint lamps of the east wall, as many as the shaders hold
+/// (`scene::lights::MAX_LIGHTS`), and the strong ones of the west wall.
+const LAMPS_DIM: u32 = 64;
+const LAMPS_BRIGHT: u32 = 32;
+/// Their light's radius (m), half more once drawn (`Scene::light_candidates`).
+const LAMP_RADIUS: f32 = 1.0;
+/// `lamps`: the frames the camera faces the west wall, long enough for the
+/// room's probe to be captured again.
+const TURNED: std::ops::Range<u64> = 900..1200;
 
 /// What the room is built with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +113,8 @@ pub enum Variant {
     Closed,
     /// `dark`: the doorway walled up, the neons plain.
     Dark,
+    /// `lamps`: `Dark` with more lamps than the shaders hold.
+    Lamps,
 }
 
 impl Variant {
@@ -104,6 +123,7 @@ impl Variant {
             "1" => Some(Self::Open),
             "closed" => Some(Self::Closed),
             "dark" => Some(Self::Dark),
+            "lamps" => Some(Self::Lamps),
             _ => None,
         }
     }
@@ -169,7 +189,12 @@ fn glitter() -> bool {
 
 /// Local ids the room takes.
 pub fn count() -> u32 {
-    COUNT + if glitter() { GLITTER_COUNT } else { 0 }
+    let lamps = if variant() == Some(Variant::Lamps) {
+        LAMPS_DIM + LAMPS_BRIGHT
+    } else {
+        0
+    };
+    COUNT + lamps + if glitter() { GLITTER_COUNT } else { 0 }
 }
 
 /// The room's floor level: a metre over the ground at its center, clear of
@@ -207,7 +232,9 @@ pub fn start() -> (Vec3, Vec3) {
         Some(_) => GLITTER_LOOK.normalize(),
         None => Vec3::X,
     };
-    (at(-1.0, 0.0, 0.05 + 0.84), look)
+    // (`lamps`: half way between its two ends)
+    let x = if variant() == Some(Variant::Lamps) { 0.0 } else { -1.0 };
+    (at(x, 0.0, 0.05 + 0.84), look)
 }
 
 /// AURORA_DEMO_GLITTER: from the start position to the panels on the south
@@ -399,9 +426,15 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
 
 /// The room, the porch and what stands in them, from local id `first`.
 pub fn objects(first: u32) -> Vec<ObjectUpdate> {
-    let mut objects = objects_of(first, variant().unwrap_or(Variant::Open));
+    let variant = variant().unwrap_or(Variant::Open);
+    let mut objects = objects_of(first, variant);
+    let mut next = first + COUNT;
+    if variant == Variant::Lamps {
+        objects.extend(lamp_objects(next));
+        next += LAMPS_DIM + LAMPS_BRIGHT;
+    }
     if glitter() {
-        objects.extend(glitter_objects(first + COUNT));
+        objects.extend(glitter_objects(next));
     }
     // (made here, with the demo's world and before its first frame:
     // demo.rs `events`, from the app's start)
@@ -526,7 +559,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     // north-east corner
     // (`dark`: plain dark faces, sending nothing)
     let neon = |id, pos, scale, shape, mat| {
-        let lit = variant != Variant::Dark;
+        let lit = matches!(variant, Variant::Open | Variant::Closed);
         prim(
             id,
             pos,
@@ -569,7 +602,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
         "",
     ));
     id += 1;
-    // `closed` and `dark`: the doorway walled up, in the wall's plane
+    // `closed`, `dark` and `lamps`: the doorway walled up, in the wall's plane
     if variant != Variant::Open {
         objects.push(prim(
             id,
@@ -585,13 +618,78 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     objects
 }
 
+/// `lamps`: the camera's eye and target.
+pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
+    (variant()? == Variant::Lamps).then(|| lamps_view(frame))
+}
+
+fn lamps_view(frame: u64) -> (Vec3, Vec3) {
+    let eye = at(-2.2, 0.0, 1.7);
+    let look = if TURNED.contains(&frame) { -Vec3::X } else { Vec3::X };
+    (eye, eye + look)
+}
+
+/// `lamps`: the two ends' lamps, from local id `first`: rows of eight from
+/// wall to wall, the faint ones first.
+fn lamp_objects(first: u32) -> Vec<ObjectUpdate> {
+    let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
+    let row = |k: u32, x: f32, rows: u32| {
+        let (column, row) = ((k % 8) as f32, (k / 8) as f32);
+        let across = (WIDTH - 1.0) * (column / 7.0 - 0.5);
+        at(x, across, 0.4 + (HEIGHT - 1.0) * row / (rows - 1) as f32)
+    };
+    let end = LENGTH * 0.5 - 0.3;
+    let faint = (0..LAMPS_DIM).map(|k| (row(k, end, LAMPS_DIM / 8), [0.35, 0.5, 1.0], 0.08));
+    let strong = (0..LAMPS_BRIGHT).map(|k| (row(k, -end, LAMPS_BRIGHT / 8), [1.0, 0.75, 0.45], 1.0));
+    faint
+        .chain(strong)
+        .zip(first..)
+        .map(|((pos, [r, g, b], intensity), id)| {
+            prim(
+                id,
+                pos,
+                Quat::IDENTITY,
+                Vec3::splat(0.05),
+                sphere,
+                te([r, g, b, 1.0], 0, true, 0.0),
+                ExtraParams {
+                    light: Some(LightParams {
+                        color: [r, g, b, intensity],
+                        radius: LAMP_RADIUS,
+                        cutoff: 0.0,
+                        falloff: 0.75,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `lamps`: more lamps than the shaders hold, the faint ones filling
+    /// the list alone, and none that lights the middle of the room.
+    #[test]
+    fn the_lamp_room_holds_more_lamps_than_a_frame() {
+        assert_eq!(Variant::parse("lamps"), Some(Variant::Lamps));
+        assert_eq!(LAMPS_DIM as usize, crate::scene::lights::MAX_LIGHTS);
+        let lamps = lamp_objects(40);
+        assert_eq!(lamps.len() as u32, LAMPS_DIM + LAMPS_BRIGHT);
+        assert!(lamps.iter().enumerate().all(|(k, o)| o.local_id == 40 + k as u32));
+        for o in &lamps {
+            let from = o.position - at(0.0, 0.0, 0.0);
+            assert!(from.y.abs() < WIDTH * 0.5 && from.z > 0.0 && from.z < HEIGHT);
+            assert!(from.x.abs() < LENGTH * 0.5 && from.x.abs() - LAMP_RADIUS * 1.5 > 2.5);
+        }
+    }
+
     #[test]
     fn neon_room_starts_inside_facing_the_strip() {
-        for variant in [Variant::Open, Variant::Closed, Variant::Dark] {
+        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Lamps] {
             let objects = objects_of(1, variant);
             // the walled-up doorway takes the last id
             assert_eq!(objects.len() as u32, COUNT - u32::from(variant == Variant::Open));
@@ -599,7 +697,7 @@ mod tests {
             assert!(objects.iter().enumerate().all(|(k, o)| o.local_id == 1 + k as u32));
             // the neons send light but in the dark room
             let emissive = objects.iter().filter(|o| !o.extra.render_materials.is_empty()).count();
-            assert_eq!(emissive, if variant == Variant::Dark { 0 } else { 2 });
+            assert_eq!(emissive, if matches!(variant, Variant::Dark | Variant::Lamps) { 0 } else { 2 });
         }
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
         assert_eq!(Variant::parse("0"), None);
