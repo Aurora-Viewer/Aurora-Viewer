@@ -155,17 +155,11 @@ pub(super) fn read(
             rests[index] = parent_rest * local;
             // A collision volume takes the file's translation but the
             // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix,
-            // #5639 in the Default release 26.4). The release turns about X, then
-            // Y, then Z (glm::rotate); develop's f7694d2a1 moves to the skeleton's
-            // mayaQ XYZ order, which differs only for the hand volumes (AV-5496).
+            // #5639), turned in the skeleton's own mayaQ XYZ order as the
+            // Default release does since 26.5.1 (#6470). 26.4 turned about X,
+            // then Y, then Z, which left the two hand volumes 0.52 degrees off.
             let rest = if joint.is_collision_volume {
-                let turn = joint.rot_euler_deg * (std::f32::consts::PI / 180.0);
-                support_rest
-                    * local
-                    * Mat4::from_rotation_x(turn.x)
-                    * Mat4::from_rotation_y(turn.y)
-                    * Mat4::from_rotation_z(turn.z)
-                    * Mat4::from_scale(joint.scale)
+                support_rest * Mat4::from_scale_rotation_translation(joint.scale, maya_q_xyz(joint.rot_euler_deg), translation)
             } else {
                 rests[index]
             };
