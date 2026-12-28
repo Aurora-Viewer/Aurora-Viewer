@@ -152,6 +152,10 @@ pub mod conference;
 /// Place details of place links (AURORA_DEMO_PLACE).
 #[path = "demo_contact_markers.rs"]
 pub mod contact_markers;
+/// Paws, thin things and a belted ball on a plate, close up, for the
+/// contact shadows (AURORA_DEMO_CONTACT_SHADOWS).
+#[path = "demo_contact_shadows.rs"]
+pub mod contact_shadows;
 /// The Conversations button flashing (AURORA_DEMO_CONV_BUTTON).
 #[path = "demo_conv_button.rs"]
 pub mod conv_button;
@@ -8422,6 +8426,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
@@ -11879,6 +11884,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     list.extend(neon_room::glitter_materials());
     list.extend(deck::materials());
     list.extend(dome::materials());
+    list.extend(contact_shadows::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

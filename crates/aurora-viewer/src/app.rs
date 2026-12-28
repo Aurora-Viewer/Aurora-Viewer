@@ -716,6 +716,8 @@ pub struct App {
     vr_walk_override: crate::camera::vr::WalkOverride,
     vr_follow_flags: Option<u32>,
     vr_revision: u64,
+    /// A teleport has just arrived (`FrameParams::exposure_cut`).
+    exposure_cut: bool,
     vr_reference_generation: Option<u64>,
     vr_focused: bool,
     vr_toggle: bool,
@@ -2574,6 +2576,7 @@ impl App {
             vr_walk_override: crate::camera::vr::WalkOverride::default(),
             vr_follow_flags: None,
             vr_revision: 0,
+            exposure_cut: false,
             vr_reference_generation: None,
             vr_focused: false,
             vr_toggle: false,
@@ -3209,6 +3212,22 @@ impl App {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
             crate::world::rlva::Boundary::Refused => {
+                if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                    ..
+                }) = &cmd
+                {
+                    self.build.running_refused(*object_id, *item_id, *running);
+                    self.script_editors.running_refused(
+                        aurora_net::scripts::ScriptTarget {
+                            object: *object_id,
+                            item: *item_id,
+                        },
+                        *running,
+                    );
+                }
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
@@ -5384,6 +5403,11 @@ impl App {
                     running,
                     compile,
                 );
+                let target = aurora_net::scripts::ScriptTarget {
+                    object: object_id,
+                    item: item_id,
+                };
+                self.retry_script_running_confirmation(target, running);
             }
             NetEvent::PhysicsProperties { handle, prims } => self.build.on_physics_properties(&self.world, handle, prims),
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
@@ -5838,6 +5862,7 @@ impl App {
                 self.send(NetCommand::SetAlwaysRun(self.walk_run()));
                 // (a border crossing leaves the camera where it is)
                 if !self.world.arrived_by_crossing {
+                    self.exposure_cut = true;
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
@@ -10142,6 +10167,21 @@ impl App {
     /// Send what the build tools queued.
     fn flush_build(&mut self) {
         for mut c in std::mem::take(&mut self.build.out) {
+            if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                object_id,
+                item_id,
+                running,
+                ..
+            }) = &c
+            {
+                self.script_editors.request_running(
+                    aurora_net::scripts::ScriptTarget {
+                        object: *object_id,
+                        item: *item_id,
+                    },
+                    *running,
+                );
+            }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",
             // permissions_out.accumulate in can_use_objects_material).
@@ -15625,30 +15665,33 @@ impl App {
             self.scene.lists.particles = out;
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && !scene_paused {
-            let placed = self.placed_lights_frame(&mut gfx.renderer);
-            let view = crate::scene::lights::LightView {
-                eye: self.camera.position,
-                forward: self.camera.forward(),
-                // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
-                range: self.settings.draw_distance,
-                dt,
-                projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
-                projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
-                    Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
-                    gfx.renderer.max_texture_dimension(),
-                ),
-                placed_shadows: self.photo_shadow_quality() > 0,
-                // (the Avatar Studio shows none of the world: none of its lights)
-                world_lights: studio_view.is_none() && !self.placed_only(),
-                others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
-            };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &placed)
+        let placed = if in_world && !scene_paused {
+            self.placed_lights_frame(&mut gfx.renderer)
         } else {
-            (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
+            Vec::new()
+        };
+        let light_view = in_world.then(|| crate::scene::lights::LightView {
+            eye: self.camera.position,
+            forward: self.camera.forward(),
+            // the frame's own view, even when the culling is frozen
+            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            range: self.settings.draw_distance,
+            dt,
+            projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
+            projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
+                Settings::shadow_params_of(self.photo_shadow_quality()).0,
+                crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+                gfx.renderer.max_texture_dimension(),
+            ),
+            placed_shadows: self.photo_shadow_quality() > 0,
+            // (the Avatar Studio shows none of the world: none of its lights)
+            world_lights: studio_view.is_none() && !self.placed_only(),
+            others_attached_lights: self.settings.others_attached_lights,
+            max_lights: self.settings.local_light_count as usize,
+        });
+        let (lights, spot_shadows) = match &light_view {
+            Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
+            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
         };
         // (nor do the moments light the Studio's own stage)
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
@@ -15668,6 +15711,10 @@ impl App {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
             }
+            // AURORA_DEMO_PROBE_REFRESH: every capture again, a few times
+            if crate::scene::probes::demo_refresh_due(self.frame_count) {
+                self.probes.refresh();
+            }
             // (the renderer's irr_capture)
             self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
             // (its fades go on in the photo mode's frozen world, as the rez
@@ -15678,14 +15725,20 @@ impl App {
             } else {
                 effects_now()
             };
-            self.probes.update(
+            let mut probes = self.probes.update(
                 &self.scene,
                 &self.world,
                 self.camera.position,
                 env.probe_ambiance,
                 world_now(),
                 fade_now,
-            )
+            );
+            // (without the moments' lights, which follow the camera and are
+            // over before the next capture)
+            if let Some(view) = &light_view {
+                self.scene.probe_lights(&self.world, &mut gfx.renderer, view, &placed, &mut probes);
+            }
+            probes
         } else {
             aurora_render::ProbeFrame::default()
         };
@@ -15876,6 +15929,9 @@ impl App {
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
+            // (the renderer's to set, from the film frame it draws)
+            film_dt: None,
+            exposure_cut: std::mem::take(&mut self.exposure_cut),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -18607,6 +18663,23 @@ impl App {
         if self.demo
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
             && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the turn of AURORA_DEMO_NEON_ROOM=lamps
+        if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::neon_room::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the walk of AURORA_DEMO_LAMP_ROWS=walk
+        if self.demo
+            && crate::demo::lamp_rows::walks()
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::lamp_rows::view(self.frame_count)
         {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             self.camera.snap();
@@ -28250,7 +28323,7 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
             // light between them
-            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+            if let Some((eye, target)) = crate::demo::lamp_rows::view(0)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -28259,10 +28332,12 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
             // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
             // mirror in the snow; AURORA_DEMO_THIN_SHADOWS: low
-            // over the slab, down along it
+            // over the slab, down along it; AURORA_DEMO_CONTACT_SHADOWS: down
+            // at the parts on their plate
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::snow_traced::view)
                 .or_else(crate::demo::thin_shadows::view)
+                .or_else(crate::demo::contact_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
                 .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()

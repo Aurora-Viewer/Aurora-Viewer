@@ -59,7 +59,7 @@ const PROJECTORS_TRACED: u32 = 1u;
 fn frame_params_z() -> f32 {{ return 1.0; }}
 fn frame_light_mode_z() -> u32 {{ return PROJECTORS_TRACED; }}
 fn local_traced(frag: vec2<f32>) -> bool {{ return lamps_traced; }}
-fn light_traced(i: i32) -> bool {{ return true; }}
+fn light_cast(i: i32) -> f32 {{ return 1.0; }}
 fn photo_pixel(frag: vec2<f32>) -> vec2<f32> {{ return frag; }}
 fn fog_ign(p: vec2<f32>) -> f32 {{ return p.x; }}
 fn projector_square(k: u32) -> vec3<f32> {{ return vec3<f32>(0.0); }}
