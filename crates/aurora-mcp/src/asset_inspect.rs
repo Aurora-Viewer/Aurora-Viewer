@@ -223,10 +223,12 @@ fn inspect_gltf_json(json_bytes: &[u8], path: &Path, sha256: &str, format: &str)
             let mut mesh_verts = 0u64;
             let mut mesh_tris = 0u64;
             for prim in &primitives {
+                let mut prim_verts = 0u64;
                 if let Some(pos_idx) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(Value::as_u64)
                     && let Some(acc) = accessors.get(pos_idx as usize)
                 {
                     let vcount = acc.get("count").and_then(Value::as_u64).unwrap_or(0);
+                    prim_verts = vcount;
                     mesh_verts += vcount;
                     if vcount > 65_536 {
                         warnings.push(format!("mesh '{name}' primitive exceeds 65,536 vertices ({vcount})"));
@@ -245,9 +247,21 @@ fn inspect_gltf_json(json_bytes: &[u8], path: &Path, sha256: &str, format: &str)
                         }
                     }
                 }
-                if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64).and_then(|i| accessors.get(i as usize)) {
-                    let icount = idx_acc.get("count").and_then(Value::as_u64).unwrap_or(0);
-                    mesh_tris += icount / 3;
+                let elem_count = prim
+                    .get("indices")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| accessors.get(i as usize))
+                    .and_then(|acc| acc.get("count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(prim_verts);
+                let mode = prim.get("mode").and_then(Value::as_u64).unwrap_or(4);
+                match mode {
+                    4 => mesh_tris += elem_count / 3,
+                    5 | 6 => mesh_tris += elem_count.saturating_sub(2),
+                    0..=3 => warnings.push(format!(
+                        "mesh '{name}' uses non-triangle glTF primitive mode {mode} (not supported for Second Life mesh faces)"
+                    )),
+                    other => warnings.push(format!("mesh '{name}' uses unsupported glTF primitive mode {other}")),
                 }
             }
             total_vertices += mesh_verts;
@@ -309,10 +323,51 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
                 let mut faces = 0usize;
                 let mut tris = 0u64;
                 for child in node.descendants() {
-                    if matches!(child.tag_name().name(), "triangles" | "polylist" | "polygons") {
-                        faces += 1;
-                        let count = child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
-                        tris += count;
+                    match child.tag_name().name() {
+                        "triangles" => {
+                            faces += 1;
+                            let count = child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                            tris += count;
+                        }
+                        "polylist" => {
+                            faces += 1;
+                            if let Some(vcount_node) = child.children().find(|n| n.tag_name().name() == "vcount")
+                                && let Some(text) = vcount_node.text()
+                            {
+                                let poly_tris: u64 = text
+                                    .split_whitespace()
+                                    .filter_map(|t| t.parse::<u64>().ok())
+                                    .map(|v| v.saturating_sub(2))
+                                    .sum();
+                                tris += poly_tris;
+                            } else {
+                                tris += child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                            }
+                        }
+                        "polygons" => {
+                            faces += 1;
+                            let stride = child
+                                .children()
+                                .filter(|n| n.tag_name().name() == "input")
+                                .filter_map(|n| n.attribute("offset").and_then(|o| o.parse::<u64>().ok()))
+                                .max()
+                                .map_or(1, |m| m + 1);
+                            let mut poly_tris = 0u64;
+                            let mut saw_p = false;
+                            for p_node in child.children().filter(|n| n.tag_name().name() == "p") {
+                                saw_p = true;
+                                if let Some(text) = p_node.text() {
+                                    let verts = text.split_whitespace().count() as u64 / stride;
+                                    poly_tris += verts.saturating_sub(2);
+                                }
+                            }
+                            if saw_p {
+                                tris += poly_tris;
+                            } else {
+                                tris += child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if faces > 8 {
@@ -397,6 +452,49 @@ mod tests {
         assert_eq!(res["total_triangles"], 12);
         assert_eq!(res["bounding_box_dimensions"], json!([1.0, 1.0, 2.0]));
         assert_eq!(res["material_slots"], json!(["Hull", "Glass"]));
+
+        // Non-indexed triangle list (6 vertices -> 2 triangles) and triangle strip (5 indices -> 3 triangles).
+        let gltf_non_indexed = br#"{
+            "asset": { "version": "2.0" },
+            "accessors": [
+                { "count": 6 },
+                { "count": 5 }
+            ],
+            "meshes": [{
+                "name": "Mixed",
+                "primitives": [
+                    { "attributes": { "POSITION": 0 } },
+                    { "attributes": { "POSITION": 0 }, "indices": 1, "mode": 5 }
+                ]
+            }]
+        }"#;
+        let res2 = inspect_gltf_json(gltf_non_indexed, Path::new("mixed.gltf"), "abcd", "gltf").expect("inspect");
+        assert_eq!(res2["total_triangles"], 5);
+    }
+
+    #[test]
+    fn mcp_collada_triangulates_polylist_and_polygons() {
+        let dae = br#"<?xml version="1.0" encoding="utf-8"?>
+        <COLLADA>
+          <library_geometries>
+            <geometry id="g1" name="QuadMesh">
+              <mesh>
+                <polylist count="2">
+                  <vcount>4 5</vcount>
+                  <p>0 1 2 3 0 1 2 3 4</p>
+                </polylist>
+                <polygons count="1">
+                  <input semantic="VERTEX" offset="0"/>
+                  <input semantic="NORMAL" offset="1"/>
+                  <p>0 0 1 1 2 2 3 3</p>
+                </polygons>
+              </mesh>
+            </geometry>
+          </library_geometries>
+        </COLLADA>"#;
+        let res = inspect_collada(dae, Path::new("quad.dae"), "deadbeef").expect("inspect collada");
+        // polylist: quad (2) + pentagon (3) = 5; polygons: quad (2) => 7 total triangles.
+        assert_eq!(res["total_triangles"], 7);
     }
 
     #[test]

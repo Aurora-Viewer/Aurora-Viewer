@@ -1,6 +1,7 @@
 //! Per-session MCP event bus with bounded ring buffer, async broadcast, and
 //! race-free `wait_for` filtering (`A8`, `C1`, `C2`).
 
+use crate::bridge::McpError;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,12 +54,16 @@ impl McpEvent {
         })
     }
 
-    /// Formats the event as an MCP JSON-RPC 2.0 `notifications/message` frame.
+    /// Formats the event as an MCP JSON-RPC 2.0 `notifications/message` logging frame.
     pub fn to_jsonrpc_notification(&self) -> Value {
         json!({
             "jsonrpc": "2.0",
             "method": "notifications/message",
-            "params": self.to_json(),
+            "params": {
+                "level": "info",
+                "logger": self.source,
+                "data": self.to_json(),
+            },
         })
     }
 }
@@ -197,37 +202,57 @@ impl EventBus {
                 st.buffer.pop_front();
             }
             st.buffer.push_back(Arc::clone(&ev));
+            let _ = self.tx.send(Arc::clone(&ev));
             ev
         };
-        let seq = ev.seq;
-        let _ = self.tx.send(ev);
-        seq
+        ev.seq
     }
 
     pub fn last_seq(&self) -> u64 {
         self.state.lock().next_seq
     }
 
+    fn ensure_session_mut<'a>(
+        st: &'a mut BusState,
+        session_id: &str,
+        now: Instant,
+        initial_cursor: u64,
+    ) -> Result<&'a mut SessionSub, McpError> {
+        if !st.sessions.contains_key(session_id) {
+            if st.sessions.len() >= MAX_SESSIONS {
+                st.sessions.retain(|_, s| now.duration_since(s.last_seen) < SESSION_IDLE_TTL);
+            }
+            if st.sessions.len() >= MAX_SESSIONS {
+                return Err(McpError::Internal(format!(
+                    "MCP event session capacity ({MAX_SESSIONS}) reached; terminate idle sessions via DELETE /mcp"
+                )));
+            }
+            st.sessions.insert(
+                session_id.to_owned(),
+                SessionSub {
+                    sources: HashSet::new(),
+                    resource_subs: HashSet::new(),
+                    cursor: initial_cursor,
+                    last_seen: now,
+                },
+            );
+        }
+        let sub = st.sessions.get_mut(session_id).expect("session just ensured");
+        sub.last_seen = now;
+        Ok(sub)
+    }
+
     /// Adds `source` (or `"*"` / `"all"`) to `session_id`'s subscription set.
-    pub fn subscribe_session(&self, session_id: &str, source: &str) -> Vec<String> {
+    pub fn subscribe_session(&self, session_id: &str, source: &str) -> Result<Vec<String>, McpError> {
         let norm = normalize_source(source);
         let now = Instant::now();
         let mut st = self.state.lock();
-        if st.sessions.len() >= MAX_SESSIONS && !st.sessions.contains_key(session_id) {
-            st.sessions.retain(|_, s| now.duration_since(s.last_seen) < SESSION_IDLE_TTL);
-        }
         let next_seq = st.next_seq;
-        let sub = st.sessions.entry(session_id.to_owned()).or_insert_with(|| SessionSub {
-            sources: HashSet::new(),
-            resource_subs: HashSet::new(),
-            cursor: next_seq,
-            last_seen: now,
-        });
+        let sub = Self::ensure_session_mut(&mut st, session_id, now, next_seq)?;
         if !norm.is_empty() {
             sub.sources.insert(norm);
         }
-        sub.last_seen = now;
-        sorted_sources(&sub.sources)
+        Ok(sorted_sources(&sub.sources))
     }
 
     /// Removes `source` (or clears all when `"*"` / `"all"`) for `session_id` only.
@@ -257,17 +282,12 @@ impl EventBus {
     }
 
     /// Advances `session_id`'s read cursor forward to at least `seq`.
-    pub fn set_session_cursor(&self, session_id: &str, seq: u64) {
+    pub fn set_session_cursor(&self, session_id: &str, seq: u64) -> Result<(), McpError> {
         let now = Instant::now();
         let mut st = self.state.lock();
-        let sub = st.sessions.entry(session_id.to_owned()).or_insert_with(|| SessionSub {
-            sources: HashSet::new(),
-            resource_subs: HashSet::new(),
-            cursor: 0,
-            last_seen: now,
-        });
+        let sub = Self::ensure_session_mut(&mut st, session_id, now, 0)?;
         sub.cursor = sub.cursor.max(seq);
-        sub.last_seen = now;
+        Ok(())
     }
 
     /// True if `session_id` has `"*"` or `source` subscribed.
@@ -365,22 +385,13 @@ impl EventBus {
         (allowed, resources)
     }
 
-    pub fn subscribe_resource(&self, session_id: &str, uri: &str) -> Vec<String> {
+    pub fn subscribe_resource(&self, session_id: &str, uri: &str) -> Result<Vec<String>, McpError> {
         let now = Instant::now();
         let mut st = self.state.lock();
-        if st.sessions.len() >= MAX_SESSIONS && !st.sessions.contains_key(session_id) {
-            st.sessions.retain(|_, s| now.duration_since(s.last_seen) < SESSION_IDLE_TTL);
-        }
         let next_seq = st.next_seq;
-        let sub = st.sessions.entry(session_id.to_owned()).or_insert_with(|| SessionSub {
-            sources: HashSet::new(),
-            resource_subs: HashSet::new(),
-            cursor: next_seq,
-            last_seen: now,
-        });
+        let sub = Self::ensure_session_mut(&mut st, session_id, now, next_seq)?;
         sub.resource_subs.insert(uri.to_owned());
-        sub.last_seen = now;
-        sorted_sources(&sub.resource_subs)
+        Ok(sorted_sources(&sub.resource_subs))
     }
 
     pub fn unsubscribe_resource(&self, session_id: &str, uri: &str) -> Vec<String> {
@@ -485,8 +496,8 @@ mod tests {
     #[test]
     fn per_session_subscriptions_and_cursors_are_isolated() {
         let bus = EventBus::new();
-        assert_eq!(bus.subscribe_session("sess-a", "chat"), vec!["chat"]);
-        assert_eq!(bus.subscribe_session("sess-b", "ALL"), vec!["*"]);
+        assert_eq!(bus.subscribe_session("sess-a", "chat").unwrap(), vec!["chat"]);
+        assert_eq!(bus.subscribe_session("sess-b", "ALL").unwrap(), vec!["*"]);
 
         let s1 = bus.publish("chat", "ChatFromSimulator", json!({ "message": "hello" }));
         let s2 = bus.publish("im", "InstantMessage", json!({ "message": "secret" }));
@@ -591,7 +602,10 @@ mod tests {
     #[test]
     fn resource_subscriptions_replay_and_session_removal_work() {
         let bus = EventBus::new();
-        assert_eq!(bus.subscribe_resource("s1", "aurora://chat/recent"), vec!["aurora://chat/recent"]);
+        assert_eq!(
+            bus.subscribe_resource("s1", "aurora://chat/recent").unwrap(),
+            vec!["aurora://chat/recent"]
+        );
         assert_eq!(bus.matching_subscribed_resources("s1", "chat"), vec!["aurora://chat/recent"]);
         assert!(bus.matching_subscribed_resources("s1", "radar").is_empty());
 
@@ -627,8 +641,8 @@ mod tests {
         }
 
         let bus = EventBus::new();
-        bus.subscribe_session("sess-x", "chat");
-        bus.subscribe_resource("sess-x", "aurora://chat/recent");
+        bus.subscribe_session("sess-x", "chat").unwrap();
+        bus.subscribe_resource("sess-x", "aurora://chat/recent").unwrap();
         let (allowed, uris) = bus.sse_match("sess-x", "chat", None);
         assert!(allowed);
         assert_eq!(uris, vec!["aurora://chat/recent"]);
@@ -640,7 +654,7 @@ mod tests {
     #[test]
     fn read_recent_for_session_returns_newest_matching_events() {
         let bus = EventBus::new();
-        bus.subscribe_session("s-tail", "chat");
+        bus.subscribe_session("s-tail", "chat").unwrap();
         for i in 1..=55 {
             bus.publish("chat", "ChatFromSimulator", json!({ "n": i }));
         }
@@ -649,5 +663,38 @@ mod tests {
         assert_eq!(recent.len(), 50);
         assert_eq!(recent.first().unwrap().seq, 6);
         assert_eq!(recent.last().unwrap().seq, 55);
+    }
+
+    #[test]
+    fn session_limit_is_enforced_after_pruning_fresh_sessions() {
+        let bus = EventBus::new();
+        for i in 0..MAX_SESSIONS {
+            bus.subscribe_session(&format!("sess-{i}"), "chat").expect("within MAX_SESSIONS");
+        }
+        // Existing sessions can still update subscriptions and cursors.
+        assert!(bus.subscribe_session("sess-0", "nav").is_ok());
+        assert!(bus.subscribe_resource("sess-0", "aurora://status").is_ok());
+        assert!(bus.set_session_cursor("sess-0", 10).is_ok());
+        // Fresh new sessions beyond MAX_SESSIONS are rejected across all entry points.
+        assert!(bus.subscribe_session("sess-overflow", "chat").is_err());
+        assert!(bus.subscribe_resource("sess-overflow", "aurora://status").is_err());
+        assert!(bus.set_session_cursor("sess-overflow", 1).is_err());
+    }
+
+    #[test]
+    fn jsonrpc_notification_uses_mcp_logging_schema() {
+        let ev = McpEvent {
+            seq: 7,
+            timestamp_ms: 1234,
+            source: "chat".into(),
+            event_type: "ChatFromSimulator".into(),
+            data: json!({ "message": "hi" }),
+        };
+        let notif = ev.to_jsonrpc_notification();
+        assert_eq!(notif["method"], "notifications/message");
+        assert_eq!(notif["params"]["level"], "info");
+        assert_eq!(notif["params"]["logger"], "chat");
+        assert_eq!(notif["params"]["data"]["seq"], 7);
+        assert_eq!(notif["params"]["data"]["type"], "ChatFromSimulator");
     }
 }

@@ -2217,18 +2217,28 @@ impl App {
                 let resp = self.handle_legacy_viewer_call(&api, &operation, &arguments);
                 let _ = reply_tx.send(resp);
             }
-            ViewerRequest::EventsSubscribe { source } => {
-                let active = self
-                    .mcp_bridge
-                    .events
-                    .as_ref()
-                    .map(|e| e.subscribe_session("default", &source))
-                    .unwrap_or_default();
-                let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                    "subscribed": active,
-                    "available_sources": KNOWN_EVENT_SOURCES,
-                }))));
-            }
+            ViewerRequest::EventsSubscribe { source } => match self
+                .mcp_bridge
+                .events
+                .as_ref()
+                .map(|e| e.subscribe_session("default", &source))
+            {
+                Some(Ok(active)) => {
+                    let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
+                        "subscribed": active,
+                        "available_sources": KNOWN_EVENT_SOURCES,
+                    }))));
+                }
+                Some(Err(e)) => {
+                    let _ = reply_tx.send(Err(e));
+                }
+                None => {
+                    let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
+                        "subscribed": Vec::<String>::new(),
+                        "available_sources": KNOWN_EVENT_SOURCES,
+                    }))));
+                }
+            },
             ViewerRequest::EventsUnsubscribe { source } => {
                 let active = self
                     .mcp_bridge
@@ -9026,7 +9036,7 @@ mod tests {
     #[test]
     fn mcp_bridge_push_event_delivers_to_event_bus() {
         let bus = std::sync::Arc::new(aurora_mcp::EventBus::new());
-        bus.subscribe_session("agent-1", "region");
+        bus.subscribe_session("agent-1", "region").unwrap();
         let mut bridge = super::McpBridge {
             events: Some(std::sync::Arc::clone(&bus)),
             ..Default::default()

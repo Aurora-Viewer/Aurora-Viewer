@@ -75,6 +75,7 @@ pub fn is_subscribable_uri(uri: &str) -> bool {
 pub fn uris_for_event_source(source: &str) -> Vec<&'static str> {
     match source.trim().to_ascii_lowercase().as_str() {
         "chat" | "im" => vec!["aurora://chat/recent", "aurora://events/recent"],
+        "nav" => vec!["aurora://status", "aurora://events/recent"],
         "region" | "teleport" | "lease" => vec!["aurora://status", "aurora://capabilities", "aurora://events/recent"],
         "audit" => vec!["aurora://audit/recent", "aurora://events/recent"],
         _ => vec!["aurora://events/recent"],
@@ -93,6 +94,7 @@ mod tests {
         assert!(is_subscribable_uri("aurora://status"));
         assert!(!is_subscribable_uri("aurora://unknown"));
         assert!(uris_for_event_source("chat").contains(&"aurora://chat/recent"));
+        assert!(uris_for_event_source("nav").contains(&"aurora://status"));
         assert!(uris_for_event_source("audit").contains(&"aurora://audit/recent"));
     }
 }

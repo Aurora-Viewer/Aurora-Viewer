@@ -72,8 +72,31 @@ pub fn get_prompt(name: &str, args: &Value) -> Result<Value, (i32, String)> {
             }))
         }
         "inspect-region" => {
-            let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(64.0);
-            let views = args.get("capture_views").and_then(Value::as_u64).unwrap_or(0);
+            let radius = match args.get("radius") {
+                None | Some(Value::Null) => 64.0,
+                Some(v) => v
+                    .as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .ok_or_else(|| {
+                        (
+                            -32602,
+                            "prompt 'inspect-region' argument 'radius' must be a positive number".to_owned(),
+                        )
+                    })?,
+            };
+            let views = match args.get("capture_views") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v
+                    .as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    .ok_or_else(|| {
+                        (
+                            -32602,
+                            "prompt 'inspect-region' argument 'capture_views' must be a non-negative integer".to_owned(),
+                        )
+                    })?,
+            };
             let capture_step = if views > 0 {
                 format!(
                     "5. Optionally acquire a short lease and run `capture_orbit` with `views: {views}` focused on the avatar or point of interest."
@@ -143,5 +166,13 @@ mod tests {
         assert!(get_prompt("build-a-structure", &json!({})).is_err());
         assert!(get_prompt("debug-script", &json!({ "object_local_id": 42 })).is_ok());
         assert!(get_prompt("nonexistent", &json!({})).is_err());
+
+        let inspect_str =
+            get_prompt("inspect-region", &json!({ "radius": "10", "capture_views": "4" })).expect("string-valued inspect-region args");
+        let inspect_text = inspect_str["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(inspect_text.contains("radius 10m"), "{inspect_text}");
+        assert!(inspect_text.contains("views: 4"), "{inspect_text}");
+        assert!(get_prompt("inspect-region", &json!({ "radius": "not-a-number" })).is_err());
+        assert!(get_prompt("inspect-region", &json!({ "capture_views": "abc" })).is_err());
     }
 }

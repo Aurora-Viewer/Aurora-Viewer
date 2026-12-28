@@ -112,7 +112,15 @@ fn main() {
                 match forward_http(addr, item.body.as_bytes(), &session_id, timeout, idempotent, &tokens, &mut conn) {
                     Ok(Some(reply_body)) if !reply_body.trim().is_empty() => write_line(&stdout, reply_body.trim()),
                     Ok(_) => {}
-                    Err(e) => {
+                    Err(ForwardError::HttpStatus { status, body }) => {
+                        if id.is_none() || method.starts_with("notifications/") {
+                            continue;
+                        }
+                        let req_id = id.unwrap_or(Value::Null);
+                        let reply = map_non_2xx_to_jsonrpc(req_id, status, &body);
+                        write_line(&stdout, &reply.to_string());
+                    }
+                    Err(ForwardError::Transport(e)) => {
                         if id.is_none() || method.starts_with("notifications/") {
                             continue;
                         }
@@ -301,7 +309,8 @@ fn handle_offline_request(req_id: Value, method: &str, params: &Value, port: u16
                 "capabilities": {
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": true, "listChanged": false },
-                    "prompts": { "listChanged": false }
+                    "prompts": { "listChanged": false },
+                    "logging": {}
                 },
                 "serverInfo": {
                     "name": "aurora-mcp",
@@ -398,6 +407,9 @@ fn is_idempotent_request(parsed: &Value) -> bool {
                 return false;
             };
             let args = params.get("arguments").unwrap_or(&Value::Null);
+            if matches!(tool_name, "events_read" | "wait_for_event") {
+                return args.get("after").and_then(Value::as_u64).is_some();
+            }
             !aurora_mcp::router::is_mutating_tool_call(tool_name, args)
         }
         _ => false,
@@ -406,9 +418,48 @@ fn is_idempotent_request(parsed: &Value) -> bool {
 
 enum HttpAttempt {
     Reply(Option<String>),
+    HttpError { status: u16, body: String },
     Unauthorized,
     FailedBeforeWrite(std::io::Error),
     FailedAfterWrite(std::io::Error),
+}
+
+enum ForwardError {
+    HttpStatus { status: u16, body: String },
+    Transport(std::io::Error),
+}
+
+fn map_non_2xx_to_jsonrpc(req_id: Value, status: u16, body: &str) -> Value {
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(body)
+        && parsed.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+        && parsed.get("error").is_some()
+    {
+        if let Value::Object(ref mut map) = parsed {
+            map.insert("id".to_owned(), req_id);
+        }
+        return parsed;
+    }
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.as_str().or_else(|| e.get("message").and_then(Value::as_str)))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.trim().to_owned());
+    let message = if detail.is_empty() {
+        format!("MCP HTTP endpoint returned status {status}")
+    } else {
+        format!("MCP HTTP {status}: {detail}")
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {
+            "code": -32000,
+            "message": message,
+        }
+    })
 }
 
 const MAX_PROXY_LINE_BYTES: usize = 16 * 1024;
@@ -581,11 +632,17 @@ fn forward_http_once(
     if status_code == 401 {
         return HttpAttempt::Unauthorized;
     }
-    if status_code == 202 || buf.is_empty() {
+    if status_code == 202 {
         return HttpAttempt::Reply(None);
     }
     let text = String::from_utf8_lossy(&buf);
     let trimmed = text.trim();
+    if !(200..300).contains(&status_code) {
+        return HttpAttempt::HttpError {
+            status: status_code,
+            body: trimmed.to_owned(),
+        };
+    }
     if trimmed.is_empty() {
         HttpAttempt::Reply(None)
     } else {
@@ -601,18 +658,22 @@ fn forward_http(
     idempotent: bool,
     tokens: &TokenCache,
     conn: &mut Option<BufReader<TcpStream>>,
-) -> Result<Option<String>, std::io::Error> {
+) -> Result<Option<String>, ForwardError> {
     for attempt in 0..3 {
         let was_reused = conn.is_some();
         let token = tokens.get();
         match forward_http_once(addr, body, session_id, read_timeout, token.as_deref(), conn) {
             HttpAttempt::Reply(r) => return Ok(r),
+            HttpAttempt::HttpError { status, body } => return Err(ForwardError::HttpStatus { status, body }),
             HttpAttempt::Unauthorized if attempt < 2 => {
                 *conn = None;
                 tokens.refresh();
             }
             HttpAttempt::Unauthorized => {
-                return Err(std::io::Error::new(ErrorKind::PermissionDenied, "HTTP 401 Unauthorized"));
+                return Err(ForwardError::Transport(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "HTTP 401 Unauthorized",
+                )));
             }
             HttpAttempt::FailedBeforeWrite(_) if was_reused && attempt == 0 => {
                 *conn = None;
@@ -620,10 +681,10 @@ fn forward_http(
             HttpAttempt::FailedAfterWrite(_) if idempotent && was_reused && attempt == 0 => {
                 *conn = None;
             }
-            HttpAttempt::FailedBeforeWrite(e) | HttpAttempt::FailedAfterWrite(e) => return Err(e),
+            HttpAttempt::FailedBeforeWrite(e) | HttpAttempt::FailedAfterWrite(e) => return Err(ForwardError::Transport(e)),
         }
     }
-    Err(std::io::Error::other("request failed after retries"))
+    Err(ForwardError::Transport(std::io::Error::other("request failed after retries")))
 }
 
 #[cfg(test)]
@@ -643,6 +704,35 @@ mod tests {
         assert!(!is_idempotent_request(
             &json!({ "method": "tools/call", "params": { "name": "economy_pay_avatar", "arguments": {} } })
         ));
+        assert!(!is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "events_read", "arguments": {} } })
+        ));
+        assert!(is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "events_read", "arguments": { "after": 5 } } })
+        ));
+        assert!(!is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "wait_for_event", "arguments": {} } })
+        ));
+        assert!(is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "wait_for_event", "arguments": { "after": 0 } } })
+        ));
         assert!(!is_idempotent_request(&json!({ "method": "unknown/custom" })));
+    }
+
+    #[test]
+    fn non_2xx_http_replies_map_to_correlated_jsonrpc_error() {
+        let err = map_non_2xx_to_jsonrpc(json!(42), 413, r#"{"error":"request body exceeds 2 MiB limit"}"#);
+        assert_eq!(err["jsonrpc"], "2.0");
+        assert_eq!(err["id"], 42);
+        assert!(err["error"]["message"].as_str().unwrap().contains("413"));
+        assert!(err["error"]["message"].as_str().unwrap().contains("2 MiB"));
+
+        let err_rpc = map_non_2xx_to_jsonrpc(
+            json!("req-7"),
+            400,
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"batch too big"}}"#,
+        );
+        assert_eq!(err_rpc["id"], "req-7");
+        assert_eq!(err_rpc["error"]["code"], -32600);
     }
 }

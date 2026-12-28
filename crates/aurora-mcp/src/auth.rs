@@ -55,22 +55,29 @@ pub fn generate_token() -> String {
 }
 
 /// The server side: the token to require (None when authentication is off),
-/// and the file it was published to.
-pub fn server_token(port: u16) -> (Option<String>, Option<PathBuf>) {
+/// and the file it was published to. Fails startup if a freshly generated token
+/// cannot be written so clients are never locked out of an unreachable token.
+pub fn server_token(port: u16) -> Result<(Option<String>, Option<PathBuf>), String> {
     if auth_disabled() {
         log::warn!("aurora-mcp: AURORA_MCP_NO_AUTH=1, the MCP endpoint accepts any local client");
-        return (None, None);
+        return Ok((None, None));
     }
-    let token = env_token().unwrap_or_else(generate_token);
+    let explicit_env = env_token();
+    let is_generated = explicit_env.is_none();
+    let token = explicit_env.unwrap_or_else(generate_token);
     let path = token_file_path(port);
     match write_private(&path, &token) {
-        Ok(()) => (Some(token), Some(path)),
+        Ok(()) => Ok((Some(token), Some(path))),
+        Err(e) if is_generated => Err(format!(
+            "could not publish generated MCP auth token to {}: {e}; set AURORA_MCP_TOKEN_DIR or AURORA_MCP_TOKEN",
+            path.display()
+        )),
         Err(e) => {
             log::warn!(
-                "aurora-mcp: could not write the token file {}: {e}; set AURORA_MCP_TOKEN for clients",
+                "aurora-mcp: could not write the token file {}: {e}; clients must use AURORA_MCP_TOKEN",
                 path.display()
             );
-            (Some(token), None)
+            Ok((Some(token), None))
         }
     }
 }

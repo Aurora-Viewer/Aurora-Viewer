@@ -330,9 +330,18 @@ pub fn stress_test_payload(payload: &Value, protected_keys: bool, filter_regex: 
                     Value::String(s) => s.clone(),
                     other => serde_json::to_string(other).unwrap_or_default(),
                 };
+                if k.len() > LSL_MONO_SAFE_STRING_BYTES {
+                    oversized_values.push(json!({
+                        "key": k,
+                        "field": "key",
+                        "bytes": k.len(),
+                        "warning": "key exceeds safe 32 KiB LSL Mono single-string threshold"
+                    }));
+                }
                 if val_str.len() > LSL_MONO_SAFE_STRING_BYTES {
                     oversized_values.push(json!({
                         "key": k,
+                        "field": "value",
                         "bytes": val_str.len(),
                         "warning": "exceeds safe 32 KiB LSL Mono single-string threshold"
                     }));
@@ -348,7 +357,18 @@ pub fn stress_test_payload(payload: &Value, protected_keys: bool, filter_regex: 
             }
         }
         other => {
-            let serialized = serde_json::to_string(other).unwrap_or_default();
+            let serialized = match other {
+                Value::String(s) => s.clone(),
+                v => serde_json::to_string(v).unwrap_or_default(),
+            };
+            if serialized.len() > LSL_MONO_SAFE_STRING_BYTES {
+                oversized_values.push(json!({
+                    "key": "root",
+                    "field": "value",
+                    "bytes": serialized.len(),
+                    "warning": "exceeds safe 32 KiB LSL Mono single-string threshold"
+                }));
+            }
             let rc = store.write_with_hash("root", &serialized, pass_hash.as_deref());
             if rc != LINKSETDATA_OK {
                 rejected_keys.push(json!({
@@ -412,6 +432,15 @@ mod tests {
         assert_eq!(report["fits_in_128kib"], true);
         assert_eq!(report["stored_keys"], 3);
         assert_eq!(report["regex_matched_keys"], 2);
+
+        // Oversized root scalar and oversized object key must both produce Mono heap warnings.
+        let big_str = "x".repeat(LSL_MONO_SAFE_STRING_BYTES + 100);
+        let root_report = stress_test_payload(&Value::String(big_str.clone()), false, None).expect("root stress");
+        assert_eq!(root_report["mono_heap_warnings"].as_array().unwrap().len(), 1);
+        let mut obj = serde_json::Map::new();
+        obj.insert(big_str, json!("ok"));
+        let key_report = stress_test_payload(&Value::Object(obj), false, None).expect("key stress");
+        assert_eq!(key_report["mono_heap_warnings"].as_array().unwrap().len(), 1);
     }
 
     #[test]

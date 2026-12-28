@@ -6,7 +6,9 @@
 use crate::bridge::{DEFAULT_MCP_PORT, McpRequestEnvelope};
 use crate::events::EventBus;
 use crate::router::{McpProfile, McpRouter};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +41,24 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BATCH_SIZE: usize = 64;
 const MAX_SSE_CONNECTIONS: usize = 32;
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+
+type LegacySseStreams = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>;
+
+struct LegacySseGuard {
+    streams: LegacySseStreams,
+    session_id: String,
+    tx: mpsc::UnboundedSender<String>,
+}
+
+impl Drop for LegacySseGuard {
+    fn drop(&mut self) {
+        let mut map = self.streams.lock();
+        if map.get(&self.session_id).is_some_and(|cur| cur.same_channel(&self.tx)) {
+            map.remove(&self.session_id);
+        }
+    }
+}
 
 pub struct McpServerHandle {
     pub bind_addr: SocketAddr,
@@ -98,7 +118,8 @@ pub async fn handle_jsonrpc_message_in_session(router: &McpRouter, msg: Value, s
                 "capabilities": {
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": true, "listChanged": false },
-                    "prompts": { "listChanged": false }
+                    "prompts": { "listChanged": false },
+                    "logging": {}
                 },
                 "serverInfo": {
                     "name": "aurora-mcp",
@@ -131,8 +152,11 @@ pub async fn handle_jsonrpc_message_in_session(router: &McpRouter, msg: Value, s
             if !crate::resources::is_subscribable_uri(uri) {
                 Err((-32602, format!("unsupported or non-subscribable resource URI: {uri}")))
             } else {
-                let subscribed = router.events.subscribe_resource(session_id, uri);
-                Ok(json!({ "uri": uri, "subscribed": subscribed }))
+                router
+                    .events
+                    .subscribe_resource(session_id, uri)
+                    .map(|subscribed| json!({ "uri": uri, "subscribed": subscribed }))
+                    .map_err(|e| (-32000, e.to_string()))
             }
         }
         "resources/unsubscribe" => {
@@ -192,7 +216,7 @@ pub fn spawn_server(
         .set_nonblocking(true)
         .map_err(|e| format!("failed to set nonblocking listener: {e}"))?;
     let local_addr = std_listener.local_addr().unwrap_or(addr);
-    let (auth_token, token_path) = crate::auth::server_token(local_addr.port());
+    let (auth_token, token_path) = crate::auth::server_token(local_addr.port())?;
     let server_token: Arc<Option<String>> = Arc::new(auth_token.clone());
 
     let router = Arc::new(McpRouter::new(bridge_tx, McpProfile::from_env()));
@@ -203,6 +227,7 @@ pub fn spawn_server(
     let approvals = router.approvals.clone();
     let sse_slots = Arc::new(Semaphore::new(MAX_SSE_CONNECTIONS));
     let conn_slots = Arc::new(Semaphore::new(MAX_HTTP_CONNECTIONS));
+    let legacy_streams: LegacySseStreams = Arc::new(Mutex::new(HashMap::new()));
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     rt.spawn(async move {
@@ -232,13 +257,14 @@ pub fn spawn_server(
                     };
                     let router = router.clone();
                     let sse_slots = sse_slots.clone();
+                    let legacy_streams = legacy_streams.clone();
                     let token = server_token.clone();
                     let mut conn_shutdown = shutdown_rx.clone();
                     tokio::spawn(async move {
                         let _conn_permit = conn_permit;
                         let _ = tokio::select! {
                             _ = conn_shutdown.changed() => Ok(()),
-                            res = handle_http_connection(stream, router, sse_slots, token) => res,
+                            res = handle_http_connection(stream, router, sse_slots, legacy_streams, token) => res,
                         };
                     });
                 }
@@ -299,6 +325,7 @@ async fn handle_http_connection(
     stream: TcpStream,
     router: Arc<McpRouter>,
     sse_slots: Arc<Semaphore>,
+    legacy_streams: LegacySseStreams,
     expected_token: Arc<Option<String>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -488,32 +515,72 @@ async fn handle_http_connection(
                 return Ok(());
             };
             let (query_session, explicit_sources) = parse_sse_query(&path);
-            let eff_session = query_session.or(header_session_id).unwrap_or_else(|| "default".to_owned());
             let is_legacy_sse = path.starts_with("/sse");
+            let eff_session = query_session.or(header_session_id).unwrap_or_else(|| {
+                if is_legacy_sse {
+                    Uuid::new_v4().to_string()
+                } else {
+                    "default".to_owned()
+                }
+            });
 
-            let mut stream = reader.into_inner();
+            let (_legacy_guard, mut legacy_rx) = if is_legacy_sse {
+                let (tx, rx) = mpsc::unbounded_channel::<String>();
+                legacy_streams.lock().insert(eff_session.clone(), tx.clone());
+                let guard = LegacySseGuard {
+                    streams: legacy_streams.clone(),
+                    session_id: eff_session.clone(),
+                    tx,
+                };
+                (Some(guard), Some(rx))
+            } else {
+                (None, None)
+            };
+
+            let stream = reader.into_inner();
+            let (mut rd, mut wr) = stream.into_split();
             let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n";
-            stream.write_all(headers.as_bytes()).await?;
-            if is_legacy_sse {
-                stream.write_all(b"event: endpoint\ndata: /message\n\n").await?;
+            if tokio::time::timeout(HTTP_IO_TIMEOUT, wr.write_all(headers.as_bytes()))
+                .await
+                .map_or(true, |r| r.is_err())
+            {
+                return Ok(());
             }
-            stream.flush().await?;
+            if is_legacy_sse {
+                let endpoint = format!("event: endpoint\ndata: /message?session_id={eff_session}\n\n");
+                if tokio::time::timeout(HTTP_IO_TIMEOUT, wr.write_all(endpoint.as_bytes()))
+                    .await
+                    .map_or(true, |r| r.is_err())
+                {
+                    return Ok(());
+                }
+            }
+            if tokio::time::timeout(HTTP_IO_TIMEOUT, wr.flush()).await.map_or(true, |r| r.is_err()) {
+                return Ok(());
+            }
+
+            async fn write_sse_bytes(wr: &mut tokio::net::tcp::OwnedWriteHalf, bytes: &[u8]) -> bool {
+                tokio::time::timeout(HTTP_IO_TIMEOUT, async {
+                    wr.write_all(bytes).await?;
+                    wr.flush().await
+                })
+                .await
+                .is_ok_and(|r| r.is_ok())
+            }
 
             async fn emit_sse_event(
-                stream: &mut TcpStream,
+                wr: &mut tokio::net::tcp::OwnedWriteHalf,
                 router: &McpRouter,
                 eff_session: &str,
                 explicit_sources: Option<&[String]>,
                 ev: &crate::events::McpEvent,
             ) -> bool {
                 let (allowed, resource_uris) = router.events.sse_match(eff_session, &ev.source, explicit_sources);
-                let mut wrote = false;
                 if allowed {
                     let frame = format!("id: {}\nevent: message\ndata: {}\n\n", ev.seq, ev.to_jsonrpc_notification());
-                    if stream.write_all(frame.as_bytes()).await.is_err() {
+                    if !write_sse_bytes(wr, frame.as_bytes()).await {
                         return false;
                     }
-                    wrote = true;
                 }
                 for uri in resource_uris {
                     let notif = json!({
@@ -522,13 +589,9 @@ async fn handle_http_connection(
                         "params": { "uri": uri }
                     });
                     let frame = format!("id: {}\nevent: message\ndata: {notif}\n\n", ev.seq);
-                    if stream.write_all(frame.as_bytes()).await.is_err() {
+                    if !write_sse_bytes(wr, frame.as_bytes()).await {
                         return false;
                     }
-                    wrote = true;
-                }
-                if wrote {
-                    let _ = stream.flush().await;
                 }
                 true
             }
@@ -537,27 +600,56 @@ async fn handle_http_connection(
             let mut rx = router.events.subscribe_broadcast();
             let mut min_live_seq = last_event_id.unwrap_or(0);
             if let Some(after_seq) = last_event_id {
-                for ev in router.events.replay_after(after_seq, 200) {
+                for ev in router.events.replay_after(after_seq, crate::events::MAX_EVENTS_BUFFER) {
                     min_live_seq = min_live_seq.max(ev.seq);
-                    if !emit_sse_event(&mut stream, &router, &eff_session, explicit_sources.as_deref(), &ev).await {
+                    if !emit_sse_event(&mut wr, &router, &eff_session, explicit_sources.as_deref(), &ev).await {
                         return Ok(());
                     }
                 }
             }
 
+            let mut heartbeat = tokio::time::interval(SSE_HEARTBEAT_INTERVAL);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            heartbeat.tick().await;
+            let mut peer_buf = [0u8; 64];
+
             loop {
-                match rx.recv().await {
-                    Ok(ev) => {
-                        if last_event_id.is_some() && ev.seq <= min_live_seq {
-                            continue;
+                tokio::select! {
+                    read_res = rd.read(&mut peer_buf) => {
+                        match read_res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
                         }
-                        min_live_seq = min_live_seq.max(ev.seq);
-                        if !emit_sse_event(&mut stream, &router, &eff_session, explicit_sources.as_deref(), &ev).await {
+                    }
+                    _ = heartbeat.tick() => {
+                        if !write_sse_bytes(&mut wr, b": ping\n\n").await {
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+                    Some(msg) = async {
+                        match legacy_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let frame = format!("event: message\ndata: {msg}\n\n");
+                        if !write_sse_bytes(&mut wr, frame.as_bytes()).await {
+                            break;
+                        }
+                    }
+                    recv_res = rx.recv() => match recv_res {
+                        Ok(ev) => {
+                            if last_event_id.is_some() && ev.seq <= min_live_seq {
+                                continue;
+                            }
+                            min_live_seq = min_live_seq.max(ev.seq);
+                            if !emit_sse_event(&mut wr, &router, &eff_session, explicit_sources.as_deref(), &ev).await {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             }
             return Ok(());
@@ -619,17 +711,40 @@ async fn handle_http_connection(
                 return Ok(());
             }
 
+            let is_legacy_message = path.starts_with("/message");
+            let (query_session, _) = parse_sse_query(&path);
             let is_init = match &parsed {
                 Value::Array(batch) => batch.iter().any(|m| m.get("method").and_then(Value::as_str) == Some("initialize")),
                 obj => obj.get("method").and_then(Value::as_str) == Some("initialize"),
             };
-            let session_id = header_session_id.unwrap_or_else(|| {
+            let session_id = query_session.or(header_session_id).unwrap_or_else(|| {
                 if is_init {
                     Uuid::new_v4().to_string()
                 } else {
                     "default".to_owned()
                 }
             });
+
+            let legacy_tx = if is_legacy_message {
+                let found = legacy_streams.lock().get(&session_id).cloned();
+                if found.is_none() {
+                    write_http_response(
+                        reader.get_mut(),
+                        "404 Not Found",
+                        "application/json",
+                        b"{\"error\":\"unknown or closed legacy SSE session\"}",
+                        client_keep_alive,
+                    )
+                    .await?;
+                    if !client_keep_alive {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                found
+            } else {
+                None
+            };
 
             let reply_opt = if let Value::Array(batch) = parsed {
                 let mut replies = Vec::new();
@@ -644,22 +759,58 @@ async fn handle_http_connection(
             };
 
             let sess_header = (session_id != "default").then_some(session_id.as_str());
-            match reply_opt {
-                Some(reply) => {
-                    let out = serde_json::to_vec(&reply).unwrap_or_default();
-                    write_http_response_with_session(reader.get_mut(), "200 OK", "application/json", &out, sess_header, client_keep_alive)
+            if let Some(tx) = legacy_tx {
+                if let Some(reply) = reply_opt {
+                    let serialized = serde_json::to_string(&reply).unwrap_or_default();
+                    if tx.send(serialized).is_err() {
+                        write_http_response(
+                            reader.get_mut(),
+                            "410 Gone",
+                            "application/json",
+                            b"{\"error\":\"legacy SSE stream closed\"}",
+                            client_keep_alive,
+                        )
                         .await?;
+                        if !client_keep_alive {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                 }
-                None => {
-                    write_http_response_with_session(
-                        reader.get_mut(),
-                        "202 Accepted",
-                        "application/json",
-                        b"",
-                        sess_header,
-                        client_keep_alive,
-                    )
-                    .await?;
+                write_http_response_with_session(
+                    reader.get_mut(),
+                    "202 Accepted",
+                    "application/json",
+                    b"",
+                    sess_header,
+                    client_keep_alive,
+                )
+                .await?;
+            } else {
+                match reply_opt {
+                    Some(reply) => {
+                        let out = serde_json::to_vec(&reply).unwrap_or_default();
+                        write_http_response_with_session(
+                            reader.get_mut(),
+                            "200 OK",
+                            "application/json",
+                            &out,
+                            sess_header,
+                            client_keep_alive,
+                        )
+                        .await?;
+                    }
+                    None => {
+                        write_http_response_with_session(
+                            reader.get_mut(),
+                            "202 Accepted",
+                            "application/json",
+                            b"",
+                            sess_header,
+                            client_keep_alive,
+                        )
+                        .await?;
+                    }
                 }
             }
             if !client_keep_alive {
@@ -1296,5 +1447,98 @@ mod tests {
             "expected 431, got: {}",
             String::from_utf8_lossy(&resp2)
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_sse_routes_message_replies_and_replays_over_200_events() {
+        let (tx, _rx) = create_bridge_channels();
+        let handle = spawn_server(&tokio::runtime::Handle::current(), tx, Some(0)).expect("spawn server");
+        let addr = handle.bind_addr;
+        let auth = handle
+            .auth_token
+            .as_deref()
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+
+        // 1. Open legacy GET /sse and read advertised endpoint with session_id.
+        let mut sse = TcpStream::connect(addr).await.expect("connect sse");
+        let sse_req = format!("GET /sse HTTP/1.1\r\nHost: {addr}\r\n{auth}\r\n");
+        sse.write_all(sse_req.as_bytes()).await.unwrap();
+
+        let mut sse_text = String::new();
+        let mut buf = [0u8; 4096];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !sse_text.contains("data: /message?session_id=") {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for endpoint event: {sse_text}");
+            let n = tokio::time::timeout(rem, sse.read(&mut buf))
+                .await
+                .expect("read timeout")
+                .expect("read ok");
+            assert!(n > 0);
+            sse_text.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let endpoint = sse_text
+            .lines()
+            .find_map(|l| l.strip_prefix("data: ").filter(|d| d.starts_with("/message?session_id=")))
+            .expect("endpoint path")
+            .trim()
+            .to_owned();
+
+        // 2. POST initialize to the advertised legacy endpoint: HTTP returns 202 and reply arrives on SSE stream.
+        let init_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        }))
+        .unwrap();
+        let mut post = TcpStream::connect(addr).await.expect("connect post");
+        let post_req = format!(
+            "POST {endpoint} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            init_body.len()
+        );
+        post.write_all(post_req.as_bytes()).await.unwrap();
+        post.write_all(&init_body).await.unwrap();
+        let mut post_resp = Vec::new();
+        post.read_to_end(&mut post_resp).await.unwrap();
+        let post_str = String::from_utf8_lossy(&post_resp);
+        assert!(post_str.starts_with("HTTP/1.1 202 Accepted"), "{post_str}");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !sse_text.contains("\"aurora-mcp\"") {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for initialize reply on SSE: {sse_text}");
+            let n = tokio::time::timeout(rem, sse.read(&mut buf))
+                .await
+                .expect("read timeout")
+                .expect("read ok");
+            assert!(n > 0);
+            sse_text.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(sse_text.contains("\"logging\":{}"), "{sse_text}");
+        drop(sse);
+
+        // 3. Replaying >200 retained events delivers all of them (e.g. 205).
+        for i in 1..=205 {
+            handle.events.publish("nav", "Step", json!({ "i": i }));
+        }
+        let mut replay_sse = TcpStream::connect(addr).await.expect("connect replay sse");
+        let replay_req = format!("GET /sse?sources=nav HTTP/1.1\r\nHost: {addr}\r\nLast-Event-ID: 0\r\n{auth}\r\n");
+        replay_sse.write_all(replay_req.as_bytes()).await.unwrap();
+        let mut replay_text = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !replay_text.contains("\"i\":205") {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for event 205 in replay");
+            let n = tokio::time::timeout(rem, replay_sse.read(&mut buf))
+                .await
+                .expect("read timeout")
+                .expect("read ok");
+            assert!(n > 0);
+            replay_text.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(replay_text.contains("\"i\":201"));
+        assert!(replay_text.contains("\"i\":205"));
     }
 }

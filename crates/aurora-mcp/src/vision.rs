@@ -19,6 +19,13 @@ const MAX_CAPTURE_DIR_BYTES: u64 = 256 * 1024 * 1024;
 const PRUNE_EVERY_N_WRITES: u64 = 16;
 
 static CAPTURE_WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
+static CAPTURE_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn is_owned_capture_file(name: &str) -> bool {
+    (name.starts_with("aurora-capture-") && name.ends_with(".png"))
+        || (name.starts_with("diff-") && name.ends_with(".png"))
+        || (name.starts_with("manifest-") && name.ends_with(".json"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncodedCapture {
@@ -97,6 +104,12 @@ fn prune_capture_dir_in(dir: &Path, max_files: usize, max_bytes: u64) {
     for entry in rd.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_owned_capture_file(&name) {
             continue;
         }
         let len = meta.len();
@@ -222,14 +235,20 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
             }
         })
         .collect();
+    let unique = format!(
+        "{}-{}",
+        CAPTURE_FILE_SEQ.fetch_add(1, Ordering::Relaxed),
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     let file_name = format!(
-        "{}-{}-{}.png",
+        "aurora-capture-{}-{}-{}-{}.png",
         if safe_label.is_empty() { "capture" } else { &safe_label },
         match raw.buffer_type {
             CaptureBufferType::ColorRgb => "color",
             CaptureBufferType::DepthNormalized => "depth",
         },
-        &sha256[..12]
+        &sha256[..12],
+        unique,
     );
     let out_dir = capture_output_dir();
     let path = out_dir.join(file_name);
@@ -373,7 +392,6 @@ mod tests {
 
     #[test]
     fn manifest_read_is_confined_to_the_capture_dir() {
-        assert!(matches!(read_capture_manifest("/etc/passwd"), Err(McpError::PermissionDenied(_))));
         let outside = std::env::temp_dir().join(format!("manifest-outside-{}.json", uuid::Uuid::new_v4().simple()));
         std::fs::write(&outside, "{}").expect("write outside");
         assert!(matches!(
@@ -381,6 +399,10 @@ mod tests {
             Err(McpError::PermissionDenied(_))
         ));
         let _ = std::fs::remove_file(&outside);
+
+        let missing_id = format!("nonexistent-{}", uuid::Uuid::new_v4().simple());
+        assert!(matches!(read_capture_manifest(&missing_id), Err(McpError::InvalidParams(_))));
+
         let id = uuid::Uuid::new_v4().to_string();
         let inside = capture_output_dir().join(format!("manifest-{id}.json"));
         std::fs::write(&inside, r#"{"manifest_id":"x"}"#).expect("write inside");
@@ -398,20 +420,31 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create test dir");
 
         let base = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        // An unrelated user file must never be deleted by capture pruning.
+        let notes = dir.join("unrelated-notes.txt");
+        {
+            let f = std::fs::File::create(&notes).expect("create notes");
+            use std::io::Write;
+            (&f).write_all(b"keep me").expect("write notes");
+            let _ = f.set_modified(base - std::time::Duration::from_secs(60));
+        }
+
         for (i, size) in [(0, 40usize), (1, 40), (2, 40), (3, 40)] {
-            let p = dir.join(format!("cap-{i}.png"));
+            let p = dir.join(format!("aurora-capture-cap-{i}.png"));
             let f = std::fs::File::create(&p).expect("create file");
             use std::io::Write;
             (&f).write_all(&vec![b'x'; size]).expect("write bytes");
             let _ = f.set_modified(base + std::time::Duration::from_secs(i));
         }
 
-        // Enforce max 2 files and max 90 bytes: cap-0 and cap-1 (oldest) must be removed.
+        // Enforce max 2 files and max 90 bytes: cap-0 and cap-1 (oldest) must be removed,
+        // while unrelated-notes.txt survives untouched.
         prune_capture_dir_in(&dir, 2, 90);
-        assert!(!dir.join("cap-0.png").exists());
-        assert!(!dir.join("cap-1.png").exists());
-        assert!(dir.join("cap-2.png").exists());
-        assert!(dir.join("cap-3.png").exists());
+        assert!(notes.exists(), "unrelated user file must survive pruning");
+        assert!(!dir.join("aurora-capture-cap-0.png").exists());
+        assert!(!dir.join("aurora-capture-cap-1.png").exists());
+        assert!(dir.join("aurora-capture-cap-2.png").exists());
+        assert!(dir.join("aurora-capture-cap-3.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -369,9 +369,9 @@ impl McpRouter {
             }
         }
 
-        if !is_dry_run && let Some(summary) = self.policy.requires_supervised_approval(name, &args) {
+        if !is_dry_run && let Some(reason) = self.policy.requires_supervised_approval(name, &args) {
             let args_hash = audit::hash_args_sha256(&args);
-            match self.approvals.check_or_request(eff_session, name, &args_hash, &summary) {
+            match self.approvals.check_or_request(eff_session, name, &args_hash, reason) {
                 ApprovalCheck::Approved => {}
                 ApprovalCheck::Pending(view) => {
                     let dur = started.elapsed().as_millis() as u64;
@@ -649,7 +649,7 @@ impl McpRouter {
 
             "events_subscribe" => {
                 let source = req_str(args, "source")?;
-                let subscribed = self.events.subscribe_session(eff_session, &source);
+                let subscribed = self.events.subscribe_session(eff_session, &source)?;
                 Ok(text_block(json!({
                     "ok": true,
                     "session_id": eff_session,
@@ -729,7 +729,7 @@ impl McpRouter {
                 };
                 match self.events.wait_for(&filter, after, Duration::from_millis(timeout_ms)).await {
                     Some(ev) => {
-                        self.events.set_session_cursor(eff_session, ev.seq);
+                        let _ = self.events.set_session_cursor(eff_session, ev.seq);
                         Ok(text_block(json!({
                             "ok": true,
                             "matched": true,
@@ -1704,11 +1704,12 @@ impl McpRouter {
                 let transforms: Vec<PrimTransformSpec> = if let Some(arr) = args.get("transforms") {
                     serde_json::from_value(arr.clone()).map_err(|e| McpError::InvalidParams(format!("invalid 'transforms' array: {e}")))?
                 } else {
-                    let local_id = args
-                        .get("local_id")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'local_id' or 'transforms'".into()))?
-                        as u32;
+                    let local_id = parse_req_u32(args, "local_id").map_err(|e| match e {
+                        McpError::InvalidParams(m) if m.starts_with("missing") => {
+                            McpError::InvalidParams("missing 'local_id' or 'transforms'".into())
+                        }
+                        other => other,
+                    })?;
                     vec![PrimTransformSpec {
                         local_id,
                         position: parse_opt_vec3(args, "position")?,
@@ -1727,10 +1728,7 @@ impl McpRouter {
             }
 
             "prim_set_shape" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let path_cut = parse_opt_vec2(args, "path_cut")?;
                 let profile_cut = parse_opt_vec2(args, "profile_cut")?;
                 let hollow = args.get("hollow").and_then(Value::as_f64).map(|v| v as f32);
@@ -1756,11 +1754,7 @@ impl McpRouter {
             }
 
             "prim_link" => {
-                let local_ids: Vec<u32> = args
-                    .get("local_ids")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
-                    .unwrap_or_default();
+                let local_ids = parse_u32_array(args, "local_ids")?;
                 if local_ids.is_empty() {
                     return Err(McpError::InvalidParams("missing 'local_ids'".into()));
                 }
@@ -1772,11 +1766,7 @@ impl McpRouter {
             }
 
             "prim_delete" => {
-                let local_ids: Vec<u32> = args
-                    .get("local_ids")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
-                    .unwrap_or_default();
+                let local_ids = parse_u32_array(args, "local_ids")?;
                 let resp = self.send_to_viewer(lease_id, ViewerRequest::PrimDelete { local_ids }, 6000).await?;
                 Ok(text_block(into_json(resp)))
             }
@@ -1788,10 +1778,7 @@ impl McpRouter {
             | "task_item_remove"
             | "task_item_add"
             | "task_notecard_write" => {
-                let object_local_id =
-                    args.get("object_local_id")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))? as u32;
+                let object_local_id = parse_req_u32(args, "object_local_id")?;
                 let uuid_arg = |key: &str| -> Result<Option<Uuid>, McpError> {
                     match args.get(key).and_then(Value::as_str) {
                         None | Some("") => Ok(None),
@@ -1843,10 +1830,7 @@ impl McpRouter {
                 Ok(text_block(into_json(resp)))
             }
             "lsl_inspect_object_scripts" => {
-                let object_local_id =
-                    args.get("object_local_id")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))? as u32;
+                let object_local_id = parse_req_u32(args, "object_local_id")?;
                 let resp = self
                     .send_to_viewer(None, ViewerRequest::LslInspectObjectScripts { object_local_id }, 6000)
                     .await?;
@@ -1854,7 +1838,7 @@ impl McpRouter {
             }
 
             "lsl_read_script" => {
-                let object_local_id = args.get("object_local_id").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let object_local_id = parse_opt_u32(args, "object_local_id")?.unwrap_or(0);
                 let script_item_id = parse_req_uuid(args, "script_item_id")?;
                 let resp = self
                     .send_to_viewer(
@@ -1870,7 +1854,7 @@ impl McpRouter {
             }
 
             "lsl_write_and_compile" => {
-                let object_local_id = args.get("object_local_id").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let object_local_id = parse_opt_u32(args, "object_local_id")?.unwrap_or(0);
                 let script_item_id = parse_opt_uuid(args, "script_item_id")?;
                 let script_name = args.get("script_name").and_then(Value::as_str).unwrap_or("").trim().to_owned();
                 let raw_source = req_str(args, "source_code")?;
@@ -1929,11 +1913,7 @@ impl McpRouter {
 
             "lsl_listen_script_output" => {
                 let object_id = parse_opt_uuid(args, "object_id")?;
-                let local_id = args
-                    .get("local_id")
-                    .or_else(|| args.get("object_local_id"))
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32);
+                let local_id = parse_opt_u32_any(args, &["local_id", "object_local_id"])?;
                 let duration_ms = args.get("duration_ms").and_then(Value::as_u64).unwrap_or(500).clamp(0, 10_000);
                 if duration_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(duration_ms)).await;
@@ -1963,10 +1943,7 @@ impl McpRouter {
                         "Second Life does not let a viewer read or write a linkset's data: only scripts in that object can (llLinksetDataRead / llLinksetDataWrite). This tool is a viewer-side model of linkset data, not the object's real store. To read the real data, have a script in the object say it (e.g. on a private channel, read with comms_read_history). Pass local_model: true only to use the model itself.".into(),
                     ));
                 }
-                let object_local_id =
-                    args.get("object_local_id")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))? as u32;
+                let object_local_id = parse_req_u32(args, "object_local_id")?;
                 let filter_regex = args.get("filter_regex").and_then(Value::as_str).map(str::to_owned);
                 let include_protected = args.get("include_protected").and_then(Value::as_bool).unwrap_or(true);
                 let passphrase = args.get("passphrase").and_then(Value::as_str).map(str::to_owned);
@@ -2002,10 +1979,7 @@ impl McpRouter {
                         "Second Life does not let a viewer read or write a linkset's data: only scripts in that object can (llLinksetDataRead / llLinksetDataWrite). This tool is a viewer-side model of linkset data, not the object's real store. To read the real data, have a script in the object say it (e.g. on a private channel, read with comms_read_history). Pass local_model: true only to use the model itself.".into(),
                     ));
                 }
-                let object_local_id =
-                    args.get("object_local_id")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))? as u32;
+                let object_local_id = parse_req_u32(args, "object_local_id")?;
                 let operations: Vec<LsdOperation> = serde_json::from_value(
                     args.get("operations")
                         .cloned()
@@ -2152,10 +2126,7 @@ impl McpRouter {
             }
 
             "object_take_or_derez" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("take").to_owned();
                 let folder_id = parse_opt_uuid(args, "folder_id")?;
                 let folder_name = args.get("folder_name").and_then(Value::as_str).map(str::to_owned);
@@ -2177,10 +2148,7 @@ impl McpRouter {
             }
 
             "prim_set_material" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let face = args.get("face").and_then(Value::as_i64).map(|v| v as i32);
                 let texture_id = parse_opt_uuid(args, "texture_id")?;
                 let material_id = parse_opt_uuid(args, "material_id")?;
@@ -2363,10 +2331,7 @@ impl McpRouter {
 
             // ---- Phase 6: Suite 3 — In-World Object Interaction, Notecards & Particles ----
             "object_touch" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let face = args.get("face").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let uv = parse_opt_vec2(args, "uv")?.unwrap_or([0.5, 0.5]);
                 let st = parse_opt_vec2(args, "st")?.unwrap_or([0.5, 0.5]);
@@ -2389,15 +2354,8 @@ impl McpRouter {
 
             "avatar_sit" => {
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("sit").to_owned();
-                let target_local_id = args
-                    .get("target_local_id")
-                    .or_else(|| args.get("local_id"))
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32);
-                let target_uuid = match parse_opt_uuid(args, "target_uuid")? {
-                    Some(u) => Some(u),
-                    None => parse_opt_uuid(args, "object_id")?,
-                };
+                let target_local_id = parse_opt_u32_any(args, &["target_local_id", "local_id"])?;
+                let target_uuid = parse_opt_uuid_any(args, &["target_uuid", "object_id"])?;
                 let offset = parse_opt_vec3(args, "offset")?;
                 let resp = self
                     .send_to_viewer(
@@ -2416,7 +2374,7 @@ impl McpRouter {
 
             "notecard_read" => {
                 let item_id = parse_req_uuid(args, "item_id")?;
-                let object_local_id = args.get("object_local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let object_local_id = parse_opt_u32(args, "object_local_id")?;
                 let resp = self
                     .send_to_viewer(None, ViewerRequest::NotecardRead { item_id, object_local_id }, 8000)
                     .await?;
@@ -2425,7 +2383,7 @@ impl McpRouter {
 
             "notecard_write" => {
                 let item_id = parse_opt_uuid(args, "item_id")?;
-                let object_local_id = args.get("object_local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let object_local_id = parse_opt_u32(args, "object_local_id")?;
                 let name = args.get("name").and_then(Value::as_str).map(str::to_owned);
                 let folder_id = parse_opt_uuid(args, "folder_id")?;
                 let body = args
@@ -2451,10 +2409,7 @@ impl McpRouter {
             }
 
             "prim_set_particles" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
                 let pattern = args.get("pattern").and_then(Value::as_str).map(str::to_owned);
                 let texture_id = parse_opt_uuid(args, "texture_id")?;
@@ -2464,7 +2419,7 @@ impl McpRouter {
                 let end_scale = parse_opt_vec2(args, "end_scale")?;
                 let particle_max_age = args.get("particle_max_age").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_rate = args.get("burst_rate").and_then(Value::as_f64).map(|v| v as f32);
-                let burst_part_count = args.get("burst_part_count").and_then(Value::as_u64).map(|v| v as u32);
+                let burst_part_count = parse_opt_u32(args, "burst_part_count")?;
                 let burst_radius = args.get("burst_radius").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_speed_min = args.get("burst_speed_min").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_speed_max = args.get("burst_speed_max").and_then(Value::as_f64).map(|v| v as f32);
@@ -2537,10 +2492,7 @@ impl McpRouter {
 
             // ---- Phase 7: Physics Flags, Metadata, Animations & Economy ----
             "prim_set_physics_properties" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let physics = args.get("physics").and_then(Value::as_bool);
                 let temporary = args.get("temporary").and_then(Value::as_bool);
                 let phantom = args.get("phantom").and_then(Value::as_bool);
@@ -2573,10 +2525,7 @@ impl McpRouter {
             }
 
             "prim_set_metadata" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let name = args.get("name").and_then(Value::as_str).map(str::to_owned);
                 let description = args.get("description").and_then(Value::as_str).map(str::to_owned);
 
@@ -2658,7 +2607,7 @@ impl McpRouter {
             "parcel_set_properties" => {
                 let name = args.get("name").and_then(Value::as_str).map(str::to_owned);
                 let description = args.get("description").and_then(Value::as_str).map(str::to_owned);
-                let flags = args.get("flags").and_then(Value::as_u64).map(|v| v as u32);
+                let flags = parse_opt_u32(args, "flags")?;
 
                 let resp = self
                     .send_to_viewer(lease_id, ViewerRequest::ParcelSetProperties { name, description, flags }, 5_000)
@@ -2732,11 +2681,7 @@ impl McpRouter {
             }
 
             "economy_pay_object" => {
-                let target_local_id =
-                    args.get("target_local_id")
-                        .or_else(|| args.get("local_id"))
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| McpError::InvalidParams("missing 'target_local_id'".into()))? as u32;
+                let target_local_id = parse_req_u32_any(args, &["target_local_id", "local_id"])?;
                 let amount = args
                     .get("amount")
                     .or_else(|| args.get("amount_l$"))
@@ -2967,7 +2912,7 @@ impl McpRouter {
             }
 
             "object_inspect" => {
-                let local_id = args.get("local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let local_id = parse_opt_u32(args, "local_id")?;
                 let object_uuid = parse_opt_uuid(args, "object_uuid")?;
                 if local_id.is_none() && object_uuid.is_none() {
                     return Err(McpError::InvalidParams("provide 'local_id' or 'object_uuid'".into()));
@@ -3094,7 +3039,7 @@ impl McpRouter {
             }
 
             "media_info" => {
-                let local_id = args.get("local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let local_id = parse_opt_u32(args, "local_id")?;
                 let object_uuid = parse_opt_uuid(args, "object_uuid")?;
                 let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(2000).clamp(200, 10_000);
                 let resp = self
@@ -3327,11 +3272,7 @@ impl McpRouter {
             }
 
             "linkset_transform" => {
-                let root_local_id = args
-                    .get("root_local_id")
-                    .or_else(|| args.get("local_id"))
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32);
+                let root_local_id = parse_opt_u32_any(args, &["root_local_id", "local_id"])?;
                 let local_ids = parse_u32_vec(args, "local_ids", "local_id")?;
                 if root_local_id.is_none() && local_ids.is_empty() {
                     return Err(McpError::InvalidParams(
@@ -3392,9 +3333,9 @@ impl McpRouter {
             }
 
             "script_reset" => {
-                let local_id = args.get("local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let local_id = parse_opt_u32(args, "local_id")?;
                 let object_uuid = parse_opt_uuid(args, "object_uuid")?;
-                let item_id = parse_opt_uuid(args, "item_id").or_else(|_| parse_opt_uuid(args, "script_item_id"))?;
+                let item_id = parse_opt_uuid_any(args, &["item_id", "script_item_id"])?;
                 let script_name = args.get("script_name").and_then(Value::as_str).map(str::to_owned);
                 if local_id.is_none() && object_uuid.is_none() {
                     return Err(McpError::InvalidParams("provide 'local_id' or 'object_uuid'".into()));
@@ -3418,9 +3359,9 @@ impl McpRouter {
             }
 
             "script_set_running" => {
-                let local_id = args.get("local_id").and_then(Value::as_u64).map(|v| v as u32);
+                let local_id = parse_opt_u32(args, "local_id")?;
                 let object_uuid = parse_opt_uuid(args, "object_uuid")?;
-                let item_id = parse_opt_uuid(args, "item_id").or_else(|_| parse_opt_uuid(args, "script_item_id"))?;
+                let item_id = parse_opt_uuid_any(args, &["item_id", "script_item_id"])?;
                 let script_name = args.get("script_name").and_then(Value::as_str).map(str::to_owned);
                 let running = args
                     .get("running")
@@ -3449,13 +3390,9 @@ impl McpRouter {
             }
 
             "prim_set_gltf_material" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32)
-                    .ok_or_else(|| McpError::InvalidParams("missing required 'local_id'".into()))?;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let face = args.get("face").and_then(Value::as_i64).map(|v| v as i32);
-                let asset_id = parse_opt_uuid(args, "asset_id").or_else(|_| parse_opt_uuid(args, "material_id"))?;
+                let asset_id = parse_opt_uuid_any(args, &["asset_id", "material_id"])?;
                 let clear_override = args.get("clear_override").and_then(Value::as_bool).unwrap_or(false);
                 let resp = self
                     .send_to_viewer(
@@ -3474,11 +3411,7 @@ impl McpRouter {
             }
 
             "prim_set_media" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32)
-                    .ok_or_else(|| McpError::InvalidParams("missing required 'local_id'".into()))?;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let face = args.get("face").and_then(Value::as_u64).unwrap_or(0) as u8;
                 let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
                 let resp = self
@@ -3497,11 +3430,7 @@ impl McpRouter {
             }
 
             "prim_set_sculpt" => {
-                let local_id = args
-                    .get("local_id")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32)
-                    .ok_or_else(|| McpError::InvalidParams("missing required 'local_id'".into()))?;
+                let local_id = parse_req_u32(args, "local_id")?;
                 let sculpt_texture = parse_opt_uuid(args, "sculpt_texture")?;
                 let sculpt_type = args.get("sculpt_type").and_then(Value::as_str).map(str::to_owned);
                 let invert = args.get("invert").and_then(Value::as_bool);
@@ -3937,7 +3866,7 @@ impl McpRouter {
             }
         };
 
-        let supervised_summary = self.policy.requires_supervised_approval(name, args);
+        let supervised_summary = self.policy.requires_supervised_approval(name, args).map(|r| r.english_summary());
         let rate_limit_json = match rate_bucket_for_tool_name(name, args) {
             Some(bucket) => {
                 let (allowed, retry_after_ms) = self.rate_limiter.peek_ok(bucket);
@@ -4045,9 +3974,12 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                 let _: Vec<PrimTransformSpec> =
                     serde_json::from_value(arr.clone()).map_err(|e| McpError::InvalidParams(format!("invalid 'transforms' array: {e}")))?;
             } else {
-                args.get("local_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id' or 'transforms'".into()))?;
+                parse_req_u32(args, "local_id").map_err(|e| match e {
+                    McpError::InvalidParams(m) if m.starts_with("missing") => {
+                        McpError::InvalidParams("missing 'local_id' or 'transforms'".into())
+                    }
+                    other => other,
+                })?;
                 parse_opt_vec3(args, "position")?;
                 parse_opt_vec4(args, "rotation_quat")?;
                 parse_opt_vec3(args, "rotation_euler_deg")?;
@@ -4055,9 +3987,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             }
         }
         "prim_set_shape" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
             parse_opt_vec2(args, "path_cut")?;
             parse_opt_vec2(args, "profile_cut")?;
             parse_opt_vec2(args, "twist")?;
@@ -4065,9 +3995,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             parse_opt_uuid(args, "texture_id")?;
         }
         "prim_set_material" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
             parse_opt_uuid(args, "texture_id")?;
             parse_opt_uuid(args, "material_id")?;
             parse_opt_vec4(args, "color")?;
@@ -4075,9 +4003,8 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             parse_opt_vec2(args, "offsets")?;
         }
         "prim_set_particles" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
+            parse_opt_u32(args, "burst_part_count")?;
             parse_opt_uuid(args, "texture_id")?;
             parse_opt_vec4(args, "start_color")?;
             parse_opt_vec4(args, "end_color")?;
@@ -4094,11 +4021,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             parse_opt_vec3(args, "offset")?;
         }
         "linkset_transform" => {
-            let root_local_id = args
-                .get("root_local_id")
-                .or_else(|| args.get("local_id"))
-                .and_then(Value::as_u64)
-                .map(|v| v as u32);
+            let root_local_id = parse_opt_u32_any(args, &["root_local_id", "local_id"])?;
             let local_ids = parse_u32_vec(args, "local_ids", "local_id")?;
             if root_local_id.is_none() && local_ids.is_empty() {
                 return Err(McpError::InvalidParams(
@@ -4116,16 +4039,13 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             }
         }
         "object_touch" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
             parse_opt_vec2(args, "uv")?;
             parse_opt_vec2(args, "st")?;
         }
         "avatar_sit" => {
-            if parse_opt_uuid(args, "target_uuid")?.is_none() {
-                parse_opt_uuid(args, "object_id")?;
-            }
+            parse_opt_u32_any(args, &["target_local_id", "local_id"])?;
+            parse_opt_uuid_any(args, &["target_uuid", "object_id"])?;
             parse_opt_vec3(args, "offset")?;
         }
         "setting_set" | "settings_set" => {
@@ -4161,10 +4081,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             }
         }
         "economy_pay_object" => {
-            args.get("target_local_id")
-                .or_else(|| args.get("local_id"))
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'target_local_id'".into()))?;
+            parse_req_u32_any(args, &["target_local_id", "local_id"])?;
             let amount = args
                 .get("amount")
                 .or_else(|| args.get("amount_l$"))
@@ -4176,6 +4093,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
         }
         "notecard_write" => {
             parse_opt_uuid(args, "item_id")?;
+            parse_opt_u32(args, "object_local_id")?;
             parse_opt_uuid(args, "folder_id")?;
             args.get("body")
                 .or_else(|| args.get("content"))
@@ -4199,40 +4117,27 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             req_str(args, "operation")?;
         }
         "prim_delete" => {
-            let _: Vec<u32> = args
-                .get("local_ids")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
-                .unwrap_or_default();
+            let _ = parse_u32_array(args, "local_ids")?;
         }
         "prim_link" => {
-            let local_ids: Vec<u32> = args
-                .get("local_ids")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
-                .unwrap_or_default();
+            let local_ids = parse_u32_array(args, "local_ids")?;
             if local_ids.is_empty() {
                 return Err(McpError::InvalidParams("missing 'local_ids'".into()));
             }
         }
         "prim_set_physics_properties" | "prim_set_media" | "prim_set_metadata" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
         }
         "prim_set_sculpt" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
             parse_opt_uuid(args, "sculpt_texture")?;
         }
         "prim_set_gltf_material" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
-            parse_opt_uuid(args, "asset_id").or_else(|_| parse_opt_uuid(args, "material_id"))?;
+            parse_req_u32(args, "local_id")?;
+            parse_opt_uuid_any(args, &["asset_id", "material_id"])?;
         }
         "lsl_write_and_compile" => {
+            parse_opt_u32(args, "object_local_id")?;
             parse_opt_uuid(args, "script_item_id")?;
             req_str(args, "source_code")?;
         }
@@ -4242,15 +4147,106 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                     "Pass local_model: true only to use the model itself.".into(),
                 ));
             }
-            args.get("object_local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))?;
+            parse_req_u32(args, "object_local_id")?;
             let ops = args
                 .get("operations")
                 .cloned()
                 .ok_or_else(|| McpError::InvalidParams("missing 'operations' array".into()))?;
             let _: Vec<LsdOperation> =
                 serde_json::from_value(ops).map_err(|e| McpError::InvalidParams(format!("invalid LsdOperation: {e}")))?;
+        }
+        "build_transaction" => {
+            let ops = args
+                .get("ops")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| McpError::InvalidParams("missing non-empty 'ops' array".into()))?;
+            if ops.len() > 128 {
+                return Err(McpError::InvalidParams("build_transaction supports at most 128 ops".into()));
+            }
+            for (idx, op) in ops.iter().enumerate() {
+                if let Some(v) = op.get("local_id").filter(|v| !v.is_null()) {
+                    parse_u32_value(v, &format!("ops[{idx}].local_id"))?;
+                }
+                if let Some(v) = op.get("root_local_id").filter(|v| !v.is_null()) {
+                    parse_u32_value(v, &format!("ops[{idx}].root_local_id"))?;
+                }
+            }
+        }
+        "im_session_send" => {
+            let session_id = parse_opt_uuid(args, "session_id")?;
+            let group_id = parse_opt_uuid(args, "group_id")?;
+            let target_uuid = parse_opt_uuid(args, "target_uuid")?;
+            let participants = parse_uuid_vec(args, "participants")?;
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("send");
+            if action != "leave" {
+                let msg = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| McpError::InvalidParams("missing required non-empty 'message'".into()))?;
+                if msg.len() > MAX_CHAT_MESSAGE_BYTES {
+                    return Err(McpError::InvalidParams(format!(
+                        "message exceeds {MAX_CHAT_MESSAGE_BYTES}-byte limit ({} UTF-8 bytes)",
+                        msg.len()
+                    )));
+                }
+                if session_id.is_none() && group_id.is_none() && target_uuid.is_none() && participants.is_empty() {
+                    return Err(McpError::InvalidParams(
+                        "provide 'session_id', 'group_id', 'target_uuid', or 'participants'".into(),
+                    ));
+                }
+            } else if session_id.is_none() && group_id.is_none() {
+                return Err(McpError::InvalidParams(
+                    "leaving a session requires 'session_id' or 'group_id'".into(),
+                ));
+            }
+        }
+        "appearance_mutate" => {
+            let op_name = args
+                .get("op")
+                .or_else(|| args.get("action"))
+                .and_then(Value::as_str)
+                .unwrap_or("attach");
+            match op_name {
+                "attach" | "wear" | "detach" | "take_off" => {
+                    parse_req_uuid(args, "item_id")?;
+                }
+                "wear_folder" | "replace_outfit" | "remove_folder" => {
+                    parse_req_uuid(args, "folder_id")?;
+                }
+                other => {
+                    return Err(McpError::InvalidParams(format!("unknown appearance_mutate op '{other}'")));
+                }
+            }
+        }
+        "inventory_create_folder" => {
+            req_str(args, "name")?;
+            parse_opt_uuid(args, "parent_id")?;
+        }
+        "prim_select" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("select");
+            let local_ids = parse_u32_vec(args, "local_ids", "local_id")?;
+            if action != "deselect" && local_ids.is_empty() {
+                return Err(McpError::InvalidParams(
+                    "selecting requires 'local_id' or non-empty 'local_ids'".into(),
+                ));
+            }
+        }
+        "script_reset" | "script_set_running" => {
+            let local_id = parse_opt_u32(args, "local_id")?;
+            let object_uuid = parse_opt_uuid(args, "object_uuid")?;
+            let item_id = parse_opt_uuid_any(args, &["item_id", "script_item_id"])?;
+            let script_name = args.get("script_name").and_then(Value::as_str);
+            if local_id.is_none() && object_uuid.is_none() {
+                return Err(McpError::InvalidParams("provide 'local_id' or 'object_uuid'".into()));
+            }
+            if item_id.is_none() && script_name.is_none_or(|s| s.trim().is_empty()) {
+                return Err(McpError::InvalidParams("provide 'item_id' or 'script_name'".into()));
+            }
+            if name == "script_set_running" && args.get("running").and_then(Value::as_bool).is_none() {
+                return Err(McpError::InvalidParams("missing boolean 'running'".into()));
+            }
         }
         "inventory_move" => {
             let mut ids = parse_uuid_vec(args, "ids")?;
@@ -4308,9 +4304,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             parse_vec3(args, "position")?;
         }
         "object_take_or_derez" => {
-            args.get("local_id")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_req_u32(args, "local_id")?;
             parse_opt_uuid(args, "folder_id")?;
             parse_opt_uuid(args, "destination_object_id")?;
         }
@@ -4580,15 +4574,95 @@ fn parse_req_uuid(args: &Value, key: &str) -> Result<Uuid, McpError> {
 }
 
 fn parse_opt_uuid(args: &Value, key: &str) -> Result<Option<Uuid>, McpError> {
-    let Some(s) = args.get(key).and_then(Value::as_str).map(str::trim) else {
+    let Some(val) = args.get(key) else {
         return Ok(None);
     };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let s = val
+        .as_str()
+        .map(str::trim)
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a UUID string")))?;
     if s.is_empty() {
         return Ok(None);
     }
     Uuid::parse_str(s)
         .map(Some)
         .map_err(|e| McpError::InvalidParams(format!("invalid UUID for '{key}': {e}")))
+}
+
+fn parse_opt_uuid_any(args: &Value, keys: &[&str]) -> Result<Option<Uuid>, McpError> {
+    for &key in keys {
+        if let Some(val) = args.get(key)
+            && !val.is_null()
+        {
+            if let Some(s) = val.as_str()
+                && s.trim().is_empty()
+            {
+                continue;
+            }
+            return parse_opt_uuid(args, key);
+        }
+    }
+    Ok(None)
+}
+
+fn parse_u32_value(v: &Value, label: &str) -> Result<u32, McpError> {
+    let n = v
+        .as_u64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{label}' must be a non-negative integer")))?;
+    u32::try_from(n).map_err(|_| McpError::InvalidParams(format!("'{label}' ({n}) exceeds u32::MAX")))
+}
+
+fn parse_req_u32(args: &Value, key: &str) -> Result<u32, McpError> {
+    let v = args
+        .get(key)
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| McpError::InvalidParams(format!("missing '{key}'")))?;
+    parse_u32_value(v, key)
+}
+
+fn parse_req_u32_any(args: &Value, keys: &[&str]) -> Result<u32, McpError> {
+    for &key in keys {
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            return parse_u32_value(v, key);
+        }
+    }
+    Err(McpError::InvalidParams(format!(
+        "missing '{}'",
+        keys.first().copied().unwrap_or("id")
+    )))
+}
+
+fn parse_opt_u32(args: &Value, key: &str) -> Result<Option<u32>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => parse_u32_value(v, key).map(Some),
+    }
+}
+
+fn parse_opt_u32_any(args: &Value, keys: &[&str]) -> Result<Option<u32>, McpError> {
+    for &key in keys {
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            return parse_u32_value(v, key).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn parse_u32_array(args: &Value, key: &str) -> Result<Vec<u32>, McpError> {
+    let Some(val) = args.get(key).filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an array of u32 integers")))?;
+    let mut ids = Vec::with_capacity(arr.len());
+    for v in arr {
+        ids.push(parse_u32_value(v, key)?);
+    }
+    Ok(ids)
 }
 
 fn parse_uuid_vec(args: &Value, key: &str) -> Result<Vec<Uuid>, McpError> {
@@ -4610,19 +4684,11 @@ fn parse_uuid_vec(args: &Value, key: &str) -> Result<Vec<Uuid>, McpError> {
 }
 
 fn parse_u32_vec(args: &Value, list_key: &str, single_key: &str) -> Result<Vec<u32>, McpError> {
-    let mut ids = Vec::new();
-    if let Some(arr) = args.get(list_key).and_then(Value::as_array) {
-        for v in arr {
-            let n = v
-                .as_u64()
-                .ok_or_else(|| McpError::InvalidParams(format!("entries of '{list_key}' must be positive integers")))?;
-            ids.push(n as u32);
-        }
-    }
+    let mut ids = parse_u32_array(args, list_key)?;
     if ids.is_empty()
-        && let Some(one) = args.get(single_key).and_then(Value::as_u64)
+        && let Some(one) = parse_opt_u32(args, single_key)?
     {
-        ids.push(one as u32);
+        ids.push(one);
     }
     Ok(ids)
 }
@@ -8589,7 +8655,7 @@ mod tests {
         let hist = router.call_tool_in_session("s1", "comms_read_history", json!({})).await;
         assert_eq!(hist["structuredContent"]["trust"], json!("untrusted_world_content"));
 
-        router.events.subscribe_session("s1", "chat");
+        router.events.subscribe_session("s1", "chat").unwrap();
         router.events.publish("chat", "ChatFromSimulator", json!({ "message": "hello" }));
         let evs = router.call_tool_in_session("s1", "events_read", json!({ "after": 0 })).await;
         assert_eq!(evs["structuredContent"]["trust"], json!("untrusted_world_content"));
@@ -9056,5 +9122,73 @@ mod tests {
         let first_lease = log[0].1.clone().expect("auto-acquired lease");
         assert_eq!(log[1].1.as_deref(), Some(first_lease.as_str()));
         assert_eq!(log[2].1.as_deref(), Some(first_lease.as_str()));
+    }
+
+    #[tokio::test]
+    async fn router_validates_checked_u32_uuid_aliases_and_dry_run_tools() {
+        let (tx, mut rx) = crate::bridge::create_bridge_channels();
+        let router = McpRouter::new(tx, McpProfile::All);
+        let acq = router.call_tool("control_acquire", json!({ "owner": "validator" })).await;
+        let lid = acq["structuredContent"]["lease"]["lease_id"].as_str().unwrap().to_owned();
+
+        let mat_uuid = Uuid::new_v4();
+        let responder = tokio::spawn(async move {
+            while let Some(env) = rx.recv().await {
+                match env.request {
+                    ViewerRequest::PrimSetGltfMaterial { asset_id, .. } => {
+                        let _ = env.reply_tx.send(Ok(ViewerResponse::Json(json!({
+                            "ok": true,
+                            "asset_id": asset_id.map(|u| u.to_string()),
+                        }))));
+                    }
+                    _ => {
+                        let _ = env.reply_tx.send(Ok(ViewerResponse::Json(json!({ "ok": true }))));
+                    }
+                }
+            }
+        });
+
+        // 1. Oversized local_id (> u32::MAX) is rejected instead of truncated.
+        let overflow_id = u64::from(u32::MAX) + 1;
+        let overflow = router
+            .call_tool(
+                "prim_set_metadata",
+                json!({ "lease_id": lid, "local_id": overflow_id, "name": "box" }),
+            )
+            .await;
+        assert_eq!(overflow["isError"], json!(true), "{overflow}");
+
+        // 2. prim_set_gltf_material accepts `material_id` alias and forwards it as `asset_id`.
+        let alias_ok = router
+            .call_tool(
+                "prim_set_gltf_material",
+                json!({ "lease_id": lid, "local_id": 7, "material_id": mat_uuid.to_string() }),
+            )
+            .await;
+        assert_eq!(alias_ok["isError"], json!(false), "{alias_ok}");
+        assert_eq!(alias_ok["structuredContent"]["asset_id"], json!(mat_uuid.to_string()));
+
+        // Invalid `material_id` is rejected.
+        let alias_bad = router
+            .call_tool(
+                "prim_set_gltf_material",
+                json!({ "lease_id": lid, "local_id": 7, "material_id": "not-a-uuid" }),
+            )
+            .await;
+        assert_eq!(alias_bad["isError"], json!(true), "{alias_bad}");
+
+        // 3. dry_run validates build_transaction (empty ops) and im_session_send (missing message).
+        let dry_tx_empty = router
+            .call_tool("build_transaction", json!({ "lease_id": lid, "dry_run": true, "ops": [] }))
+            .await;
+        assert_eq!(dry_tx_empty["isError"], json!(true), "{dry_tx_empty}");
+
+        let dry_im_missing = router
+            .call_tool("im_session_send", json!({ "lease_id": lid, "dry_run": true }))
+            .await;
+        assert_eq!(dry_im_missing["isError"], json!(true), "{dry_im_missing}");
+
+        drop(router);
+        let _ = responder.await;
     }
 }

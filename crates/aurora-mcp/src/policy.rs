@@ -188,9 +188,9 @@ impl McpPolicy {
         self.settings_allow.join(",")
     }
 
-    /// Returns a human-readable approval summary if `mode == Supervised` and
+    /// Returns a structured approval reason if `mode == Supervised` and
     /// `(tool, args)` crosses the supervised threshold; `None` in `Autonomous` or `Locked`.
-    pub fn requires_supervised_approval(&self, tool: &str, args: &Value) -> Option<String> {
+    pub fn requires_supervised_approval(&self, tool: &str, args: &Value) -> Option<ApprovalReason> {
         if self.mode != PolicyMode::Supervised {
             return None;
         }
@@ -201,7 +201,7 @@ impl McpPolicy {
                     .or_else(|| args.get("amount_l$"))
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                (amount > i64::from(self.supervised_pay_threshold)).then(|| format!("Pay avatar L${amount}"))
+                (amount > i64::from(self.supervised_pay_threshold)).then_some(ApprovalReason::PayAvatar { amount })
             }
             "economy_pay_object" => {
                 let amount = args
@@ -209,41 +209,87 @@ impl McpPolicy {
                     .or_else(|| args.get("amount_l$"))
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                let lid = args.get("target_local_id").and_then(Value::as_u64).unwrap_or(0);
-                (amount > i64::from(self.supervised_pay_threshold)).then(|| format!("Pay object {lid} L${amount}"))
+                let local_id = args.get("target_local_id").and_then(Value::as_u64).unwrap_or(0);
+                (amount > i64::from(self.supervised_pay_threshold)).then_some(ApprovalReason::PayObject { local_id, amount })
             }
             "asset_upload" => {
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("").trim();
-                matches!(action.to_ascii_lowercase().as_str(), "upload" | "start")
-                    .then(|| "Upload staged assets to grid inventory".to_owned())
+                matches!(action.to_ascii_lowercase().as_str(), "upload" | "start").then_some(ApprovalReason::AssetUpload)
             }
             "ui_click" => {
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-                path.ends_with("/local_mesh/import")
-                    .then(|| "Upload staged assets via UI button".to_owned())
+                path.ends_with("/local_mesh/import").then_some(ApprovalReason::AssetUploadUi)
             }
             "ui_invoke_menu" => {
                 let menu = args.get("name").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-                matches!(menu.as_str(), "world.login" | "viewer.login" | "login").then(|| "Initiate viewer login via menu".to_owned())
+                matches!(menu.as_str(), "world.login" | "viewer.login" | "login").then_some(ApprovalReason::ViewerLoginMenu)
             }
             "script_prompt_respond" => {
-                (args.get("grant").and_then(Value::as_bool) == Some(true)).then(|| "Grant script permission request".to_owned())
+                (args.get("grant").and_then(Value::as_bool) == Some(true)).then_some(ApprovalReason::ScriptPromptGrant)
             }
-            "parcel_eject" => Some("Eject / ban avatar from parcel".to_owned()),
-            "parcel_access_list_modify" => Some("Modify parcel access/ban list".to_owned()),
-            "parcel_set_properties" => Some("Modify parcel properties".to_owned()),
-            "give_inventory" => Some("Give inventory item to another avatar".to_owned()),
-            "inventory_delete" => Some("Move inventory items to Trash".to_owned()),
-            "task_item_remove" => Some("Remove item from in-world object inventory".to_owned()),
-            "rlva_execute" => Some("Execute RLVa commands".to_owned()),
-            "prim_delete" => Some("Delete in-world prims".to_owned()),
-            "viewer_login" => Some("Initiate viewer login".to_owned()),
-            "viewer_shutdown" => Some("Shut down Aurora Viewer".to_owned()),
+            "parcel_eject" => Some(ApprovalReason::ParcelEject),
+            "parcel_access_list_modify" => Some(ApprovalReason::ParcelAccessListModify),
+            "parcel_set_properties" => Some(ApprovalReason::ParcelSetProperties),
+            "give_inventory" => Some(ApprovalReason::GiveInventory),
+            "inventory_delete" => Some(ApprovalReason::InventoryDelete),
+            "task_item_remove" => Some(ApprovalReason::TaskItemRemove),
+            "rlva_execute" => Some(ApprovalReason::RlvaExecute),
+            "prim_delete" => Some(ApprovalReason::PrimDelete),
+            "viewer_login" => Some(ApprovalReason::ViewerLogin),
+            "viewer_shutdown" => Some(ApprovalReason::ViewerShutdown),
             "object_take_or_derez" => {
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("").trim();
-                matches!(action.to_ascii_lowercase().as_str(), "delete" | "derez").then(|| "Delete / derez in-world object".to_owned())
+                matches!(action.to_ascii_lowercase().as_str(), "delete" | "derez").then_some(ApprovalReason::ObjectDelete)
             }
             _ => None,
+        }
+    }
+}
+
+/// Structured reason for a supervised approval prompt so the viewer UI can
+/// render localized messages while MCP JSON/audit retains a canonical English summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalReason {
+    PayAvatar { amount: i64 },
+    PayObject { local_id: u64, amount: i64 },
+    AssetUpload,
+    AssetUploadUi,
+    ViewerLoginMenu,
+    ScriptPromptGrant,
+    ParcelEject,
+    ParcelAccessListModify,
+    ParcelSetProperties,
+    GiveInventory,
+    InventoryDelete,
+    TaskItemRemove,
+    RlvaExecute,
+    PrimDelete,
+    ViewerLogin,
+    ViewerShutdown,
+    ObjectDelete,
+}
+
+impl ApprovalReason {
+    pub fn english_summary(&self) -> String {
+        match self {
+            Self::PayAvatar { amount } => format!("Pay avatar L${amount}"),
+            Self::PayObject { local_id, amount } => format!("Pay object {local_id} L${amount}"),
+            Self::AssetUpload => "Upload staged assets to grid inventory".to_owned(),
+            Self::AssetUploadUi => "Upload staged assets via UI button".to_owned(),
+            Self::ViewerLoginMenu => "Initiate viewer login via menu".to_owned(),
+            Self::ScriptPromptGrant => "Grant script permission request".to_owned(),
+            Self::ParcelEject => "Eject / ban avatar from parcel".to_owned(),
+            Self::ParcelAccessListModify => "Modify parcel access/ban list".to_owned(),
+            Self::ParcelSetProperties => "Modify parcel properties".to_owned(),
+            Self::GiveInventory => "Give inventory item to another avatar".to_owned(),
+            Self::InventoryDelete => "Move inventory items to Trash".to_owned(),
+            Self::TaskItemRemove => "Remove item from in-world object inventory".to_owned(),
+            Self::RlvaExecute => "Execute RLVa commands".to_owned(),
+            Self::PrimDelete => "Delete in-world prims".to_owned(),
+            Self::ViewerLogin => "Initiate viewer login".to_owned(),
+            Self::ViewerShutdown => "Shut down Aurora Viewer".to_owned(),
+            Self::ObjectDelete => "Delete / derez in-world object".to_owned(),
         }
     }
 }
@@ -259,6 +305,7 @@ pub struct PendingApprovalView {
     pub id: String,
     pub session_id: String,
     pub tool: String,
+    pub reason: ApprovalReason,
     pub summary: String,
     pub waiting_secs: u64,
 }
@@ -274,6 +321,7 @@ pub enum ApprovalCheck {
 struct PendingItem {
     id: String,
     key: (String, String, String),
+    reason: ApprovalReason,
     summary: String,
     created: Instant,
 }
@@ -313,7 +361,7 @@ impl ApprovalQueue {
 
     /// Consumes a pre-approved matching request, reports a prior denial, or
     /// queues/returns a pending approval handle for the viewer UI.
-    pub fn check_or_request(&self, session_id: &str, tool: &str, args_hash: &str, summary: &str) -> ApprovalCheck {
+    pub fn check_or_request(&self, session_id: &str, tool: &str, args_hash: &str, reason: ApprovalReason) -> ApprovalCheck {
         let now = Instant::now();
         let key = (session_id.to_owned(), tool.to_owned(), args_hash.to_owned());
         let mut st = self.state.lock();
@@ -333,21 +381,25 @@ impl ApprovalQueue {
                 id: existing.id.clone(),
                 session_id: existing.key.0.clone(),
                 tool: existing.key.1.clone(),
+                reason: existing.reason.clone(),
                 summary: existing.summary.clone(),
                 waiting_secs: now.duration_since(existing.created).as_secs(),
             });
         }
+        let summary = reason.english_summary();
         let item = PendingItem {
             id: Uuid::new_v4().to_string(),
             key,
-            summary: summary.to_owned(),
+            reason: reason.clone(),
+            summary: summary.clone(),
             created: now,
         };
         let view = PendingApprovalView {
             id: item.id.clone(),
             session_id: item.key.0.clone(),
             tool: item.key.1.clone(),
-            summary: item.summary.clone(),
+            reason,
+            summary,
             waiting_secs: 0,
         };
         st.pending.push(item);
@@ -365,6 +417,7 @@ impl ApprovalQueue {
             id: p.id.clone(),
             session_id: p.key.0.clone(),
             tool: p.key.1.clone(),
+            reason: p.reason.clone(),
             summary: p.summary.clone(),
             waiting_secs: now.duration_since(p.created).as_secs(),
         })
@@ -619,32 +672,32 @@ settings_allow = ["camera.fov", "draw_distance"]
             p.requires_supervised_approval("economy_pay_avatar", &json!({ "amount": 5 }))
                 .is_none()
         );
-        let summary = p
+        let reason = p
             .requires_supervised_approval("economy_pay_avatar", &json!({ "amount": 25 }))
             .expect("above threshold requires approval");
-        assert!(summary.contains("25"));
+        assert!(reason.english_summary().contains("25"));
 
         let q = ApprovalQueue::new();
-        let req_id = match q.check_or_request("s1", "economy_pay_avatar", "hash1", &summary) {
+        let req_id = match q.check_or_request("s1", "economy_pay_avatar", "hash1", reason.clone()) {
             ApprovalCheck::Pending(v) => v.id,
             other => panic!("expected Pending, got {other:?}"),
         };
         assert_eq!(q.next_pending().expect("pending view").id, req_id);
         assert!(q.approve(&req_id));
         assert!(matches!(
-            q.check_or_request("s1", "economy_pay_avatar", "hash1", &summary),
+            q.check_or_request("s1", "economy_pay_avatar", "hash1", reason.clone()),
             ApprovalCheck::Approved
         ));
         // Consumed once; second call re-requests approval.
         assert!(matches!(
-            q.check_or_request("s1", "economy_pay_avatar", "hash1", &summary),
+            q.check_or_request("s1", "economy_pay_avatar", "hash1", reason.clone()),
             ApprovalCheck::Pending(_)
         ));
 
         let req_id2 = q.next_pending().expect("second pending").id;
         assert!(q.deny(&req_id2));
         assert!(matches!(
-            q.check_or_request("s1", "economy_pay_avatar", "hash1", &summary),
+            q.check_or_request("s1", "economy_pay_avatar", "hash1", reason),
             ApprovalCheck::Denied
         ));
     }

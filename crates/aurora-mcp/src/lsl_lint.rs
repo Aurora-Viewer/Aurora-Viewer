@@ -216,9 +216,9 @@ const LSL_BUILTINS: &[(&str, usize)] = &[
     ("llSHA256String", 2),
     ("llSay", 2),
     ("llScaleByFactor", 1),
-    ("llSensor", 4),
+    ("llSensor", 5),
     ("llSensorRemove", 0),
-    ("llSensorRepeat", 5),
+    ("llSensorRepeat", 6),
     ("llSetAlpha", 2),
     ("llSetClickAction", 1),
     ("llSetColor", 2),
@@ -269,6 +269,36 @@ const LSL_BUILTINS: &[(&str, usize)] = &[
     ("llVecNorm", 1),
     ("llWhisper", 2),
 ];
+
+fn match_luau_long_bracket(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    if bytes.get(start) != Some(&b'[') {
+        return None;
+    }
+    let mut j = start + 1;
+    while j < bytes.len() && bytes[j] == b'=' {
+        j += 1;
+    }
+    if bytes.get(j) == Some(&b'[') {
+        Some((j - (start + 1), j + 1))
+    } else {
+        None
+    }
+}
+
+fn match_luau_long_bracket_close(bytes: &[u8], start: usize, eq_count: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b']') {
+        return None;
+    }
+    let end_eq = start + 1 + eq_count;
+    if end_eq >= bytes.len() {
+        return None;
+    }
+    if bytes[start + 1..end_eq].iter().all(|&b| b == b'=') && bytes[end_eq] == b']' {
+        Some(end_eq + 1)
+    } else {
+        None
+    }
+}
 
 fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintDiagnostic>) -> Vec<Token> {
     let bytes = source.as_bytes();
@@ -340,15 +370,15 @@ fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintD
             continue;
         }
         if luau && ch == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            if bytes.get(i + 2) == Some(&b'[') && bytes.get(i + 3) == Some(&b'[') {
+            if let Some((eq_count, after_open)) = match_luau_long_bracket(bytes, i + 2) {
                 let (sl, sc) = (line, col);
-                i += 4;
-                col += 4;
+                col += after_open - i;
+                i = after_open;
                 let mut closed = false;
                 while i < len {
-                    if bytes[i] == b']' && bytes.get(i + 1) == Some(&b']') {
-                        i += 2;
-                        col += 2;
+                    if let Some(after_close) = match_luau_long_bracket_close(bytes, i, eq_count) {
+                        col += after_close - i;
+                        i = after_close;
                         closed = true;
                         break;
                     }
@@ -374,6 +404,43 @@ fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintD
                     col += 1;
                 }
             }
+            continue;
+        }
+
+        // Luau long-bracket string literals (`[[...]]`, `[=[...]=]`) before quotes/delimiters.
+        if luau && let Some((eq_count, after_open)) = match_luau_long_bracket(bytes, i) {
+            let (sl, sc) = (line, col);
+            col += after_open - i;
+            i = after_open;
+            let mut closed = false;
+            while i < len {
+                if let Some(after_close) = match_luau_long_bracket_close(bytes, i, eq_count) {
+                    col += after_close - i;
+                    i = after_close;
+                    closed = true;
+                    break;
+                }
+                if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                    advance_nl(&mut i, &mut line, &mut col, bytes);
+                } else {
+                    i += 1;
+                    col += 1;
+                }
+            }
+            if !closed {
+                diags.push(diag(
+                    "error",
+                    "E_UNTERMINATED_STRING",
+                    "unterminated Luau long-bracket string literal",
+                    sl,
+                    sc,
+                ));
+            }
+            tokens.push(Token {
+                kind: TokKind::Literal,
+                line: sl,
+                col: sc,
+            });
             continue;
         }
 
@@ -488,7 +555,10 @@ fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintD
                 }
             }
         }
-        if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '<' | '>' | '=' | '+' | '-') {
+        if matches!(
+            c,
+            '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '.' | '<' | '>' | '=' | '+' | '-' | '*' | '/' | '%' | '^' | '~'
+        ) {
             tokens.push(Token {
                 kind: TokKind::Punct(c),
                 line,
@@ -517,19 +587,29 @@ fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintD
 fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut Vec<LintDiagnostic>) {
     static LSL_BUILTIN_MAP: std::sync::OnceLock<HashMap<&'static str, usize>> = std::sync::OnceLock::new();
     let builtins = LSL_BUILTIN_MAP.get_or_init(|| LSL_BUILTINS.iter().copied().collect());
+    struct ParenFrame {
+        call: Option<(String, usize, usize, usize)>,
+        br: isize,
+        ang: isize,
+        commas: usize,
+        has_any: bool,
+    }
     let mut depth = 0isize;
-    let mut paren_depth = 0isize;
+    let mut paren_stack: Vec<ParenFrame> = Vec::new();
+    let mut pending_call: Option<(String, usize, usize, usize)> = None;
     let mut has_default = false;
     let mut seen_states: HashSet<String> = HashSet::new();
     let mut current_state: Option<String> = None;
     let mut seen_events_in_state: HashSet<String> = HashSet::new();
     let mut expect_state_brace: Option<(String, usize, usize)> = None;
 
-    let mut i = 0usize;
-    while i < tokens.len() {
-        let tok = &tokens[i];
+    for (i, tok) in tokens.iter().enumerate() {
+        let paren_depth = paren_stack.len() as isize;
         match &tok.kind {
             TokKind::Punct('{') => {
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.has_any = true;
+                }
                 if depth == 0
                     && let Some((ref state_name, sl, sc)) = expect_state_brace.take()
                 {
@@ -549,6 +629,7 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     seen_events_in_state.clear();
                 }
                 depth += 1;
+                pending_call = None;
             }
             TokKind::Punct('}') => {
                 depth = (depth - 1).max(0);
@@ -556,14 +637,88 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     current_state = None;
                     seen_events_in_state.clear();
                 }
+                pending_call = None;
             }
             TokKind::Punct('(') => {
-                paren_depth += 1;
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.has_any = true;
+                }
+                paren_stack.push(ParenFrame {
+                    call: pending_call.take(),
+                    br: 0,
+                    ang: 0,
+                    commas: 0,
+                    has_any: false,
+                });
             }
             TokKind::Punct(')') => {
-                paren_depth = (paren_depth - 1).max(0);
+                pending_call = None;
+                if let Some(frame) = paren_stack.pop()
+                    && let Some((ident, expected_arity, line, col)) = frame.call
+                {
+                    let actual_arity = if !frame.has_any && frame.commas == 0 { 0 } else { frame.commas + 1 };
+                    if actual_arity != expected_arity {
+                        diags.push(diag(
+                            "warning",
+                            "W_LL_ARITY",
+                            format!("{ident} expects {expected_arity} argument(s), found {actual_arity}"),
+                            line,
+                            col,
+                        ));
+                    }
+                }
+            }
+            TokKind::Punct('[') => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.has_any = true;
+                    frame.br += 1;
+                }
+            }
+            TokKind::Punct(']') => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.br = (frame.br - 1).max(0);
+                }
+            }
+            TokKind::Punct('<') => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut() {
+                    let starts_vec = i == 0 || matches!(tokens[i - 1].kind, TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '<'));
+                    if starts_vec {
+                        frame.has_any = true;
+                        frame.ang += 1;
+                    }
+                }
+            }
+            TokKind::Punct('>') => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut()
+                    && frame.ang > 0
+                {
+                    frame.ang -= 1;
+                }
+            }
+            TokKind::Punct(',') => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut()
+                    && frame.br == 0
+                    && frame.ang == 0
+                {
+                    frame.commas += 1;
+                }
+            }
+            TokKind::Literal => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.has_any = true;
+                }
             }
             TokKind::Ident(ident) => {
+                pending_call = None;
+                if let Some(frame) = paren_stack.last_mut() {
+                    frame.has_any = true;
+                }
                 // Top-level state declaration: `default { ... }` or `state name { ... }`
                 if depth == 0 && paren_depth == 0 {
                     if ident == "default" && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Punct('{'))) {
@@ -598,7 +753,7 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     ));
                 }
 
-                // LSL library call arity check (`ll*(`) at expression depth >= 2
+                // LSL library call arity check (`ll*(`) at expression depth >= 2 in O(n) single pass.
                 if depth >= 2
                     && ident.starts_with("ll")
                     && ident.len() > 2
@@ -606,58 +761,7 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Punct('(')))
                 {
                     if let Some(&expected_arity) = builtins.get(ident.as_str()) {
-                        // Count top-level arguments inside `(...)` when closing paren matches on token stream.
-                        let mut p = 1isize;
-                        let mut br = 0isize;
-                        let mut ang = 0isize;
-                        let mut j = i + 2;
-                        let mut commas = 0usize;
-                        let mut has_any = false;
-                        while j < tokens.len() && p > 0 {
-                            match &tokens[j].kind {
-                                TokKind::Punct('(') => {
-                                    if p == 1 {
-                                        has_any = true;
-                                    }
-                                    p += 1;
-                                }
-                                TokKind::Punct(')') => p -= 1,
-                                TokKind::Punct('[') => {
-                                    if p == 1 {
-                                        has_any = true;
-                                    }
-                                    br += 1;
-                                }
-                                TokKind::Punct(']') => br = (br - 1).max(0),
-                                TokKind::Punct('<') => {
-                                    let starts_vec =
-                                        j == i + 2 || matches!(tokens[j - 1].kind, TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '<'));
-                                    if starts_vec {
-                                        if p == 1 {
-                                            has_any = true;
-                                        }
-                                        ang += 1;
-                                    }
-                                }
-                                TokKind::Punct('>') if ang > 0 => ang -= 1,
-                                TokKind::Punct(',') if p == 1 && br == 0 && ang == 0 => commas += 1,
-                                TokKind::Punct('{') | TokKind::Ident(_) | TokKind::Literal if p == 1 => has_any = true,
-                                _ => {}
-                            }
-                            j += 1;
-                        }
-                        if p == 0 {
-                            let actual_arity = if !has_any && commas == 0 { 0 } else { commas + 1 };
-                            if actual_arity != expected_arity {
-                                diags.push(diag(
-                                    "warning",
-                                    "W_LL_ARITY",
-                                    format!("{ident} expects {expected_arity} argument(s), found {actual_arity}"),
-                                    tok.line,
-                                    tok.col,
-                                ));
-                            }
-                        }
+                        pending_call = Some((ident.clone(), expected_arity, tok.line, tok.col));
                     } else {
                         diags.push(diag(
                             "warning",
@@ -669,9 +773,10 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     }
                 }
             }
-            _ => {}
+            _ => {
+                pending_call = None;
+            }
         }
-        i += 1;
     }
 
     if !has_default {
@@ -702,50 +807,75 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
 
 fn check_luau_tokens(tokens: &[Token], diags: &mut Vec<LintDiagnostic>) {
     let mut blocks: Vec<(&str, usize, usize)> = Vec::new();
+    let mut last_if_was_expr = false;
     let mut i = 0usize;
     while i < tokens.len() {
         let tok = &tokens[i];
         if let TokKind::Ident(ident) = &tok.kind {
-            // Skip method/field names after `.` or `:`? Wait: `tokens` omits `.`, keep `:` check.
-            let after_colon = i > 0 && matches!(tokens[i - 1].kind, TokKind::Punct(':'));
-            if !after_colon {
+            let after_member = i > 0 && matches!(tokens[i - 1].kind, TokKind::Punct(':' | '.'));
+            if !after_member {
                 match ident.as_str() {
-                    "function" | "if" | "do" => blocks.push((ident.as_str(), tok.line, tok.col)),
-                    "repeat" => blocks.push(("repeat", tok.line, tok.col)),
-                    "end" => match blocks.pop() {
-                        Some(("repeat", ol, oc)) => diags.push(diag(
-                            "error",
-                            "E_LUAU_BLOCK",
-                            format!("unexpected 'end'; 'repeat' at {ol}:{oc} must close with 'until'"),
-                            tok.line,
-                            tok.col,
-                        )),
-                        Some(_) => {}
-                        None => diags.push(diag(
-                            "error",
-                            "E_LUAU_END",
-                            "unexpected 'end' with no matching block",
-                            tok.line,
-                            tok.col,
-                        )),
-                    },
-                    "until" => match blocks.pop() {
-                        Some(("repeat", _, _)) => {}
-                        Some((open, ol, oc)) => diags.push(diag(
-                            "error",
-                            "E_LUAU_BLOCK",
-                            format!("unexpected 'until'; '{open}' at {ol}:{oc} must close with 'end'"),
-                            tok.line,
-                            tok.col,
-                        )),
-                        None => diags.push(diag(
-                            "error",
-                            "E_LUAU_UNTIL",
-                            "unexpected 'until' with no matching 'repeat'",
-                            tok.line,
-                            tok.col,
-                        )),
-                    },
+                    "if" => {
+                        let is_expr = i > 0
+                            && match &tokens[i - 1].kind {
+                                TokKind::Punct('=' | '(' | '[' | '{' | ',' | '+' | '-' | '*' | '/' | '%' | '^' | '<' | '>' | '~') => true,
+                                TokKind::Ident(prev) if matches!(prev.as_str(), "return" | "and" | "or" | "not") => true,
+                                TokKind::Ident(prev) if matches!(prev.as_str(), "then" | "else" | "elseif") => last_if_was_expr,
+                                _ => false,
+                            };
+                        last_if_was_expr = is_expr;
+                        if !is_expr {
+                            blocks.push(("if", tok.line, tok.col));
+                        }
+                    }
+                    "function" | "do" => {
+                        last_if_was_expr = false;
+                        blocks.push((ident.as_str(), tok.line, tok.col));
+                    }
+                    "repeat" => {
+                        last_if_was_expr = false;
+                        blocks.push(("repeat", tok.line, tok.col));
+                    }
+                    "end" => {
+                        last_if_was_expr = false;
+                        match blocks.pop() {
+                            Some(("repeat", ol, oc)) => diags.push(diag(
+                                "error",
+                                "E_LUAU_BLOCK",
+                                format!("unexpected 'end'; 'repeat' at {ol}:{oc} must close with 'until'"),
+                                tok.line,
+                                tok.col,
+                            )),
+                            Some(_) => {}
+                            None => diags.push(diag(
+                                "error",
+                                "E_LUAU_END",
+                                "unexpected 'end' with no matching block",
+                                tok.line,
+                                tok.col,
+                            )),
+                        }
+                    }
+                    "until" => {
+                        last_if_was_expr = false;
+                        match blocks.pop() {
+                            Some(("repeat", _, _)) => {}
+                            Some((open, ol, oc)) => diags.push(diag(
+                                "error",
+                                "E_LUAU_BLOCK",
+                                format!("unexpected 'until'; '{open}' at {ol}:{oc} must close with 'end'"),
+                                tok.line,
+                                tok.col,
+                            )),
+                            None => diags.push(diag(
+                                "error",
+                                "E_LUAU_UNTIL",
+                                "unexpected 'until' with no matching 'repeat'",
+                                tok.line,
+                                tok.col,
+                            )),
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -861,5 +991,44 @@ default
         let bad = lint_script("local function f()\n  if true then\n    ll.Say(0, 'hi')\nend\n", "luau");
         assert!(!bad.ok);
         assert!(bad.diagnostics.iter().any(|d| d.code == "E_LUAU_UNCLOSED"));
+
+        // Long-bracket strings with apostrophes and `=` delimiters must not trigger quote errors.
+        let long_str = lint_script("local message = [[don't stop]]\nlocal eq = [=[don't [break] here]=]\n", "luau");
+        assert!(long_str.ok, "{:?}", long_str.diagnostics);
+
+        // Luau if-expressions do not require `end`.
+        let if_expr = lint_script(
+            "local x = if true then 1 else 2\nlocal function f(a)\n  return if a then 10 else 20\nend\n",
+            "luau",
+        );
+        assert!(if_expr.ok, "{:?}", if_expr.diagnostics);
+    }
+
+    #[test]
+    fn sensor_arities_and_deep_nested_calls_work() {
+        let sensor_ok = lint_script(
+            "default { state_entry() { llSensor(\"\", NULL_KEY, AGENT, 16.0, PI); llSensorRepeat(\"\", NULL_KEY, AGENT, 16.0, PI, 5.0); } }",
+            "mono",
+        );
+        assert!(sensor_ok.ok && sensor_ok.warning_count == 0, "{:?}", sensor_ok.diagnostics);
+
+        let sensor_bad = lint_script(
+            "default { state_entry() { llSensor(\"\", NULL_KEY, AGENT, 16.0); llSensorRepeat(\"\", NULL_KEY, AGENT, 16.0, PI); } }",
+            "mono",
+        );
+        assert_eq!(sensor_bad.warning_count, 2, "{:?}", sensor_bad.diagnostics);
+
+        // Deeply nested calls finish in linear time with zero warnings.
+        let mut nested = String::from("default { state_entry() { llOwnerSay(");
+        for _ in 0..500 {
+            nested.push_str("llToLower(");
+        }
+        nested.push_str("\"hi\"");
+        for _ in 0..500 {
+            nested.push(')');
+        }
+        nested.push_str("); } }");
+        let deep = lint_script(&nested, "mono");
+        assert!(deep.ok && deep.warning_count == 0, "{:?}", deep.diagnostics);
     }
 }

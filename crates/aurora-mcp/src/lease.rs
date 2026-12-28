@@ -193,8 +193,10 @@ pub struct ControlView {
     pub active: Option<LeaseSnapshot>,
     /// The agent the person is being asked about, if any.
     pub asking: Option<QueuedAgent>,
-    /// Seconds until an unanswered Ask lets it in.
+    /// Seconds until an unanswered Ask times out.
     pub asking_auto_in_secs: Option<u64>,
+    /// True when an unanswered Ask denies/defers instead of auto-granting.
+    pub ask_deny_on_timeout: bool,
     pub queue: Vec<QueuedAgent>,
 }
 
@@ -205,6 +207,7 @@ pub struct PublicControlView {
     pub active: Option<PublicLeaseSnapshot>,
     pub asking: Option<QueuedAgent>,
     pub asking_auto_in_secs: Option<u64>,
+    pub ask_deny_on_timeout: bool,
     pub queue: Vec<QueuedAgent>,
 }
 
@@ -215,6 +218,7 @@ impl From<ControlView> for PublicControlView {
             active: v.active.map(PublicLeaseSnapshot::from),
             asking: v.asking,
             asking_auto_in_secs: v.asking_auto_in_secs,
+            ask_deny_on_timeout: v.ask_deny_on_timeout,
             queue: v.queue,
         }
     }
@@ -378,21 +382,23 @@ impl LeaseManager {
         let owner = if owner.trim().is_empty() { "mcp-agent" } else { owner.trim() };
         let now = Instant::now();
         let ttl_secs = ttl_seconds.clamp(1, MAX_LEASE_SECONDS);
-        // the holder renewing, or an expired lease to clear
+        // Enforce strict lock ordering (shared -> inner) across all transitions
+        // so human_take_back cannot interleave between checking mode/approval
+        // and installing the active lease.
+        let mut sh = self.lock_shared();
+        // The holder renewing its own active lease succeeds immediately.
         {
-            let guard = self.inner.lock();
+            let mut guard = self.inner.lock();
             if guard
                 .active
                 .as_ref()
                 .filter(|l| !l.is_expired(now))
                 .is_some_and(|active| active.holder_match(owner, existing_lease_id, now) != HolderMatch::No)
             {
-                drop(guard);
-                let (snap, rb) = self.acquire(owner, purpose, ttl_secs, existing_lease_id)?;
+                let (snap, rb) = self.acquire_with_guard(&mut guard, owner, purpose, ttl_secs, existing_lease_id, now)?;
                 return Ok(AcquireOutcome::Granted(snap, rb));
             }
         }
-        let mut sh = self.lock_shared();
         sh.queue.retain(|w| now.duration_since(w.last_seen) < WAITER_STALE);
         sh.not_now.retain(|_, at| now.duration_since(*at) < NOT_NOW_FOR);
         if sh
@@ -458,17 +464,24 @@ impl LeaseManager {
                 busy(&holder)
             };
         }
-        if let Some(head) = sh.queue.first().filter(|w| w.owner != owner) {
+        if let Some(at) = sh.not_now.get(owner) {
+            let left = NOT_NOW_FOR.saturating_sub(now.duration_since(*at)).as_secs();
+            return Ok(AcquireOutcome::Waiting(waiting("not_now", left.max(5), &None)));
+        }
+        // Skip waiters currently in a "Not now" cooldown so they do not stall
+        // the next eligible agent behind them while preserving their cooldown.
+        if let Some(head) = sh
+            .queue
+            .iter()
+            .find(|w| !sh.not_now.contains_key(&w.owner))
+            .filter(|w| w.owner != owner)
+        {
             let ahead = Some((head.owner.clone(), head.purpose.clone(), 0));
             return if wait {
                 Ok(AcquireOutcome::Waiting(waiting("next_in_line", 10, &ahead)))
             } else {
                 busy(&ahead)
             };
-        }
-        if let Some(at) = sh.not_now.get(owner) {
-            let left = NOT_NOW_FOR.saturating_sub(now.duration_since(*at)).as_secs();
-            return Ok(AcquireOutcome::Waiting(waiting("not_now", left.max(5), &None)));
         }
         if sh.mode == HumanMode::Ask {
             let approved = sh.approved.as_ref().is_some_and(|(o, _)| o == owner);
@@ -501,20 +514,24 @@ impl LeaseManager {
                 return Ok(AcquireOutcome::Waiting(waiting("awaiting_approval", left.clamp(3, 10), &None)));
             }
         }
-        // granted: out of the queue, nothing pending
+        // Granted atomically while still holding `sh` (shared -> inner).
+        let mut guard = self.inner.lock();
+        let (snap, rb) = self.acquire_with_guard(&mut guard, owner, purpose, ttl_secs, existing_lease_id, now)?;
         sh.queue.retain(|w| w.owner != owner);
         sh.asking = None;
         sh.approved = None;
-        drop(sh);
-        let (snap, rb) = self.acquire(owner, purpose, ttl_secs, existing_lease_id)?;
         Ok(AcquireOutcome::Granted(snap, rb))
     }
 
     /// The control bar's state, also served by `control_queue`.
     pub fn view(&self) -> ControlView {
         let now = Instant::now();
-        let active = self.status();
         let mut sh = self.lock_shared();
+        let active = {
+            let guard = self.inner.lock();
+            self.sync_has_lease(&guard, now);
+            guard.active.as_ref().filter(|l| !l.is_expired(now)).map(|l| l.snapshot(now))
+        };
         sh.queue.retain(|w| now.duration_since(w.last_seen) < WAITER_STALE);
         let queued = |w: &Waiter| QueuedAgent {
             owner: w.owner.clone(),
@@ -532,6 +549,7 @@ impl LeaseManager {
             asking_auto_in_secs: asking
                 .as_ref()
                 .map(|(_, at)| ASK_TIMEOUT.saturating_sub(now.duration_since(*at)).as_secs()),
+            ask_deny_on_timeout: sh.ask_deny_on_timeout,
             asking: asking.map(|(q, _)| q),
             queue: sh.queue.iter().map(queued).collect(),
             active,
@@ -564,15 +582,20 @@ impl LeaseManager {
     }
 
     /// The person took the viewer back: the lease ends now (its rollbacks are
-    /// returned to apply) and the mode becomes Hold until they change it.
+    /// returned to apply), any pending ask/approval is cleared, and the mode
+    /// becomes Hold until they change it.
     pub fn human_take_back(&self) -> Vec<RollbackAction> {
+        let mut sh = self.lock_shared();
+        sh.mode = HumanMode::Hold;
+        sh.asking = None;
+        sh.approved = None;
         let taken = {
             let mut guard = self.inner.lock();
             let taken = guard.active.take();
             self.sync_has_lease(&guard, Instant::now());
             taken
         };
-        self.lock_shared().mode = HumanMode::Hold;
+        drop(sh);
         taken.map_or_else(Vec::new, |l| {
             let mut rb = l.rollbacks;
             rb.reverse();
@@ -607,24 +630,34 @@ impl LeaseManager {
         ttl_seconds: u64,
         existing_lease_id: Option<&str>,
     ) -> Result<(LeaseSnapshot, Vec<RollbackAction>), McpError> {
-        let owner = {
-            let s = owner.into();
-            if s.trim().is_empty() {
-                "mcp-agent".to_owned()
-            } else {
-                s.trim().to_owned()
-            }
+        let owner = owner.into();
+        let now = Instant::now();
+        let mut guard = self.inner.lock();
+        self.acquire_with_guard(&mut guard, &owner, purpose, ttl_seconds, existing_lease_id, now)
+    }
+
+    fn acquire_with_guard(
+        &self,
+        guard: &mut LeaseInner,
+        owner: &str,
+        purpose: &str,
+        ttl_seconds: u64,
+        existing_lease_id: Option<&str>,
+        now: Instant,
+    ) -> Result<(LeaseSnapshot, Vec<RollbackAction>), McpError> {
+        let owner = if owner.trim().is_empty() {
+            "mcp-agent".to_owned()
+        } else {
+            owner.trim().to_owned()
         };
         let ttl_secs = ttl_seconds.clamp(1, MAX_LEASE_SECONDS);
         let ttl = Duration::from_secs(ttl_secs);
-        let now = Instant::now();
         let expires_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .saturating_add(ttl)
             .as_millis() as u64;
 
-        let mut guard = self.inner.lock();
         let mut expired_rollbacks = Vec::new();
         if guard.active.as_ref().is_some_and(|l| l.is_expired(now))
             && let Some(mut expired) = guard.active.take()
@@ -670,7 +703,7 @@ impl LeaseManager {
         };
         let snap = lease.snapshot(now);
         guard.active = Some(lease);
-        self.sync_has_lease(&guard, now);
+        self.sync_has_lease(guard, now);
         Ok((snap, expired_rollbacks))
     }
 
@@ -1068,5 +1101,44 @@ mod tests {
         mgr.requeue_pending_rollbacks(pending);
         assert_eq!(mgr.take_pending_rollbacks().len(), 1);
         mgr.release(Some(&new.lease_id)).expect("release new");
+    }
+
+    #[test]
+    fn not_now_waiter_does_not_block_next_eligible_agent() {
+        let mgr = manager(HumanMode::Ask);
+        assert_eq!(
+            waiting(mgr.acquire_turn("alpha", "work a", 300, None, true)).reason,
+            "awaiting_approval"
+        );
+        mgr.human_not_now("alpha");
+        // Beta joins while Alpha is still at the head of the queue in cooldown.
+        assert_eq!(
+            waiting(mgr.acquire_turn("beta", "work b", 300, None, true)).reason,
+            "awaiting_approval"
+        );
+        // Alpha's cooldown is preserved.
+        assert_eq!(waiting(mgr.acquire_turn("alpha", "work a", 300, None, true)).reason, "not_now");
+        // Allowing Beta grants Beta the lease.
+        mgr.human_allow("beta");
+        assert_eq!(granted(mgr.acquire_turn("beta", "work b", 300, None, true)).owner, "beta");
+    }
+
+    #[test]
+    fn human_take_back_clears_pending_asking_and_approved_state() {
+        let mgr = manager(HumanMode::Ask);
+        assert_eq!(
+            waiting(mgr.acquire_turn("alpha", "pending", 300, None, true)).reason,
+            "awaiting_approval"
+        );
+        mgr.human_allow("alpha");
+        let _ = mgr.human_take_back();
+        assert_eq!(mgr.view().mode, HumanMode::Hold);
+        assert!(mgr.view().asking.is_none());
+        // Switching back to Ask must require fresh approval rather than reusing stale approval.
+        mgr.set_mode(HumanMode::Ask);
+        assert_eq!(
+            waiting(mgr.acquire_turn("alpha", "pending", 300, None, true)).reason,
+            "awaiting_approval"
+        );
     }
 }
