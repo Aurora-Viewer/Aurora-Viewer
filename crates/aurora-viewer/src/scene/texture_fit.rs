@@ -161,7 +161,7 @@ impl TextureStreamer {
             let used = Look {
                 wish,
                 gone: e.sight.gone(now),
-                coming: uploads.level(id, e.epoch).or(e.decoding.then_some(e.want)),
+                coming: uploads.level(id, e.epoch).or(e.decoding.then_some(e.making)),
                 floor: e.held_level().filter(|_| !drops_all),
                 // (our own avatar goes too when everything does)
                 kept: shown || if drops_all { e.keep_pixels || e.fixed_px > 0.0 } else { e.spared() },
@@ -210,7 +210,8 @@ impl TextureStreamer {
         self.to_lower = share.to_lower();
         self.stats.target_bytes = room.target;
         self.stats.pressure = step;
-        let near = card.budget > 0 && card.usage >= card.budget - card.budget / 10;
+        // (`texture_budget::room_for_meshes` says how far both are)
+        let near = card.budget > 0 && card.usage >= texture_budget::guarded_from(card.budget);
         self.guards = self.adaptive.enabled && !self.full_resolution && !self.background.away() && (short || near);
         let (before, at) = self.pressure_told.unzip();
         let before = before.unwrap_or(0);

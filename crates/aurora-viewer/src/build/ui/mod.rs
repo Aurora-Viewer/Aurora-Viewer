@@ -41,7 +41,7 @@
 //! media settings).
 
 mod color;
-mod common;
+pub(crate) mod common;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
@@ -317,6 +317,10 @@ pub struct FloaterState {
     pub shape_clipboard: Option<ShapeClip>,
     /// Position, size, rotation (degrees) copied with "C".
     pub vec_clipboard: [Option<Vec3>; 3],
+    /// The rotation angles (degrees) last typed, dragged or pasted, and the
+    /// object they were given to: shown while it keeps that rotation
+    /// (`geom::euler_degrees_kept`, #6659).
+    pub kept_rotation: Option<(uuid::Uuid, [f32; 3])>,
     pub features_clipboard: Option<FeaturesClip>,
     /// Text being typed (field id -> text) until Enter / focus lost.
     pub edits: HashMap<&'static str, String>,
@@ -354,6 +358,9 @@ pub struct FloaterState {
     /// The selected objects the Delete key asks about before it deletes them.
     pub object_delete: Option<crate::build::PendingDelete>,
     pub link_error: Option<String>,
+    /// Shown over the photo mode (app/photo_edit.rs), whose Escape is not
+    /// the tools' Close (`Shortcut::from_key`).
+    pub over_photo: bool,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
     /// A texture or material dropped on a Texture tab slot, applied next
@@ -520,6 +527,7 @@ pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,
 /// link, edit linked parts, grid, undo...
 pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings) {
+    let photo = tool.ui.over_photo;
     // egui drops a text field's focus on Escape before this pass starts, so
     // remember whether one had the keyboard on the previous pass: that
     // Escape is the field's (LLLineEditor reverts the typed text), not the
@@ -576,12 +584,32 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if contents_selection::shortcuts(ctx, tool, world) {
         return;
     }
+    // Over the photo mode, an open texture picker's Escape is its Cancel; its
+    // eyedropper, its question and a dialog over it take theirs first. (Outside, the build
+    // tools' Close takes the picker with them.)
+    if photo
+        && tool.ui.picker.takes_escape(ctx)
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        tool.ui.picker.ask_cancel();
+        return;
+    }
     if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
         return;
     }
     if tool.replacement_active() {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             tool.cancel_replacement(world);
+        }
+        return;
+    }
+    // (its Close, or its Create window, would do it outside the photo mode)
+    if photo && tool.open && (tool.place.active || tool.capturing_shape()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        tool.shape_capture = false;
+        if tool.place.active {
+            tool.toggle_place(world);
         }
         return;
     }
@@ -605,7 +633,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         };
         // Position for 1–5; consume the logical key so AZERTY's `'` is taken.
         let shortcut_key = keyboard::position_key(key, physical_key);
-        if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open) {
+        if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open, photo) {
             // The picker owns Escape in stages (pipette, then dialog).
             // Leave its event intact instead of consuming a no-op Close.
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
@@ -641,6 +669,26 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             }
         }
     }
+}
+
+/// Escape is the Build tools' while one of these is on: a question, a
+/// colour or texture picker or a pipette, Organize, a list being renamed, a
+/// replacement, "Place on surface"… Each ends it itself, from egui
+/// (`shortcuts`, the dialogs).
+pub fn asks(ctx: &egui::Context, tool: &BuildTool) -> bool {
+    let ui = &tool.ui;
+    ui.link_error.is_some()
+        || ui.contents_delete.is_some()
+        || ui.object_delete.is_some()
+        || ui.layout.organizing
+        || ui.notecards.open.is_some()
+        || ui.rename.is_some()
+        || ui.color_picker.is_open()
+        || ui.picker.open
+        || crate::ui::texture_picker::pipette::armed(ctx)
+        || tool.capturing_shape()
+        || tool.replacement_active()
+        || tool.place.active
 }
 
 /// The floater. Returns true when a setting changed (to save them).
@@ -717,6 +765,7 @@ pub fn show(
     workspace::prepare(ctx, env.demo, s);
     tool.ui.legacy_window = s.legacy_window;
     common::set_wheel_on_hover(ctx, s.wheel_on_hover);
+    common::set_field_target(ctx, tool);
     let preview = egui::Id::unique((INSPECTOR_ID, "compact-preview"));
     if env.demo && !ctx.data(|d| d.get_temp::<bool>(preview).unwrap_or(false)) {
         ctx.data_mut(|d| d.insert_temp(preview, true));

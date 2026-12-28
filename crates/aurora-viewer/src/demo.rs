@@ -69,6 +69,9 @@ pub mod edge_fade;
 /// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
 #[path = "demo_far_terrain.rs"]
 pub mod far_terrain;
+/// A closed hall around the crowd (AURORA_DEMO_HALL).
+#[path = "demo_hall.rs"]
+pub mod hall;
 
 pub(crate) const HANDLE: u64 = (256000u64 << 32) | 256000;
 
@@ -273,6 +276,10 @@ pub mod legacy_bump;
 /// A Legacy Viewer's lists to import (AURORA_DEMO_LEGACY_LISTS).
 #[path = "demo_legacy_lists.rs"]
 pub mod legacy_lists;
+/// AURORA_DEMO_LIGHT_PILLARS: Aurora Weather's light pillars over a street
+/// under a fixed sky.
+#[path = "demo_light_pillars.rs"]
+pub mod light_pillars;
 #[path = "demo_link.rs"]
 pub mod link;
 /// Shapes that change their level of detail as our avatar walks back and
@@ -655,6 +662,35 @@ fn steep_hill(x: f32, y: f32) -> f32 {
         return 0.0;
     }
     10.0 * (-((x - 160.0).powi(2) + (y - 152.0).powi(2)) / 50.0).exp()
+}
+
+/// The demo region's land not sent yet (`late_land`).
+static LATE_LAND: std::sync::Mutex<Vec<TerrainPatch>> = std::sync::Mutex::new(Vec::new());
+
+/// `AURORA_DEMO_LATE_LAND=<s>`: the region's land comes that long after the
+/// first frames in it, over a second or so, as after a teleport.
+fn late_land_wait() -> Option<f32> {
+    static WAIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let wait = std::env::var("AURORA_DEMO_LATE_LAND").ok()?.trim().parse::<f32>().ok()?;
+        wait.is_finite().then(|| wait.clamp(0.0, 60.0))
+    })
+}
+
+/// The patches of the late land due now.
+pub fn late_land() -> Option<NetEvent> {
+    let wait = late_land_wait()?;
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() < wait {
+        return None;
+    }
+    let mut left = LATE_LAND.lock().unwrap_or_else(|e| e.into_inner());
+    let n = left.len().min(4);
+    let patches: Vec<TerrainPatch> = left.drain(..n).collect();
+    if left.is_empty() && n > 0 {
+        log::info!("demo: the last of the late land sent");
+    }
+    (n > 0).then_some(NetEvent::Terrain { handle: HANDLE, patches })
 }
 
 /// The water demo's sea modes (`AURORA_DEMO_WATER=…sea…`): a small island
@@ -5917,7 +5953,11 @@ pub fn events() -> Vec<NetEvent> {
             });
         }
     }
-    ev.push(NetEvent::Terrain { handle: HANDLE, patches });
+    if late_land_wait().is_some() {
+        *LATE_LAND.lock().unwrap_or_else(|e| e.into_inner()) = patches;
+    } else {
+        ev.push(NetEvent::Terrain { handle: HANDLE, patches });
+    }
 
     // prims
     let g = |x: f32, y: f32| height(x, y);
@@ -6156,6 +6196,10 @@ pub fn events() -> Vec<NetEvent> {
     // projectors without their texture, as plain point lights, to compare.
     // AURORA_DEMO_FOG: the fog scenario's props (demo_fog.rs)
     for o in fog::objects() {
+        add(o);
+    }
+    // AURORA_DEMO_LIGHT_PILLARS: the street (demo_light_pillars.rs)
+    for o in light_pillars::objects() {
         add(o);
     }
     // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
@@ -6478,6 +6522,19 @@ pub fn events() -> Vec<NetEvent> {
                 id += 1;
             }
         }
+    }
+    // AURORA_DEMO_HALL: a closed hall around the crowd
+    for (local_id, pos, scale) in hall::boxes(floor_at) {
+        add(prim(
+            local_id,
+            pos,
+            Quat::IDENTITY,
+            scale,
+            boxp,
+            te([0.62, 0.6, 0.56, 1.0], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
     }
     // AURORA_DEMO_EDGE_FADE: objects of every kind from near to far
     for (pos, scale, kind) in edge_fade::objects(height) {
@@ -10606,7 +10663,7 @@ pub fn sun_override() -> Option<Vec3> {
     static SUN: std::sync::OnceLock<Option<Vec3>> = std::sync::OnceLock::new();
     *SUN.get_or_init(|| match std::env::var("AURORA_DEMO_SUN").ok() {
         Some(v) => parse_sun(&v),
-        None => fog::sun().or_else(soft_shadows::sun),
+        None => fog::sun().or_else(light_pillars::sun).or_else(soft_shadows::sun),
     })
 }
 
@@ -10827,8 +10884,9 @@ pub fn projector_bench_done() -> bool {
 
 /// Fixed framing of the #1494 offline fixture, or a repeatable camera sweep.
 pub fn projector_camera(frame: u64) -> Option<(Vec3, Vec3)> {
-    // (AURORA_DEMO_FOG's camera, placed the same way)
-    if let Some(view) = fog::camera_at(frame) {
+    // (AURORA_DEMO_FOG's camera and AURORA_DEMO_LIGHT_PILLARS's, placed the
+    // same way)
+    if let Some(view) = fog::camera_at(frame).or_else(light_pillars::camera) {
         return Some(view);
     }
     let mode = std::env::var("AURORA_DEMO_PROJECTOR").ok()?;

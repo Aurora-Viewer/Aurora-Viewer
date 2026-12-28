@@ -2343,9 +2343,14 @@ fn avatar_wet_lit(m: Material, v: vec3<f32>, lobes: WetLobes) -> Material {
 var<private> wet_lobes: WetLobes;
 var<private> wet_view: vec3<f32>;
 
+// Whether they take light.
+fn wet_lit() -> bool {
+    return wet_lobes.sheen > 0.0 || wet_lobes.bead > 0.0 || wet_lobes.meniscus > 0.0;
+}
+
 fn avatar_wet_local_light(in: VsOut) -> vec3<f32> {
     let w = wet_lobes;
-    if (w.sheen <= 0.0 && w.bead <= 0.0 && w.meniscus <= 0.0) {
+    if (!wet_lit()) {
         return vec3<f32>(0.0);
     }
     // added to the emissive, which a classic sky scales by its final scale
@@ -2837,7 +2842,7 @@ fn legacy_finite3(c: vec3<f32>) -> vec3<f32> {
 // so a transparent layer with a specular map shows its reflections only:
 // the "wet" and "shine" layers worn over mesh bodies (#1420). The sun's
 // highlight does not count, as there. Reset by shade_material, written by
-// legacy_light and legacy_local_spec.
+// legacy_light and add_light_glare.
 var<private> legacy_glare: f32 = 0.0;
 
 // AURORA_LEGACY_GLARE=0 (frame.light_mode.z): no glare, the blended legacy
@@ -2863,8 +2868,8 @@ fn legacy_glare_alpha(unlit: f32) -> f32 {
 
 // Legacy material lighting applied to the sun + sky result `col`, as
 // softenLightF.glsl: sun highlight, applyGlossEnv and applyLegacyEnv. The
-// local light highlights are separate (legacy_local_spec), as LL adds them
-// in another pass (multiPointLightF).
+// local light highlights are separate (legacy_local, legacy_local_spec), as
+// LL adds them in another pass (multiPointLightF).
 fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>,
                 world_pos: vec3<f32>, frag: vec2<f32>, shadow: f32, sun_lin: vec3<f32>, sky_scale: f32) -> vec3<f32> {
     var col = col_in;
@@ -3003,23 +3008,104 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             add_light_glare(sc);
         }
         if (env > 0.0) {
-            // the view reflected to the plane the projector emits from
-            let pj = frame.projectors[i];
-            let ref_dir = reflect(-v, n);
-            let ds = dot(ref_dir, pj.dir.xyz);
-            if (ds < 0.0) {
-                let plane = pj.origin.xyz + pj.dir.xyz * (pj.params.x + 0.01);
-                let hit = world_pos + ref_dir * dot(plane - world_pos, pj.dir.xyz) / ds;
-                let stc = pj.matrix * vec4<f32>(hit, 1.0);
-                let uv = stc.xy / stc.w;
-                if (stc.z > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
-                    let image = projector_specular(pj.tex.x, uv, (1.0 - spec.a) * 0.6);
-                    col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
-                }
+            let place = projector_image_at(i, world_pos, reflect(-v, n));
+            if (place.z > 0.0) {
+                let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
+                col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
     return col;
+}
+
+// For `legacy_local`, the highlight of one local light as `legacy_local_spec`
+// works it out, added to `col`, and its glare added to the face's. The light
+// is towards `l`, of `color` before `atten` dims it.
+fn add_local_highlight(col: ptr<function, vec3<f32>>, spec: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, color: vec3<f32>, atten: f32) {
+    let s = ll_spec(n, v, l, spec.a) * atten;
+    let sc = clamp(s * color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    *col += sc;
+    add_light_glare(sc);
+}
+
+// For `legacy_local`, what projector `i` of the frame adds to `col`, `at`
+// being what it sends to the point: its highlight and its image, as
+// `legacy_local_spec` works them out.
+fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>) {
+    if (at.atten <= 0.0) {
+        return;
+    }
+    if (spec.a > 0.0) {
+        add_local_highlight(col, spec, n, v, at.l, at.color, at.atten);
+    }
+    if (env > 0.0) {
+        let place = projector_image_at(i, world_pos, reflect(-v, n));
+        if (place.z > 0.0) {
+            let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
+            *col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+        }
+    }
+}
+
+// The local lights on a legacy face under a classic sky, its colour and its
+// highlights: `ll_local_diffuse` and `legacy_local_spec` in one walk, as
+// multiPointLightF and spotLightF do both, so that each light is worked out
+// once. The same terms are summed in the same order: whoever changes one of
+// the three changes the others (light_skip_tests.rs compares them). The two
+// walks stay for what else calls them, and for the Mac, which takes them here
+// too (lib.rs `one_lamp_walk`).
+fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    var local = vec3<f32>(0.0);
+    var col = vec3<f32>(0.0);
+    var lights = light_walk(world_pos, frag);
+    var spots = projector_walk(lights);
+    let share = local_share(frag);
+    for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        let lt = shared_light(i, share);
+        let to_l = lt.pos_radius.xyz - world_pos;
+        let dist = length(to_l);
+        let radius = lt.pos_radius.w;
+        if (dist < radius) {
+            let l = to_l / max(dist, 1e-4);
+            let nl = dot(n, l);
+            // (behind the face: no colour, and ll_spec gives no highlight)
+            if (nl > 0.0) {
+                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                local += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                if (spec.a > 0.0) {
+                    add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten);
+                }
+            }
+        }
+    }
+    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+        let at = projector_at(i, world_pos, n, frag);
+        local += ll_diffuse_light(at, n, base);
+        add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
+    }
+    return local * ll_local_scale() + col * ll_local_scale();
+}
+
+// The softboxes' shadows on the material `m` (`softbox_prepare`), for all that
+// takes their light below: `legacy_local` and `legacy_local_spec` show their
+// image in a face with an environment, and the wet look's drops and water line
+// have normals of their own (`avatar_wet_local`; its film has that of the face,
+// but under snow).
+fn material_softboxes(m: Material, world_pos: vec3<f32>, frag: vec2<f32>) {
+    let w = wet_lobes;
+    let wet = w.bead > 0.0 || w.meniscus > 0.0 || (w.sheen > 0.0 && any(w.sheen_n != m.n));
+    let v = normalize(frame.camera_pos.xyz - world_pos);
+    let mirrored = select(vec3<f32>(0.0), reflect(-v, m.n), m.legacy_env > 0.0);
+    softbox_prepare(world_pos, m.n, frag, mirrored, wet);
+}
+
+// Whether a softbox's shadow changes the light of a face. No lamp lights a
+// `fullbright` one. Under a classic sky the lamps' light is multiplied by the
+// face's colour, zero for a `black` one (`shade_material`); under any other, their
+// highlights do not take that colour (`shade_pbr`). The wet look's highlights are
+// over all of these faces.
+fn softbox_counts(black: bool, fullbright: bool) -> bool {
+    return wet_lit() || !(fullbright || (black && is_classic_sky()));
 }
 
 struct Shaded {
@@ -3396,20 +3482,25 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             }
         }
     }
-    // the wet look's highlights from the local lights, kept by avatar_wet_on:
-    // here, once the layer's own share of the lamps is set above (a wet
-    // strand takes its own, not the skin's behind it)
-    m.emissive += avatar_wet_local_light(in);
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its
     // colour alone, and the sun's shadow on its sunlight alone (legacy_light
-    // and legacy_local_spec return before anything else for it). `black`:
-    // such a face of no colour, where each of those terms is a product by
-    // zero whatever its emissive mask (it mixes black with black).
+    // and legacy_local_spec return before anything else for it, legacy_local
+    // adds it no highlight). `black`: such a face of no colour, where each of
+    // those terms is a product by zero whatever its emissive mask (it mixes
+    // black with black). Under a sky that is not classic the local lights
+    // also give both a highlight, which does not take the colour (`shade_pbr`).
     let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
+    if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {
+        material_softboxes(m, in.world_pos, in.clip.xy);
+    }
+    // the wet look's highlights from the local lights, kept by avatar_wet_on:
+    // here, once the layer's own share of the lamps is set above (a wet
+    // strand takes its own, not the skin's behind it)
+    m.emissive += avatar_wet_local_light(in);
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
@@ -3454,8 +3545,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         } else {
             col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
-            local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
-                + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();
+            local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
         col = (col + m.emissive) * ll_final_scale() + local;
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
@@ -3731,7 +3821,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
-        let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos);
+        let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
@@ -3767,7 +3857,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         discard;
     }
     // premultiplied alpha, behind the distant rain's veil in front of it
-    return vec4<f32>(rain_veiled(c.rgb, in.world_pos) * c.a, c.a);
+    return vec4<f32>(rain_veiled(c.rgb, in.world_pos, false) * c.a, c.a);
 }
 
 // ST_BEGIN
@@ -4439,11 +4529,11 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         if (portal) {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
-            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos) * surface.alpha;
+            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
-            light = rain_veiled(c.rgb, in.world_pos) * lit;
+            light = rain_veiled(c.rgb, in.world_pos, false) * lit;
             a8 = u32(lit * 255.0 + 0.5);
         }
     }
@@ -5804,6 +5894,7 @@ const PART_AXIS: u32 = 4u;
 const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
+const PART_PILLAR: u32 = 64u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -5908,19 +5999,35 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // slot 0 is white: the default particle is a soft round dot
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
+    var opacity = in.color.a;
     if ((in.flags & PART_LINE) != 0u) {
         // a line's segment: soft across, even along (its neighbours carry
         // on). Lines are axis (AXIS) quads, whose v runs across and u
         // along (vs_particle); faded by u, each segment was a bead.
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    } else if ((in.flags & PART_PILLAR) != 0u) {
+        // Aurora Weather's light pillar, an axis quad too: u runs from its
+        // top (0) to the lamp (1), v across. A soft core in a wide
+        // halo; it comes in over the lamp's own light, or higher up (its
+        // colour's alpha says where on its height), the softer the higher,
+        // then fades all the way up.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        let a2 = a * a;
+        let across = 0.5 * a2 + 0.5 * a2 * a2;
+        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
+        let start = min(in.color.a, 0.9);
+        let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
+        let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
+        tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
+        opacity = 1.0;
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     }
     var col = tex.rgb * in.color.rgb;
-    var alpha = tex.a * in.color.a;
+    var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // lit by the environment: ambient plus a share of the sun
         let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4

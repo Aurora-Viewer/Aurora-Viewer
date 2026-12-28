@@ -35,6 +35,7 @@ use super::{Confirm, Env, Request};
 use crate::build::shapes::{grass_species, shapes, tree_species};
 use crate::build::{BuildSettings, BuildTool, EditMode, FocusMode, GrabMode, Mods, Tool};
 use crate::theme::Palette;
+use crate::ui::widgets::ChoiceList as _;
 use crate::world::World;
 use aurora_net::build::land_action;
 use egui::{RichText, Vec2};
@@ -452,15 +453,12 @@ fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy:
                 } else {
                     current.as_str()
                 })
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(current.is_empty(), aurora_i18n::tr!("build-ui-tools-random"))
-                        .clicked()
-                    {
+                .show_choices(ui, |ui| {
+                    if crate::ui::widgets::choice_label(ui, current.is_empty(), aurora_i18n::tr!("build-ui-tools-random")).clicked() {
                         current.clear();
                     }
                     for n in list {
-                        if ui.selectable_label(current == n, *n).clicked() {
+                        if crate::ui::widgets::choice_label(ui, current == n, *n).clicked() {
                             *current = (*n).to_owned();
                         }
                     }

@@ -1235,6 +1235,11 @@ pub mod particle_flags {
     /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
     /// and does not fade where it lies on a surface.
     pub const RIBBON: u32 = 32;
+    /// A light pillar (Aurora Weather's), with `AXIS`: a bright core in a
+    /// soft halo across its width, brightest where it starts and fading
+    /// toward its top. The colour's alpha is where it starts on its height:
+    /// 0 at its foot (the lamp, the axis's start), 255 at its top.
+    pub const PILLAR: u32 = 64;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1286,6 +1291,29 @@ pub struct Projector {
     /// its near plane, 1 at its reach), as LLPipeline::generateSunShadow
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
+    /// Radius of the light (m): its shadows soften with the distance from
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
+    pub light_radius: f32,
+}
+
+/// The radius of a light whose size, in metres from edge to edge, is `value`
+/// (`AURORA_PROJECTOR_SIZE`): 0.3 to 2 m; 0, no size, for anything that is
+/// not a positive number.
+fn radius_of_size(value: Option<&str>) -> f32 {
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(0.3, 2.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
+fn radius_from_env() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
 }
 
 /// A projector of the frame's light list that casts shadows: Firestorm draws
@@ -1345,6 +1373,7 @@ impl Projector {
             focus: params.y,
             ambiance: params.z,
             texture,
+            light_radius: radius_from_env(),
         }
     }
 }
@@ -2739,6 +2768,11 @@ pub struct FrameParams {
     /// None: `water_height` everywhere, as LLVOVoidWater.
     pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
+    /// With `shadows`, the projectors' maps alone: the sun casts none (its
+    /// cascades stay empty), and there are no contact shadows nor anything
+    /// traced. The Avatar Studio's, where only the user's studio lights cast
+    /// shadows and most of the world the ray tracer holds is not drawn.
+    pub projector_shadows_only: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
     /// With soft shadows: the size of the light, 1 = 2.3 degrees across (the
@@ -3083,12 +3117,14 @@ impl CapturePass {
 /// The shadow pass of a frame, by cascade (near to far).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowStats {
-    /// Casters drawn in each cascade.
+    /// Casters drawn in each cascade, without those left out for being
+    /// hidden from the light (shadow_occlusion.rs).
     pub draws: [u32; 3],
     /// Of which those of the CPU lists (with the GPU lists: the terrain).
     pub cpu_draws: [u32; 3],
     /// With AURORA_PROFILE and the GPU lists: triangles of the GPU casters,
-    /// then the rigged ones (avatars, rigged meshes) and their triangles.
+    /// then the rigged ones (avatars, rigged meshes) and their triangles,
+    /// these two before any is left out.
     pub triangles: [u32; 3],
     pub rigged_draws: [u32; 3],
     pub rigged_triangles: [u32; 3],
@@ -3526,6 +3562,18 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_projector_size_is_read_in_metres_edge_to_edge() {
+        use super::radius_of_size;
+        assert_eq!(radius_of_size(None), 0.0);
+        assert_eq!(radius_of_size(Some("1")), 0.5);
+        assert_eq!(radius_of_size(Some(" 0.1 ")), 0.15); // 0.3 m at least
+        assert_eq!(radius_of_size(Some("9")), 1.0); // 2 m at most
+        for none in ["wide", "0", "-1", "NaN", "inf"] {
+            assert_eq!(radius_of_size(Some(none)), 0.0, "{none}");
+        }
+    }
+
     #[test]
     fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
         use super::WindFrame;

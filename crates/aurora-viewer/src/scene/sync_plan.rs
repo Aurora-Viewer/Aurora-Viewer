@@ -94,6 +94,8 @@ pub(super) struct MoveSync {
     pub(super) model: [[f32; 4]; 4],
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// `Placement::bounded`.
+    pub(super) bounded: bool,
     pub(super) owner_avatar: Option<usize>,
     pub(super) mirror: bool,
     /// Placed by the GPU: `model` is relative to this anchor (a rigged
@@ -117,6 +119,11 @@ pub(super) struct Placement {
     /// World bounds.
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// They hold every vertex drawn: not where the shape moves on its own
+    /// (flexible prims, plants) nor where the model shears it (a mesh made
+    /// for a skeleton, rezzed), and a rigged mesh's are its skeleton's or its
+    /// pose's (`posed_rest`).
+    pub(super) bounded: bool,
     pub(super) rigged: bool,
     pub(super) skeleton_owner: Option<(Uuid, usize)>,
     /// Placed by the GPU (anchors.rs): a worn object from its attachment
@@ -206,22 +213,29 @@ impl SyncState for FrameState<'_> {
             // texture is missing; anything else is asked for
             None => match key {
                 GeomKey::Sculpt { hash, lod } => {
+                    let asked = |k| matches!(self.geoms.get(&k).map(|e| &e.state), Some(GeomState::Pending | GeomState::Failed));
                     let due = g.sculpt_wait.is_some_and(|t| {
                         self.textures.sculpt_map(&t).is_some()
-                            || self.textures.is_unavailable(&t) && {
-                                let placeholder = GeomKey::SculptPlaceholder { hash, lod };
-                                g.geom != Some(placeholder)
-                                    && !matches!(
-                                        self.geoms.get(&placeholder).map(|e| &e.state),
-                                        Some(GeomState::Pending) | Some(GeomState::Failed)
-                                    )
-                            }
+                            || self.textures.sculpt_unavailable(&t)
+                                && sculpt_stand_in(self.textures, &t, (hash, lod), g.geom).is_some_and(|k| !asked(k))
                     });
                     if due { PendingGeom::Due } else { PendingGeom::Later }
                 }
                 _ => PendingGeom::Due,
             },
         }
+    }
+}
+
+/// What is to stand in for a sculpt (its hash, its level) while its `map` does
+/// not come: the shape of what came of it, or the sphere. None while what is
+/// `shown` does: it is that one, or was made of a part that is held no more.
+pub(super) fn sculpt_stand_in(textures: &TextureStreamer, map: &Uuid, sculpt: (u64, u8), shown: Option<GeomKey>) -> Option<GeomKey> {
+    let (hash, lod) = sculpt;
+    let part = textures.sculpt_part_number(map);
+    match shown {
+        Some(GeomKey::SculptPlaceholder { hash: h, lod: l, part: p }) if (h, l) == sculpt && (p == part || part == 0) => None,
+        _ => Some(GeomKey::SculptPlaceholder { hash, lod, part }),
     }
 }
 
@@ -610,6 +624,7 @@ impl SyncCtx<'_> {
             model,
             center,
             radius,
+            bounded: geom_key.keeps_its_shape() && !skinned,
             rigged,
             skeleton_owner,
             anchor: skeleton_anchor.or(point_anchor.map(|a| a.0)),
@@ -737,6 +752,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(world, idx).map(|(_, i)| i),
             // reflection probe with the box and mirror flags (LLReflectionProbeParams)
             mirror: o.extra.reflection_probe.is_some_and(|p| p.flags & 0x4 != 0 && p.flags & 0x1 != 0),
@@ -801,6 +817,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(self.world, idx).map(|(_, i)| i),
             mirror: g.mirror,
             anchor: p.anchor,
@@ -1195,7 +1212,9 @@ mod tests {
     #[test]
     fn a_sculpt_with_a_missing_map_waits_for_its_placeholder() {
         let map = Uuid::from_u128(7);
-        let (sculpt, placeholder) = (GeomKey::Sculpt { hash: 1, lod: 2 }, GeomKey::SculptPlaceholder { hash: 1, lod: 2 });
+        let sculpt = GeomKey::Sculpt { hash: 1, lod: 2 };
+        let stands_in = |part| GeomKey::SculptPlaceholder { hash: 1, lod: 2, part };
+        let placeholder = stands_in(0);
         let mut gpu = vec![ObjGpu {
             wanted_geom: Some(sculpt),
             sculpt_wait: Some(map),
@@ -1219,6 +1238,11 @@ mod tests {
         // still loading: nothing to build, as there (no event for the
         // texture: not parked)
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        // (its rest alone, whatever the card shows of it, or all of it)
+        textures.test_used(map, 1, Some(3));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        assert!(textures.demo_missing(&map));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         textures.test_missing(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         let entry = |state| GeomEntry {
@@ -1233,7 +1257,26 @@ mod tests {
         geoms.remove(&placeholder);
         gpu[0].geom = Some(placeholder);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
-        // the map decoded: the sculpt replaces the sphere
+        // some of it comes once the sphere is shown, then more of it: each time
+        // another shape stands in
+        for part in 1..=2 {
+            textures.test_sculpt_part(map);
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
+            geoms.insert(stands_in(part), entry(GeomState::Pending));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+            geoms.remove(&stands_in(part));
+            gpu[0].geom = Some(stands_in(part));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        }
+        // held no more (its entry left, and another one knows only that the map is
+        // missing): the shape made of it stays
+        textures.test_missing(map);
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        textures.test_sculpt_part(map);
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
+        let coarser = sculpt_stand_in(&textures, &map, (1, 1), gpu[0].geom);
+        assert_eq!(coarser, Some(GeomKey::SculptPlaceholder { hash: 1, lod: 1, part: 3 }));
+        // the map decoded: the sculpt replaces what stands in for it
         textures.test_sculpt_map(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         // being built: parked for it, until it is ready
