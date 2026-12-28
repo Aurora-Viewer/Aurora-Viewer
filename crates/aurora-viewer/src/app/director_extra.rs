@@ -321,12 +321,31 @@ impl App {
         crate::director_keys::sun(&self.director.d, self.world.eep.unturned_sun())
     }
 
+    /// The crowd's dance as an animation of our own inventory, its motion
+    /// loaded: the demo's inventory has none without AURORA_DEMO_INVENTORY.
+    fn director_demo_dance(&mut self) {
+        let dance = crate::demo::CROWD_DANCE_ANIM;
+        let bound = crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &self.scene.avatar_lib.rig);
+        self.scene.anims.insert(dance, std::sync::Arc::new(bound));
+        let agent = self.world.agent_id;
+        self.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+            id: uuid::Uuid::from_u128(8101),
+            name: aurora_i18n::tr!("world-inventory-demo-demo-animation").into(),
+            asset_type: 20,
+            inv_type: 19,
+            asset_id: dance,
+            creator: agent,
+            owner: agent,
+            ..Default::default()
+        }]);
+    }
+
     /// AURORA_DEMO_DIRECTOR=capture: a path flown by hand around our avatar
     /// (a slow circle that speeds up, the view on the avatar, a small shake),
     /// taken twenty times a second and made keyframes as Stop does; with
     /// `anim` the first keyframe also starts the first animation of the
-    /// inventory, which the third stops, and the second keyframe is given its
-    /// own lens and the evening.
+    /// inventory (a dance of the demo's own without one), which the third
+    /// stops, and the second keyframe is given its own lens and the evening.
     pub(super) fn director_extra_demo(&mut self, mode: &str) {
         if mode == "capture" {
             self.director.d.clear();
@@ -348,6 +367,9 @@ impl App {
             );
         }
         if mode == "anim" && self.director.d.track.len() >= 3 {
+            if director_key_rows::anim_choices(&self.world.inventory).is_empty() {
+                self.director_demo_dance();
+            }
             self.director_refresh_choices();
             let first = self.director.extra.choices.as_ref().and_then(|(_, list)| list.first().cloned());
             let d = &mut self.director.d;
