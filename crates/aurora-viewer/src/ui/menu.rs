@@ -2220,11 +2220,18 @@ fn point_row(index: usize) -> bool {
     true
 }
 
+/// The place of the selection while no row is lit: the arrows then start at
+/// the first row or at the last.
+const NONE_LIT: usize = usize::MAX;
+
 /// The selection after the arrow keys, over `count` rows, wrapping around
 /// at both ends.
 fn step_selection(selected: usize, count: usize, down: bool, up: bool) -> usize {
     if count == 0 {
         return 0;
+    }
+    if selected == NONE_LIT {
+        return if up && !down { count - 1 } else { 0 };
     }
     let selected = selected.min(count - 1);
     match (down, up) {
@@ -2471,7 +2478,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     let selected = if query_changed {
         // where an exact match wins, which row that is shows only once all
         // are drawn: none is lit on this frame, not the first one instead
-        Selected::At(if prefer_exact { usize::MAX } else { 0 })
+        Selected::At(if prefer_exact { NONE_LIT } else { 0 })
     } else if down || up {
         Selected::At(step_selection(state.selected, state.count, down, up))
     } else {
@@ -2547,15 +2554,17 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         // the arrows, the pointer or a new query light one; another row
         // that is gone (a label that changed) leaves its place lit
         let lost = f.pointed.is_none() && f.found.is_none() && matches!(&f.selected, Selected::Row(row) if row.identity.is_some());
-        state.selected = f
-            .pointed
-            .or(f.exact.filter(|_| query_changed))
-            .or(f.found)
-            .unwrap_or(if query_changed {
-                f.first.unwrap_or(0)
-            } else {
-                state.selected.min(f.selectable.saturating_sub(1))
-            });
+        state.selected =
+            f.pointed
+                .or(f.exact.filter(|_| query_changed))
+                .or(f.found)
+                .unwrap_or(if query_changed || state.selected == NONE_LIT {
+                    // only switches of Rendering types: none is lit until the
+                    // arrows or the pointer light one, or another row comes
+                    f.first.unwrap_or(if prefer_exact && f.selectable > 0 { NONE_LIT } else { 0 })
+                } else {
+                    state.selected.min(f.selectable.saturating_sub(1))
+                });
         if !lost {
             state.selected_row = f.keys.get(state.selected).cloned();
         }
@@ -2864,6 +2873,55 @@ mod tests {
         assert_eq!(run("avatars"), ["Avatars"]);
         // no exact name: the first row that switches nothing off
         assert_eq!(run("sky"), ["Sky presets"]);
+    }
+
+    /// Only switches found: none is lit until the arrows light one, and
+    /// Enter turns nothing off.
+    #[test]
+    fn enter_never_runs_a_rendering_types_switch_the_arrows_did_not_light() {
+        let p = crate::theme::Theme::default().palette();
+        // `late`: a place of that name is read once the switches are listed
+        let run = |keys: &[egui::Key], late: bool| {
+            let ctx = egui::Context::default();
+            let mut ran = Vec::new();
+            let mut frames = vec![vec![], vec![egui::Event::Text("types".into())], vec![], vec![], vec![]];
+            for key in keys {
+                let key = |pressed| egui::Event::Key {
+                    key: *key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frames.push(vec![key(true), key(false)]);
+            }
+            for (n, events) in frames.into_iter().enumerate() {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    searchable_with_prompt(ui, &p, "", true, |ui| {
+                        search_path(aurora_i18n::tr!("render-types-menu"), || {
+                            for name in ["types: Terrain", "types: Sky", "types: Water"] {
+                                if row(ui, &p, "", name, true, End::None, false).clicked() {
+                                    ran.push(name);
+                                }
+                            }
+                        });
+                        if late && n >= 3 && row(ui, &p, "", "types of roses", true, End::None, false).clicked() {
+                            ran.push("types of roses");
+                        }
+                    });
+                }));
+            }
+            ran
+        };
+        use egui::Key::{ArrowDown, ArrowUp, Enter};
+        assert!(run(&[Enter], false).is_empty());
+        assert_eq!(run(&[ArrowDown, Enter], false), ["types: Terrain"]);
+        assert_eq!(run(&[ArrowUp, Enter], false), ["types: Water"]);
+        assert_eq!(run(&[Enter], true), ["types of roses"]);
     }
 
     #[test]
