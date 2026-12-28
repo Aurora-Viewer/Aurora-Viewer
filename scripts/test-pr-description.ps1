@@ -103,13 +103,17 @@ Assert-Pr ((Test-PrTeamAuthor 'MEMBER') -and (Test-PrTeamAuthor 'OWNER') -and (T
 Assert-Pr (-not (Test-PrTeamAuthor 'CONTRIBUTOR') -and -not (Test-PrTeamAuthor 'FIRST_TIME_CONTRIBUTOR') -and -not (Test-PrTeamAuthor 'NONE')) 'Outside contributors may be closed.'
 
 # GitHub refuses a label description over 100 characters: the workflow creates
-# the label itself, so a longer one fails the first incomplete PR
-$labelLines = @(Select-String -Path (Join-Path $PSScriptRoot 'setup-labels.ps1'), (Join-Path $PSScriptRoot 'check-pr-description.ps1') -Pattern "(?:Desc = |description=)'?([^']+)'" -AllMatches)
+# its labels itself, so a longer one fails the first PR that needs it
+$labelLines = @(Select-String -Path (Join-Path $PSScriptRoot 'setup-labels.ps1'), (Join-Path $PSScriptRoot 'check-pr-description.ps1') -Pattern "(?:Desc = |Label\s+= )'([^']+)'" -AllMatches)
 foreach ($m in $labelLines.Matches) {
     $d = $m.Groups[1].Value
     Assert-Pr ($d.Length -le 100) "Label description over 100 characters ($($d.Length)): $d"
 }
-Assert-Pr ($labelLines.Count -ge 2) 'The label descriptions were not found.'
+# the two labels the workflow creates have the text of setup-labels.ps1
+$checkLabels = @($labelLines | Where-Object { $_.Filename -eq 'check-pr-description.ps1' } | ForEach-Object { $_.Matches[0].Groups[1].Value })
+$setupLabels = @($labelLines | Where-Object { $_.Filename -eq 'setup-labels.ps1' } | ForEach-Object { $_.Matches[0].Groups[1].Value })
+Assert-Pr ($checkLabels.Count -eq 2) "Two label descriptions expected in check-pr-description.ps1, got $($checkLabels.Count)."
+foreach ($d in $checkLabels) { Assert-Pr ($setupLabels -contains $d) "setup-labels.ps1 does not have the label description: $d" }
 
 # -BodyFile with a relative path: read from PowerShell's location, not from
 # the process's directory (Set-Location does not move that one), where a file
@@ -118,13 +122,18 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "pr-description-test-$([Guid]::NewG
 $processDirectory = [Environment]::CurrentDirectory
 try {
     foreach ($folder in 'here', 'elsewhere') { New-Item -ItemType Directory -Path (Join-Path $work "$folder/drafts") -Force | Out-Null }
-    [IO.File]::WriteAllText((Join-Path $work 'here/drafts/pr.md'), $good)
+    # complete for both checks: the local one also asks for the viewer test
+    $tried = $good -replace '- \[ \] Demo scenarios:', '- [x] Validated by the human before the PR: 2026-11-08, on the grid: the steps above'
+    [IO.File]::WriteAllText((Join-Path $work 'here/drafts/pr.md'), $tried)
+    [IO.File]::WriteAllText((Join-Path $work 'here/drafts/untried.md'), $good)
     [IO.File]::WriteAllText((Join-Path $work 'elsewhere/drafts/pr.md'), $template)
     [Environment]::CurrentDirectory = Join-Path $work 'elsewhere'
     Push-Location (Join-Path $work 'here')
     try {
         & "$PSScriptRoot/check-pr-description.ps1" -BodyFile drafts/pr.md 6>$null
         Assert-Pr ($LASTEXITCODE -eq 0) 'A relative -BodyFile must be read from the PowerShell location, not from the process directory.'
+        $said = (& "$PSScriptRoot/check-pr-description.ps1" -BodyFile drafts/untried.md 6>&1 | Out-String)
+        Assert-Pr ($LASTEXITCODE -eq 1 -and $said.Contains('Viewer test')) "A draft with no viewer test must be refused, got: $said"
         $refused = $null
         try { & "$PSScriptRoot/check-pr-description.ps1" -BodyFile drafts/missing.md 6>$null } catch { $refused = $_.Exception.Message }
         Assert-Pr ($refused -and $refused.Contains('not found') -and $refused.Contains('missing.md')) "A missing -BodyFile must be refused by name, got: $refused"
