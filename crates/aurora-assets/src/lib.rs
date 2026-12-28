@@ -44,6 +44,7 @@ pub mod material;
 pub mod mesh;
 pub mod mesh_lod;
 pub mod mesh_physics;
+mod resize;
 pub mod sealed;
 pub mod skeleton;
 pub mod wearable;
@@ -52,7 +53,7 @@ pub use anim::{
     Animation, JointMotion, StoredAnimation, native_joint_priorities, parse_animation, parse_animation_upload, prepare_animation_upload,
     rewrite_animation_upload,
 };
-pub use j2k::{DecodeTimings, DecodedImage, J2kInfo, bytes_for_discard, decode_j2k, decode_j2k_timed, j2k_info};
+pub use j2k::{DecodedImage, J2kInfo, bytes_for_discard, decode_j2k, j2k_info};
 pub use llm::{LlmMesh, LlmMorph, parse_llm};
 pub use material::{AlphaMode, PbrMaterial, TextureTransform, parse_material_asset};
 pub use mesh::{
@@ -92,7 +93,7 @@ pub enum AssetError {
     /// JSON parse failure.
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-    /// OpenJPEG failed to decode the codestream.
+    /// The JPEG 2000 codestream could not be decoded.
     #[error("jpeg2000 decode failed: {0}")]
     J2k(&'static str),
 }

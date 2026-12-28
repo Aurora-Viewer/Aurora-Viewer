@@ -67,6 +67,9 @@ pub mod pass {
 pub const FACE_FIRST: u32 = 8;
 /// System head, eyes, hair or eyelashes: hidden only in the main first-person view.
 pub const FACE_FIRST_PERSON_HIDDEN: u32 = 16;
+/// A face of the level an object is fading out of: the object's sphere is
+/// that of its new level already.
+pub const FACE_OLD_LEVEL: u32 = 32;
 
 /// `CullObject::flags`.
 pub mod object_flags {
@@ -94,6 +97,12 @@ pub mod object_flags {
     /// casting its shadow and in the reflections and probe captures, so
     /// that the subject keeps the scene's light (#2316).
     pub const UNSEEN: u32 = 512;
+    /// Its sphere holds every vertex it draws. Not said of what moves its vertices or stands for more
+    /// than it measured: an avatar's own body, flexible prims, plants, a mesh
+    /// that a skeleton's bind shape shears. A posed mesh's holds them only
+    /// while it is posed, not where `world_sphere` fell back on `sphere`.
+    /// The sun's cascades leave out no other caster (shadow_occlusion.rs).
+    pub const BOUNDED: u32 = 1024;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.
@@ -147,7 +156,11 @@ const COUNT_CLAMPED: usize = 51;
 const COUNT_PROBE_TRIS: usize = 52;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
-const COUNTS: usize = 53;
+/// Per cascade: the casters of its bins that the frame did not draw, the
+/// light being hidden from them, then their triangles (written by
+/// shadow_occlusion.wgsl, after this shader).
+pub(crate) const COUNT_SHADOW_LEFT: usize = 53;
+const COUNTS: usize = 59;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -217,6 +230,10 @@ pub mod frame_flags {
     /// moves (avatars, rigged meshes, physical objects) is left out of it,
     /// so that it leaves no dry patch following it.
     pub const SPOT_SHELTER: u32 = 16384;
+    /// The sun's cascades were drawn without the casters the light does not
+    /// reach (shadow_occlusion.rs): for the readback alone, set after the
+    /// frame's uniform was written, never read by the shader.
+    pub const SHADOWS_TESTED: u32 = 32768;
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -1134,6 +1151,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.get(i)
     }
 
+    /// Every entry, in order.
+    pub fn entries(&self) -> &[T] {
+        &self.mirror
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
@@ -1256,6 +1278,10 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// Per cascade: casters of its bins left out of the map, which the light
+    /// does not reach (shadow_occlusion.rs), and their triangles.
+    pub shadow_left: [u32; 3],
+    pub shadow_left_triangles: [u32; 3],
     /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
     /// capture.
     pub probe_triangles: u32,
@@ -1273,7 +1299,7 @@ impl CullCounts {
 
     /// Casters drawn in cascade `k`, depth only and alpha tested.
     pub fn cascade_draws(&self, k: usize) -> u32 {
-        self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]
+        (self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]).saturating_sub(self.shadow_left[k])
     }
 
     pub fn shadow_draws(&self) -> u32 {
@@ -1809,6 +1835,8 @@ impl GpuCull {
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.shadow_left = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + k]);
+                    c.shadow_left_triangles = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + 3 + k]);
                     c.probe_triangles = n[COUNT_PROBE_TRIS];
                     c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
                     c.seq = self.last.seq + 1;
@@ -1838,6 +1866,28 @@ impl GpuCull {
     /// Slots per bin: the `max_count` of the indirect count draws.
     pub fn cap(&self) -> u32 {
         self.cap
+    }
+
+    /// The bins and the spheres of the frame, for the lists of the sun's
+    /// casters (shadow_occlusion.rs). `faces`, `table`: the scene's faces and
+    /// objects.
+    pub(crate) fn casters<'a>(&'a self, faces: &'a wgpu::Buffer, table: &'a wgpu::Buffer) -> crate::shadow_occlusion::Casters<'a> {
+        crate::shadow_occlusion::Casters {
+            faces,
+            table,
+            bins: &self.args,
+            counts: &self.counts,
+            cap: self.cap,
+            slots: self.faces,
+            spheres: &self.spheres,
+            objects: self.objects,
+        }
+    }
+
+    /// This frame's cascades leave out the casters the light does not reach:
+    /// its counts say how many.
+    pub(crate) fn shadows_tested(&mut self) {
+        self.frame_flags |= frame_flags::SHADOWS_TESTED;
     }
 
     /// Byte offset of argument region `r` (a bin or a prepass copy).
@@ -1990,6 +2040,7 @@ mod tests {
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
+        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNTS) };
     }
 
     #[test]

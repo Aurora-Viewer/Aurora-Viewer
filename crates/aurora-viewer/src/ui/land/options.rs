@@ -21,6 +21,7 @@
 use super::general::set;
 use super::{Dialog, LandUi, View, check, dim, text};
 use crate::theme::Palette;
+use crate::ui::widgets::ChoiceList as _;
 use crate::world::World;
 use crate::world::land::{MIN_PARCEL_AREA, powers};
 use aurora_net::{ParcelInfo, parcel_flags as pf, region_flags as rf};
@@ -361,9 +362,9 @@ pub(super) fn show(
             egui::ComboBox::from_id_salt("land_category")
                 .selected_text(current)
                 .width(190.0)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (id, label) in categories() {
-                        if ui.selectable_label(id == parcel.category, label).clicked() && id != parcel.category {
+                        if crate::ui::widgets::choice_label(ui, id == parcel.category, label).clicked() && id != parcel.category {
                             extra = Some(Box::new(move |u| u.category = id as u8));
                         }
                     }

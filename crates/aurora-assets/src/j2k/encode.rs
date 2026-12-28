@@ -16,82 +16,26 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! JPEG 2000 encoding of uploads and inventory thumbnails, by pnj2k.
+//! JPEG 2000 encoding of uploads and inventory thumbnails, by Aurora's own
+//! encoder.
 //!
 //! The layers are those of Firestorm's release builds, which encode with
 //! Kakadu (`LLImageJ2CKDU::encodeImpl`, llimagej2ckdu.cpp): a first layer of
 //! `FIRST_PACKET_SIZE` (600) bytes, then 2,000 bytes and four times more
 //! each layer up to an eighth of the raw image, the whole of it in a last
-//! layer where reversible. pnj2k's Second Life preset
-//! (`EncodeParams::second_life`) is that schedule. Before it, Aurora encoded
-//! with OpenJPEG as `LLImageJ2COJ::encodeImpl` does (layers by compression
-//! ratio, the same 8:1 at the end); the preset puts the bytes where they
-//! show most, so a download cut early is sharper (the AV plan, task
-//! `pnj2k-trial`, has the measures). The levels follow `LLImageJ2COJ`: five,
-//! fewer where a side is under 32 pixels. An alpha that is opaque everywhere
-//! is kept, as before: the preset would drop it, and the callers (bakes,
-//! thumbnails, tests) expect the components they gave.
-//!
-//! pnj2k encodes as `ALImageJ2CRS::encodeImpl` has it encode in the Alchemy
-//! viewer (`indra/llimagej2crs/alimagej2crs.cpp`): the Second Life preset
-//! (`PNJ2K_PRESET_SECOND_LIFE`), reversible where asked
-//! (`PNJ2K_ENCODE_REVERSIBLE`), on an encoder a thread kept warm between
-//! encodes (`ThreadEncoder`, `threadEncoder`; [`ENCODER`] here, its
-//! parameters replaced for each encode, `Encoder::set_params`), and spread
-//! over the shared pool (`poolForCall`; `pool.rs`). What an image holds
-//! ([`TextureContent`], Alchemy's `EJ2CContent`, `llimagej2c.h`) picks
-//! pnj2k's profile for it (`contentOf`): colour through the colour
-//! transform and the preset's perceptual weighting of luminance, chroma
-//! and alpha, data (metallic-roughness, masks, sculpt maps) and normal maps
-//! unweighted and without the colour transform, a reversible normal map
-//! with whichever colour transform codes it smaller. The material import
-//! passes each map's content as Alchemy's `LLMaterialEditor` does
-//! (`convertToUploadFile(img, EJ2CContent::Normal / Data)`). Different
-//! from Alchemy: rows stay top to bottom (no `PNJ2K_ENCODE_FLIP_ROWS`), an
-//! opaque alpha is kept and the levels are `LLImageJ2COJ`'s (above), no
-//! comment is written (Alchemy writes the one `LLImageJ2C` passes), and the
-//! encode takes a share of the pool as a decode does where Alchemy gives it
-//! every thread.
-
-use std::cell::RefCell;
+//! layer where reversible. The levels are those of
+//! `LLImageJ2COJ::encodeImpl`: five, fewer where a side is under 32 pixels.
+//! What an image holds ([`TextureContent`]) is told apart as the Alchemy
+//! viewer does (`EJ2CContent`, `llimagej2c.h`; `contentOf`,
+//! `indra/llimagej2crs/alimagej2crs.cpp`), and the material import passes
+//! each map's content as its `LLMaterialEditor` does
+//! (`convertToUploadFile(img, EJ2CContent::Normal / Data)`). Different from
+//! Alchemy: rows stay top to bottom, an alpha that is opaque everywhere is
+//! kept (the bakes, thumbnails and tests expect the components they gave),
+//! and no comment is written.
 
 use super::AssetError;
-
-/// What a texture to encode holds (Alchemy's `EJ2CContent`,
-/// `indra/llimage/llimagej2c.h`): the encoder codes, weighs and resizes it
-/// by it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum TextureContent {
-    /// Base colour, emissive, any ordinary image: the colour transform, the
-    /// preset's perceptual weighting, resized in linear light.
-    #[default]
-    Colour,
-    /// Channels of packed data (metallic-roughness, masks, sculpt maps):
-    /// no colour transform, every channel weighed alike, averaged as it is.
-    Data,
-    /// A normal map: coded as data, resized with its vectors renormalised,
-    /// and uploaded lossless (`LLMaterialEditor`'s `force_lossless`).
-    Normal,
-}
-
-impl TextureContent {
-    /// pnj2k's profile for it (Alchemy's `contentOf`).
-    pub(crate) fn pnj2k(self) -> pnj2k::encode::Content {
-        match self {
-            TextureContent::Colour => pnj2k::encode::Content::Colour,
-            TextureContent::Data => pnj2k::encode::Content::Data,
-            TextureContent::Normal => pnj2k::encode::Content::Normal,
-        }
-    }
-}
-
-thread_local! {
-    /// The thread's pnj2k encoder, kept warm between encodes as
-    /// `ALImageJ2CRS` keeps one a thread (`ThreadEncoder`, `threadEncoder`,
-    /// alimagej2crs.cpp): its block coder and the wavelet's working memory
-    /// serve the next encode.
-    static ENCODER: RefCell<Option<pnj2k::Encoder>> = const { RefCell::new(None) };
-}
+pub use aurora_j2k::encode::TextureContent;
 
 /// Square, power-of-two RGB/RGBA thumbnails, 64–256 px (LLFloaterSimpleSnapshot).
 pub fn encode_thumbnail_j2k(width: u32, height: u32, components: u8, data: &[u8]) -> Result<Vec<u8>, AssetError> {
@@ -128,13 +72,6 @@ pub fn encode_texture_j2k_as(
     encode(width, height, components, data, lossless, content, 32 * 1024 * 1024)
 }
 
-/// The decomposition levels of an image: five, as `LLImageJ2COJ` sets
-/// (`numresolution` 6), fewer where the smaller side would go under one
-/// pixel.
-fn levels(width: u32, height: u32) -> u8 {
-    5.min(width.min(height).ilog2()) as u8
-}
-
 fn encode(
     width: u32,
     height: u32,
@@ -153,35 +90,15 @@ fn encode(
     {
         return Err(AssetError::invalid("invalid texture dimensions or pixels"));
     }
-    let params = pnj2k::EncodeParams::second_life()
-        .into_builder()
-        .reversible(lossless)
-        .content(content.pnj2k())
-        .levels(levels(width, height))
-        .drop_opaque_alpha(false)
-        .build()
-        .map_err(|e| {
-            log::warn!(target: "aurora_assets::j2k", "pnj2k encoder parameters: {e}");
-            AssetError::J2k("encoder parameters refused")
-        })?;
-    let image = pnj2k::ImageRef::new(data, width, height, width as usize * usize::from(components), components);
-    let share = super::pool::Share::take();
-    let encoded = ENCODER.with_borrow_mut(|slot| {
-        let encoder = match slot.take() {
-            Some(mut kept) => {
-                kept.set_params(params);
-                kept
-            }
-            None => pnj2k::Encoder::new(params),
-        };
-        let encoder = slot.insert(encoder);
-        match &share {
-            Some(share) => encoder.on(share).encode(&image),
-            None => encoder.encode(&image),
-        }
-    });
-    let bytes = encoded.map_err(|e| {
-        log::warn!(target: "aurora_assets::j2k", "pnj2k encode of {width}x{height}x{components}: {e}");
+    let picture = aurora_j2k::encode::Picture {
+        width: width as usize,
+        height: height as usize,
+        components: components.into(),
+        pixels: data,
+    };
+    // (32 MiB at most, more than any of these takes)
+    let bytes = aurora_j2k::encode::encode(&picture, lossless, content).map_err(|e| {
+        log::warn!(target: "aurora_assets::j2k", "encode of {width}x{height}x{components}: {e}");
         AssetError::J2k("image encoding failed")
     })?;
     if bytes.len() > maximum {
@@ -194,6 +111,14 @@ fn encode(
 mod tests {
     use super::super::decode_j2k;
     use super::*;
+
+    /// Its quality layers, and whether it goes through the colour transform
+    /// (COD, `SGcod`).
+    fn coding(encoded: &[u8]) -> (u16, bool) {
+        let cod = encoded.windows(2).position(|marker| marker == [0xFF, 0x52]).expect("COD");
+        let style = &encoded[cod + 6..cod + 9];
+        (u16::from_be_bytes([style[0], style[1]]), style[2] == 1)
+    }
 
     #[test]
     fn thumbnails_round_trip_without_losing_color_or_alpha() {
@@ -219,12 +144,13 @@ mod tests {
 
     #[test]
     fn levels_are_five_unless_a_side_is_small() {
-        assert_eq!(levels(2048, 2048), 5);
-        assert_eq!(levels(32, 512), 5);
-        assert_eq!(levels(16, 16), 4);
-        assert_eq!(levels(4, 4), 2);
-        let encoded = encode_texture_j2k(4, 4, 3, &[7; 48], true).expect("encode");
-        assert_eq!(super::super::j2k_info(&encoded).map(|i| i.levels), Some(2));
+        for (w, h, levels) in [(64, 64, 5), (32, 512, 5), (16, 16, 4), (4, 4, 2)] {
+            let pixels = vec![7; w as usize * h as usize * 3];
+            for lossless in [false, true] {
+                let encoded = encode_texture_j2k(w, h, 3, &pixels, lossless).expect("encode");
+                assert_eq!(super::super::j2k_info(&encoded).map(|i| i.levels), Some(levels), "{w} x {h}");
+            }
+        }
     }
 
     /// Each content round-trips losslessly, and a lossy one decodes to the
@@ -239,8 +165,7 @@ mod tests {
             let lossy = encode_texture_j2k_as(64, 64, 4, &pixels, false, content).expect("lossy");
             let decoded = decode_j2k(&lossy, 0).expect("decode");
             assert_eq!((decoded.width, decoded.height, decoded.components), (64, 64, 4), "{content:?}");
-            let cs = pnj2k::Codestream::parse(&lossy, pnj2k::Mode::Strict).expect("parse");
-            assert_eq!(cs.info().colour_transform, content == TextureContent::Colour, "{content:?}");
+            assert_eq!(coding(&lossy).1, content == TextureContent::Colour, "{content:?}");
         }
     }
 
@@ -250,9 +175,8 @@ mod tests {
     fn a_lossy_upload_takes_firestorm_s_layers() {
         let pixels: Vec<u8> = (0u64..512 * 512 * 3).map(|i| ((i * 7919) % 256) as u8).collect();
         let encoded = encode_texture_j2k(512, 512, 3, &pixels, false).expect("encode");
-        let cs = pnj2k::Codestream::parse(&encoded, pnj2k::Mode::Strict).expect("parse");
         // 600, 2000, 8000, 32000, then 98,304 (512 x 512 x 3 / 8)
-        assert_eq!(cs.info().layers, 5);
+        assert_eq!(coding(&encoded), (5, true));
         assert!(encoded.len() <= 512 * 512 * 3 / 8 + 1024, "{} bytes", encoded.len());
     }
 }
