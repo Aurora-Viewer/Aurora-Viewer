@@ -5599,7 +5599,9 @@ impl App {
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
-                    crate::ui::inventory::smart_store::load(crate::settings::account_dir(&l.agent_id));
+                    crate::ui::inventory::smart_store::load(
+                        crate::settings::account_dir(&l.agent_id).join(crate::ui::inventory::smart_store::FILE),
+                    );
                 }
                 // LLAgent::init: the FLY control is set before the first
                 // AgentUpdate when the last session of this account ended
@@ -9020,7 +9022,6 @@ impl App {
         crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
-        crate::ui::inventory::smart_store::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s

@@ -2985,7 +2985,6 @@ fn folder_window_contents(
 ) {
     controls::toolbar(ui, p, st, prefs);
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory-folder"));
-    controls::saved_search_warning(ui, p, smart_store::saving_disabled());
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
     let filtered = !st.search.trim().is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
@@ -4059,7 +4058,6 @@ fn inventory_contents(
 ) {
     controls::toolbar(ui, p, st, prefs);
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory"));
-    controls::saved_search_warning(ui, p, smart_store::saving_disabled());
     ui.add_space(3.0);
     let mut tab_ids = vec![0];
     let mut labels = vec![(aurora_i18n::tr!("common-inventory"), true)];
@@ -9584,29 +9582,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn saved_search_storage_warning_is_visible_only_when_saving_is_disabled() {
-        let palette = crate::theme::Theme::default().palette();
-        let label = aurora_i18n::tr!("inventory-smart-storage-disabled");
-        for disabled in [false, true] {
-            let ctx = egui::Context::default();
-            let output = headless_output(ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 220.0))),
-                    ..Default::default()
-                },
-                |ui| controls::saved_search_warning(ui, &palette, disabled),
-            ));
-            assert_eq!(
-                output
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)),
-                disabled
-            );
         }
     }
 

@@ -16111,19 +16111,11 @@ What the inventory must show with these scenarios:
   manually authored Name Is rule still matches the bare name. Quoted
   `"photo "`, `"(worn on left hand)"` and `""` match nothing in both modes;
   compare those results before and after conversion and reopening.
-- In a disposable account's local settings directory, a malformed
-  `inventory-smart-searches-v2.json` must remain unchanged after adding a
-  saved search. Both inventory styles and the advanced rule builder show
-  a warning that changes are lost on reconnect or restart. The same holds
-  for a malformed legacy file when v2 is absent. With both files absent, saving a search
-  creates the v2 file without a warning. Store tests exercise account
-  switching during the initial read, including colliding IDs and a
-  created-then-deleted early search, and verify the old file is merged
-  while the new account's store remains unchanged. A rapid A-to-B-to-A
-  switch while A's first load is pending must let B load independently,
-  then load A's merged searches before a later deletion is saved. A failed
-  worker spawn must not let the next login overtake a pending writer; a
-  failed read must release the next worker without replacing the file.
+- With only `inventory-smart-searches.json` in a disposable account's
+  local settings directory, reopen the saved searches, then save a Name
+  rule with significant spaces. This writes `inventory-smart-searches-v2.json`.
+  Changing the legacy list in an older viewer must not change the v2 list
+  when the newer viewer next opens it, even if the v2 list is empty.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.
