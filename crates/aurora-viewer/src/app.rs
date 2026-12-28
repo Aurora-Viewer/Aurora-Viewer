@@ -235,6 +235,7 @@ mod attention;
 mod audio_mute;
 mod avatar_render_settings;
 mod bridge;
+mod build_windows;
 mod busy_pause;
 mod gaming_mode;
 mod movelock;
@@ -304,10 +305,12 @@ mod gpu_stall;
 mod lod_repair_bar;
 mod moment_preview;
 mod parcel_music;
+mod photo_edit;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 mod autotune;
 mod avatar_align;
+mod command_search;
 mod debug_settings;
 mod draw_stepping;
 mod far_terrain;
@@ -354,6 +357,7 @@ mod photo_isolate;
 mod photo_reel;
 mod phototools;
 mod physics_editor;
+mod picture_order;
 mod placed_lights;
 mod plate_click;
 mod pointing;
@@ -710,6 +714,8 @@ pub struct App {
     vr_walk_override: crate::camera::vr::WalkOverride,
     vr_follow_flags: Option<u32>,
     vr_revision: u64,
+    /// A teleport has just arrived (`FrameParams::exposure_cut`).
+    exposure_cut: bool,
     vr_reference_generation: Option<u64>,
     vr_focused: bool,
     vr_toggle: bool,
@@ -781,6 +787,7 @@ pub struct App {
     /// The avatar render info and the complexity notice (app/render_info.rs).
     render_info: render_info::Tracker,
     panels: Panels,
+    command_search: ui::command_search::CommandSearch,
     /// Conversations and the mini-map as last frame left them (their
     /// startup settings follow an open or a close only).
     startup_windows: ui::StartupWindows,
@@ -1027,7 +1034,10 @@ pub struct App {
     /// settings are saved like the user's).
     demo_money_notices: Option<(bool, bool)>,
     look_focus: Option<(Vec3, Option<uuid::Uuid>)>,
-    look_cursor: (f32, f32),
+    /// The mouse, for the look-at: still or moving.
+    look_mouse: crate::world::lookat::Mouse,
+    /// The view was in mouselook at the last look-at.
+    look_mouselook: bool,
     look_root_at: Vec3,
     lr_since: Option<Instant>,
     /// When the jump key started being held (auto-fly after 0.5 s).
@@ -1163,7 +1173,9 @@ pub struct App {
     named_teleport: teleport_lookup::NamedTeleport,
     /// Refresh rate of the screen the window is on, followed while it runs.
     screen_rate: crate::screen_rate::ScreenRate,
-    /// The window has the keyboard focus (background frame cap).
+    /// The window has the keyboard focus (background frame cap). Yes too for
+    /// one that never had it, as a test's that opened behind the others: its
+    /// scripts run as in front. `seen_in_front` tells it apart.
     focused: bool,
     /// Autotune while it runs or holds its values (app/autotune.rs).
     autotune: autotune::State,
@@ -1343,6 +1355,8 @@ pub struct App {
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
     /// How much of its light objects this machine is given.
     far_limits: Option<crate::far_terrain::objects::Limits>,
+    /// The far land of the last frame, for the waves and the water under it.
+    far_drawn: Option<crate::scene::land_map::FarDrawn>,
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
@@ -1442,6 +1456,8 @@ pub struct App {
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
     busy_pause: busy_pause::BusyPause,
+    /// Photos and films in the Standard order (app/picture_order.rs).
+    picture_order: picture_order::PictureOrder,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -1593,8 +1609,8 @@ pub struct App {
     day_fetch: Option<(uuid::Uuid, env_day_editor::DayFetch)>,
     /// A Windlight day being read for the day editor's "Import".
     day_import: Option<std::sync::mpsc::Receiver<env_apply::DayImport>>,
-    /// The ExtEnvironment update an editor sent and waits for.
-    env_applying: Option<env_apply::Applying>,
+    /// The ExtEnvironment updates the editors sent and wait for, in order.
+    env_applying: Vec<env_apply::Applying>,
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
@@ -1828,6 +1844,20 @@ enum Bound {
     Nothing,
     Preferences,
     Toolbar,
+}
+
+/// `App::bound`: `palette` is an Alt+letter given to Command Search, else
+/// also typed into the chat bar; a shortcut only where the palette opens or
+/// closes now (`palette_here`), so elsewhere, on the login screen or under a
+/// dialog, a field still gets the letter.
+fn bound_to(toolbar: bool, triggered: bool, palette: bool, palette_here: bool) -> Bound {
+    if toolbar {
+        Bound::Toolbar
+    } else if alt_graph::bound_in(triggered, palette, palette_here) {
+        Bound::Preferences
+    } else {
+        Bound::Nothing
+    }
 }
 
 /// Whether the focused inventory list keeps a key it handles itself
@@ -2065,6 +2095,7 @@ fn wanted_opacity(settings: &Settings) -> ui::surface_opacity::Opacity {
         name_tags: settings.chat_bubble_opacity,
         minimap: settings.minimap_opacity,
         pie: settings.pie_opacity_override.then_some(settings.pie_opacity),
+        command_search: settings.command_search_opacity_override.then_some(settings.command_search_opacity),
     };
     if std::env::var_os("AURORA_DEMO").is_some() {
         return ui::surface_opacity::demo_override(opacity);
@@ -2491,7 +2522,14 @@ impl App {
         }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
-        let mut scene = Scene::new(cache, lib.clone());
+        // the store of the grid chosen last, for the login screen's sounds; the
+        // login itself goes to the store of its own grid (`change_store`)
+        let store = if std::env::var_os("AURORA_DEMO").is_none() {
+            crate::cache::grid_store(&cache, &settings.grid, &settings.login_uri())
+        } else {
+            cache
+        };
+        let mut scene = Scene::new(store, lib.clone());
         scene.jobs.execute(|| {
             crate::movement::strokes::pack();
         });
@@ -2566,6 +2604,7 @@ impl App {
             vr_walk_override: crate::camera::vr::WalkOverride::default(),
             vr_follow_flags: None,
             vr_revision: 0,
+            exposure_cut: false,
             vr_reference_generation: None,
             vr_focused: false,
             vr_toggle: false,
@@ -2604,6 +2643,7 @@ impl App {
             render_info: Default::default(),
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
+            command_search: Default::default(),
             chat_ui,
             toolbar_ui: Default::default(),
             dock_layout: Default::default(),
@@ -2722,7 +2762,8 @@ impl App {
             demo_earning: None,
             demo_money_notices: None,
             look_focus: None,
-            look_cursor: (0.0, 0.0),
+            look_mouse: Default::default(),
+            look_mouselook: false,
             look_root_at: Vec3::X,
             lr_since: None,
             up_since: None,
@@ -2907,6 +2948,7 @@ impl App {
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
+            far_drawn: None,
             far_regions_ui: Default::default(),
             options_ui: Default::default(),
             options_close_save: Default::default(),
@@ -2956,6 +2998,7 @@ impl App {
             session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
+            picture_order: Default::default(),
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -3046,7 +3089,7 @@ impl App {
             day_editor: Default::default(),
             day_fetch: None,
             day_import: None,
-            env_applying: None,
+            env_applying: Vec::new(),
             env_beacons_saved: None,
             demo: false,
             demo_shirts: None,
@@ -3194,6 +3237,22 @@ impl App {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
             crate::world::rlva::Boundary::Refused => {
+                if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                    ..
+                }) = &cmd
+                {
+                    self.build.running_refused(*object_id, *item_id, *running);
+                    self.script_editors.running_refused(
+                        aurora_net::scripts::ScriptTarget {
+                            object: *object_id,
+                            item: *item_id,
+                        },
+                        *running,
+                    );
+                }
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
@@ -3213,6 +3272,12 @@ impl App {
                 return;
             }
         }
+        // (the answer to it is told from what the region sends by itself)
+        if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+            self.world.objects.asked_again(*handle, local_ids);
+        }
+        // (not before: a payment refused above waits for no answer)
+        self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
         // one grant of rights in flight per friend (world/friend_rights.rs):
         // a newer choice waits for the server's answer to the one sent
         if let NetCommand::GrantUserRights { friend, rights } = cmd
@@ -3241,6 +3306,12 @@ impl App {
         }
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
+        }
+        if let NetCommand::Build(
+            aurora_net::build::BuildCmd::Undo { handle, ids, .. } | aurora_net::build::BuildCmd::Redo { handle, ids, .. },
+        ) = &cmd
+        {
+            self.world.objects.note_undone(*handle, ids);
         }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
@@ -3388,11 +3459,14 @@ impl App {
                 let code = blocked.code.clone();
                 self.world.apply(NetEvent::TeleportAccessBlocked(blocked));
                 // the prompt replaces the simulator's reason and its popup
-                self.world.apply(NetEvent::TeleportFailed {
+                let failed = self.world.apply(NetEvent::TeleportFailed {
                     reason: String::new(),
                     code: Some(code),
                     region: String::new(),
                 });
+                if let Some(e) = failed {
+                    self.on_app_event(e);
+                }
                 return;
             }
         }
@@ -3616,6 +3690,13 @@ impl App {
                 for ev in self.build_demo.reply(&self.world, b) {
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
+                    }
+                }
+                if let aurora_net::build::BuildCmd::Cap { cap, body, .. } = b
+                    && cap == "RenderMaterials"
+                {
+                    for (id, material) in crate::build::demo_sim::DemoSim::store_materials(&mut self.world, body) {
+                        self.scene.legacy_mats.insert(id, material);
                     }
                 }
                 return;
@@ -4148,10 +4229,16 @@ impl App {
     /// decides it (`build_keyboard` there; `Shortcut::takes_press`).
     fn build_takes_press(&self, key: &winit::keyboard::Key, code: KeyCode, mods: Mods) -> bool {
         let build_keyboard = self.in_world()
-            && self.windows_drawn()
+            && self.build_reads_keys()
             && !self.egui_ctx.egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(&self.egui_ctx);
-        crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, build_keyboard)
+        crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, self.photo_full_frame(), build_keyboard)
+    }
+
+    /// The build tools read their shortcuts this frame: with the interface's
+    /// windows, or over the photo mode (app/photo_edit.rs).
+    fn build_reads_keys(&self) -> bool {
+        self.windows_drawn() || self.photo_edit_hears()
     }
 
     /// Nearby chat in bubbles above the heads (#673); AURORA_DEMO_CHAT_BUBBLES
@@ -4405,6 +4492,17 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        // before anything of the grid can be asked for (never in the demo,
+        // which returned above)
+        let store = crate::cache::grid_store(&crate::settings::asset_cache_dir(), &self.settings.grid, &req.login_uri);
+        if self.scene.change_store(&store) {
+            // (the windows' own copies too: a held one is never asked again)
+            let images = self.ui_image_cache.take_all();
+            self.drop_ui_images(images);
+            self.forget_inventory_hover_images();
+            // (it can outlive the picture it was made from)
+            self.land_ui.band = None;
+        }
         self.net.login(req);
     }
 
@@ -4449,14 +4547,18 @@ impl App {
         self.build.session_ended();
         // (as `BuildTool::close` leaves it)
         self.settings.build.edit_linked = false;
+        // nor the windows the photo mode had put away
+        self.snapshots.edit.forget();
         // the object profile has an editor of its own
         self.object_profile = Default::default();
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.command_search.close();
         self.vf_end_session();
+        self.director.session_ended();
         self.attention.title.set_account(None);
-        self.placed_reset();
+        self.placed_end_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -4543,6 +4645,7 @@ impl App {
         self.options_ui.clear_chat_log_status();
         self.options_ui.chat_log_switch_offer = None;
         self.options_ui.chat_log_share_offer = None;
+        self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
         // A preview can already own large buffered downloads.
@@ -4634,7 +4737,7 @@ impl App {
         self.day_editor.forget_saves();
         self.day_fetch = None;
         self.day_import = None;
-        self.env_applying = None;
+        self.env_applying.clear();
         self.env_beacons_frame();
         self.world.eep.clear_edit();
         // the favourites as they are at the end of the session, for the
@@ -4787,17 +4890,10 @@ impl App {
         if self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
             return;
         }
-        if let NetEvent::MoneyTransaction {
-            success,
-            kind,
-            dest,
-            ref description,
-            ..
-        } = ev
-        {
+        if let NetEvent::MoneyTransaction { .. } = ev {
             self.record_money(&ev);
             self.world.payment(&ev);
-            self.pay_ui.on_transaction(success, kind, dest, description);
+            self.pay_ui.on_money(&ev, self.world.agent_id);
             return;
         }
         if let NetEvent::Balance(balance) = ev {
@@ -5355,6 +5451,11 @@ impl App {
                     running,
                     compile,
                 );
+                let target = aurora_net::scripts::ScriptTarget {
+                    object: object_id,
+                    item: item_id,
+                };
+                self.retry_script_running_confirmation(target, running);
             }
             NetEvent::PhysicsProperties { handle, prims } => self.build.on_physics_properties(&self.world, handle, prims),
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
@@ -5587,6 +5688,16 @@ impl App {
                         crate::settings::account_dir(&l.agent_id).join(crate::world::parcel_env::file_name(&grid)),
                     )
                 };
+                // the studio lights kept on, on the grid of the login; the
+                // demo keeps them in memory
+                let kept_lights = if self.demo {
+                    crate::demo::light_texture::kept_file()
+                } else {
+                    let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, false);
+                    let name = crate::snapshot::kept_lights::file_name(&grid);
+                    Some(crate::settings::account_dir(&l.agent_id).join(name))
+                };
+                self.placed_begin_session(kept_lights);
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
@@ -5804,6 +5915,7 @@ impl App {
                 self.send(NetCommand::SetAlwaysRun(self.walk_run()));
                 // (a border crossing leaves the camera where it is)
                 if !self.world.arrived_by_crossing {
+                    self.exposure_cut = true;
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
@@ -6153,6 +6265,7 @@ impl App {
             // Alt held: the grab tool has the free cursor, the view stays
             if !self.alt_cursor.free() {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
+                self.look_mouse.looked(dx, dy);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
             self.camera.orbit_drag(dx, dy, s, &mut self.world.agent);
@@ -6762,13 +6875,12 @@ impl App {
     /// What a key press is bound to, the toolbar's shortcut first.
     fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
         let input = Input::key(code);
-        if self.toolbar_shortcut(&input, mods).is_some() {
-            Bound::Toolbar
-        } else if self.settings.keybinds.triggered(&input, mods).is_some() {
-            Bound::Preferences
-        } else {
-            Bound::Nothing
-        }
+        bound_to(
+            self.toolbar_shortcut(&input, mods).is_some(),
+            self.settings.keybinds.triggered(&input, mods).is_some(),
+            mods.alt && !mods.ctrl && self.command_search_enabled() && self.settings.keybinds.command_search_key(input, mods),
+            self.command_search_here(),
+        )
     }
 
     /// A key or a bindable mouse button changed state.
@@ -7118,8 +7230,21 @@ impl App {
                 ) {
                     return;
                 }
-                if let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props) {
-                    self.activate_object_action(target, idx, point, Some(hud_ray));
+                match crate::interaction::target(&self.world, idx, &self.interactions.props) {
+                    Some(target) if crate::interaction::hud_takes_press(&target) => {
+                        self.activate_object_action(target, idx, point, Some(hud_ray));
+                    }
+                    // A HUD that is neither touchable nor physical does not
+                    // take the press: LLToolPie::handleLeftClickPick ends in
+                    // LLTool::handleMouseDown (unhandled), and
+                    // LLViewerInput::scanMouse sends the button to the
+                    // scripts that took it, as on the ground below. Vehicles
+                    // rely on it: an empty HUD over the screen keeps the
+                    // click off physical objects and still reaches their
+                    // llTakeControls (#6228). In Object View no LBUTTON goes
+                    // out, as on the world below, where it counts as Alt.
+                    _ if !self.object_view => self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP)),
+                    _ => {}
                 }
             }
             return;
@@ -7459,6 +7584,14 @@ impl App {
             }
         }
         self.look_at_privacy = Some(privacy);
+        // out of mouselook: its target, which never times out and outranks
+        // the cursor's, is cleared (LLAgent::endAnimationUpdateUI,
+        // indra/newview/llagent.cpp); before the focus, which can be what
+        // ended mouselook
+        let mouselook = self.camera.mouselook();
+        if std::mem::replace(&mut self.look_mouselook, mouselook) && !mouselook {
+            self.set_look_at(lookat::CLEAR, None, glam::DVec3::ZERO);
+        }
         // the camera aims at a point (Ctrl+Alt+click, zoom): FOCUS, then CLEAR
         let focus = self
             .camera
@@ -7496,8 +7629,7 @@ impl App {
         let turning = root_at.dot(self.look_root_at) <= 0.95;
         self.look_root_at = root_at;
         let (cx, cy) = self.cursor_pos;
-        let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
-        self.look_cursor = (cx, cy);
+        let still = self.look_mouse.still((cx, cy));
         let (kind, object, offset) = if still && !turning {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
@@ -8837,7 +8969,7 @@ impl App {
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
-            let usual = gaming_mode::event_budget(self.gaming_mode.on, self.outside.focused());
+            let usual = gaming_mode::event_budget(self.gaming_mode_rests(), self.outside.focused());
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
@@ -8929,6 +9061,8 @@ impl App {
         if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
+        // (after the logout. What it starts is waited for last, below)
+        self.director_end_films();
         if self.capture.is_none() {
             ui::layout::save(&self.egui_ctx);
         }
@@ -8975,6 +9109,10 @@ impl App {
             .finish(self.world.agent_id, self.world.block_notes_dir().as_deref());
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the studio lights kept on, a slider still held included
+        self.placed_save();
+        // the saved interfaces the disk refused, tried once more
+        self.toolbar_ui.notecards.library.save_before_exit();
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
@@ -8992,8 +9130,13 @@ impl App {
         self.world.block_notes.save_before_exit(self.world.block_notes_dir().as_deref());
         crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
+        crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
+        // once everything is saved: an encoder may need a while, and a quit
+        // over a stalled graphics card ends the process after 10 s
+        // (`close_while_gpu_stalled`)
+        self.director_finish_before_exit(Duration::from_secs(20));
         event_loop.exit();
     }
 
@@ -9007,7 +9150,7 @@ impl App {
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
-            let of_a_test = forced_window_size().is_some() || std::env::var_os("AURORA_CAPTURE").is_some();
+            let of_a_test = of_a_test() || std::env::var_os("AURORA_CAPTURE").is_some();
             if !of_a_test && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
                 // The last restored size and position already belong to a maximized window.
@@ -9069,7 +9212,7 @@ impl App {
         let done = *update == aurora_render::DlssUpdate::Done;
         let in_world = self.in_world();
         let mut answer = None;
-        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).show(ctx, |ui| {
+        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).unasked().show(ctx, |ui| {
             ui.set_max_width(430.0);
             ui.heading(if done {
                 aurora_i18n::tr!("dlss-update-title")
@@ -9168,7 +9311,7 @@ impl App {
         let Some(t) = self.geom_changed else {
             return;
         };
-        if t.elapsed() < Duration::from_millis(300) || self.capture.is_some() || forced_window_size().is_some() {
+        if t.elapsed() < Duration::from_millis(300) || self.capture.is_some() || of_a_test() {
             return;
         }
         self.geom_changed = None;
@@ -9227,12 +9370,41 @@ impl App {
         }
     }
 
+    /// Where the settings keep the window, on the screens there are now, and
+    /// the screen it is on: for the window made at the start, and for the one
+    /// that replaces a minimized window (`replace_renderer`). None leaves the
+    /// place to the system.
+    fn kept_placement(
+        &self,
+        event_loop: &ActiveEventLoop,
+        logical_size: (u32, u32),
+    ) -> Option<(winit::dpi::PhysicalPosition<i32>, Option<winit::monitor::MonitorHandle>)> {
+        let saved_position = self.settings.window_x.zip(self.settings.window_y)?;
+        // (a screen the system no longer describes is not one to open on:
+        // window_display::described, screen_info.rs)
+        let (monitors, displays) = crate::window_display::described(event_loop.available_monitors());
+        let home = crate::window_display::monitor_index(event_loop.primary_monitor().as_ref(), &displays).unwrap_or(0);
+        let placement = if self.settings.window_display_recovery {
+            crate::window_display::restore_placement(
+                self.settings.window_display.as_ref(),
+                Some(saved_position),
+                None,
+                logical_size,
+                &displays,
+                home,
+            )
+        } else {
+            crate::window_display::reachable_placement(&displays, saved_position)
+        }?;
+        Some((placement.position, monitors.get(placement.monitor_index).cloned()))
+    }
+
     /// Apply the saved setting after Preferences changes, or after a shortcut.
     /// Runs only when the setting moved away from what was last applied: a
     /// full screen the system entered or left by itself (the macOS green
     /// button, a window manager's rule) is left alone.
     fn apply_fullscreen_setting(&mut self) {
-        if self.capture.is_some() || forced_window_size().is_some() {
+        if self.capture.is_some() || of_a_test() {
             return;
         }
         let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else {
@@ -9505,11 +9677,14 @@ impl App {
             return false;
         };
         self.world.apply(NetEvent::TeleportStarted { flags: 0 });
-        self.world.apply(NetEvent::TeleportFailed {
+        let failed = self.world.apply(NetEvent::TeleportFailed {
             code: Some(reason.clone()),
             reason,
             region: String::new(),
         });
+        if let Some(e) = failed {
+            self.on_app_event(e);
+        }
         true
     }
 
@@ -9885,6 +10060,9 @@ impl App {
     /// What the build floater asked for (build::ui::Request).
     fn on_build_request(&mut self, r: crate::build::ui::Request) {
         use crate::build::ui::Request;
+        if photo_edit::request_waits_behind(&r) {
+            self.photo_window_waits();
+        }
         match r {
             Request::ExportLayoutNotecard { name, text } => {
                 let profile = crate::build::layout::Profile::read(&text);
@@ -9963,6 +10141,21 @@ impl App {
     /// Send what the build tools queued.
     fn flush_build(&mut self) {
         for mut c in std::mem::take(&mut self.build.out) {
+            if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                object_id,
+                item_id,
+                running,
+                ..
+            }) = &c
+            {
+                self.script_editors.request_running(
+                    aurora_net::scripts::ScriptTarget {
+                        object: *object_id,
+                        item: *item_id,
+                    },
+                    *running,
+                );
+            }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",
             // permissions_out.accumulate in can_use_objects_material).
@@ -10192,10 +10385,12 @@ impl App {
 
     /// CTRL + wheel cycles the edit selection before HUD, media or camera zoom.
     fn on_build_scroll(&mut self, delta: f32) -> bool {
-        if self.build.replacement_active() {
+        if self.build.open && self.build.replacement_active() {
             return true;
         }
-        if !self.ctrl || self.alt || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
+        // (Ctrl + Shift + wheel tilts the viewfinder's camera, Edit on too)
+        let tilts = self.shift && self.viewfinder_on();
+        if !self.ctrl || self.alt || tilts || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
             self.build.reset_selection_wheel();
             return false;
         }
@@ -10462,7 +10657,9 @@ impl App {
         // (LLToolComp*::handleMouseDown), never a selection: the object
         // under the handle, the floor behind an attachment's arrow for
         // instance, must not turn us (#4102).
+        // (nor in the photo mode, where our avatar keeps its pose)
         if let Some(idx) = target
+            && !self.photo_full_frame()
             && selection_turn::press_selects(self.build.tool, self.build.manip.drag.is_some(), !self.build.selection.is_empty())
             && let Some(bounds) = self.build.bounds(&self.world, Instant::now())
         {
@@ -12079,6 +12276,11 @@ impl App {
             self.ui_image_cache.used(&own.sl_image, now);
         }
         let gone = self.ui_image_cache.evict(self.scene.textures.stats.pressure > 0, now);
+        self.drop_ui_images(gone);
+    }
+
+    /// The images the cache let go: whatever shows one again asks for it.
+    fn drop_ui_images(&mut self, gone: Vec<uuid::Uuid>) {
         if gone.is_empty() {
             return;
         }
@@ -12362,9 +12564,20 @@ impl App {
             match result {
                 ActionResult::Slurl(url) => self.egui_ctx.copy_text(url),
                 ActionResult::Map(global) => {
-                    self.show_on_map(global.x, global.y, global.z as f32);
+                    if command_search::may_show_on_map(&self.world.rlva, false) {
+                        self.show_on_map(global.x, global.y, global.z as f32);
+                    }
+                }
+                ActionResult::SearchMap(global) => {
+                    if command_search::may_show_on_map(&self.world.rlva, true) {
+                        self.show_on_map(global.x, global.y, global.z as f32);
+                    }
                 }
                 ActionResult::Unavailable => self.inventory_ui.message = aurora_i18n::tr!("inventory-landmark-location-unknown").into(),
+                // the inventory may be closed: said where it is seen
+                ActionResult::SearchUnavailable => {
+                    self.world.system_message(aurora_i18n::tr!("inventory-landmark-location-unknown"));
+                }
             }
         }
         // the favourites the login screen will offer (app/login_favorites.rs)
@@ -12658,7 +12871,7 @@ impl App {
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
         let (focused, minimized) = effective_window_state(self.in_front(), minimized, presenting);
-        self.scene.textures.set_window_state(focused, minimized);
+        self.scene.textures.set_window_state(focused, minimized, self.director_film());
         // (gaming mode gives the textures back too, app/gaming_mode.rs)
         self.scene.textures.set_stepped_back(self.gaming_mode_pauses());
         // (a demo or a timed run neither publishes nor reads, instances.rs)
@@ -12673,7 +12886,7 @@ impl App {
             !self.demo && !timed,
             crate::instances::Own {
                 usage: self.scene.textures.video_usage(),
-                active: self.in_front() && !minimized,
+                active: self.seen_in_front() && !minimized,
                 luid: self.scene.textures.card_luid(),
             },
             switch,
@@ -13110,7 +13323,6 @@ impl App {
         if shift != Vec3::ZERO {
             self.camera.shift(shift);
             self.capture_360.shift(shift);
-            self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
             // and the views given back later (as at a teleport's arrival)
             let saved = [
@@ -13126,11 +13338,17 @@ impl App {
                 ap.shift(shift);
             }
             self.scene.tumbleweeds.shift(shift);
+            self.scene.light_pillars.shift(shift);
             self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
                 gfx.renderer.shift_world(shift);
             }
+        }
+        // (a teleport too, which moves nothing above)
+        if self.director.follow_region(self.world.main_origin()) {
+            crate::ui::director_drag::end_drag(&self.egui_ctx);
+            self.director_publish_thumbnails();
         }
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
@@ -13190,6 +13408,11 @@ impl App {
                 self.on_app_event(e);
             }
             if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
+            // AURORA_DEMO_HALL=1,<seconds>: a panel of its roof goes and comes
+            // (not between two tiles of a photo)
+            if !still && let Some(e) = crate::demo::hall::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
@@ -13677,15 +13900,15 @@ impl App {
                 aspect: self.camera_aspect(),
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
-                build_mode: self.build.open,
-                edit_tracking: if poser_auto_moves {
+                build_mode: self.build.open && !self.photo_full_frame(),
+                edit_tracking: photo_edit::edit_tracking(
+                    poser_auto_moves,
                     self.camera
                         .focus_object_id()
-                        .filter(|id| self.build.edits_object(&self.world, id))
-                        .map(|_| self.settings.build.follow_edit_object)
-                } else {
-                    Some(false)
-                },
+                        .is_some_and(|id| self.build.edits_object(&self.world, &id)),
+                    self.photo_full_frame(),
+                    self.settings.build.follow_edit_object,
+                ),
                 eye_offset: None,
                 eye_midpoint: None,
                 follow_joint_offset: None,
@@ -13885,12 +14108,19 @@ impl App {
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs)
+        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
+        // nor while the video memory has no room for it
         let msaa = match self.settings.antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
         crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        // (as it was at its start for the parts of a photo, the faces of a 360°
+        // picture and the frames of a film rendered to files: they would not
+        // match otherwise)
+        if !self.snapshots.drawing() && !self.capture_360.capturing() && !self.director_rendering() {
+            crate::scene::blend_order::set_exact_refused(self.last_render.blend_exact_refused);
+        }
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
             if mode >= 8 {
                 log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
@@ -14307,7 +14537,13 @@ impl App {
                 self.build.cam = crate::build::geom::Cam::for_hud(view, self.egui_ctx.pixels_per_point());
             }
             let pan =
-                if studio_view.is_none() && self.build.open && self.build.tool == crate::build::Tool::Edit && self.camera.third_person() {
+                // (nor in the photo mode: the framing never moves by itself)
+                if studio_view.is_none()
+                    && !self.photo_full_frame()
+                    && self.build.open
+                    && self.build.tool == crate::build::Tool::Edit
+                    && self.camera.third_person()
+                {
                     self.build
                         .manip
                         .camera_pan(&self.settings.build, &self.build.cam, self.cursor_pos, dt)
@@ -14347,10 +14583,11 @@ impl App {
             // What the build tools draw in the world goes with it, all of
             // it: the outlines here, the faces' halo and pattern, and below
             // the Create tool's preview, the holograms and the physics
-            // shapes. The tools may be open behind the photo view, or in a
-            // window outside. (Nor in an inventory item's picture, from its
+            // shapes. In the photo mode, only while Edit is on, and never in
+            // the photo (app/photo_edit.rs). (Nor in an inventory item's picture, from its
             // bare frame to its capture: `ImageJobs::photo_pending`, #5652.)
-            let bare = self.photo_full_frame()
+            let marks = photo_edit::marks_shown(self.photo_full_frame(), self.photo_editing(), self.snapshots.capturing.is_some());
+            let bare = !marks
                 || self.director_playing()
                 || self.director_filming()
                 || self.interface.ui_off
@@ -14531,7 +14768,7 @@ impl App {
                     channel_volume: self.media_volume(),
                     agent_speed: self.world.agent.velocity.length(),
                     window_focused: effective_window_state(self.in_front(), false, self.vr_camera.is_some()).0,
-                    gaming_mode: self.gaming_mode.on,
+                    gaming_mode: self.gaming_mode_rests(),
                     net: (!self.demo).then(|| (self.net.runtime(), self.net.caps_http())),
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),
@@ -14691,6 +14928,16 @@ impl App {
                 } else {
                     world_clock()
                 };
+                let t_part = Instant::now();
+                let around = self.land_around();
+                let views = crate::scene::land_map::Views {
+                    second: cull.second.is_some(),
+                    headset: gfx.renderer.vr_engaged(),
+                };
+                // (turned off since: it hides no water)
+                let far = self.far_drawn.as_ref().filter(|_| self.far_terrain_shown(studio_view.is_some()));
+                self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
+                self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -15004,8 +15251,11 @@ impl App {
                 &self.net.stats,
             );
             self.demo_tp_start = None;
-            self.world.give_up_arrival();
+            let failed = self.world.give_up_arrival();
             self.net.send(NetCommand::ArrivalGivenUp);
+            if let Some(e) = failed {
+                self.on_app_event(e);
+            }
         }
         let tp = self.world.teleporting && self.world.tp_show_progress && matches!(self.screen, Screen::World);
         if tp && !self.was_teleporting {
@@ -15093,9 +15343,7 @@ impl App {
             );
         if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             env = Environment::from_eep(
-                &crate::world::eep::SkyFrame::with_sun(
-                    glam::Quat::from_rotation_z(self.avatar_studio.yaw) * Vec3::new(0.3, -0.4, 0.86).normalize(),
-                ),
+                &crate::avatar_studio::sky(self.avatar_studio.yaw, !self.placed_only()),
                 &crate::world::eep::WaterFrame::default(),
                 glam::Vec2::ZERO,
                 64.0,
@@ -15290,32 +15538,70 @@ impl App {
                     &mut self.scene.lists.particles,
                 );
             }
+            // Aurora Weather's light pillars, over the lamps at night (none
+            // with the local lights off: no lamp is lit then)
+            let look = self
+                .weather_now
+                .pillar_look()
+                .filter(|_| !scene_paused && studio_view.is_none() && self.settings.local_light_count > 0);
+            let mut out = std::mem::take(&mut self.scene.lists.particles);
+            self.scene.draw_light_pillars(
+                &self.world,
+                look,
+                &crate::scene::light_pillars::PillarView {
+                    eye: self.camera.position,
+                    range: self.settings.draw_distance,
+                    night: aurora_render::night(env.sky.sun_dir),
+                    now: effects_now(),
+                    // (the faces of a 360° snapshot must match at their edges)
+                    // from the frame that freezes the world for them on
+                    dt: if frozen && self.capture_360.capturing() { 0.0 } else { dt },
+                    world_dt,
+                },
+                &|record| {
+                    let record = gfx.renderer.records.get(record);
+                    record.map_or_else(Default::default, crate::scene::light_pillars::Shine::of)
+                },
+                &mut out,
+            );
+            self.scene.lists.particles = out;
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
-            let placed = self.placed_lights_frame(&mut gfx.renderer);
-            let view = crate::scene::lights::LightView {
-                eye: self.camera.position,
-                forward: self.camera.forward(),
-                // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
-                range: self.settings.draw_distance,
-                dt,
-                projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
-                projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
-                    Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
-                    gfx.renderer.max_texture_dimension(),
-                ),
-                placed_shadows: self.photo_shadow_quality() > 0,
-                others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
-            };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &placed)
+        let placed = if in_world && !scene_paused {
+            self.placed_lights_frame(&mut gfx.renderer)
         } else {
-            (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
+            Vec::new()
         };
-        let (lights, spot_shadows) = self.with_moment_light(lights, spot_shadows);
+        let light_view = in_world.then(|| crate::scene::lights::LightView {
+            eye: self.camera.position,
+            forward: self.camera.forward(),
+            // the frame's own view, even when the culling is frozen
+            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            range: self.settings.draw_distance,
+            dt,
+            projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
+            projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
+                Settings::shadow_params_of(self.photo_shadow_quality()).0,
+                crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+                gfx.renderer.max_texture_dimension(),
+            ),
+            placed_shadows: self.placed_shadows(),
+            // (the Avatar Studio shows none of the world: none of its lights)
+            world_lights: studio_view.is_none() && !self.placed_only(),
+            others_attached_lights: self.settings.others_attached_lights,
+            max_lights: self.settings.local_light_count as usize,
+            photo: self.snapshots.capturing.is_some(),
+        });
+        let (lights, spot_shadows) = match &light_view {
+            Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
+            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
+        };
+        // (nor do the moments light the Studio's own stage)
+        let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
+            (lights, spot_shadows)
+        } else {
+            self.with_moment_light(lights, spot_shadows)
+        };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
@@ -15328,6 +15614,10 @@ impl App {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
             }
+            // AURORA_DEMO_PROBE_REFRESH: every capture again, a few times
+            if crate::scene::probes::demo_refresh_due(self.frame_count) {
+                self.probes.refresh();
+            }
             // (the renderer's irr_capture)
             self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
             // (its fades go on in the photo mode's frozen world, as the rez
@@ -15338,14 +15628,20 @@ impl App {
             } else {
                 effects_now()
             };
-            self.probes.update(
+            let mut probes = self.probes.update(
                 &self.scene,
                 &self.world,
                 self.camera.position,
                 env.probe_ambiance,
                 world_now(),
                 fade_now,
-            )
+            );
+            // (without the moments' lights, which follow the camera and are
+            // over before the next capture)
+            if let Some(view) = &light_view {
+                self.scene.probe_lights(&self.world, &mut gfx.renderer, view, &placed, &mut probes);
+            }
+            probes
         } else {
             aurora_render::ProbeFrame::default()
         };
@@ -15415,6 +15711,10 @@ impl App {
             }
         }
         let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        self.far_drawn = far_terrain
+            .as_ref()
+            .zip(self.world.main_origin())
+            .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
@@ -15532,6 +15832,9 @@ impl App {
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
+            // (the renderer's to set, from the film frame it draws)
+            film_dt: None,
+            exposure_cut: std::mem::take(&mut self.exposure_cut),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -15574,6 +15877,7 @@ impl App {
             water_height: self.world.main_water_height(),
             void_water: self.scene.void_water(),
             shadows: sun_shadows,
+            projector_shadows_only: false,
             shadows_to_come,
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
@@ -15904,37 +16208,44 @@ impl App {
                 _ => {}
             }
         }
-        // AURORA_DEMO_POINTER="x,y[,l|r|s|h][;x,y…]": the pointer at these window
+        // AURORA_DEMO_POINTER="x,y[,l|r|s|h|d][;x,y…]": the pointer at these window
         // pixels from frame 300, one point every 60 frames (hover states,
         // sub-menus); ",l"/",r" left-/right-clicks the interface there; ",s"
         // leaves the pointer at rest there instead of moving it every frame
-        // (egui only shows a tooltip under a pointer at rest)
+        // (egui only shows a tooltip under a pointer at rest); ",d" drags from
+        // there to the next point with the left button
         if self.demo
             && self.frame_count >= 300
             && let Ok(v) = std::env::var("AURORA_DEMO_POINTER")
         {
-            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64)> = v
+            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64, bool)> = v
                 .split(';')
                 .filter_map(|pt| {
                     let mut it = pt.split(',').map(str::trim);
                     let x = it.next()?.parse().ok()?;
                     let y = it.next()?.parse().ok()?;
-                    let (button, still, release) = match it.next() {
+                    let word = it.next();
+                    let (button, still, release) = match word {
                         Some("l") => (Some(egui::PointerButton::Primary), false, 3),
                         Some("r") => (Some(egui::PointerButton::Secondary), false, 3),
                         Some("h") => (Some(egui::PointerButton::Primary), true, 59),
+                        Some("d") => (Some(egui::PointerButton::Primary), false, 55),
                         Some("s") => (None, true, 3),
                         _ => (None, false, 3),
                     };
-                    Some((x, y, button, still, release))
+                    Some((x, y, button, still, release, word == Some("d")))
                 })
                 .collect();
             let step = (self.frame_count - 300) / 60;
             let i = (step as usize).min(points.len().saturating_sub(1));
-            if let Some(&(x, y, button, still, release)) = points.get(i) {
+            if let Some(&(x, y, button, still, release, drag)) = points.get(i) {
                 let ppp = self.egui_ctx.pixels_per_point().max(0.1);
-                let pos = egui::pos2(x / ppp, y / ppp);
                 let click_frame = (self.frame_count - 300) % 60;
+                let mut pos = egui::pos2(x / ppp, y / ppp);
+                if drag && let Some(to) = points.get(i + 1) {
+                    let way = (click_frame.saturating_sub(8) as f32 / 40.0).min(1.0);
+                    pos = pos.lerp(egui::pos2(to.0 / ppp, to.1 / ppp), way);
+                }
                 // at rest: only brought (back) there when it is elsewhere
                 if !still || self.egui_ctx.input(|i| i.pointer.latest_pos()) != Some(pos) {
                     raw.events.push(egui::Event::PointerMoved(pos));
@@ -15974,6 +16285,7 @@ impl App {
             self.gesture_demo_input(&mut raw);
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
+            self.command_search.demo_input(self.frame_count, &mut raw);
             raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
@@ -16189,7 +16501,7 @@ impl App {
             // the layers the bars no longer draw at their scale lose it
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
-            self.studio_overlay(ui.ctx());
+            self.studio_overlay(ui.ctx(), &projector);
             if self.demo {
                 crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
             }
@@ -16261,7 +16573,7 @@ impl App {
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
-                if gfx.window.set_cursor_position(position).is_ok() {
+                if crate::window_show::move_cursor(&gfx.window, position).is_ok() {
                     self.cursor_pos = (position.x, position.y);
                 } else {
                     self.numeric_drag.cancel();
@@ -16798,6 +17110,9 @@ impl App {
         } else {
             &self.empty_lists
         };
+        // (what the frame holds of a photo or a film, app/picture_order.rs)
+        let standard_order = lists.blend_exact_held && !lists.blend.is_empty();
+        let (part, film_frame) = (gfx.renderer.snapshot_request.is_some(), gfx.renderer.film_request.is_some());
         // (not once quitting: out of the world the weather is the user's own,
         // and rain there would compile a pipeline set the closing renderer
         // has to wait for)
@@ -16823,6 +17138,7 @@ impl App {
         self.window_hidden.presented(stats.presented);
         self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
+        self.picture_order_frame(standard_order, part, film_frame);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
@@ -16886,22 +17202,27 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
-        let cap = frame_cap(
+        // the Director's render is not held to the user's limit while the
+        // film has a frame to draw
+        let rendering = self.director.films.frame_due(Instant::now());
+        let cap = frame_limits(rendering)(
             &self.settings,
             self.in_front(),
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed,
+            timed || self.director_filming(),
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
-        let cap = crate::instances::throttle(
+        let cap = shared_card_cap(
             cap,
-            self.in_front(),
-            self.instances.peers().in_front(),
-            timed || !self.settings.background_fps_cap,
+            &self.settings,
+            self.seen_in_front(),
+            self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
+            timed,
+            self.director_filming(),
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
@@ -16951,8 +17272,15 @@ impl App {
         // frame time, waits like the limiter's
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
-        // the rate the loop is held to
-        let held_to = shown_rate(cap, vsync, monitor_hz);
+        // the rate the loop is held to; under a render, the one it goes back
+        // to: Autotune would aim higher without the user's limit, and lower
+        // the draw distance in the middle of the film
+        let usual = if rendering && !gfx.renderer.vr_engaged() {
+            under_user_cap(cap, &self.settings)
+        } else {
+            cap
+        };
+        let held_to = shown_rate(usual, vsync, monitor_hz);
         // (the drawn frames': with frame generation, a part of the shown)
         let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
@@ -17379,18 +17707,12 @@ impl App {
         if self.demo
             && let Some(mode) = crate::demo::attention::mode()
         {
-            if self.frame_count == crate::demo::attention::MINIMIZE_AT
-                && mode != "front"
-                && let Some(g) = &self.gfx
-            {
-                g.window.set_minimized(true);
+            // (the frame holds the window: `self.gfx` has none here)
+            if self.frame_count == crate::demo::attention::MINIMIZE_AT && mode != "front" {
+                gfx.window.set_minimized(true);
             }
-            if self.frame_count == crate::demo::attention::RESTORE_AT
-                && mode == "capture"
-                && let Some(g) = &self.gfx
-            {
-                g.window.set_minimized(false);
-                g.window.focus_window();
+            if self.frame_count == crate::demo::attention::RESTORE_AT && mode == "capture" {
+                crate::window_show::raise(&gfx.window);
                 self.notif_ui.open = true;
             }
             let agent = self.world.agent_id;
@@ -17562,6 +17884,9 @@ impl App {
                 self.world.apply(event);
             }
             for event in crate::demo::fog::events(self.frame_count) {
+                self.world.apply(event);
+            }
+            for event in crate::demo::light_pillars::events(self.frame_count) {
                 self.world.apply(event);
             }
             for event in crate::demo::clouds::events(self.frame_count) {
@@ -18174,6 +18499,12 @@ impl App {
         if let Some(demo) = &mut self.texture_missing_demo {
             demo.tick(self.frame_count, &mut self.world, &mut self.scene.textures);
         }
+        // AURORA_DEMO_TEXANIM: a script's own frames
+        if self.demo
+            && let Some(event) = crate::demo::sprite::tick(self.frame_count, &self.world)
+        {
+            self.world.apply(event);
+        }
         // AURORA_DEMO_SLIDESHOW: a scripted slideshow
         if let Some(demo) = &mut self.slideshow_demo {
             demo.tick(
@@ -18188,6 +18519,23 @@ impl App {
         if self.demo
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
             && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the turn of AURORA_DEMO_NEON_ROOM=lamps
+        if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::neon_room::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the walk of AURORA_DEMO_LAMP_ROWS=walk
+        if self.demo
+            && crate::demo::lamp_rows::walks()
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::lamp_rows::view(self.frame_count)
         {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             self.camera.snap();
@@ -18583,6 +18931,7 @@ impl App {
                         self.build.open_by_user(t, &self.settings.build);
                         self.build.edit_mode = m;
                         crate::build::demo::apply_tab(&mut self.build);
+                        crate::build::demo::alpha_pictures(&mut self.world);
                         crate::build::demo::apply_handle_size(&mut self.settings.build);
                         crate::build::demo::apply_object_snap(&mut self.settings.build);
                         self.settings.build.land_action = land;
@@ -19631,6 +19980,9 @@ impl App {
                 .collect();
             self.contacts_ui.ask_teleport_offer(ids, &self.world.rlva_lure_region());
         }
+        if let Some(action) = a.command_search {
+            self.handle_command_search(action);
+        }
         if let Some(asset) = a.landmark {
             self.record_library_asset(asset, 3);
             self.request_user_teleport(
@@ -19669,6 +20021,7 @@ impl App {
             BarAction::ExportStreamList => self.export_stream_list(),
             BarAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
             BarAction::ReportBug => self.open_issue_chooser(),
+            BarAction::CommandSearch => self.command_search_button(),
             BarAction::CopyVersion => self.copy_version(),
             BarAction::ReportAbuse => self.open_report_abuse(crate::report_abuse::ReportTarget::Nothing),
             BarAction::ToggleReportAbuse => {
@@ -21446,6 +21799,9 @@ impl App {
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
+        // (the view angle there is the user's own, under the Director's lens
+        // or the photo mode's too)
+        let lens = self.settings.lend_own_fov();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
@@ -21456,6 +21812,7 @@ impl App {
         }
         self.sync_appearance_camera();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before_camera);
+        self.settings.take_back_lens(lens);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
         }
@@ -21718,7 +22075,15 @@ impl App {
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();
         let mut a = UiActions::default();
-        let p = self.palette;
+        // god mode: the top bar's colour (`Palette::top_bar`)
+        let p = crate::theme::Palette {
+            god: if self.world.god_level > 0 {
+                crate::theme::GodBar::On
+            } else {
+                crate::theme::GodBar::Off
+            },
+            ..self.palette
+        };
         let ctx = ui.ctx().clone();
         ui::inventory::view::set_picker_sort(&ctx, self.settings.inventory.sort);
         // a list's A–Z switch last frame, saved before it is published again
@@ -21782,6 +22147,7 @@ impl App {
             self.interface.set_ui_off(&ctx, false);
         }
         self.follow_shader_notice(&ctx);
+        self.toolbar_ui.notecards.library.retry();
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
             self.busy_pause_notice(&ctx, &p);
@@ -22103,6 +22469,7 @@ impl App {
                         self.build.release_menu_selection(&self.world);
                         self.flush_build();
                     }
+                    self.build_guides_under_photo(&ctx, &p);
                     self.photo_ui(&ctx, &p, projector, renderer);
                     // the images of this PC a studio light may project
                     self.imports_over_photo(&ctx, &p);
@@ -22133,6 +22500,8 @@ impl App {
                     }
                     // the inventory, asked for over the picture (#2349)
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
+                    // the Build tools, while Edit is on
+                    self.build_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and
@@ -22652,6 +23021,42 @@ impl App {
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
                 }
+                if self.command_search.is_open() {
+                    let environment_free = !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere");
+                    if environment_free {
+                        if !self.env_scan {
+                            self.env_scan = true;
+                            self.env_ui.scan_left = usize::MAX;
+                        }
+                        self.env_ui.refresh(&ctx, &self.world.inventory);
+                    }
+                    let places = if status.location_hidden {
+                        Default::default()
+                    } else {
+                        self.world.landmarks.saved_places(&self.world.inventory)
+                    };
+                    let sources = ui::command_search::Sources {
+                        places: &places,
+                        can_teleport: self.world.rlva_can_teleport_landmark(),
+                        can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
+                        environments: environment_free.then(|| self.env_ui.catalog()),
+                    };
+                    let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    if !self.command_search.is_open() {
+                        self.command_search.mark_closed(self.frame_count);
+                    }
+                    if !matches!(bar, BarAction::None) {
+                        a.bar = bar;
+                    }
+                    a.command_search = action;
+                }
+                // the chat bar it was opened from, which "Shown when typing"
+                // puts away while it has no keyboard, takes the keyboard back
+                // itself (a bar always shown has it back by its id, caret
+                // kept: `focus_request` moves it to the end)
+                if self.command_search.take_chat_refocus() && self.chat_ui.bar_mode == crate::settings::ChatBar::WhenTyping {
+                    self.chat_ui.focus_request = true;
+                }
                 // AURORA_DEMO_BARS: the mockup's voice (connected; talking
                 // with `voice`) and chat island width, for this run only and
                 // with the islands (Firestorm's bars stay as they were)
@@ -22884,7 +23289,10 @@ impl App {
                             toolbar_settings,
                         )
                     });
-                    a.bar = bar;
+                    // the palette's choice, set above, stays when no row was clicked
+                    if !matches!(bar, BarAction::None) {
+                        a.bar = bar;
+                    }
                     a.audio = Some(audio_action);
                 }
                 tb = crate::frame_profile::step("bars_top_classic", tb);
@@ -23348,57 +23756,8 @@ impl App {
                         prepared.animation,
                     );
                 }
-                {
-                    let mods = crate::build::Mods {
-                        shift: self.shift,
-                        ctrl: self.ctrl,
-                        alt: self.alt,
-                    };
-                    // Focused web/media pages already received the native
-                    // keys; their history must not also change world objects.
-                    if self.media.focus.is_none() && !self.web_has_focus() {
-                        contents_actions.extend(ui::object_actions::contents_shortcuts(
-                            &ctx,
-                            &self.interactions,
-                            &self.world,
-                            &self.build,
-                        ));
-                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
-                        crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
-                    }
-                    self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
-                    self.build
-                        .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
-                    // (read before `env` borrows the media)
-                    let pipette_press = self.left_down && (self.texture_pipette() || self.color_pipette());
-                    let mut env = crate::build::ui::Env {
-                        images: &self.ui_images,
-                        media: &mut self.media,
-                        scene: &mut self.scene,
-                        zoom_fraction: self.camera.zoom_fraction(),
-                        property_lines: &mut self.settings.world_overlays.property_lines,
-                        demo: self.demo,
-                    };
-                    self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
-                    // the build windows step aside while the world holds the
-                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout);
-                    // a world press only once it drags, so a click does not
-                    // flash them
-                    let ppp = ctx.pixels_per_point().max(0.1);
-                    let at = (self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
-                    let press_dragged = self.build.ui.press_drag.update(self.left_down, at);
-                    self.build.ui.world_hold = crate::build::ui::held::WorldHold {
-                        press: press_dragged,
-                        camera: self.mouse_mode != MouseMode::None,
-                        hud: self.hud_drag.is_some(),
-                        pipette: pipette_press,
-                    };
-                    if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
-                        self.settings.save();
-                    }
-                    self.settings.world_overlays.land_owners = self.settings.build.show_parcel_owners;
-                }
+                self.build_windows(&ctx, &p, &mut contents_actions);
+                let icons = &self.skin.icons;
                 ui::debug_overlay::draw(
                     &ctx,
                     &self.world,
@@ -23410,7 +23769,7 @@ impl App {
                     &self.lod_infos,
                 );
                 if self.vr_restart_offer {
-                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).show(&ctx, |ui| {
+                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).unasked().show(&ctx, |ui| {
                         ui.set_max_width(430.0);
                         let (title, body) = vr_start::restart_offer_text(self.vr_start_crashed, self.vr_set_up);
                         ui.heading(title);
@@ -24886,6 +25245,10 @@ impl App {
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);
+                // (over the Avatar Studio's stage, `studio_overlay` draws them)
+                if !self.avatar_studio.active {
+                    self.studio_lights(&ctx, projector);
+                }
                 self.portals_window(&ctx, &p);
                 self.report_abuse_ui(&ctx, &p);
                 self.particle_editor_window(&ctx, &p);
@@ -25222,7 +25585,7 @@ impl App {
                     &mut c,
                     &mut open,
                     self.settings.landmarks_by_date,
-                    self.settings.confirm_teleports,
+                    self.settings.confirm_teleports || (self.demo && ui::command_search::demo_confirm()),
                     places_env.as_ref(),
                     legacy_env.as_ref(),
                 );
@@ -25245,6 +25608,7 @@ impl App {
                     match pa {
                         PlacesAction::Teleport(g) => self.teleport_saved_place(g),
                         PlacesAction::TeleportLandmark(asset) => a.landmark = Some(asset),
+                        PlacesAction::TeleportHome => a.bar = BarAction::TeleportHome,
                         PlacesAction::CreateLandmark(dest) => self.open_create_landmark(dest),
                         PlacesAction::ShowOnMap(g) => {
                             self.show_on_map(g.x, g.y, g.z as f32);
@@ -25732,6 +26096,13 @@ fn forced_window_size() -> Option<(u32, u32)> {
     })
 }
 
+/// Whether the window of this run is a test's: of a forced size, or opened
+/// behind the others. Neither maximized nor in full screen, and its size and
+/// place are not kept as the user's.
+fn of_a_test() -> bool {
+    forced_window_size().is_some() || crate::window_show::leaves_front()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameTagsEnv {
     Classic,
@@ -25762,6 +26133,7 @@ struct UiActions {
     login: LoginAction,
     chat: Option<ui::chat::OutgoingChat>,
     bar: BarAction,
+    command_search: Option<ui::command_search::Action>,
     settings_changed: bool,
     ui_scale_changed: bool,
     font_changed: bool,
@@ -25804,6 +26176,7 @@ impl UiActions {
         if !matches!(later.bar, BarAction::None) {
             self.bar = later.bar;
         }
+        first(&mut self.command_search, later.command_search);
         self.settings_changed |= later.settings_changed;
         self.ui_scale_changed |= later.ui_scale_changed;
         self.font_changed |= later.font_changed;
@@ -25833,35 +26206,17 @@ impl ApplicationHandler for App {
         let capture = self.capture.is_some();
         let (mut w, mut h) = (self.settings.window_width.max(800), self.settings.window_height.max(600));
         // (a forced size is placed like a capture's window: not where the
-        // last session was, not maximized)
-        let forced = forced_window_size();
-        if let Some(size) = forced {
+        // last session was, not maximized; so is a window that opens behind,
+        // Windows activating one it maximizes)
+        if let Some(size) = forced_window_size() {
             (w, h) = size;
         }
-        let capture = capture || forced.is_some();
+        let capture = capture || of_a_test();
         let mut pos = None;
         let mut monitor = event_loop.primary_monitor();
-        if !capture && let Some(saved_position) = self.settings.window_x.zip(self.settings.window_y) {
-            // (a screen the system no longer describes is not one to open
-            // on: window_display::described, screen_info.rs)
-            let (monitors, displays) = crate::window_display::described(event_loop.available_monitors());
-            let home = crate::window_display::monitor_index(monitor.as_ref(), &displays).unwrap_or(0);
-            let placement = if self.settings.window_display_recovery {
-                crate::window_display::restore_placement(
-                    self.settings.window_display.as_ref(),
-                    Some(saved_position),
-                    None,
-                    (w, h),
-                    &displays,
-                    home,
-                )
-            } else {
-                crate::window_display::reachable_placement(&displays, saved_position)
-            };
-            if let Some(placement) = placement {
-                pos = Some((placement.position.x, placement.position.y));
-                monitor = monitors.get(placement.monitor_index).cloned();
-            }
+        if !capture && let Some((position, on)) = self.kept_placement(event_loop, (w, h)) {
+            pos = Some((position.x, position.y));
+            monitor = on;
         }
         // a "normal" size covering the whole screen is a maximized window
         // recorded as normal (older versions): restore to 80 % of the screen
@@ -26455,8 +26810,12 @@ impl ApplicationHandler for App {
                 self.settings.sync_night_sky();
             }
             // AURORA_DEMO_CLOUDS: the region's fixed sky, not a time of day
-            // (the clouds' and the fog's scenarios show the region's sky)
-            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() {
+            // (the clouds', the fog's and the light pillars' scenarios show the
+            // region's sky)
+            if crate::demo::clouds::scenario().is_some()
+                || crate::demo::fog::scenario().is_some()
+                || crate::demo::light_pillars::scenario().is_some()
+            {
                 self.panels.time_of_day = 0;
             }
             // AURORA_DEMO_NIGHT_SKY_CLOCK: the real time at this longitude
@@ -27895,7 +28254,7 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
             // light between them
-            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+            if let Some((eye, target)) = crate::demo::lamp_rows::view(0)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -27904,10 +28263,12 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
             // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
             // mirror in the snow; AURORA_DEMO_THIN_SHADOWS: low
-            // over the slab, down along it
+            // over the slab, down along it; AURORA_DEMO_CONTACT_SHADOWS: down
+            // at the parts on their plate
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::snow_traced::view)
                 .or_else(crate::demo::thin_shadows::view)
+                .or_else(crate::demo::contact_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
                 .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
@@ -28534,13 +28895,12 @@ impl ApplicationHandler for App {
                         self.inventory_ui.tab = 2;
                         self.inventory_ui.enter_advanced(SearchField::Name);
                         if let Some(query) = self.inventory_ui.smart_query() {
+                            let mut date = Rule::of(Field::Date);
+                            date.age = Age::Newer;
+                            date.hours = 5 * 24;
                             *query = SmartQuery {
                                 root: Group {
-                                    nodes: vec![Node::Rule(Rule {
-                                        age: Age::Newer,
-                                        hours: 5 * 24,
-                                        ..Rule::of(Field::Date)
-                                    })],
+                                    nodes: vec![Node::Rule(date)],
                                     ..Group::default()
                                 },
                             };
@@ -28602,11 +28962,11 @@ impl ApplicationHandler for App {
                         // group) but not the no-copy object (a Not rule),
                         // with saved searches in the sidebar
                         use ui::inventory::smart::{Field, Group, Node, Op, Rule, SmartQuery};
-                        let kinds = Rule {
-                            bits: (1 << 6) | (1 << 10),
-                            ..Rule::of(Field::Type)
-                        };
+                        let mut kinds = Rule::of(Field::Type);
+                        kinds.bits = (1 << 6) | (1 << 10);
                         let no_copy = aurora_i18n::tr!("world-inventory-demo-no-copy-object").to_lowercase();
+                        let mut exclude_no_copy = Rule::text(Field::Name, Op::Contains, &no_copy);
+                        exclude_no_copy.not = true;
                         let query = SmartQuery {
                             root: Group {
                                 any: false,
@@ -28617,10 +28977,7 @@ impl ApplicationHandler for App {
                                         not: false,
                                         nodes: vec![Node::Rule(kinds), Node::Rule(Rule::text(Field::Name, Op::EndsInNumber, ""))],
                                     }),
-                                    Node::Rule(Rule {
-                                        not: true,
-                                        ..Rule::text(Field::Name, Op::Contains, &no_copy)
-                                    }),
+                                    Node::Rule(exclude_no_copy),
                                 ],
                             },
                         };
@@ -29523,6 +29880,8 @@ impl ApplicationHandler for App {
             gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
+        // (the render thread has told by now when the last frame was shown)
+        crate::scene::texture_trace::write();
         #[cfg(target_os = "linux")]
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)
@@ -29762,6 +30121,12 @@ impl ApplicationHandler for App {
                     ))
         );
         if fullscreen_toggle {
+            // (such a window stays windowed: the setting is the user's, for
+            // their next launch, not to be changed with nothing to see)
+            if self.capture.is_some() || of_a_test() {
+                log::info!("full screen: not for a test's window");
+                return;
+            }
             // from what the window is: out of a system full screen (the macOS
             // green button), the first press leaves it
             let full = self
@@ -29859,6 +30224,7 @@ impl ApplicationHandler for App {
                 // the window's first focus, at its start, is not a return
                 let returned = !self.focused;
                 self.focused = true;
+                crate::window_show::came_in_front();
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
@@ -29879,6 +30245,15 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                // back where it was opened from, as Escape leaves it: egui
+                // keeps the focus while the window is away; left open with
+                // the interface hidden (`command_search_input`), no focus to
+                // give back until it shows again
+                if self.windows_drawn() {
+                    self.command_search.dismiss(&self.egui_ctx);
+                } else {
+                    self.command_search.close();
+                }
                 if !from_outside {
                     self.own_modifiers = ModifiersState::empty();
                 }
@@ -29946,9 +30321,12 @@ impl ApplicationHandler for App {
                     }
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
+                    // The palette, drawn over them all, closes first: it
+                    // gives the focus back (`command_search_input` below).
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
+                        && !self.command_search.is_open()
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
@@ -29960,8 +30338,11 @@ impl ApplicationHandler for App {
                     {
                         return;
                     }
-                    // Escape ends the spinning cat's show, and nothing else.
-                    if pressed && code == KeyCode::Escape && self.oiia.playing() {
+                    // Escape ends the spinning cat's show, and nothing else;
+                    // the palette over it closes first, giving the focus back.
+                    if pressed
+                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
+                    {
                         self.oiia.stop();
                         return;
                     }
@@ -30014,6 +30395,33 @@ impl ApplicationHandler for App {
                         && self.toolbar_ui.keeps_outside_key(from, key, mods)
                     {
                         self.down.remove(&Input::key(code));
+                        return;
+                    }
+                    if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
+                        // the Escape that dismissed the palette is not also the
+                        // window's below it on the next frame (the shape
+                        // editor would close, or ask to)
+                        if pressed
+                            && code == KeyCode::Escape
+                            && !self.command_search.is_open()
+                            && let Some(g) = self.gfx.as_mut()
+                        {
+                            g.egui_state.egui_input_mut().events.truncate(first_event);
+                        }
+                        // nor does a window close behind the open palette:
+                        // Ctrl+W stays the query's, which deletes a word with
+                        // it. Decided as the key arrives, so a close pressed
+                        // before it opened still counts
+                        if pressed
+                            && mods.ctrl
+                            && !mods.alt
+                            && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W)
+                            && let Some(g) = self.gfx.as_ref()
+                        {
+                            // this press only: egui queued it at `first_event`
+                            let queued = &g.egui_state.egui_input().events;
+                            ui::close_key::leave_press(&self.egui_ctx, &queued[..first_event.min(queued.len())]);
+                        }
                         return;
                     }
                     // The animation editor owns its accelerators before the
@@ -30104,19 +30512,26 @@ impl ApplicationHandler for App {
                     // would do nothing at all, and Escape would not leave
                     // the full-frame photo view while they are open.
                     let windows_drawn = self.windows_drawn();
-                    let build_shortcut = (pressed && windows_drawn)
+                    let build_reads_keys = self.build_reads_keys();
+                    let build_shortcut = (pressed && build_reads_keys)
                         .then(|| {
                             crate::build::ui::Shortcut::take_native_key(
                                 &ke.logical_key,
                                 code,
                                 mods,
                                 self.build.open,
+                                self.photo_full_frame(),
                                 build_keyboard,
                                 &mut self.down,
                             )
                         })
                         .flatten();
                     let ui_shortcut = build_shortcut.is_some();
+                    // not from a window sent outside: the palette opens in the
+                    // main window, which would not have the keyboard
+                    if !ui_shortcut && !from_outside && self.command_search_input(code, ke, mods) {
+                        return;
+                    }
                     let command_key = pressed && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();
                     if ui_shortcut || command_key {
                         self.down.remove(&input);
@@ -30310,8 +30725,13 @@ impl ApplicationHandler for App {
                 let over_ui = self.ui_takes_pointer();
                 // shortcut being captured: middle / side buttons bind, left / right cancel
                 if self.options_ui.capture.is_some() {
-                    if pressed {
-                        self.finish_capture(Input::mouse(*button));
+                    let input = Input::mouse(*button);
+                    let keyboard_only = matches!(
+                        self.options_ui.capture,
+                        Some(ui::options::Capture::Binding(Action::CommandSearch, _))
+                    );
+                    if pressed && (!keyboard_only || input.is_none()) {
+                        self.finish_capture(input);
                     }
                     return;
                 }
@@ -30495,7 +30915,10 @@ fn wait_until(until: Instant) {
 /// left free it runs at thousands of frames per second, which floods the
 /// desktop compositor and makes the whole machine stutter on some setups.
 /// `timed` runs (AURORA_CAPTURE, AURORA_PROFILE) count or measure frames,
-/// often in a window that never had the focus: no background cap there.
+/// often in a window that never had the focus: no background cap there. Nor
+/// while the Director films, `timed` too: a render draws its film frame by
+/// frame and would take several times as long, and a live film would repeat
+/// its pictures. The user's own limit in front still holds.
 fn effective_window_state(window_focused: bool, minimized: bool, headset_presenting: bool) -> (bool, bool) {
     (window_focused || headset_presenting, minimized && !headset_presenting)
 }
@@ -30514,10 +30937,56 @@ fn frame_cap(
     if headset_engaged {
         return fps_limit.map_or(0.0, |limit| limit as f32);
     }
-    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
-    if let Some(limit) = fps_limit {
-        cap = cap.min(limit as f32);
+    under_user_cap(render_cap(s, focused, headset_engaged, in_world, monitor_hz, timed, fps_limit), s)
+}
+
+/// `cap` with another viewer in front on the same card (`shared`): a window
+/// behind draws at 10 frames a second at most (`instances::throttle`), except
+/// for what the background cap leaves alone too: a `timed` run, and a film of
+/// the Director (`filming`), or a live one would repeat most of its pictures
+/// and a render would take many times as long. The user's own limits, in
+/// `cap` already, still hold.
+fn shared_card_cap(cap: f32, s: &Settings, focused: bool, shared: bool, timed: bool, filming: bool) -> f32 {
+    crate::instances::throttle(cap, focused, shared, timed || filming || !s.background_fps_cap)
+}
+
+/// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
+/// the Director renders has a frame to draw.
+fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
+    if rendering { render_cap } else { frame_cap }
+}
+
+/// `cap` (0 = none) and the user's own frame rate limit, the lower of the two.
+fn under_user_cap(cap: f32, s: &Settings) -> f32 {
+    let user = s.fps_limit as f32;
+    match (s.fps_cap, cap >= 1.0) {
+        (true, true) => cap.min(user),
+        (true, false) => user,
+        (false, _) => cap,
     }
+}
+
+/// [`frame_cap`] without the user's own limit, for the Director's offline
+/// render (`RenderJob::frame_due`): with motion blur it draws each picture of the
+/// film as many frames, none of them for the eye, and the limit made it take
+/// several times as long. Once the film has caught up with the real clock,
+/// which it never passes, the limit holds the frames in between. The setting
+/// is not touched, and holds as before after the render, however that ended.
+/// The other caps stay, `--fps-limit` and power saving's
+/// (app/power_saving.rs) among them.
+fn render_cap(
+    s: &Settings,
+    focused: bool,
+    headset_engaged: bool,
+    in_world: bool,
+    monitor_hz: f32,
+    timed: bool,
+    fps_limit: Option<u32>,
+) -> f32 {
+    if headset_engaged {
+        return fps_limit.map_or(0.0, |limit| limit as f32);
+    }
+    let mut cap = fps_limit.map_or(f32::INFINITY, |limit| limit as f32);
     if !focused && s.background_fps_cap && !timed {
         cap = cap.min(s.background_fps_limit as f32);
     }
@@ -30822,7 +31291,7 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
         crate::camera::VrView::Flycam => "flycam",
     };
     command.arg("--vr").arg(format!("--vr-mode={mode}"));
-    match command.spawn() {
+    match aurora_child::spawn(&mut command) {
         Ok(_) => log::info!("restarting into VR"),
         Err(e) => log::warn!("restart into VR failed: {e}"),
     }
@@ -30836,7 +31305,7 @@ pub fn restart_plain() {
         log::warn!("restart: the viewer's path is unknown");
         return;
     };
-    match command.spawn() {
+    match aurora_child::spawn(&mut command) {
         Ok(_) => log::info!("restarting"),
         Err(e) => log::warn!("restart failed: {e}"),
     }
@@ -30874,8 +31343,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, render_cap, restore_suppressed_sounds,
+        shown_per_drawn, shown_rate, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31527,6 +31996,29 @@ mod tests {
         }
     }
 
+    /// Alt+J given to Command Search: the chat bar gets no "j" as it opens
+    /// the palette, a field where it cannot open one does.
+    #[test]
+    fn the_palettes_alt_letter_is_typed_where_the_palette_cannot_open() {
+        use super::{Bound, bound_to, shortcut_claims_focus};
+        use winit::keyboard::{Key, KeyCode};
+        let ctx = egui::Context::default();
+        let alt = Mods {
+            alt: true,
+            ..Default::default()
+        };
+        let kept_from_the_field = |palette_here| {
+            let bound = bound_to(false, false, true, palette_here);
+            shortcut_claims_focus(&ctx, KeyCode::KeyJ, &Key::Character("j".into()), alt, false, true, bound)
+        };
+        assert!(kept_from_the_field(true));
+        assert!(!kept_from_the_field(false), "the login screen, a dialog, an open menu");
+        // another action's key runs there too, a toolbar shortcut before it
+        assert_eq!(bound_to(false, true, false, false), Bound::Preferences);
+        assert_eq!(bound_to(true, true, true, true), Bound::Toolbar);
+        assert_eq!(bound_to(false, false, false, true), Bound::Nothing);
+    }
+
     /// Ctrl+P opens the preferences from the login screen, a login field
     /// focused or not, as in the world; it types no "p" in the field.
     #[test]
@@ -31753,6 +32245,33 @@ mod tests {
     }
 
     #[test]
+    fn a_film_behind_another_viewer_is_not_held_to_its_ten_frames() {
+        use super::{frame_limits, shared_card_cap};
+        let settings = |background_fps_cap| Settings {
+            fps_cap: true,
+            fps_limit: 60,
+            background_fps_cap,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // behind, in the world, not timed: what the loop is held to
+        let rate = |s: &Settings, shared, filming, rendering| {
+            let cap = frame_limits(rendering)(s, false, false, true, 144.0, filming, None);
+            shared_card_cap(cap, s, false, shared, false, filming)
+        };
+        let s = settings(true);
+        assert_eq!(rate(&s, true, false, false), crate::instances::BEHIND_FPS, "no film");
+        assert_eq!(rate(&s, false, false, false), 15.0, "no other viewer");
+        // a film, live or rendered, beside another viewer as without one:
+        // the user's own limit holds, but for a render's frame that is due
+        for shared in [false, true] {
+            assert_eq!(rate(&s, shared, true, false), 60.0);
+            assert_eq!(rate(&s, shared, true, true), 0.0);
+        }
+        assert_eq!(rate(&settings(false), true, false, false), 60.0, "the background cap off");
+    }
+
+    #[test]
     fn frame_generation_waits_for_the_window_in_front() {
         assert!(frame_generation_allowed(true, false, false));
         assert!(!frame_generation_allowed(false, false, false), "behind: stopped");
@@ -31895,6 +32414,49 @@ mod tests {
     }
 
     #[test]
+    fn a_render_leaves_only_the_user_s_frame_rate_limit() {
+        let set = |fps_cap| Settings {
+            fps_cap,
+            fps_limit: 60,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // in front, in the world
+        assert_eq!(frame_cap(&set(true), true, false, true, 144.0, false, None), 60.0);
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, None), 0.0);
+        // `--fps-limit`, the background's limit and the screen's rate
+        // outside the world hold a render too
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, Some(30)), 30.0);
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, Some(90)), 90.0);
+        assert_eq!(render_cap(&set(true), false, false, true, 144.0, false, None), 15.0);
+        assert_eq!(render_cap(&set(true), true, false, false, 144.0, false, None), 144.0);
+        // so does the rate of Low Power Mode or of a hot computer
+        let held = crate::power_saving::Limit {
+            fps: 30,
+            reason: crate::power_saving::Reason::Heat,
+        };
+        assert_eq!(crate::power_saving::cap(0.0, Some(held)), 30.0);
+        // without a limit of the user's, the two are the same
+        for focused in [false, true] {
+            for in_world in [false, true] {
+                for (timed, headset) in [(false, false), (true, false), (false, true)] {
+                    for process in [None, Some(30), Some(500)] {
+                        assert_eq!(
+                            render_cap(&set(false), focused, headset, in_world, 144.0, timed, process),
+                            frame_cap(&set(false), focused, headset, in_world, 144.0, timed, process)
+                        );
+                    }
+                }
+            }
+        }
+        // what Autotune aims under while the film is drawn: the usual limit
+        assert_eq!(under_user_cap(0.0, &set(true)), 60.0);
+        assert_eq!(under_user_cap(30.0, &set(true)), 30.0);
+        assert_eq!(under_user_cap(0.0, &set(false)), 0.0);
+    }
+
+    #[test]
     fn a_held_view_is_left_only_when_the_camera_turns() {
         use glam::Vec3;
         let view = (Vec3::new(129.0, 126.0, 35.0), Vec3::new(159.0, 126.0, 41.0));
@@ -31973,22 +32535,26 @@ mod tests {
         let mut actions = UiActions {
             settings_changed: true,
             landmark: Some(a),
+            command_search: Some(crate::ui::command_search::Action::ShowOnMap(a)),
             gestures: vec![a],
             ..Default::default()
         };
         actions.merge(UiActions::default());
         assert!(actions.settings_changed);
         assert_eq!(actions.landmark, Some(a));
+        assert_eq!(actions.command_search, Some(crate::ui::command_search::Action::ShowOnMap(a)));
         assert_eq!(actions.gestures, vec![a]);
         // a second pass that acts too keeps the first one-off action and adds
         // to the lists
         actions.merge(UiActions {
             landmark: Some(b),
+            command_search: Some(crate::ui::command_search::Action::ShowOnMap(b)),
             gestures: vec![b],
             font_changed: true,
             ..Default::default()
         });
         assert_eq!(actions.landmark, Some(a));
+        assert_eq!(actions.command_search, Some(crate::ui::command_search::Action::ShowOnMap(a)));
         assert_eq!(actions.gestures, vec![a, b]);
         assert!(actions.settings_changed && actions.font_changed);
     }

@@ -564,7 +564,20 @@ fn what_is_held_when_all_is_cleared_leaves_later() {
     b.shared().clear();
     b.look();
     assert!(b.pack.stats().textures == 0 && data.exists());
-    drop((b, held));
+    assert_eq!(b.pack.stats().left, 1);
+    // (cleared again: it is still there, and still counted)
+    b.shared().clear();
+    b.look();
+    assert_eq!(b.pack.stats().left, 1);
+    drop(held);
+    // (somebody removes the folder: it is not there any more)
+    let moved = folder.path().with_extension("moved");
+    std::fs::rename(folder.path(), &moved).unwrap();
+    b.shared().clear();
+    b.look();
+    assert_eq!(b.pack.stats().left, 0);
+    std::fs::rename(&moved, folder.path()).unwrap();
+    drop(b);
     let b = Bench::open(folder.path(), &options());
     assert!(b.pack.stats().textures == 0 && !data.exists());
 }

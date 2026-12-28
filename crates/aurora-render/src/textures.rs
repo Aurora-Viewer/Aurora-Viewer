@@ -793,8 +793,9 @@ struct Fresh {
     /// left alone. Writes made into the layer since do not count: they may
     /// be lost as well, or cover part of it (a media frame's dirty rect).
     placed: u64,
-    /// The reserved slot it showed before (the loading placeholder, the
-    /// flat normal of a derived normal…), shown again if the write is lost.
+    /// The reserved slot it shows if the write is lost: the one it showed
+    /// before (the loading placeholder, the flat normal of a derived normal…),
+    /// or its [`Slot::origin`] if it showed none or is read as another map since.
     back: u32,
 }
 
@@ -1295,6 +1296,46 @@ impl PageStore {
         Some(slot)
     }
 
+    /// The slot shows its reserved slot again (what stands in for the map it
+    /// is read as), whatever it showed, and gives back the layer it had, as
+    /// `free` does. It stays its owner's, whose next
+    /// texels replace it. False for a reserved slot or a free one.
+    fn show_loading(&mut self, slot: u32) -> bool {
+        if slot < RESERVED {
+            return false;
+        }
+        let Some(back) = self.slots.get(slot as usize).and_then(Option::as_ref).map(|s| s.origin) else {
+            return false;
+        };
+        let Some((key, page, layer)) = self
+            .slots
+            .get(back as usize)
+            .and_then(Option::as_ref)
+            .map(|s| (s.key, s.page, s.layer))
+        else {
+            return false;
+        };
+        let stamp = self.stamp();
+        let shown = Slot {
+            key,
+            page,
+            layer,
+            shared: true,
+            revision: AtomicU64::new(stamp),
+            placed: stamp,
+            origin: back,
+        };
+        let Some(old) = self.slots.get_mut(slot as usize).and_then(|s| s.replace(shown)) else {
+            return false;
+        };
+        if !old.shared {
+            self.release(old.page, old.layer);
+            self.bytes = self.bytes.saturating_sub(self.takes(old.key));
+        }
+        self.set_loc(slot, pack(page, layer));
+        true
+    }
+
     /// A slot without texels of its own, whatever stands in for them, shows
     /// the missing grey ([`MISSING`]) instead; its first texels, if they ever
     /// come, replace it. False for any other slot, and for a reserved one.
@@ -1323,6 +1364,13 @@ impl PageStore {
         };
         s.origin = origin.unwrap_or(s.origin);
         if !s.shared {
+            // (what it goes back to if the write of its texels is lost, too)
+            if let Some(origin) = origin {
+                let sent = self.fresh_sent.iter_mut().flat_map(|(_, fresh)| fresh);
+                for f in self.fresh.iter_mut().chain(sent).filter(|f| f.slot == slot) {
+                    f.back = origin;
+                }
+            }
             return false;
         }
         *s = Slot {
@@ -1486,7 +1534,7 @@ impl PageStore {
 
     /// The answer of frame `index`, with the slots whose texels it could
     /// not write (`lost`): each of them given a layer of its own by that
-    /// frame shows what it showed before again ([`Fresh::back`]), not what
+    /// frame shows its reserved slot again ([`Fresh::back`]), not what
     /// an earlier texture left in the layer, and the layer is freed. The
     /// frames up to it are answered. Returns how many went back.
     fn lost_in_frame(&mut self, index: u64, lost: &[u32]) -> usize {
@@ -2204,6 +2252,12 @@ impl TextureTable {
     /// The same for a texture that a face reads as this map.
     pub fn create_stand_in(&mut self, read_as: ReadAs) -> Option<u32> {
         self.store.create_shared(read_as.stand_in())
+    }
+
+    /// What the slot shows must not be seen any more: it shows what stands
+    /// in for its map until its next texels. Costs no GPU work.
+    pub fn show_loading(&mut self, slot: u32) -> bool {
+        self.store.show_loading(slot)
     }
 
     /// The slot, while it has no texels of its own, shows what stands in for
@@ -3260,6 +3314,43 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_shown_as_loading_gives_its_layer_back_and_keeps_its_owner() {
+        let mut store = bare_store(64, page_capacity(64, true));
+        // (a small chain takes more of the card than its texels)
+        store.costs = &NVIDIA;
+        for (slot, layer) in [(PLACEHOLDER, 4), (FLAT_NORMAL, 1), (MISSING, 6)] {
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                s.layer = layer;
+            }
+            store.set_loc(slot, pack(0, layer));
+        }
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        assert!(store.takes(key) > key.layer_bytes());
+        let bytes = store.bytes;
+        for back in [PLACEHOLDER, FLAT_NORMAL] {
+            let slot = store.create_shared(back).expect("slot");
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                (s.key, s.layer, s.shared) = (key, 20, false);
+            }
+            store.set_loc(slot, pack(0, 20));
+            store.bytes += store.takes(key);
+            let (live, before) = (store.live, store.stamp());
+            assert!(store.show_loading(slot));
+            assert_eq!(store.loc[slot as usize], store.loc[back as usize]);
+            assert_eq!((store.bytes, store.live), (bytes, live));
+            let s = store.slots[slot as usize].as_ref().expect("still its owner's");
+            assert!(s.shared && s.origin == back);
+            assert!(s.revision.load(Ordering::Relaxed) > before, "its readers see a change");
+        }
+        // one that never came can come from the next grid
+        let gone = store.create_placeholder().expect("slot");
+        assert!(store.show_missing(gone) && store.show_loading(gone));
+        assert_eq!(store.loc[gone as usize], store.loc[PLACEHOLDER as usize]);
+        assert_eq!(store.bytes, bytes);
+        assert!(!store.show_loading(PLACEHOLDER) && !store.show_loading(63));
+    }
+
+    #[test]
     fn a_slot_shows_what_stands_in_for_the_map_it_is_read_as() {
         let mut store = bare_store(64, page_capacity(64, true));
         for slot in 0..RESERVED {
@@ -3293,6 +3384,38 @@ mod tests {
         // never a reserved slot
         assert!(!store.show_shared(WHITE, BLACK, Some(BLACK)));
         assert_eq!(store.loc[WHITE as usize], pack(0, 0));
+    }
+
+    /// Read as another map between its write and the answer that loses it, a
+    /// texture shows what stands in for that one.
+    #[test]
+    fn a_lost_write_shows_what_stands_in_for_the_map_it_is_read_as_by_then() {
+        let mut store = bare_store(64, page_capacity(64, true));
+        for slot in 0..RESERVED {
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                s.layer = slot;
+            }
+            store.set_loc(slot, pack(0, slot));
+        }
+        // the write still in the journal, then sent with its frame
+        for sent in [false, true] {
+            let slot = store.create_shared(FLAT_NORMAL).expect("slot");
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                (s.shared, s.layer) = (false, 20);
+                store.fresh.push(Fresh {
+                    slot,
+                    placed: s.placed,
+                    back: FLAT_NORMAL,
+                });
+            }
+            if sent {
+                store.writes_sent(5);
+            }
+            assert!(!store.show_shared(slot, PLACEHOLDER, Some(PLACEHOLDER)));
+            store.writes_sent(5);
+            assert_eq!(store.lost_in_frame(5, &[slot]), 1);
+            assert_eq!(store.loc[slot as usize], store.loc[PLACEHOLDER as usize], "sent: {sent}");
+        }
     }
 
     #[test]

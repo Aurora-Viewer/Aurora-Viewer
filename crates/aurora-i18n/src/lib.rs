@@ -360,8 +360,20 @@ pub fn resolve_language<'a>(preference: &str, system: &str, available: &'a [&str
     language_index(requested, available.iter().copied()).map_or("en", |index| available[index])
 }
 
+/// The language of the system, which the interface follows until the user
+/// chooses one. `AURORA_SYSTEM_LANGUAGE` stands in for it, for one launch: the
+/// tests run in the system's language, and the merge queue, whose systems are
+/// in English, runs the viewer's in French with it (docs/TESTING.md).
 pub fn system_language() -> &'static str {
-    SYSTEM.get_or_init(|| sys_locale::get_locale().unwrap_or_else(|| "en".to_owned()))
+    SYSTEM.get_or_init(|| system_code(std::env::var("AURORA_SYSTEM_LANGUAGE").ok(), sys_locale::get_locale))
+}
+
+/// The code asked for, else the system's, else English.
+fn system_code(asked: Option<String>, system: impl FnOnce() -> Option<String>) -> String {
+    asked
+        .filter(|code| !code.trim().is_empty())
+        .or_else(system)
+        .unwrap_or_else(|| "en".to_owned())
 }
 
 /// The process override is for captures/tests and never changes preferences.
@@ -733,6 +745,15 @@ mod tests {
             plain: HashMap::new(),
             plain_keys: OnceLock::new(),
         }
+    }
+
+    #[test]
+    fn a_language_asked_for_stands_in_for_the_systems() {
+        let system = || Some("ja-JP".to_owned());
+        assert_eq!(system_code(Some("fr".into()), system), "fr");
+        assert_eq!(system_code(None, system), "ja-JP");
+        assert_eq!(system_code(Some(" ".into()), system), "ja-JP", "empty: not asked for");
+        assert_eq!(system_code(None, || None), "en");
     }
 
     #[test]

@@ -110,6 +110,13 @@ const ACCOUNT_FILES: &[&str] = &[
     super::autoresponse_account::FILE,
 ];
 
+/// Whether an account's file of this name is a preference: one of
+/// [`ACCOUNT_FILES`], or one of those there are per grid, the studio lights
+/// kept on. A texture is an item of the inventory there, never an asset id.
+fn is_account_file(name: &str) -> bool {
+    ACCOUNT_FILES.contains(&name) || crate::snapshot::kept_lights::is_file(name)
+}
+
 /// The skin whose files are kept (`ui/skin.rs`), and those files; its icons
 /// are pictures and stay out.
 const SKIN: &str = "aurora";
@@ -220,12 +227,38 @@ impl Backup {
             let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
                 continue;
             };
+            let folder = entry.path();
+            let names = match std::fs::read_dir(&folder) {
+                Ok(names) => names,
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
+                Err(e) => {
+                    log::warn!("settings backup: {} could not be read, left out ({e})", folder.display());
+                    unread.push(folder);
+                    continue;
+                }
+            };
             let mut files = BTreeMap::new();
-            for name in ACCOUNT_FILES {
-                let path = entry.path().join(name);
-                match read_text(&path) {
+            for file in names {
+                let name = match file {
+                    Ok(file) => file.file_name().into_string(),
+                    Err(e) => {
+                        log::warn!("settings backup: a file of {id} could not be listed, left out ({e})");
+                        unread.push(folder.clone());
+                        continue;
+                    }
+                };
+                let Some(name) = name.ok().filter(|name| is_account_file(name)) else {
+                    continue;
+                };
+                let path = folder.join(&name);
+                let text = if crate::snapshot::kept_lights::is_file(&name) {
+                    read_lights(&path)
+                } else {
+                    read_text(&path)
+                };
+                match text {
                     Ok(Some(text)) => {
-                        files.insert((*name).to_owned(), text);
+                        files.insert(name, text);
                     }
                     Ok(None) => {}
                     Err(_) => unread.push(path),
@@ -356,13 +389,15 @@ impl Backup {
         for (id, files) in self.accounts.iter().filter(|(id, _)| Some(**id) != skip) {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
-            for (name, text) in known(files, ACCOUNT_FILES) {
+            for (name, text) in files.iter().filter(|(name, _)| is_account_file(name)) {
                 let path = dir.join(name);
                 if name == crate::world::block_notes::FILE {
                     if let Err(e) = notes(*id, path, text) {
                         log::warn!("settings backup: the block notes of {id} not restored ({e})");
                         notes_error.get_or_insert(e);
                     }
+                } else if crate::snapshot::kept_lights::is_file(name) {
+                    crate::snapshot::kept_lights::write_restored(&path, text.as_bytes())?;
                 } else {
                     crate::atomic_file::write(&path, text.as_bytes())?;
                 }
@@ -381,7 +416,22 @@ fn known<'a>(files: &'a BTreeMap<String, String>, names: &'a [&str]) -> impl Ite
 /// A text file; nothing when there is none, an error (logged) when it is
 /// there and does not read as text.
 fn read_text(path: &Path) -> std::io::Result<Option<String>> {
-    let text = match std::fs::read(path) {
+    text_of(path, std::fs::read(path))
+}
+
+/// The same for the studio lights kept on: their last state, on the disk or
+/// still owed to it.
+fn read_lights(path: &Path) -> std::io::Result<Option<String>> {
+    match crate::snapshot::kept_lights::read_for_backup(path) {
+        Some(bytes) => text_of(path, Ok(bytes)),
+        // it does not say why
+        None => read_text(path),
+    }
+}
+
+/// The text of the file at `path`, from what reading it gave.
+fn text_of(path: &Path, read: std::io::Result<Vec<u8>>) -> std::io::Result<Option<String>> {
+    let text = match read {
         Ok(bytes) => String::from_utf8(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e)),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => Err(e),
@@ -521,6 +571,8 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.socks_enabled = true;
+        s.proxy.socks_host = "proxy.of.this.pc.test".into();
         s.proxy.web_host = "proxy.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));
@@ -714,6 +766,36 @@ mod tests {
         let settings = serde_json::to_string(&Settings::default().to_saved()).unwrap();
         assert!(!settings.contains("parcel_environments"), "a settings key");
         let _ = std::fs::remove_dir_all(from);
+    }
+
+    /// The studio lights kept on are the account's, one file per grid: each
+    /// goes in the backup and back, and no other name is taken for one.
+    #[test]
+    fn the_studio_lights_kept_on_go_with_the_account() {
+        let (from, to) = (scratch(), scratch());
+        let id = Uuid::from_u128(1);
+        let folder = |root: &Path| root.join("accounts").join(id.to_string());
+        std::fs::create_dir_all(folder(&from)).unwrap();
+        let grids = ["agni", "custom_example_org"].map(crate::snapshot::kept_lights::file_name);
+        for name in &grids {
+            std::fs::write(folder(&from).join(name), format!("{{\"lights\":[],\"of\":\"{name}\"}}")).unwrap();
+        }
+        std::fs::write(folder(&from).join("studio_lights-agni.newer-backup.json"), "{}").unwrap();
+        let mut backup = Backup::new(&Settings::default(), None);
+        assert!(backup.read_files(&from).is_empty());
+        assert_eq!(backup.accounts[&id].keys().collect::<Vec<_>>(), grids.iter().collect::<Vec<_>>());
+        let elsewhere = "studio_lights-../../../settings.json";
+        backup.accounts.get_mut(&id).unwrap().insert(elsewhere.into(), "{}".into());
+        let notes = |_, path: PathBuf, text: &str| crate::atomic_file::write(&path, text.as_bytes());
+        assert_eq!(backup.write_accounts(&to, None, &notes).unwrap(), 1);
+        for name in &grids {
+            assert!(std::fs::read_to_string(folder(&to).join(name)).unwrap().contains(name));
+        }
+        assert!(!to.join("settings.json").exists());
+        assert_eq!(std::fs::read_dir(folder(&to)).unwrap().count(), grids.len());
+        for dir in [from, to] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

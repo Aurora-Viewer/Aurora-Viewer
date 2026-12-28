@@ -248,12 +248,23 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, media: &mut MediaMa
                         close = true;
                     }
                 });
-                if let Some(err) = m.failed.as_ref() {
+                if let Some(failure) = m.failed.as_ref() {
                     ui.label(
-                        RichText::new(aurora_i18n::tr!("ui-media-media-player-unavailable", err = err.to_string()))
+                        RichText::new(aurora_i18n::tr!("ui-media-media-player-unavailable", err = failure.why.clone()))
                             .size(11.0)
                             .color(p.muted),
                     );
+                    let outside = shows.address && crate::media::opens_outside(&m.url);
+                    if outside || failure.guide.is_some() {
+                        ui.horizontal(|ui| {
+                            if let Some(guide) = failure.guide {
+                                super::web_view::guide_button(ui, p, guide);
+                            }
+                            if outside {
+                                super::web_view::open_outside_button(ui, p, &m.url);
+                            }
+                        });
+                    }
                 }
                 if no_plugins {
                     super::web_view::plugins_notice(ui, p);

@@ -270,6 +270,10 @@ fn write_latest_with<T>(
     }
 }
 
+/// How long the viewer closing waits for the last try of a refused write
+/// ([`OnDemand::finish`]), as for the settings (`settings::save_before_exit`).
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
 /// The [`Retrying`] of a file whose owed changes a `static` keeps (the
 /// account list, the word lists): started at the first refused write, and
 /// ended with its last try by [`OnDemand::finish`] when the viewer closes
@@ -302,10 +306,15 @@ impl OnDemand {
     }
 
     /// The viewer closing: what is still owed is tried once more, and
-    /// waited for.
+    /// waited for [`EXIT_WAIT`] at most: a disk that no longer answers does
+    /// not keep the viewer from closing.
     pub fn finish(&self) {
-        let retrying = self.retrying.lock().take();
-        drop(retrying);
+        if !self.finish_within(EXIT_WAIT) {
+            log::warn!(
+                "{}: the last try of a refused write still runs after {EXIT_WAIT:?}; the viewer closes without it",
+                self.what
+            );
+        }
     }
 
     /// [`OnDemand::finish`], waiting `timeout` at most
@@ -328,6 +337,9 @@ pub struct OwedFiles {
     /// The same, to be read: never held while the disk is waited for (a
     /// login reads it on the frame thread).
     kept: parking_lot::Mutex<Vec<Owed>>,
+    /// The file being written or removed, for the exit's warning: `files` is
+    /// held as long as it lasts.
+    writing: parking_lot::Mutex<Option<std::path::PathBuf>>,
     retry: OnDemand,
 }
 
@@ -339,6 +351,7 @@ impl OwedFiles {
         OwedFiles {
             files: parking_lot::Mutex::new(Vec::new()),
             kept: parking_lot::Mutex::new(Vec::new()),
+            writing: parking_lot::Mutex::new(None),
             retry: OnDemand::new(name, what),
         }
     }
@@ -384,9 +397,21 @@ impl OwedFiles {
         kept.map(|bytes| bytes.to_vec())
     }
 
-    /// The viewer closing: what is still owed is tried once more.
+    /// The viewer closing: what is still owed is tried once more
+    /// ([`OnDemand::finish`]), and the warning names the file it stopped on.
     pub fn finish(&self) {
-        self.retry.finish();
+        if !self.finish_within(EXIT_WAIT) {
+            log::warn!(
+                "{}: the last try of a refused write still runs after {EXIT_WAIT:?}, on {:?}; the viewer closes without it",
+                self.retry.what,
+                self.writing()
+            );
+        }
+    }
+
+    /// The file being written or removed now, if any.
+    fn writing(&self) -> Option<std::path::PathBuf> {
+        self.writing.lock().clone()
     }
 
     /// [`OwedFiles::finish`], waiting `timeout` at most
@@ -401,6 +426,7 @@ impl OwedFiles {
     fn write_all(&self, files: &mut Vec<Owed>) -> Vec<(std::path::PathBuf, std::io::Error)> {
         let mut refused = Vec::new();
         files.retain(|(path, bytes)| {
+            *self.writing.lock() = Some(path.clone());
             let written = match bytes {
                 Some(bytes) => path
                     .parent()
@@ -420,6 +446,7 @@ impl OwedFiles {
                 }
             }
         });
+        *self.writing.lock() = None;
         self.kept.lock().clone_from(files);
         refused
     }
@@ -661,6 +688,7 @@ mod tests {
         FILES.write(&held, b"newer".to_vec()).unwrap();
         FILES.retry_now();
         assert_eq!(std::fs::read(&held).unwrap(), b"newer");
+        assert_eq!(FILES.writing(), None, "no write under way");
         FILES.finish();
         std::fs::remove_dir_all(root).unwrap();
     }

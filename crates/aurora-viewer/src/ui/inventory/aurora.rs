@@ -406,7 +406,7 @@ pub(super) fn contents(
     // In the split view each pane is an explorer, without the column below
     // the medium width (Dolphin's split view keeps its places panel aside).
     let width = Layout::for_width(ui.available_width());
-    let narrow = st.other_pane.is_some() && width == Layout::Compact;
+    let narrow = st.split && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
     st.aurora = Some(Frame {
         layout,
@@ -2926,6 +2926,28 @@ mod tests {
         } else {
             h.st.flat.position(COPIED)
         }
+    }
+
+    /// In the split view a pane searches the folder it shows: a word found
+    /// only elsewhere lists nothing, and the pane stays in its folder.
+    #[test]
+    fn a_split_pane_searches_the_folder_it_shows() {
+        let (parent, folder, note) = (Uuid::from_u128(8000), Uuid::from_u128(8001), Uuid::from_u128(8103));
+        let results = |split: bool, browse: Uuid| {
+            let mut h = Harness::new(800.0);
+            assert_eq!(h.inv.items[&note].parent, parent, "the note is beside the folder, not in it");
+            h.st.split = split;
+            h.st.browse = browse;
+            h.frames(4);
+            h.st.search = h.inv.items[&note].name.to_string();
+            h.frames(6);
+            assert_eq!(h.st.browse, browse, "the pane stays in its folder");
+            h.st.view.results.clone()
+        };
+
+        assert!(results(false, folder).contains(&note), "one window searches the whole inventory");
+        assert!(results(true, parent).contains(&note), "found in the folder shown");
+        assert!(!results(true, folder).contains(&note), "not found from a folder it is not in");
     }
 
     #[test]

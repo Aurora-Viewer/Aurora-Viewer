@@ -42,7 +42,9 @@
 //!   behind leaves room to the one in front (#1808; on the grid, 6.6 and
 //!   5.9 GB on a 12 GB card overfilled it, GPU frames of 1 s). On purpose,
 //!   a window behind gives them back at once while the memory is short,
-//!   without waiting its minute.
+//!   without waiting its minute, and keeps them while the Director films
+//!   its view ([`Background::filmed`]). A live recording is drawn past the
+//!   driver's budget too, for [`FILM_SHORT_FOR`] at the most ([`FilmShort`]).
 //!
 //! What differs, on purpose:
 //! - the budget is read from the driver as it is now and the use is what
@@ -62,6 +64,7 @@
 //!   at step 0 five seconds later, and loaded them again as the camera
 //!   moved, every few minutes.
 
+use crate::scene::texture_share::GOAL;
 use aurora_render::vram::VideoMemory;
 use std::time::{Duration, Instant};
 
@@ -197,6 +200,30 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>, stea
     } else {
         target
     }
+}
+
+/// Past this much of the driver's budget the memory is guarded: a tenth of it
+/// is to stay free (`TextureStreamer::press_share`).
+pub fn guarded_from(budget: u64) -> u64 {
+    budget - budget / 10
+}
+
+/// What the meshes may take more before the memory is guarded for it, once
+/// the textures, which hold `pages`, have all that they want (`wants`,
+/// `texture_share::Share::wants`). `left`: what all the programs leave of the
+/// card (`gpu_load::left`), if it is known. None when the driver tells nothing.
+pub fn room_for_meshes(pages: u64, wants: u64, video: Option<VideoMemory>, steady: bool, left: Option<u64>) -> Option<u64> {
+    let v = video.filter(|v| v.budget > 0)?;
+    let coming = wants.saturating_sub(pages);
+    let room = guarded_from(v.budget).saturating_sub(v.usage.max(v.allocated) + coming);
+    // The target that these textures need. The meshes and the other programs
+    // ([`Relief`]) take from it down to its minimum only.
+    let needs = (pages.max(wants) as f64 / GOAL) as u64;
+    if needs <= MIN_TEXTURE_BYTES {
+        return Some(room);
+    }
+    let target = texture_target(u64::MAX, pages, video, steady).saturating_sub(needs);
+    Some(room.min(target).min(left.map_or(u64::MAX, |left| left.saturating_sub(coming))))
 }
 
 /// What the viewer takes besides the textures, without what it takes for a
@@ -421,6 +448,61 @@ pub fn stepped_back(away: bool, crowded: bool, gaming_mode: bool, minimized: boo
     })
 }
 
+/// What the Director makes of the window's view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Film {
+    #[default]
+    None,
+    /// Its offline render: past the driver's budget behind it waits, and
+    /// loses nothing by it.
+    Render,
+    /// A live recording: what is not drawn is missing from it.
+    Live,
+}
+
+/// How long a live recording goes on behind past the driver's budget. The
+/// textures come down meanwhile, as in front (`texture_fit.rs`). Counted from
+/// the budget and not from the smallest textures: those are never reached
+/// when it is not the textures that take the memory. Two viewers filled a
+/// card in 25 to 40 s (#1808), and a device was lost where the memory stayed
+/// past the budget (#1561).
+pub const FILM_SHORT_FOR: Duration = Duration::from_secs(10);
+
+/// The longest time one reading counts for: past it the computer slept.
+const READING_FOR: Duration = Duration::from_secs(2);
+
+/// How long the memory has been short during a live recording behind. The
+/// time under the budget is taken off again: a card that is short most of
+/// the time counts as short.
+#[derive(Debug, Default)]
+pub struct FilmShort {
+    short: Duration,
+    last: Option<Instant>,
+}
+
+impl FilmShort {
+    /// A reading: past the driver's budget or not; `None` without a live
+    /// recording, or in front, where the viewer keeps drawing whatever the
+    /// card has. Whether the recording is to stop.
+    pub fn update(&mut self, now: Instant, crowded: Option<bool>) -> bool {
+        let Some(crowded) = crowded else {
+            *self = FilmShort::default();
+            return false;
+        };
+        let passed = self
+            .last
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last))
+            .min(READING_FOR);
+        self.short = if crowded {
+            self.short + passed
+        } else {
+            self.short.saturating_sub(passed)
+        };
+        self.short >= FILM_SHORT_FOR
+    }
+}
+
 /// Whether the window has been in the background long enough to give its
 /// textures back, see the module.
 #[derive(Debug, Default)]
@@ -465,6 +547,36 @@ impl Background {
     /// The textures of the window went, since it is behind ([`Self::update`]).
     pub fn away(&self) -> bool {
         self.away
+    }
+
+    /// The window's state for [`Background::update`] (`in_front`,
+    /// `minimized`): while the Director films the view it counts as in
+    /// front, or a film whose viewer waits behind another window would lose
+    /// its textures a minute in. Not past the driver's budget, nor once the
+    /// textures went for it: the card is then as short as without a film.
+    /// (A live recording: [`Background::shown_as`].)
+    /// Asked anew each time: the minute behind begins when the film ends.
+    /// Neither the Second Life viewer nor Firestorm records films.
+    pub fn filmed(&self, in_front: bool, minimized: bool, filming: bool, crowded: bool) -> (bool, bool) {
+        if filming && !crowded && !self.crowded {
+            (true, false)
+        } else {
+            (in_front, minimized)
+        }
+    }
+
+    /// The window's state for [`Background::update`] with the `film` being
+    /// made of it. A live recording counts as in front past the driver's
+    /// budget too, or it would film the sky alone from there on: its
+    /// textures come down with the pressure's steps, as in front, and it
+    /// stops if that is not enough ([`FilmShort`]). One begun with the
+    /// drawing already paused has the world back.
+    pub fn shown_as(&self, in_front: bool, minimized: bool, film: Film, crowded: bool) -> (bool, bool) {
+        match film {
+            Film::Live => (true, false),
+            Film::Render => self.filmed(in_front, minimized, true, crowded),
+            Film::None => self.filmed(in_front, minimized, false, crowded),
+        }
     }
 
     /// The window is behind and was past the driver's budget there: it
@@ -1121,6 +1233,106 @@ mod tests {
         // behind with room for all: the memory calls for nothing
         p.hold_max(t0 + s(51));
         assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 0));
+    }
+
+    /// `Textures::press` one pass: the state as filmed, then the update.
+    fn pass(b: &mut Background, now: Instant, window: (bool, bool), filming: bool, crowded: bool) -> bool {
+        let (in_front, minimized) = b.filmed(window.0, window.1, filming, crowded);
+        b.update(now, in_front, minimized, crowded)
+    }
+
+    #[test]
+    fn a_window_filmed_behind_keeps_its_textures_until_the_film_ends() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let (behind, minimized) = ((false, false), (false, true));
+        let mut b = Background::default();
+        for at in 0..300 {
+            assert!(!pass(&mut b, t0 + s(at), behind, true, false), "behind at {at} s");
+            assert!(!pass(&mut b, t0 + s(at), minimized, true, false), "minimised at {at} s");
+        }
+        // the film over (finished, stopped or failed): the usual minute from
+        // there, the usual second when minimised
+        assert!(!pass(&mut b, t0 + s(300), behind, false, false));
+        assert!(!pass(&mut b, t0 + s(359), behind, false, false));
+        assert!(pass(&mut b, t0 + s(360), behind, false, false));
+        let mut m = Background::default();
+        assert!(!pass(&mut m, t0, minimized, true, false));
+        assert!(!pass(&mut m, t0 + s(1), minimized, false, false));
+        assert!(pass(&mut m, t0 + s(2), minimized, false, false));
+        // a film begun with the textures gone has them back
+        assert!(!pass(&mut b, t0 + s(361), behind, true, false));
+    }
+
+    #[test]
+    fn a_window_filmed_behind_past_the_budget_gives_way_as_without_a_film() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let behind = (false, false);
+        let mut b = Background::default();
+        assert!(!pass(&mut b, t0, behind, true, false));
+        assert!(pass(&mut b, t0 + s(1), behind, true, true));
+        assert!(b.paused());
+        // their going brings the viewer under the budget: not back at once,
+        // or they would come and go for the whole film
+        assert!(pass(&mut b, t0 + s(2), behind, true, false));
+        assert!(b.paused());
+        // in front, as ever
+        assert!(!pass(&mut b, t0 + s(3), (true, false), true, true));
+        assert!(!b.paused());
+    }
+
+    #[test]
+    fn a_live_recording_behind_is_drawn_past_the_budget() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let pass = |b: &mut Background, at, (in_front, minimized), film, crowded| {
+            let (in_front, minimized) = b.shown_as(in_front, minimized, film, crowded);
+            b.update(t0 + s(at), in_front, minimized, crowded)
+        };
+        let (behind, minimized) = ((false, false), (false, true));
+        let mut b = Background::default();
+        for at in 0..5 {
+            assert!(!pass(&mut b, at, behind, Film::Live, true), "behind at {at} s");
+            assert!(!pass(&mut b, at, minimized, Film::Live, true), "minimised at {at} s");
+            assert!(!b.paused());
+        }
+        // it ends, or is stopped: the textures go and the drawing pauses at
+        // once, as without a film
+        assert!(pass(&mut b, 5, behind, Film::None, true));
+        assert!(b.paused());
+        // begun with the drawing paused, whatever the memory does since: back
+        assert!(!pass(&mut b, 6, behind, Film::Live, true));
+        assert!(!b.paused());
+        // the offline render gives way and waits
+        assert!(pass(&mut b, 7, behind, Film::Render, true));
+        assert!(b.paused());
+        assert!(pass(&mut b, 8, behind, Film::Render, false));
+        assert!(b.paused());
+    }
+
+    #[test]
+    fn a_live_recording_stops_once_the_memory_stays_short() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // four readings a second, all past the budget: 10 s
+        let stops = |crowded: &dyn Fn(u64) -> bool| {
+            let mut short = FilmShort::default();
+            (0..240).map(|n| n * 250).find(|&ms| short.update(at(ms), Some(crowded(ms))))
+        };
+        assert_eq!(stops(&|_| true), Some(10_000));
+        // the textures make room in time, and later once more
+        assert_eq!(stops(&|ms| ms % 30_000 < 9_000), None);
+        // short three quarters of the time, no single stretch long enough
+        assert_eq!(stops(&|ms| ms % 4_000 < 3_000).map(|ms| ms / 1000), Some(18));
+        // in front for a moment, or the film over: counted anew
+        let mut short = FilmShort::default();
+        for n in 0..39 {
+            assert!(!short.update(at(n * 250), Some(true)));
+        }
+        assert!(!short.update(at(9_750), None));
+        assert!(!short.update(at(10_000), Some(true)));
+        assert!(!short.update(at(19_750), Some(true)), "a long stall counts for 2 s");
     }
 
     #[test]

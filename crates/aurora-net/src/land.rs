@@ -372,6 +372,8 @@ pub enum LandCommand {
         flags: u32,
         day_length: i32,
         day_offset: i32,
+        /// The id the sender knows this update by, given back with its answer.
+        request: Option<Uuid>,
     },
     /// updateParcel / updateRegion with a day cycle sent inline (the
     /// editors' "Apply To Parcel / Region" of changed settings, About Land's
@@ -386,6 +388,8 @@ pub enum LandCommand {
         flags: u32,
         day_length: i32,
         day_offset: i32,
+        /// As in [`LandCommand::EnvironmentApply`].
+        request: Option<Uuid>,
     },
     /// LLExperienceCache::findExperienceByName (the experience picker).
     ExperienceSearch { query: String, page: i32 },
@@ -448,6 +452,9 @@ pub enum LandEvent {
     Environment {
         handle: RegionHandle,
         local_id: i32,
+        /// The update this answers, when it was sent with an id: the answers
+        /// of requests under way together come in any order.
+        request: Option<Uuid>,
         result: Result<Llsd, String>,
     },
     /// GetExperienceInfo: (experience, name).

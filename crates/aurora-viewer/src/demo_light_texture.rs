@@ -14,6 +14,12 @@ const WINDOW: Uuid = Uuid::from_u128(BASE + 1);
 pub const WINDOW_ITEM: Uuid = Uuid::from_u128(BASE + 2);
 const NO_COPY_ITEM: Uuid = Uuid::from_u128(BASE + 3);
 
+/// `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>`: where the demo saves the studio
+/// lights kept on, and reads them at the next start. None: in memory.
+pub fn kept_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("AURORA_DEMO_STUDIO_LIGHTS_FILE").map(Into::into)
+}
+
 /// The side of the picture (texels).
 const SIDE: u32 = 256;
 

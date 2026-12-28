@@ -400,6 +400,38 @@ fn what_a_place_shows_is_written_when_it_is_left() {
     assert!(t.b.s.places.here.is_none() && t.b.s.places.trip.is_none());
 }
 
+/// A grid with a store of its own has no folder for the lists there: they are
+/// in the one that all the grids share, which the cache makes.
+#[test]
+fn a_list_is_written_on_every_grid() {
+    let mut t = Traveller::new();
+    let store = t.b.dir.join("grids").join("ab");
+    t.b.s.change_grid(store.clone(), &t.b.jobs);
+    let (_, file) = place(GRID, &store, HERE).expect("a grid");
+    assert_eq!(file, place(GRID, &t.b.dir, HERE).expect("a grid").1);
+    let mut visit = Visit::begin(b"a place", None, t.now);
+    visit.look(t.now + Duration::from_secs(70), [shown(1, 0, 100)]);
+    let saved = Mutex::default();
+    keep(&visit, &file, &saved);
+    assert!(saved.into_inner().expect("a lock").is_some(), "written");
+    assert!(file.is_file() && !store.join("objects").exists());
+}
+
+#[test]
+fn a_list_of_a_moment_before_does_not_replace_the_newer_one() {
+    let t = Traveller::new();
+    let (place, file) = place(GRID, &t.b.dir, HERE).expect("a grid");
+    let mut visit = Visit::begin(&place, None, t.now);
+    visit.look(t.now + Duration::from_secs(20), [shown(1, 0, 100)]);
+    let before = visit.clone();
+    visit.look(t.now + Duration::from_secs(22), [shown(1, 0, 100), shown(2, 0, 100)]);
+    let saved = Mutex::default();
+    for visit in [visit, before] {
+        keep(&visit, &file, &saved);
+        assert_eq!(t.list(HERE).len(), 2);
+    }
+}
+
 #[test]
 fn the_demo_keeps_no_list() {
     let mut t = Traveller::new();
