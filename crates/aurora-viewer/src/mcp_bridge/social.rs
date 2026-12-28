@@ -391,12 +391,15 @@ impl App {
     pub(super) fn handle_mcp_teleport_offer(
         &mut self,
         target_uuids: Vec<Uuid>,
-        message: String,
+        message: Option<String>,
         mode: &str,
     ) -> Result<ViewerResponse, McpError> {
         if !self.in_world() {
             return Err(McpError::NotInWorld);
         }
+        let message = message
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| aurora_i18n::tr!("mcp-teleport-offer-default").to_owned());
         for &id in &target_uuids {
             if !self.world.rlva_can_offer_teleport(id) {
                 return Err(McpError::PermissionDenied(format!(

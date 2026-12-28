@@ -1627,6 +1627,7 @@ pub struct App {
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
     mcp_bridge: mcp_bridge::McpBridge,
+    send_boundary_watch: Option<Option<crate::world::rlva::Boundary>>,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -3076,6 +3077,7 @@ impl App {
             imports: Default::default(),
             blender_live: Default::default(),
             mcp_bridge: Default::default(),
+            send_boundary_watch: None,
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -3161,6 +3163,19 @@ impl App {
         self.send_from(cmd, uuid::Uuid::nil());
     }
 
+    /// Sends a command and returns `false` if the RLVa send boundary dropped
+    /// or refused the outer command synchronously.
+    pub(super) fn send_checked(&mut self, cmd: NetCommand) -> bool {
+        let prev = self.send_boundary_watch.replace(None);
+        self.send_from(cmd, uuid::Uuid::nil());
+        let observed = self.send_boundary_watch.take().flatten();
+        self.send_boundary_watch = prev;
+        !matches!(
+            observed,
+            Some(crate::world::rlva::Boundary::Dropped | crate::world::rlva::Boundary::Refused)
+        )
+    }
+
     fn send_from(&mut self, mut cmd: NetCommand, actor: uuid::Uuid) {
         // a link's original confirmed gone is not read again this session,
         // one given up after its attempts only after its pause
@@ -3206,6 +3221,11 @@ impl App {
             }
         }
         let outcome = self.world.rlva_send_boundary(&mut cmd, actor);
+        if let Some(slot) = &mut self.send_boundary_watch
+            && slot.is_none()
+        {
+            *slot = Some(outcome);
+        }
         // `mcp_send` reports the first (outer) command's fate to its tool
         if self.mcp_bridge.recording_boundary && self.mcp_bridge.last_boundary.is_none() {
             self.mcp_bridge.last_boundary = Some(outcome);
@@ -8979,7 +8999,7 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
-        self.shutdown_inner(Some(event_loop));
+        self.shutdown_inner(Some(event_loop), None);
     }
 
     fn drain_staging_for_exit(&mut self) {
@@ -9029,18 +9049,32 @@ impl App {
         }
     }
 
-    pub(crate) fn shutdown_headless(&mut self) {
+    pub(crate) fn shutdown_headless(&mut self, deadline: Option<Instant>) {
         if self.mcp_bridge.shutdown_completed {
             return;
         }
         self.mcp_bridge.shutdown_completed = true;
-        self.shutdown_inner(None);
+        let cap =
+            |default: Duration| -> Duration { deadline.map_or(default, |d| d.saturating_duration_since(Instant::now()).min(default)) };
+        // Persist user data first inside any OS console-close deadline before
+        // flushing the GPU pipeline cache or waiting on voice shutdown.
+        self.shutdown_inner(None, deadline);
+        if let Some(d) = deadline {
+            crate::world::tphistory::finish_writes_within(d.saturating_duration_since(Instant::now()).min(Duration::from_millis(600)));
+        } else {
+            crate::world::tphistory::finish_writes();
+        }
+        let cache_wait = cap(Duration::from_millis(1200));
+        if !cache_wait.is_zero() {
+            aurora_render::pipeline_cache::flush(cache_wait);
+        }
         self.drain_staging_for_exit();
         self.gfx = None;
         self.outside.exit();
         // Mirror ApplicationHandler::exiting: drop renderer/threads cleanly and
         // drain voice sessions before process exit to avoid TLS destructor aborts.
-        if !self.voice.close_for_exit().wait(Duration::from_secs(3)) {
+        let voice_wait = cap(Duration::from_secs(3));
+        if !self.voice.close_for_exit().wait(voice_wait) {
             log::warn!("a voice session was still closing at exit");
         }
     }
@@ -9049,7 +9083,9 @@ impl App {
         self.mcp_bridge.shutdown_requested
     }
 
-    fn shutdown_inner(&mut self, event_loop: Option<&ActiveEventLoop>) {
+    fn shutdown_inner(&mut self, event_loop: Option<&ActiveEventLoop>, deadline: Option<Instant>) {
+        let cap =
+            |default: Duration| -> Duration { deadline.map_or(default, |d| d.saturating_duration_since(Instant::now()).min(default)) };
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -9085,13 +9121,17 @@ impl App {
             self.release_bridge();
             self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
-            std::thread::sleep(Duration::from_millis(300));
+            let logout_wait = cap(Duration::from_millis(300));
+            if !logout_wait.is_zero() {
+                std::thread::sleep(logout_wait);
+            }
         }
         // the last viewer statistics report, posted before the LogoutRequest
         // (here or by the exit prompt's logout), may still be on its way: the
         // process must not end under it (the Legacy Viewer's finishes while
         // it waits for the LogoutReply). No wait when none is.
-        if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
+        let stats_wait = cap(Duration::from_secs(2));
+        if !stats_wait.is_zero() && !self.net.wait_viewer_stats(stats_wait) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
         // (after the logout. What it starts is waited for last, below)
@@ -9111,7 +9151,10 @@ impl App {
         // written: a password save it refused after the last frame turns
         // Remember password off, and so does one still unanswered (a store
         // waiting on its unlock dialog): it is not claimed as kept
-        crate::credentials::finish_for_exit(Duration::from_secs(2));
+        let creds_wait = cap(Duration::from_secs(2));
+        if !creds_wait.is_zero() {
+            crate::credentials::finish_for_exit(creds_wait);
+        }
         self.poll_credentials();
         for (_, key) in std::mem::take(&mut self.login_form.store_saves) {
             self.password_save_refused(key);
@@ -9121,23 +9164,35 @@ impl App {
         // graphics Use or Restore chosen just before included, so that the
         // settings saved are the ones it gives (its steps written here when
         // the system gives no save thread, as the saves' wait does)
-        let saves_wait = Duration::from_secs(5);
+        let saves_wait = cap(Duration::from_secs(5));
         let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
-        crate::ui::scripts::backup::flush(Duration::from_secs(2));
+        let backup_wait = cap(Duration::from_secs(2));
+        if !backup_wait.is_zero() {
+            crate::ui::scripts::backup::flush(backup_wait);
+        }
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
-        self.world.chat_log.settle(Duration::from_secs(2));
+        let settle_wait = cap(Duration::from_secs(2));
+        if !settle_wait.is_zero() {
+            self.world.chat_log.settle(settle_wait);
+        }
         self.world.chat_log.save_conversations(true);
-        self.world.chat_log.flush(Duration::from_secs(2));
+        let chat_flush_wait = cap(Duration::from_secs(2));
+        if !chat_flush_wait.is_zero() {
+            self.world.chat_log.flush(chat_flush_wait);
+        }
         // the recent people and the open tabs: written by their own thread,
         // which the wait below covers (social_history.rs)
         self.world.finish_social_history();
         // the recent emojis of a message sent just before
-        self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        let emoji_wait = cap(Duration::from_secs(1));
+        if !emoji_wait.is_zero() {
+            self.chat_ui.recent_emojis.finish(emoji_wait);
+        }
         // the saved interfaces the disk refused, tried once more
         self.toolbar_ui.notecards.library.save_before_exit();
         // and the files handed to the save threads theirs (the settings, the
@@ -9145,7 +9200,10 @@ impl App {
         // them; a disk that does not answer keeps the viewer 5 s at most
         // (#3466: a minute in the inventory cache's write), the safe
         // graphics' wait above included
-        crate::saves::wait(saves_wait.saturating_sub(spent));
+        let final_saves_wait = cap(saves_wait.saturating_sub(spent));
+        if !final_saves_wait.is_zero() {
+            crate::saves::wait(final_saves_wait);
+        }
         // the settings, an edit of the account list or a dictionary word
         // whose write was refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
@@ -9161,7 +9219,10 @@ impl App {
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s
         // (`close_while_gpu_stalled`)
-        self.director_finish_before_exit(Duration::from_secs(20));
+        let director_wait = cap(Duration::from_secs(20));
+        if !director_wait.is_zero() {
+            self.director_finish_before_exit(director_wait);
+        }
         if let Some(el) = event_loop {
             el.exit();
         }
@@ -12978,6 +13039,8 @@ impl App {
     }
 
     pub(crate) fn tick_headless(&mut self) -> bool {
+        crate::crash::headless_pumped();
+        self.external_links();
         if !self.frame_inner(None) {
             return false;
         }
@@ -13087,7 +13150,7 @@ impl App {
         }
         if self.demo && crate::demo::projector_bench_done() {
             log::info!("projector benchmark end");
-            self.shutdown_inner(event_loop);
+            self.shutdown_inner(event_loop, None);
             return false;
         }
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
@@ -13265,7 +13328,7 @@ impl App {
             }
         }
         if self.updater.poll(&mut self.settings, &mut self.login_info, self.net.runtime()) {
-            self.shutdown_inner(event_loop);
+            self.shutdown_inner(event_loop, None);
             return false;
         }
         self.update_notice();
@@ -13308,7 +13371,7 @@ impl App {
         if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
             match action {
                 ui::exit::Action::Quit => {
-                    self.shutdown_inner(event_loop);
+                    self.shutdown_inner(event_loop, None);
                     return false;
                 }
                 ui::exit::Action::Logout => self.back_to_login(None),
@@ -15284,63 +15347,7 @@ impl App {
         }
         // ---- teleport screen
         self.backdrop.poll(&self.egui_ctx);
-        if let Some(t0) = self.demo_tp_start {
-            // offline demo teleport: the real steps, landing where we were
-            let e = t0.elapsed().as_secs_f32();
-            let w = &mut self.world;
-            // TeleportStart / TeleportProgress offer Cancel, TeleportFinish
-            // (the step "connecting to the region") takes it away
-            if e >= 2.4 {
-                w.tp_cancel.on_finish();
-            } else if e >= 0.35 {
-                w.tp_cancel.on_simulator_flags(crate::demo::tp_cancel_flags());
-            }
-            if e >= 3.2 && !crate::demo::tp_no_arrival() {
-                self.demo_tp_start = None;
-                w.tp_progress = 0.6;
-                w.tp_status = aurora_i18n::tr!("common-loading-region").into();
-                let region = self.demo_tp_region.take().or(w.main_region);
-                if let (Some(position), Some(handle)) = (self.demo_tp_dest.take(), region) {
-                    if crate::demo::friend_join_scenario() {
-                        self.demo_friend_join_target = Some((
-                            Instant::now() + Duration::from_millis(700),
-                            Vec3::new(position.x, position.y, 2400.0),
-                        ));
-                    }
-                    self.demo_unseat_on_teleport();
-                    aurora_net::transition::step(|| "AgentMovementComplete (demo)".to_string());
-                    aurora_net::transition::arrived(Duration::from_secs(20));
-                    let ev = NetEvent::AgentMovementComplete {
-                        handle,
-                        position,
-                        look_at: Vec3::X,
-                    };
-                    if let Some(e) = self.world.apply(ev) {
-                        self.on_app_event(e);
-                    }
-                }
-                let w = &mut self.world;
-                w.teleporting = false;
-            } else if e >= 2.4 {
-                w.tp_progress = w.tp_progress.max(0.5);
-                w.tp_status = aurora_i18n::tr!("common-connecting-to-region").into();
-            } else if e >= 0.9 {
-                w.tp_progress = (0.15 + (e - 0.9) * 0.18).min(0.42);
-                w.tp_status = if e < 1.6 {
-                    aurora_i18n::tr!("common-sending-to-destination")
-                } else {
-                    aurora_i18n::tr!("common-contacting-the-new-region")
-                }
-                .into();
-            } else if e >= 0.35 {
-                w.tp_progress = w.tp_progress.max(0.10);
-                w.tp_status = aurora_i18n::tr!("common-teleport-accepted").into();
-            }
-            // AURORA_DEMO_TP_CANCEL=1: Cancel pressed during the transfer
-            if crate::demo::tp_cancel_pressed() && (1.5..2.4).contains(&e) {
-                self.cancel_teleport();
-            }
-        }
+        self.tick_demo_teleport();
         // TeleportLocal can also resolve an initially unknown destination.
         // Drop a previous teleport's fade immediately, keeping only login's.
         if !self.world.tp_show_progress {
@@ -17324,7 +17331,7 @@ impl App {
             // the render thread is gone (its panic is in the log): nothing
             // more can be shown, leave cleanly
             self.gfx = Some(gfx);
-            self.shutdown_inner(event_loop);
+            self.shutdown_inner(event_loop, None);
             return false;
         }
         // the window's surface refused again and again (its reason is in the
@@ -17333,7 +17340,7 @@ impl App {
             log::error!("the window can no longer be drawn: ending the session");
             crate::crash::window_refused();
             self.gfx = Some(gfx);
-            self.shutdown_inner(event_loop);
+            self.shutdown_inner(event_loop, None);
             return false;
         }
         // a background thread the session cannot go on without panicked
@@ -17342,7 +17349,7 @@ impl App {
             log::error!("the {thread} thread stopped after a panic: ending the session");
             crate::crash::failure(&format!("The {thread} thread stopped after a panic."));
             self.gfx = Some(gfx);
-            self.shutdown_inner(event_loop);
+            self.shutdown_inner(event_loop, None);
             return false;
         }
         self.frame_profile.lap(Lap::Render);
@@ -18161,7 +18168,7 @@ impl App {
                     self.close_while_gpu_stalled(el);
                 }
             } else {
-                self.shutdown_headless();
+                self.shutdown_headless(None);
             }
             return false;
         }
@@ -18169,7 +18176,7 @@ impl App {
             if let Some(el) = event_loop {
                 self.close_while_gpu_stalled(el);
             } else {
-                self.shutdown_headless();
+                self.shutdown_headless(None);
             }
             return false;
         }
@@ -18196,7 +18203,7 @@ impl App {
                     self.close_while_gpu_stalled(el);
                 }
             } else {
-                self.shutdown_headless();
+                self.shutdown_headless(None);
             }
             return false;
         }
@@ -22223,8 +22230,71 @@ impl App {
         }
     }
 
+    pub(super) fn tick_demo_teleport(&mut self) {
+        if let Some(t0) = self.demo_tp_start {
+            // offline demo teleport: the real steps, landing where we were
+            let e = t0.elapsed().as_secs_f32();
+            let w = &mut self.world;
+            // TeleportStart / TeleportProgress offer Cancel, TeleportFinish
+            // (the step "connecting to the region") takes it away
+            if e >= 2.4 {
+                w.tp_cancel.on_finish();
+            } else if e >= 0.35 {
+                w.tp_cancel.on_simulator_flags(crate::demo::tp_cancel_flags());
+            }
+            if e >= 3.2 && !crate::demo::tp_no_arrival() {
+                self.demo_tp_start = None;
+                w.tp_progress = 0.6;
+                w.tp_status = aurora_i18n::tr!("common-loading-region").into();
+                let region = self.demo_tp_region.take().or(w.main_region);
+                if let (Some(position), Some(handle)) = (self.demo_tp_dest.take(), region) {
+                    if crate::demo::friend_join_scenario() {
+                        self.demo_friend_join_target = Some((
+                            Instant::now() + Duration::from_millis(700),
+                            Vec3::new(position.x, position.y, 2400.0),
+                        ));
+                    }
+                    self.demo_unseat_on_teleport();
+                    aurora_net::transition::step(|| "AgentMovementComplete (demo)".to_string());
+                    aurora_net::transition::arrived(Duration::from_secs(20));
+                    let ev = NetEvent::AgentMovementComplete {
+                        handle,
+                        position,
+                        look_at: Vec3::X,
+                    };
+                    if let Some(e) = self.world.apply(ev) {
+                        self.on_app_event(e);
+                    }
+                }
+                let w = &mut self.world;
+                w.teleporting = false;
+            } else if e >= 2.4 {
+                w.tp_progress = w.tp_progress.max(0.5);
+                w.tp_status = aurora_i18n::tr!("common-connecting-to-region").into();
+            } else if e >= 0.9 {
+                w.tp_progress = (0.15 + (e - 0.9) * 0.18).min(0.42);
+                w.tp_status = if e < 1.6 {
+                    aurora_i18n::tr!("common-sending-to-destination")
+                } else {
+                    aurora_i18n::tr!("common-contacting-the-new-region")
+                }
+                .into();
+            } else if e >= 0.35 {
+                w.tp_progress = w.tp_progress.max(0.10);
+                w.tp_status = aurora_i18n::tr!("common-teleport-accepted").into();
+            }
+            // AURORA_DEMO_TP_CANCEL=1: Cancel pressed during the transfer
+            if crate::demo::tp_cancel_pressed() && (1.5..2.4).contains(&e) {
+                self.cancel_teleport();
+            }
+        }
+    }
+
     pub(super) fn maybe_init_cli_autologin(&mut self) {
-        if !self.demo && self.frame_count <= 2 && crate::cli::get().autologin && self.login_form.auto_login.is_none() {
+        if self.demo {
+            return;
+        }
+        if self.frame_count <= 2 && crate::cli::get().autologin && self.login_form.auto_login.is_none() {
             self.sync_remembered_password();
             let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
             self.login_form.editing = false;
@@ -22233,8 +22303,10 @@ impl App {
             self.login_form.auto_login = Some(key);
             self.login_form.auto_login_refused = false;
             self.sync_remembered_password();
-            self.command_line_login();
         }
+        // Advance `--login <first> <last>` independently of `--autologin` on
+        // headless login ticks, mirroring the windowed login UI.
+        self.command_line_login();
     }
 
     fn draw_ui(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {

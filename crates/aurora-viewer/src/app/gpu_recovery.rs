@@ -347,6 +347,7 @@ impl App {
         }
         self.snapshots.gpu_lost();
         self.director_films_lost();
+        self.mcp_captures_gpu_lost();
         // an item's picture under way: failed, or the world would stay drawn
         // bare (`photo_pending`) with no answer to come
         if let Some(request) = self.inventory_images.capturing.take() {

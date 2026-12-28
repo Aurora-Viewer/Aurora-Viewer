@@ -1287,6 +1287,15 @@ impl App {
         }
     }
 
+    /// Releases stale MCP capture dispatch flags when the GPU renderer is
+    /// replaced during device recovery so captures redispatch cleanly and
+    /// never block Director film frames or abuse-report screenshots.
+    pub(super) fn mcp_captures_gpu_lost(&mut self) {
+        for pending in &mut self.mcp_bridge.pending_captures {
+            pending.dispatched_to_renderer = false;
+        }
+    }
+
     fn progress_mcp_state_machines(&mut self, renderer: Option<&mut Renderer>) {
         let now = Instant::now();
 

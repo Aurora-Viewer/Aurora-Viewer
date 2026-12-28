@@ -143,6 +143,7 @@ impl App {
                 self.was_teleporting = self.world.teleporting;
             }
         }
+        self.tick_demo_teleport();
         if self.world.arrival_overdue(Instant::now(), self.world.own_attachment_count()) {
             let kind = if self.world.teleporting {
                 aurora_net::transition::Kind::Teleport
@@ -171,7 +172,7 @@ impl App {
         if let Some(thread) = crate::crash::thread_died() {
             log::error!("the {thread} thread stopped after a panic: ending the session");
             crate::crash::failure(&format!("The {thread} thread stopped after a panic."));
-            self.shutdown_headless();
+            self.shutdown_headless(None);
             return false;
         }
         true

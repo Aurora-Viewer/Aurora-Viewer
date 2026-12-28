@@ -132,10 +132,26 @@ impl App {
             return Err(McpError::PermissionDenied(format!("'{}' is no-transfer", item.name)));
         }
         let no_copy = (mask & perm::COPY) == 0;
-        self.share_inventory_items(&[item_id], &[to]).map_err(McpError::PermissionDenied)?;
+        let outcome = self.share_inventory_items(&[item_id], &[to]).map_err(McpError::PermissionDenied)?;
         let still_here = self.world.inventory.items.contains_key(&item_id);
+        if outcome.sent == 0 && outcome.checking > 0 {
+            return Ok(ViewerResponse::Json(json!({
+                "ok": true,
+                "status": "checking",
+                "sent": outcome.sent,
+                "checking": outcome.checking,
+                "item": item.name,
+                "to": to.to_string(),
+                "no_copy": no_copy,
+                "removed_from_inventory": false,
+                "note": "reconciling pending no-copy inventory state with the server; no new offer was dispatched",
+            })));
+        }
         Ok(ViewerResponse::Json(json!({
             "ok": true,
+            "status": "offered",
+            "sent": outcome.sent,
+            "checking": outcome.checking,
             "offered": item.name,
             "to": to.to_string(),
             "no_copy": no_copy,

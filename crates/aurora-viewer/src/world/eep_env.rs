@@ -986,21 +986,29 @@ impl EnvSelector {
     }
 
     /// Restores a previously snapshotted local environment verbatim (clearing
-    /// any pending local loads).
-    pub fn restore_local_snapshot(&mut self, prev: Option<LocalEnv>) {
+    /// any pending local loads). Returns `false` if RLVa currently locks the
+    /// environment and restoration was refused.
+    pub fn restore_local_snapshot(&mut self, prev: Option<LocalEnv>) -> bool {
         if self.rlva_locked {
-            return;
+            return false;
         }
         self.pending.clear();
-        let preset_active = prev
-            .as_ref()
-            .and_then(|l| l.sky.as_ref())
-            .is_some_and(|(orig, _)| matches!(orig, LocalOrigin::Preset(_)));
+        let restored_preset = prev.as_ref().and_then(|l| l.sky.as_ref()).and_then(|(orig, _)| match orig {
+            LocalOrigin::Preset(p) => Some(*p),
+            _ => None,
+        });
         self.local = prev;
         self.note_local_choice();
-        if !preset_active {
+        if let Some(p) = restored_preset {
+            if self.local_preset != p {
+                self.local_preset = p;
+                self.preset_moved = true;
+            }
+            self.preset_dropped = false;
+        } else {
             self.drop_preset();
         }
+        true
     }
 
     pub fn has_local(&self) -> bool {
@@ -3376,5 +3384,36 @@ pub(super) mod tests {
         sel.frame(&input(1.0));
         assert!(sel.has_local());
         assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+    }
+
+    #[test]
+    fn restore_local_snapshot_restores_preset_metadata_and_respects_rlva_lock() {
+        let mut sel = region_selector();
+        // Select time-of-day preset 1 (Sunrise) and resolve its library sky.
+        sel.set_time_of_day(1);
+        let asset = crate::world::env::time_of_day_sky(1).expect("preset 1 has library sky");
+        sel.on_settings(asset, Some(sky_asset(1.4)));
+        sel.frame(&input(1.0));
+        assert_eq!(sel.local_preset, 1);
+
+        let snap = sel.snapshot_local();
+        sel.clear_local();
+        assert_eq!(sel.local_preset, 0);
+
+        // Refused under RLVa lock without altering state.
+        sel.rlva_locked = true;
+        assert!(!sel.restore_local_snapshot(snap.clone()));
+        assert!(!sel.has_local());
+        assert_eq!(sel.local_preset, 0);
+
+        // Permitted after RLVa lock clears: restores preset metadata so sync_time_of_day
+        // does not trigger a redundant asset load.
+        sel.rlva_locked = false;
+        assert!(sel.restore_local_snapshot(snap));
+        assert_eq!(sel.local_preset, 1);
+        let mut tod = 1u8;
+        sel.sync_time_of_day(&mut tod);
+        assert_eq!(tod, 1);
+        assert!(!sel.local_loading(), "restoring preset 1 must not queue a redundant asset load");
     }
 }

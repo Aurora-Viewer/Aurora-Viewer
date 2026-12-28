@@ -14,8 +14,8 @@
 //   newview/llmarketplacefunctions.cpp, newview/llmaterialeditor.cpp,
 //   newview/llmaterialeditor.h, newview/llpaneleditwearable.cpp,
 //   newview/llpaneleditwearable.h, newview/llpanelobjectinventory.cpp,
-//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
-//   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
+//   newview/llpanelpermissions.cpp, llinventory/llpermissions.cpp,
+//   llinventory/llpermissions.h, newview/llpreviewanim.cpp, newview/llpreviewanim.h,
 //   newview/llpreviewgesture.cpp, newview/llpreviewgesture.h,
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
 //   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
@@ -134,16 +134,64 @@ pub fn task_agent_mask(item: &aurora_net::build::TaskItem, agent: Uuid) -> u32 {
 
 /// Whether `agent` may change next-owner permissions on a task inventory item.
 /// Second Life separates permission edits from Modify rights: requires ownership
-/// and Transfer rights (`LLPanelPermissions::refresh` / `contents_permissions`).
+/// and Transfer rights (Firestorm `indra/newview/llpanelpermissions.cpp`,
+/// `LLPanelPermissions::refresh` / `contents_permissions`).
 pub fn can_set_task_next_owner(item: &aurora_net::build::TaskItem, agent: Uuid) -> bool {
     owns(item.group_owned, item.owner_id, agent) && (task_agent_mask(item, agent) & TRANSFER) != 0
 }
 
 /// Whether `agent` may change next-owner permissions on a world object.
 /// Second Life separates permission edits from Modify rights: requires ownership
-/// and Transfer rights (`LLPanelPermissions::refresh`).
+/// and Transfer rights (Firestorm `indra/newview/llpanelpermissions.cpp`,
+/// `LLPanelPermissions::refresh`).
 pub fn can_set_object_next_owner(owner_id: Uuid, owner_mask: u32, agent: Uuid) -> bool {
-    owner_id == agent && (owner_mask & TRANSFER) != 0
+    owns(false, owner_id, agent) && (owner_mask & TRANSFER) != 0
+}
+
+/// Whether `agent` owns a world object and has Modify rights on it
+/// (Firestorm `indra/newview/llpanelpermissions.cpp`).
+pub fn can_modify_object(owner_id: Uuid, owner_mask: u32, agent: Uuid) -> bool {
+    owns(false, owner_id, agent) && (owner_mask & MODIFY) != 0
+}
+
+/// Whether `agent` owns a world object and has Copy rights on it
+/// (Firestorm `indra/newview/llpanelpermissions.cpp`).
+pub fn can_copy_object(owner_id: Uuid, owner_mask: u32, agent: Uuid) -> bool {
+    owns(false, owner_id, agent) && (owner_mask & COPY) != 0
+}
+
+/// Computes an updated next-owner permission mask for a task inventory item or
+/// world object, enforcing Second Life's base-permission ceilings and the
+/// rule that next-owner must retain at least Copy or Transfer
+/// (Firestorm `indra/newview/llpanelpermissions.cpp`).
+pub fn next_owner_mask_update(
+    current_next_owner: u32,
+    base_mask: u32,
+    copy: Option<bool>,
+    modify: Option<bool>,
+    transfer: Option<bool>,
+) -> Result<u32, &'static str> {
+    if modify == Some(true) && (base_mask & MODIFY) == 0 {
+        return Err("cannot grant next-owner Modify without base Modify permission");
+    }
+    if copy == Some(true) && (base_mask & COPY) == 0 {
+        return Err("cannot grant next-owner Copy without base Copy permission");
+    }
+    let set = |m: u32, bit: u32, on: Option<bool>| match on {
+        Some(true) => m | bit,
+        Some(false) => m & !bit,
+        None => m,
+    };
+    let mut next = current_next_owner;
+    next = set(next, COPY, copy);
+    next = set(next, MODIFY, modify);
+    next = set(next, TRANSFER, transfer);
+    if (next & (COPY | TRANSFER)) == 0 {
+        next |= TRANSFER;
+    }
+    // Never more than the base mask allows.
+    next &= base_mask | MOVE;
+    Ok(next)
 }
 
 /// LLSidepanelItemInfo::updatePermissions (indra/newview/llsidepaneliteminfo.cpp):
@@ -1988,10 +2036,53 @@ mod object_take_transfer_tests {
             is_folder: false,
         };
         assert!(can_set_task_next_owner(&item, me));
+        // Owned item with only TRANSFER is accepted.
+        item.owner_mask = TRANSFER;
+        item.owner_id = me;
+        item.group_owned = false;
+        assert!(can_set_task_next_owner(&item, me));
+        // Owned item with FULL rights is accepted.
+        item.owner_mask = FULL;
+        item.owner_id = me;
+        item.group_owned = false;
+        assert!(can_set_task_next_owner(&item, me));
+        // Owned item lacking TRANSFER is rejected.
         item.owner_mask = COPY | MODIFY;
+        item.owner_id = me;
+        item.group_owned = false;
         assert!(!can_set_task_next_owner(&item, me));
+        // Non-owned item with FULL rights is rejected.
         item.owner_mask = FULL;
         item.owner_id = other;
+        item.group_owned = false;
         assert!(!can_set_task_next_owner(&item, me));
+        // Group-owned item with owner_id == me and FULL rights is rejected.
+        item.owner_mask = FULL;
+        item.owner_id = me;
+        item.group_owned = true;
+        assert!(!can_set_task_next_owner(&item, me));
+
+        // Shared object Modify/Copy and next-owner mask update helpers.
+        assert!(can_modify_object(me, MODIFY, me));
+        assert!(!can_modify_object(me, COPY | TRANSFER, me));
+        assert!(!can_modify_object(other, FULL, me));
+        assert!(!can_modify_object(Uuid::nil(), FULL, Uuid::nil()));
+
+        assert!(can_copy_object(me, COPY, me));
+        assert!(!can_copy_object(me, MODIFY | TRANSFER, me));
+        assert!(!can_copy_object(other, FULL, me));
+
+        assert!(next_owner_mask_update(TRANSFER, COPY | TRANSFER, None, Some(true), None).is_err());
+        assert!(next_owner_mask_update(TRANSFER, MODIFY | TRANSFER, Some(true), None, None).is_err());
+        // Disabling both Copy and Transfer preserves Transfer.
+        assert_eq!(
+            next_owner_mask_update(FULL, FULL, Some(false), Some(true), Some(false)).unwrap(),
+            MODIFY | TRANSFER
+        );
+        // Clamps against base_mask while preserving MOVE.
+        assert_eq!(
+            next_owner_mask_update(FULL | MOVE, COPY | TRANSFER, Some(true), None, Some(false)).unwrap(),
+            COPY | MOVE
+        );
     }
 }

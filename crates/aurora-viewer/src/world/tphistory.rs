@@ -934,8 +934,8 @@ impl Writers {
     }
 
     /// The exit: every write still pending ends, a refused one after one
-    /// more try.
-    fn close(&self) {
+    /// more try. When `timeout` is `Some`, waits at most that long.
+    fn close_bounded(&self, timeout: Option<std::time::Duration>) {
         use std::sync::atomic::Ordering;
         self.closing.store(true, Ordering::Release);
         {
@@ -943,20 +943,32 @@ impl Writers {
             let _pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
             self.wake.notify_all();
         }
-        self.wait(None);
+        self.wait_bounded(None, timeout);
         self.closing.store(false, Ordering::Release);
     }
 
+    fn close(&self) {
+        self.close_bounded(None);
+    }
+
     fn wait(&self, path: Option<&Path>) {
+        self.wait_bounded(path, None);
+    }
+
+    fn wait_bounded(&self, path: Option<&Path>, timeout: Option<std::time::Duration>) {
         let pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-        drop(
-            self.finished
-                .wait_while(pending, |files| match path {
-                    Some(path) => files.contains_key(path),
-                    None => !files.is_empty(),
-                })
-                .unwrap_or_else(|p| p.into_inner()),
-        );
+        let matches = |files: &mut HashMap<PathBuf, Arc<SavedHistory>>| match path {
+            Some(path) => files.contains_key(path),
+            None => !files.is_empty(),
+        };
+        if let Some(limit) = timeout {
+            let _ = self
+                .finished
+                .wait_timeout_while(pending, limit, matches)
+                .unwrap_or_else(|p| p.into_inner());
+        } else {
+            drop(self.finished.wait_while(pending, matches).unwrap_or_else(|p| p.into_inner()));
+        }
     }
 }
 
@@ -969,6 +981,12 @@ fn writers() -> &'static Arc<Writers> {
 /// restart into VR, waits for the final atomic publication for every account.
 pub fn finish_writes() {
     writers().close();
+}
+
+/// Bounded variant used when exiting under an OS shutdown deadline (such as
+/// Windows `CTRL_CLOSE_EVENT` in headless mode).
+pub fn finish_writes_within(timeout: std::time::Duration) {
+    writers().close_bounded(Some(timeout));
 }
 
 /// Accordion sections of the history (panel_teleport_history.xml).

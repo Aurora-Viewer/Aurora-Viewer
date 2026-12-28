@@ -27,6 +27,12 @@ use crate::world::inventory::actions as rules;
 use std::collections::{HashSet, VecDeque};
 use uuid::Uuid;
 
+/// Outcome of [`App::share_inventory_items`].
+pub(super) struct ShareOutcome {
+    pub(super) sent: usize,
+    pub(super) checking: usize,
+}
+
 /// What the undo history does with a change (`world::inventory::undo`).
 enum Undo {
     /// Not the user's own (outfits, listings, scripts…): not recorded.
@@ -520,19 +526,19 @@ impl App {
         if delete {
             self.world.rlva.deletes.insert(request);
         }
-        self.send(NetCommand::EditInventory { request, change });
+        let sent = self.send_checked(NetCommand::EditInventory { request, change });
         self.world.rlva.deletes.remove(&request);
-        true
+        sent
     }
 
-    /// Shared inventory Share implementation used by both the UI (`InvAction::Share`)
-    /// and MCP (`give_inventory`). Returns the number of offers dispatched or the first
-    /// rejection reason if no offer could be sent.
-    pub(super) fn share_inventory_items(&mut self, items: &[Uuid], residents: &[Uuid]) -> Result<usize, String> {
+    /// Outcome of [`App::share_inventory_items`]: distinguishes real dispatched
+    /// inventory offers from no-copy reconciliation checks (`CheckInventoryOffer`).
+    pub(super) fn share_inventory_items(&mut self, items: &[Uuid], residents: &[Uuid]) -> Result<ShareOutcome, String> {
         let worn = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
         let roots = rules::roots(&self.world.inventory, items);
         let mut blocked = false;
         let mut sent = 0usize;
+        let mut checking = 0usize;
         let mut first_error: Option<String> = None;
         for &resident in residents {
             if resident == self.world.agent_id || resident.is_nil() {
@@ -557,11 +563,19 @@ impl App {
                         );
                         match command {
                             Ok(command) => {
-                                if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
+                                let is_check = matches!(command, NetCommand::CheckInventoryOffer { .. });
+                                if is_check {
                                     self.offer_feedback(crate::world::inventory::outgoing::Feedback::Checking);
                                 }
-                                self.send(command);
-                                sent += 1;
+                                if self.send_checked(command) {
+                                    if is_check {
+                                        checking += 1;
+                                    } else {
+                                        sent += 1;
+                                    }
+                                } else {
+                                    first_error.get_or_insert_with(|| aurora_i18n::tr!("rlva-blocked").into());
+                                }
                             }
                             Err(reason) => {
                                 first_error.get_or_insert_with(|| format!("{reason:?}"));
@@ -580,8 +594,8 @@ impl App {
             self.world
                 .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
         }
-        if sent > 0 {
-            Ok(sent)
+        if sent > 0 || checking > 0 {
+            Ok(ShareOutcome { sent, checking })
         } else {
             Err(first_error.unwrap_or_else(|| "inventory offer could not be sent".to_owned()))
         }

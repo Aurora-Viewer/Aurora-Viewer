@@ -770,7 +770,7 @@ pub fn printed(report: &Report) -> String {
 /// The release build has no console of its own: its text goes to the
 /// terminal that started it, when its output is not already redirected.
 #[cfg(windows)]
-fn attach_console() {
+pub(crate) fn attach_console() {
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
     // SAFETY: no pointers; a failure (no parent console) leaves the process
     // as it was.

@@ -72,7 +72,13 @@ pub struct Cli {
     pub safe: bool,
     help: bool,
     version: bool,
-    error: Option<String>,
+    error: Option<McpPortError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum McpPortError {
+    Missing,
+    Invalid(String),
 }
 
 /// The grid named by `--grid` or `--loginuri`.
@@ -108,19 +114,29 @@ pub fn get() -> &'static Cli {
     CLI.get_or_init(|| {
         let cli = parse(std::env::args().skip(1));
         aurora_i18n::select("default", cli.language.as_deref());
-        if let Some(err) = cli.error.as_deref() {
-            eprintln!("aurora-viewer: {err}");
+        if let Some(err) = cli.error.as_ref() {
+            #[cfg(windows)]
+            crate::uninstall::attach_console();
+            let message = match err {
+                McpPortError::Missing => aurora_i18n::tr!("cli-mcp-port-missing").to_owned(),
+                McpPortError::Invalid(value) => aurora_i18n::tr!("cli-mcp-port-invalid", value = value.as_str()),
+            };
+            eprintln!("aurora-viewer: {message}");
             std::process::exit(2);
         }
         if cli.help {
+            #[cfg(windows)]
+            crate::uninstall::attach_console();
             let languages = aurora_i18n::available_languages()
                 .map(|(code, _)| code)
                 .collect::<Vec<_>>()
                 .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-usage-text", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-usage-text-mcp", languages = languages));
             std::process::exit(0);
         }
         if cli.version {
+            #[cfg(windows)]
+            crate::uninstall::attach_console();
             println!("{}", aurora_i18n::tr!("common-aurora-viewer", value0 = aurora_version::version()));
             std::process::exit(0);
         }
@@ -245,16 +261,14 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
     cli
 }
 
-fn parse_mcp_port(value: Option<&str>) -> Result<u16, String> {
+fn parse_mcp_port(value: Option<&str>) -> Result<u16, McpPortError> {
     let raw = value
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'))
-        .ok_or_else(|| "missing port value for --mcp-port (expected 1..=65535)".to_owned())?;
-    let port = raw
-        .parse::<u16>()
-        .map_err(|_| format!("invalid --mcp-port value '{raw}' (expected integer 1..=65535)"))?;
+        .ok_or(McpPortError::Missing)?;
+    let port = raw.parse::<u16>().map_err(|_| McpPortError::Invalid(raw.to_owned()))?;
     if port == 0 {
-        return Err("invalid --mcp-port value '0' (expected integer 1..=65535)".to_owned());
+        return Err(McpPortError::Invalid("0".to_owned()));
     }
     Ok(port)
 }
@@ -595,16 +609,16 @@ mod tests {
         assert!(sp_valid.error.is_none());
 
         let eq_bad = args(&["--mcp-port=wrong", "--headless"]);
-        assert!(eq_bad.error.is_some());
+        assert_eq!(eq_bad.error, Some(McpPortError::Invalid("wrong".into())));
         assert_eq!(eq_bad.mcp_port, None);
         assert!(eq_bad.headless);
 
         let missing_before_flag = args(&["--mcp-port", "--headless"]);
-        assert!(missing_before_flag.error.is_some());
+        assert_eq!(missing_before_flag.error, Some(McpPortError::Missing));
         assert_eq!(missing_before_flag.mcp_port, None);
         assert!(missing_before_flag.headless, "--headless must not be consumed as port value");
 
         let zero = args(&["--mcp-port=0"]);
-        assert!(zero.error.is_some());
+        assert_eq!(zero.error, Some(McpPortError::Invalid("0".into())));
     }
 }

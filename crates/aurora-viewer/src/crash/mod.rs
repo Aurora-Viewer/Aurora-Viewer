@@ -41,7 +41,7 @@ mod windows_end;
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
 pub(crate) use watchdog::{HUNG_AFTER, OPTION_WORDS, WINDOW_STATES};
-pub use watchdog::{State, note as note_state, pumped, watch_window};
+pub use watchdog::{State, headless_pumped, headless_started, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

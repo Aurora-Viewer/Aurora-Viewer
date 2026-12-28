@@ -69,10 +69,16 @@ const START_STACKS_AFTER: Duration = Duration::from_secs(90);
 pub const START_STACKS: &str = "start.txt";
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
-/// Linux: the main loop's last pass, in milliseconds since [`EPOCH`].
-#[cfg(target_os = "linux")]
+/// Headless sessions have no native window: the main loop's tick timestamps
+/// stand for window responsiveness on both Windows and Linux, and startup
+/// completion cancels the "no window" startup diagnostic across platforms.
+#[cfg(any(windows, target_os = "linux"))]
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Linux (and Windows headless): the main loop's last pass, in milliseconds
+/// since [`EPOCH`].
+#[cfg(any(windows, target_os = "linux"))]
 static PUMPED: AtomicU64 = AtomicU64::new(0);
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// The session's `START_STACKS`, removed by `watch_window` itself: the
@@ -515,6 +521,29 @@ pub fn watch_window(window: &winit::window::Window) {
     let _ = window;
 }
 
+/// Headless startup completed: mark the session as running without a native
+/// window so the startup watchdog does not emit false "no window" diagnostics
+/// while keeping freeze detection active via [`headless_pumped`].
+pub fn headless_started() {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        HEADLESS.store(true, Ordering::SeqCst);
+        PUMPED.store(since_epoch(), Ordering::Relaxed);
+        WINDOW.store(1, Ordering::SeqCst);
+        if let Some(path) = START_FILE.get() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    WINDOW.store(1, Ordering::SeqCst);
+}
+
+/// From the headless tick loop: records main-loop liveness on Windows and Linux.
+pub fn headless_pumped() {
+    #[cfg(any(windows, target_os = "linux"))]
+    PUMPED.store(since_epoch(), Ordering::Relaxed);
+}
+
 /// From the main loop at each pass (`about_to_wait`, which runs at every
 /// pass of the loop as it polls): Linux has no system test of a hung
 /// window, so the loop's own passes stand for the messages Windows sees
@@ -524,7 +553,7 @@ pub fn pumped() {
     PUMPED.store(since_epoch(), Ordering::Relaxed);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn since_epoch() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
@@ -532,6 +561,9 @@ fn since_epoch() -> u64 {
 /// Whether the window stopped answering.
 #[cfg(windows)]
 fn window_hung(window: usize) -> bool {
+    if HEADLESS.load(Ordering::Relaxed) {
+        return since_epoch().saturating_sub(PUMPED.load(Ordering::Relaxed)) >= HUNG_AFTER * 1000;
+    }
     super::native::window_hung(window)
 }
 

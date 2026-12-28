@@ -1778,7 +1778,10 @@ impl Camera {
     }
 
     pub fn free_mut(&mut self) -> Option<&mut FreeCamera> {
-        self.free.as_mut().map(|slot| &mut slot.camera)
+        self.free.as_mut().map(|slot| {
+            slot.exact_target = None;
+            &mut slot.camera
+        })
     }
 
     pub fn start_flycam(&mut self, s: &CameraSettings, from_mouselook: bool) {
@@ -1957,6 +1960,7 @@ impl Camera {
             flycam.rotation = pose.rotation;
         } else if let Some(slot) = &mut self.free {
             slot.camera = FreeCamera::from_view(slot.camera.position, point);
+            slot.exact_target = None;
         }
         self.target = point;
         // (it looks there now, not on the way: `framing`)
@@ -10567,6 +10571,56 @@ mod tests {
             "saved user free camera should shift with origin, expected {:?}, got {:?}",
             user_pos + delta,
             restored.position
+        );
+    }
+
+    #[test]
+    fn free_mut_and_aim_at_invalidate_exact_target_on_agent_free_camera() {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let s = CameraSettings::default();
+        let mut cam = Camera::default();
+        let eye = Vec3::new(128.0, 128.0, 25.0);
+        let focus = Vec3::new(128.0, 138.0, 25.0);
+        cam.set_free_view(eye, focus, &mut w.agent, &s);
+
+        let frame = FrameInput {
+            dt: 0.016,
+            now: std::time::Instant::now(),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            eye_midpoint: None,
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 16.0 / 9.0,
+        };
+        cam.update(&mut w, &s, &frame);
+        assert!(cam.target.abs_diff_eq(focus, 1e-5));
+
+        // Mutating via free_mut() must clear exact_target so the view turns.
+        cam.free_mut().expect("agent free camera").yaw += 0.5;
+        cam.update(&mut w, &s, &frame);
+        let turned_dir = (cam.target - cam.position).normalize();
+        let orig_dir = (focus - eye).normalize();
+        assert!(
+            turned_dir.dot(orig_dir) < 0.95,
+            "turning free camera via free_mut() should change view target, got dot {}",
+            turned_dir.dot(orig_dir)
+        );
+
+        // Re-set exact agent view, then aim_at() must also update target across update().
+        cam.set_free_view(eye, focus, &mut w.agent, &s);
+        let aimed = Vec3::new(138.0, 128.0, 25.0);
+        cam.aim_at(aimed);
+        cam.update(&mut w, &s, &frame);
+        let aimed_dir = (cam.target - cam.position).normalize();
+        assert!(
+            aimed_dir.dot((aimed - eye).normalize()) > 0.999,
+            "aim_at() should persist across update(), got target {:?}",
+            cam.target
         );
     }
 }

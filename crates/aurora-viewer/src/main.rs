@@ -339,13 +339,22 @@ fn main() -> anyhow::Result<()> {
     // they are named in the log when they arrive
     overlay_hooks::start();
 
-    let result = if cli::get().headless { run_headless() } else { run_viewer() };
+    let (result, _headless_cleanup_signal) = if cli::get().headless {
+        let cleanup_done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let signal = HeadlessCleanupSignal(cleanup_done.clone());
+        (run_headless(cleanup_done), Some(signal))
+    } else {
+        (run_viewer(), None)
+    };
     if let Err(error) = &result {
         crash::failure(&format!("Viewer startup / event loop error: {error:#}"));
     }
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
+    // Release any Windows CTRL_CLOSE_EVENT waiter only after logs are drained
+    // and the normal-exit crash marker has been written.
+    drop(_headless_cleanup_signal);
     // on Linux, and on Windows after a GPU loss or stall, ended here without
     // the libraries' exit, where the NVIDIA driver crashed after the session
     // was marked closed
@@ -394,7 +403,18 @@ fn process_elevation() -> &'static str {
     "not applicable"
 }
 
-fn run_headless() -> anyhow::Result<()> {
+struct HeadlessCleanupSignal(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+impl Drop for HeadlessCleanupSignal {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.0;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            cv.notify_all();
+        }
+    }
+}
+
+fn run_headless(cleanup_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) -> anyhow::Result<()> {
     machine_id::start();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let _ = rayon::ThreadPoolBuilder::new()
@@ -406,27 +426,18 @@ fn run_headless() -> anyhow::Result<()> {
     cache_location::init();
 
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let cleanup_done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-    if let Err(e) = ctrlc_handler(running.clone(), cleanup_done.clone()) {
+    let console_closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Err(e) = ctrlc_handler(running.clone(), console_closing.clone(), cleanup_done) {
         log::warn!("headless ctrl-c handler not installed: {e}");
     }
-
-    struct CleanupSignal(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
-    impl Drop for CleanupSignal {
-        fn drop(&mut self) {
-            let (lock, cv) = &*self.0;
-            if let Ok(mut done) = lock.lock() {
-                *done = true;
-                cv.notify_all();
-            }
-        }
-    }
-    let _cleanup_signal = CleanupSignal(cleanup_done);
 
     let mut app = app::App::new()?;
     if cli::get().offscreen_gpu {
         app.init_offscreen_gfx()?;
     }
+    crash::headless_started();
+    // Process any startup SLURL before the first headless login tick.
+    app.external_links();
     log::info!(
         "Aurora headless mode started (offscreen_gpu={}, mcp_port={})",
         cli::get().offscreen_gpu,
@@ -446,13 +457,15 @@ fn run_headless() -> anyhow::Result<()> {
     if app.mcp_shutdown_requested() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    app.shutdown_headless();
+    // On Windows CTRL_CLOSE_EVENT, share a single deadline across shutdown,
+    // user-data saves, pipeline cache flush, and voice teardown so logging::drain
+    // and crash::finished still fit inside Windows' ~5 s close window.
+    let deadline = console_closing
+        .load(std::sync::atomic::Ordering::Acquire)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(3800));
+    app.shutdown_headless(deadline);
     slurl_handoff::release();
-    // Keep total shutdown cleanup inside Windows' ~5 s CTRL_CLOSE_EVENT window.
-    aurora_render::pipeline_cache::flush(std::time::Duration::from_millis(1200));
-    saves::wait(std::time::Duration::from_millis(2000));
     drop(app);
-    world::tphistory::finish_writes();
     Ok(())
 }
 
@@ -477,6 +490,7 @@ fn headless_stop_requested() -> bool {
 
 fn ctrlc_handler(
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    console_closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     cleanup_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
 ) -> Result<(), String> {
     #[cfg(windows)]
@@ -484,16 +498,24 @@ fn ctrlc_handler(
         use std::sync::atomic::{AtomicPtr, Ordering};
         struct CtrlState {
             running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            console_closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
             cleanup_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
         }
         static STATE: AtomicPtr<CtrlState> = AtomicPtr::new(std::ptr::null_mut());
-        let boxed = Box::new(CtrlState { running, cleanup_done });
+        let boxed = Box::new(CtrlState {
+            running,
+            console_closing,
+            cleanup_done,
+        });
         STATE.store(Box::into_raw(boxed), Ordering::SeqCst);
         unsafe extern "system" fn handler(ctrl_type: u32) -> i32 {
             let ptr = STATE.load(Ordering::SeqCst);
             if !ptr.is_null() {
                 // SAFETY: `STATE` holds a leaked `Box<CtrlState>` valid for the process lifetime.
                 let state = unsafe { &*ptr };
+                if ctrl_type == windows_sys::Win32::System::Console::CTRL_CLOSE_EVENT {
+                    state.console_closing.store(true, Ordering::SeqCst);
+                }
                 state.running.store(false, Ordering::SeqCst);
                 if ctrl_type == windows_sys::Win32::System::Console::CTRL_CLOSE_EVENT {
                     // Returning TRUE from CTRL_CLOSE_EVENT allows Windows to terminate
@@ -517,7 +539,7 @@ fn ctrlc_handler(
     }
     #[cfg(unix)]
     {
-        let _ = (running, cleanup_done);
+        let _ = (running, console_closing, cleanup_done);
         HEADLESS_STOP.store(false, std::sync::atomic::Ordering::SeqCst);
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: plain sigaction calls on zeroed structs we own; the
@@ -543,7 +565,7 @@ fn ctrlc_handler(
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (running, cleanup_done);
+        let _ = (running, console_closing, cleanup_done);
         Ok(())
     }
 }

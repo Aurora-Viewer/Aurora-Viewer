@@ -2001,6 +2001,9 @@ impl Imports {
                         // A file loaded asynchronously follows the latest shared
                         // limit, unless it already carries an explicit override.
                         entry.sync_image_size(self.load_preferences.limit_texture_size);
+                        if entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
+                            entry.local_live = self.load_preferences.local_mesh_auto_reload;
+                        }
                         if let Some(source) = &entry.source {
                             entry.folder = if self.folders.active() || self.load_preferences.use_default_folders {
                                 Self::default_folder(world, prefs, source.kind())

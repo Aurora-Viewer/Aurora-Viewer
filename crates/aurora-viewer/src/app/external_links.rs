@@ -117,9 +117,12 @@ impl ExternalLinks {
 
     pub(super) fn start() -> Self {
         crate::url_scheme::repair_at_start();
+        let cli = crate::cli::get();
         ExternalLinks {
-            rx: crate::slurl_handoff::listen(),
-            startup: crate::cli::get().url.clone(),
+            // Headless runs never drain the handoff channel; listening would
+            // swallow SLURLs opened by later launches without opening a window.
+            rx: if cli.headless { None } else { crate::slurl_handoff::listen() },
+            startup: cli.url.clone(),
             login: crate::cli::take_login(),
             ..Default::default()
         }
@@ -154,7 +157,7 @@ pub(super) fn apply_grid(settings: &mut Settings) {
 impl App {
     /// Each loop: the startup link, the links handed over since, and the
     /// requests that waited for the world.
-    pub(super) fn external_links(&mut self) {
+    pub(crate) fn external_links(&mut self) {
         if let Some(url) = self.external.startup.take() {
             self.open_external_url(&url, false);
         }
