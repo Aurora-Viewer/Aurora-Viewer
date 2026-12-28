@@ -2598,9 +2598,9 @@ mod tests {
             frame_settings(&ctx, &mut editors, &mut settings, vec![]);
         }
         let rect = editors.documents[0].tools.overview_rect.expect("minimap");
-        // A few points into the map: inside the wrapped line's band,
-        // past its first row (each row is at most 3 points tall here).
-        let end = egui::pos2(rect.center().x, rect.top() + 6.0);
+        // Past the 4pt inset and into the wrapped line's band, beyond
+        // its first row (each row is at most 3 points tall here).
+        let end = egui::pos2(rect.center().x, rect.top() + 10.0);
         for events in [
             vec![
                 egui::Event::PointerMoved(end),

@@ -1250,7 +1250,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let switch_applies = view_switch_applies(e, settings);
     let source_word = aurora_i18n::tr!("script-tab-source");
     let processed_word = aurora_i18n::tr!("script-tab-processed");
-    let word_room = |width: f32| width + 6.0;
+    let word_room = |width: f32| width + 16.0;
     let source_word_w = measure(ui, source_word);
     let processed_word_w = measure(ui, processed_word);
     let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
@@ -1428,7 +1428,15 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
                 let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
                 if processed == value || resp.hovered() {
-                    painter.rect_filled(rect, 0.0, p.raised.gamma_multiply(if resp.hovered() { 0.55 } else { 0.24 }));
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if processed == value {
+                            p.raised
+                        } else {
+                            p.raised.gamma_multiply(0.45)
+                        },
+                    );
                 }
                 if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1445,7 +1453,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         } else {
             let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
             let resp = ui.interact(rect, id.with("path_view"), egui::Sense::click());
-            painter.rect_filled(rect, 0.0, p.raised.gamma_multiply(if resp.hovered() { 0.55 } else { 0.24 }));
+            painter.rect_filled(rect, 0.0, p.raised);
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -4614,6 +4622,9 @@ fn minimap<R>(
         },
         settings.color(ColorRole::Background, p).lerp_to_gamma(p.raised, 0.18),
     );
+    // Keep the panel flush with its frame while insetting its contents.
+    let rect = rect.shrink(4.0);
+    let painter = painter.with_clip_rect(rect);
     // Every row fits the map, however long the script: one scale for the
     // bars, the diagnostics, the viewport highlight and click navigation.
     // Rows, not logical lines, so a wrapped line resolves by its display
