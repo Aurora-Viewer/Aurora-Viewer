@@ -4526,17 +4526,16 @@ fn water_fx_exposure(packed: f32) -> vec2<f32> {
 // then the previous one's): depth, swell reach, chop; open sea past it.
 fn water_fx_far(p: vec2<f32>) -> vec3<f32> {
     let uv=(p-water_fx.far.xy)/max(water_fx.far.z,1.0);
-    if(any(uv<vec2<f32>(0.0)) || any(uv>vec2<f32>(1.0))){return vec3<f32>(20.0,1.0,1.0);}
     let pos=clamp(uv*128.0-0.5,vec2<f32>(0.0),vec2<f32>(127.0));
     let i=vec2<i32>(floor(pos));let j=min(i+vec2<i32>(1),vec2<i32>(127));let f=fract(pos);
-    return mix(mix(water_fx_far_texel(i),water_fx_far_texel(vec2<i32>(j.x,i.y)),f.x),
+    let sea=mix(mix(water_fx_far_texel(i),water_fx_far_texel(vec2<i32>(j.x,i.y)),f.x),
         mix(water_fx_far_texel(vec2<i32>(i.x,j.y)),water_fx_far_texel(j),f.x),f.y);
+    return select(sea,vec3<f32>(20.0,1.0,1.0),any(uv<vec2<f32>(0.0)) || any(uv>vec2<f32>(1.0)));
 }
 fn water_fx_far_texel(c: vec2<i32>) -> vec3<f32> {
     let t=textureLoad(water_ground,c+vec2<i32>(0,1920),0);
     let now=vec3<f32>(t.x,water_fx_exposure(t.y));
-    if(water_fx.far.w>=1.0){return now;}
-    return mix(vec3<f32>(t.z,water_fx_exposure(t.w)),now,water_fx.far.w);
+    return mix(vec3<f32>(t.z,water_fx_exposure(t.w)),now,clamp(water_fx.far.w,0.0,1.0));
 }
 struct WaterSeaCell { depth: f32, shelter: vec2<f32>, travel: f32, travel_prev: f32, shadow: f32, chop: f32 };
 // The sea grid at `p`, bilinear; outside it, its nearest edge: what stands
@@ -4556,8 +4555,12 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     let clear=b.x;
     let past=distance(p,inside);
     let out=smoothstep(0.0,120.0,past);
-    var sea=vec3<f32>(20.0,1.0,1.0);var to=out;
-    if(past>0.0 && water_fx.far.z>0.0){sea=water_fx_far(p);to=smoothstep(0.0,32.0,past);}
+    // (`select`, no `if`: with the far sea read in a branch here, NVIDIA's
+    // Linux driver (620.85) hung the card in the blended faces' shaders,
+    // which run this in a loop, water_fx_under_waves_noinline)
+    let beyond=past>0.0 && water_fx.far.z>0.0;
+    let sea=select(vec3<f32>(20.0,1.0,1.0),water_fx_far(p),beyond);
+    let to=select(out,smoothstep(0.0,32.0,past),beyond);
     var cell:WaterSeaCell;
     cell.depth=mix(a.x,sea.x,to);
     cell.shelter=mix(vec2<f32>(a.y,clear),vec2<f32>(1.0,6.0),out);
