@@ -382,11 +382,25 @@ mod rule_tests {
 
 #[cfg(all(test, windows))]
 mod tests {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWMAXIMIZED};
+
+    #[test]
+    fn the_startup_window_is_shown_maximized_in_one_step() {
+        assert_eq!(super::imp::show_command(true), SW_SHOWMAXIMIZED);
+        assert_eq!(super::imp::show_command(false), SW_SHOW);
+    }
+}
+
+/// The tests on real windows. They need a desktop: in a service's session
+/// Windows leaves every window hidden. The merge queue's French pass, which
+/// may run on such a runner, leaves out the modules of this name (ci.yml).
+#[cfg(all(test, windows))]
+mod desktop_tests {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, IsIconic, IsWindowVisible, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-        SW_SHOWNA, ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, IsIconic, IsWindowVisible, SW_SHOWMINNOACTIVE, SW_SHOWNA, ShowWindow,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     /// A hidden window of this thread, off every screen.
@@ -428,29 +442,11 @@ mod tests {
         false
     }
 
-    /// Whether Windows shows windows here at all: whether `plain`, just shown
-    /// by Windows' own call and none of our functions, is visible. In the
-    /// session of a service (a CI runner) it stays hidden, so the tests below
-    /// have nothing to look at.
-    fn shows_windows(plain: HWND) -> bool {
-        // SAFETY: a read-only query on a window of this thread.
-        let shows = unsafe { IsWindowVisible(plain) != 0 };
-        if !shows {
-            eprintln!("skipped: Windows shows no window in this session");
-        }
-        shows
-    }
-
     #[test]
     fn a_window_shown_behind_is_under_the_others_and_not_active() {
         let other = window();
         // SAFETY: shown where it is, without the focus.
         unsafe { ShowWindow(other, SW_SHOWNA) };
-        if !shows_windows(other) {
-            // SAFETY: a window this thread created.
-            unsafe { DestroyWindow(other) };
-            return;
-        }
         // (made after: in front of the other until it is put behind)
         let shown = window();
         assert!(is_below(other, shown));
@@ -477,14 +473,6 @@ mod tests {
             ShowWindow(other, SW_SHOWNA);
             ShowWindow(back, SW_SHOWMINNOACTIVE);
         }
-        if !shows_windows(other) {
-            // SAFETY: windows this thread created.
-            unsafe {
-                DestroyWindow(back);
-                DestroyWindow(other);
-            }
-            return;
-        }
         // SAFETY: a read-only query on a window of this thread.
         let was_minimized = unsafe { IsIconic(back) != 0 };
         super::imp::show_hwnd_behind(back);
@@ -499,11 +487,5 @@ mod tests {
         assert!(was_minimized && !minimized, "back on the screen");
         assert!(active != back, "it took the keyboard");
         assert!(below, "it came in front");
-    }
-
-    #[test]
-    fn the_startup_window_is_shown_maximized_in_one_step() {
-        assert_eq!(super::imp::show_command(true), SW_SHOWMAXIMIZED);
-        assert_eq!(super::imp::show_command(false), SW_SHOW);
     }
 }

@@ -6210,9 +6210,9 @@ pub fn events() -> Vec<NetEvent> {
     for o in light_pillars::objects() {
         add(o);
     }
-    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // AURORA_DEMO_PLACED_LIGHTS=texture… or gobo…: a pale wall behind our avatar, seen
     // from the photo mode's camera, for a studio spot's texture to be seen on
-    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture") || v.starts_with("gobo")) {
         add(prim(
             9719,
             Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),

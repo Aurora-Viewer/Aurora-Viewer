@@ -31,6 +31,8 @@ pub struct ExitPrompt {
     pending: Option<(Action, Instant)>,
     focus_move: Option<egui::FocusDirection>,
     answer_key: Option<egui::Key>,
+    /// Enter logs out rather than quits: asked by a Log out choice.
+    enter_logs_out: bool,
 }
 
 impl ExitPrompt {
@@ -38,8 +40,13 @@ impl ExitPrompt {
         if !self.open {
             self.focus_move = None;
             self.answer_key = None;
+            self.enter_logs_out = false;
             self.open = true;
         }
+    }
+    /// Asked by a Log out entry: Enter answers Log out.
+    pub fn enter_logs_out(&mut self) {
+        self.enter_logs_out = true;
     }
     /// Keep keys out of the background and answer them when the dialog's
     /// buttons take focus. Tab followed by Enter can arrive in one frame.
@@ -89,7 +96,12 @@ impl ExitPrompt {
         aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(id).layer());
         let busy = self.pending.is_some();
         let key = self.answer_key.take();
-        let mut action = (!busy && key == Some(egui::Key::Enter)).then_some(Action::Quit);
+        let enter = if self.enter_logs_out && can_logout {
+            Action::Logout
+        } else {
+            Action::Quit
+        };
+        let mut action = (!busy && key == Some(egui::Key::Enter)).then_some(enter);
         let activate = matches!(key, Some(egui::Key::Enter | egui::Key::Space));
         let clicked = |button: egui::Response| button.clicked() || (activate && button.enabled() && button.has_focus());
         let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 440.0);

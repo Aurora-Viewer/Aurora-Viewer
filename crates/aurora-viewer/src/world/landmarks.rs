@@ -47,6 +47,9 @@ pub fn inventory_item(inv: &Inventory, id: Uuid) -> Option<&aurora_net::inventor
 pub enum Action {
     CopySlurl,
     ShowOnMap,
+    /// "Show on Map" of a Command Search place, which `@showloc` keeps off
+    /// the map as it keeps the places out of the palette.
+    SearchShowOnMap,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +57,9 @@ pub enum ActionResult {
     Slurl(String),
     Map(DVec3),
     Unavailable,
+    /// The answers to `Action::SearchShowOnMap`.
+    SearchMap(DVec3),
+    SearchUnavailable,
 }
 
 #[derive(Debug)]
@@ -62,6 +68,15 @@ struct PendingAction {
     action: Action,
     since: Instant,
     asked_region: bool,
+}
+
+/// The answer to a request whose place cannot be had.
+fn unavailable(action: Action) -> ActionResult {
+    if action == Action::SearchShowOnMap {
+        ActionResult::SearchUnavailable
+    } else {
+        ActionResult::Unavailable
+    }
 }
 
 /// Fetch key family of landmark assets (top four bits, as scene/*).
@@ -142,6 +157,7 @@ pub struct Landmarks {
     pub version: u64,
     /// [`named`] for the inventory generation it was built from.
     named: Option<(u64, std::sync::Arc<[Named]>)>,
+    saved: Option<(u64, std::sync::Arc<[SavedPlace]>)>,
 }
 
 /// LLViewerParcelMgr::inAgentParcel: is the global position `pos` on the
@@ -161,6 +177,18 @@ pub fn in_parcel(bitmap: &[u8], origin: (u32, u32), pos: DVec3) -> bool {
 }
 
 impl Landmarks {
+    /// Destinations available to Command Search, independent of asset fetches.
+    pub(crate) fn saved_places(&mut self, inv: &Inventory) -> std::sync::Arc<[SavedPlace]> {
+        if let Some((generation, places)) = &self.saved
+            && *generation == inv.generation
+        {
+            return places.clone();
+        }
+        let places: std::sync::Arc<[_]> = saved_places(inv).into();
+        self.saved = Some((inv.generation, places.clone()));
+        places
+    }
+
     /// [`named`], walked again only when the inventory changed.
     pub fn named(&mut self, inv: &Inventory) -> std::sync::Arc<[Named]> {
         match &self.named {
@@ -178,7 +206,8 @@ impl Landmarks {
     pub fn request_action(&mut self, asset: Uuid, action: Action, now: Instant) {
         let slot = match action {
             Action::CopySlurl => 0,
-            Action::ShowOnMap => 1,
+            // one map: the newest request, and whose it is, wins
+            Action::ShowOnMap | Action::SearchShowOnMap => 1,
         };
         self.actions[slot] = Some(PendingAction {
             asset,
@@ -194,16 +223,18 @@ impl Landmarks {
         for (slot, pending) in std::mem::take(&mut self.actions).into_iter().enumerate() {
             let Some(mut pending) = pending else { continue };
             if pending.asset.is_nil() || now.saturating_duration_since(pending.since) >= Duration::from_secs(30) {
-                results.push(ActionResult::Unavailable);
+                results.push(unavailable(pending.action));
                 continue;
             }
             match self.resolve(pending.asset) {
-                Resolved::Failed => results.push(ActionResult::Unavailable),
+                Resolved::Failed => results.push(unavailable(pending.action)),
                 Resolved::Ready { global, region_pos, .. } => {
                     if !global.is_finite() || global == DVec3::ZERO || global.x < 0.0 || global.y < 0.0 {
-                        results.push(ActionResult::Unavailable);
+                        results.push(unavailable(pending.action));
                     } else if pending.action == Action::ShowOnMap {
                         results.push(ActionResult::Map(global));
+                    } else if pending.action == Action::SearchShowOnMap {
+                        results.push(ActionResult::SearchMap(global));
                     } else if let Some(((x, y), sim)) = map.sim_at_global(global.x, global.y).filter(|(_, sim)| !sim.name.is_empty()) {
                         let local = Vec3::new(
                             (global.x - f64::from(x) * 256.0) as f32,
@@ -217,7 +248,7 @@ impl Landmarks {
                             ((global.y - f64::from(region_pos.y)) / 256.0).round() as u16,
                         );
                         if pending.asked_region && map.null_sims.contains(&(u32::from(x), u32::from(y))) {
-                            results.push(ActionResult::Unavailable);
+                            results.push(unavailable(pending.action));
                         } else {
                             if !pending.asked_region {
                                 // LLLandmarkActions::getSLURLfromPosGlobal /
@@ -407,6 +438,55 @@ pub struct Named {
     pub asset: Uuid,
 }
 
+#[derive(Debug)]
+pub(crate) struct SavedPlace {
+    pub name: String,
+    pub asset: Uuid,
+    pub favorite: bool,
+    /// Path below the localized Favorites or Landmarks root.
+    pub folders: String,
+}
+
+/// The landmarks of Favorites and Landmarks for Command Search, each where
+/// it is: a landmark kept in two places (a Favorite that links to one of
+/// Landmarks › Trips) is found by either path, once per folder.
+fn saved_places(inv: &Inventory) -> Vec<SavedPlace> {
+    let mut places = Vec::new();
+    let mut seen = HashSet::new();
+    let mut seen_folders = HashSet::new();
+    for (kind, favorite) in [(FOLDER_FAVORITES, true), (FOLDER_LANDMARKS, false)] {
+        let Some(root) = super::appearance::system_folder(inv, kind) else {
+            continue;
+        };
+        let mut stack = vec![(root, String::new())];
+        while let Some((id, path)) = stack.pop() {
+            let Some(folder) = inv.folders.get(&id).filter(|f| !f.library && seen_folders.insert(id)) else {
+                continue;
+            };
+            for item in folder.items.iter().filter_map(|id| inventory_item(inv, *id)) {
+                if !item.asset_id.is_nil() && seen.insert((item.asset_id, favorite, path.clone())) {
+                    places.push(SavedPlace {
+                        name: item.name.clone(),
+                        asset: item.asset_id,
+                        favorite,
+                        folders: path.clone(),
+                    });
+                }
+            }
+            for child in folder.children.iter().rev().filter_map(|id| inv.folders.get(id)) {
+                let child_path = if path.is_empty() {
+                    child.info.name.clone()
+                } else {
+                    format!("{path} › {}", child.info.name)
+                };
+                stack.push((child.info.id, child_path));
+            }
+        }
+    }
+    places.sort_by(|a, b| crate::natural_order::cmp(&a.name, &b.name).then_with(|| a.folders.cmp(&b.folders)));
+    places
+}
+
 /// The landmarks of the Favorites tree, then of the Landmarks tree
 /// (subfolders included, as fetch_landmarks / collectDescendentsIf), one
 /// per lower-case name, the first one found winning (LLFetchLandmarksByName's
@@ -464,6 +544,24 @@ mod tests {
     use super::*;
 
     const REGION: Uuid = Uuid::from_u128(0x5E61_0000_0000_0000_0000_0000_0000_0001);
+
+    #[test]
+    fn a_map_answer_says_whether_the_palette_asked_and_the_newest_request_wins() {
+        let mut l = Landmarks::default();
+        let mut map = super::super::worldmap::WorldMap::default();
+        let now = Instant::now();
+        let asset = Uuid::from_u128(7);
+        let global = DVec3::new(256010.1, 256020.1, 30.0);
+        l.request_action(asset, Action::ShowOnMap, now);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.on_data(asset, Some(b"Landmark version 1\nposition 256010.1 256020.1 30\n"));
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchMap(global)]);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.request_action(asset, Action::ShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::Map(global)]);
+        l.request_action(Uuid::nil(), Action::SearchShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchUnavailable]);
+    }
 
     #[test]
     fn inventory_actions_wait_for_asset_handle_and_actual_region_name() {
@@ -759,6 +857,39 @@ mod tests {
             ],
             "the Favorites copy wins; subfolders and links count; other folders and assetless items do not"
         );
+        let mut lookup = Landmarks::default();
+        let saved = lookup.saved_places(&inv);
+        assert_eq!(saved.len(), 5, "equal names with different assets stay searchable");
+        assert!(saved.iter().any(|p| p.name == "Elsewhere" && p.folders == "f21" && !p.favorite));
+        assert!(saved.iter().any(|p| p.name == "Chonk Landing" && p.favorite));
+        assert!(std::sync::Arc::ptr_eq(&saved, &lookup.saved_places(&inv)));
+        assert!(lookup.take_wanted().is_empty());
+        // a Favorite that links to a landmark of Landmarks: the landmark is
+        // found under both, and once only where a folder holds it twice
+        let beach_link = |id: u128| InvItem {
+            id: Uuid::from_u128(id),
+            parent: Uuid::from_u128(10),
+            name: "Beach link".into(),
+            asset_id: Uuid::from_u128(201),
+            asset_type: 24,
+            inv_type: 3,
+            ..Default::default()
+        };
+        let mut favs = contents(
+            folder(10, 1, 23),
+            Vec::new(),
+            vec![landmark(100, 10, "Chonk Landing"), beach_link(102), beach_link(103)],
+        );
+        favs.version = 3;
+        inv.apply(vec![favs]);
+        let saved = lookup.saved_places(&inv);
+        let beach: Vec<bool> = saved
+            .iter()
+            .filter(|p| p.asset == Uuid::from_u128(1201))
+            .map(|p| p.favorite)
+            .collect();
+        assert_eq!(beach.len(), 2, "{saved:?}");
+        assert!(beach.contains(&true) && beach.contains(&false));
     }
 
     #[test]
