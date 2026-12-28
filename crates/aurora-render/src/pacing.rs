@@ -591,8 +591,8 @@ mod tests {
 
     /// The steps between the inputs once the gate is on, on a card that takes
     /// `gpu` ms a frame after a few quick frames (the viewer's first, with
-    /// next to nothing to draw).
-    fn steps_after_quick_frames(build: f32, render: f32, gpu: f32) -> Vec<f32> {
+    /// next to nothing to draw), its time measured as `measured` of that.
+    fn steps_after_quick_frames(build: f32, render: f32, gpu: f32, measured: f32) -> Vec<f32> {
         let mut gate = Gate::default();
         let start = Instant::now();
         let mut p = Pipeline::new(build, render, 1.0);
@@ -605,7 +605,7 @@ mod tests {
                 Some((input, true)) => steps.push(p.now - input),
                 None => {}
             }
-            let on = gate.update(build, render, Some(p.gpu), at(start, p.now));
+            let on = gate.update(build, render, Some(p.gpu * measured), at(start, p.now));
             last = Some((p.now, on));
             p.frame(on, gate.period_cap().map(ms));
         }
@@ -617,9 +617,10 @@ mod tests {
         // a small integrated card, default and high graphics (2026-12-28):
         // the pace learnt from the quick frames was a fraction of the
         // card's, each wait ended before it began, and after DRAIN_FRAMES
-        // the whole queue was waited for in one frame
-        for (build, render, gpu) in [(3.0, 2.0, 36.5), (3.0, 2.0, 70.0)] {
-            let steps = steps_after_quick_frames(build, render, gpu);
+        // the whole queue was waited for in one frame. In a large window the
+        // time measured on the card was three quarters of its real pace.
+        for (gpu, measured) in [(36.5, 1.0), (70.0, 1.0), (43.0, 0.74), (63.0, 0.74)] {
+            let steps = steps_after_quick_frames(3.0, 2.0, gpu, measured);
             let worst = steps.iter().copied().fold(0.0, f32::max);
             assert!(worst < 1.5 * gpu, "{worst} on a {gpu} ms card: {steps:?}");
             // the queue has drained: the card's pace
