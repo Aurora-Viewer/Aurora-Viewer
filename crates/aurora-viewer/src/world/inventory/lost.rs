@@ -86,7 +86,7 @@ impl Inventory {
             }
             self.repaired_folder_parents.insert(id, parent);
             self.pending_folder_repairs.insert(id);
-            self.unresolved_folder_metadata.remove(&id);
+            self.clear_unresolved_folder_metadata(id);
         }
         // buildParentChildMap reconstructs the complete tree, including a
         // valid child whose newly received parent was inserted later.

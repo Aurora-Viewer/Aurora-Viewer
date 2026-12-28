@@ -227,8 +227,9 @@ impl Inventory {
     }
 
     /// Contents of a Descendents stub can complete without the folder's own
-    /// name/parent packet. File those folders under Lost and Found (bounded)
-    /// so their items remain reachable in the inventory tree.
+    /// name/parent packet. Wait briefly for that packet (and ask the root to
+    /// re-list once), then file the folder under Lost and Found so its items
+    /// remain reachable in the inventory tree.
     fn recover_unresolved_folder_metadata(&mut self) {
         if self.unresolved_folder_metadata.is_empty() || self.owner.is_nil() {
             return;
@@ -243,10 +244,12 @@ impl Inventory {
             self.deferred_lost_folders = true;
             return;
         };
+        let now = std::time::Instant::now();
         let ids: Vec<_> = self.unresolved_folder_metadata.iter().take(32).copied().collect();
+        let mut ask_root = false;
         for id in ids {
             let Some((state, name_empty, parent)) = self.folders.get(&id).map(|f| (f.state, f.info.name.is_empty(), f.info.parent)) else {
-                self.unresolved_folder_metadata.remove(&id);
+                self.clear_unresolved_folder_metadata(id);
                 continue;
             };
             if state != FetchState::Fetched {
@@ -254,11 +257,20 @@ impl Inventory {
             }
             let parent_ok = !parent.is_nil() && parent != id && self.folders.contains_key(&parent);
             if !name_empty && parent_ok {
-                self.unresolved_folder_metadata.remove(&id);
+                self.clear_unresolved_folder_metadata(id);
                 continue;
             }
             if parent == lost {
-                self.unresolved_folder_metadata.remove(&id);
+                self.clear_unresolved_folder_metadata(id);
+                continue;
+            }
+            let since = *self.unresolved_folder_since.entry(id).or_insert(now);
+            if now.duration_since(since) < crate::world::inventory::FOLDER_METADATA_WAIT {
+                // Give BulkUpdateInventory / a parent re-list a chance before
+                // moving the folder on the server.
+                if self.unresolved_folder_recovery_asked.insert(id) {
+                    ask_root = true;
+                }
                 continue;
             }
             if let Some(folder) = self.folders.get_mut(&id) {
@@ -276,9 +288,16 @@ impl Inventory {
             }
             self.repaired_folder_parents.insert(id, lost);
             self.pending_folder_repairs.insert(id);
-            self.unresolved_folder_metadata.remove(&id);
+            self.clear_unresolved_folder_metadata(id);
             self.generation += 1;
             self.sort_children(lost);
+        }
+        if ask_root && !self.root.is_nil() {
+            // One recovery read of the account root: its listing carries the
+            // folder's name and parent when the CreateInventoryFolder packet
+            // was reordered behind the contents fetch.
+            self.mark_unread([self.root]);
+            self.request(self.root);
         }
     }
 }
@@ -687,6 +706,21 @@ mod tests {
         assert_eq!(inv.items[&id(20)].parent, bought);
         assert!(inv.folders[&bought].items.contains(&id(20)));
 
+        assert!(
+            inv.take_parent_repairs().is_none(),
+            "wait for the folder packet before Lost and Found"
+        );
+        assert!(inv.unresolved_folder_metadata.contains(&bought));
+        assert_eq!(
+            inv.folders[&inv.root].state,
+            FetchState::Fetching,
+            "root re-list for metadata recovery"
+        );
+
+        inv.unresolved_folder_since.insert(
+            bought,
+            std::time::Instant::now() - crate::world::inventory::FOLDER_METADATA_WAIT - std::time::Duration::from_secs(1),
+        );
         let change = inv.take_parent_repairs().expect("folder recovery under Lost and Found");
         assert_eq!(inv.folders[&bought].info.parent, id(2));
         assert!(inv.folders[&id(2)].children.contains(&bought));
@@ -695,6 +729,99 @@ mod tests {
         assert!(!inv.unresolved_folder_metadata.contains(&bought));
         assert!(
             matches!(&change.operations[..], [Operation::Patch { id: folder, folder: true, body }] if *folder == bought && body["parent_id"].as_uuid() == id(2))
+        );
+    }
+
+    /// Folder metadata that arrives within the wait window must restore the
+    /// intended parent without a server-side Lost and Found move.
+    #[test]
+    fn unresolved_folder_metadata_arriving_within_wait_avoids_lost_and_found() {
+        let mut inv = fixture(FetchState::Fetched);
+        inv.hierarchy_repaired = true;
+        let bought = id(40);
+        let item = object(20, bought);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![item.clone()]);
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: inv.owner,
+                version: 1,
+                folders: Vec::new(),
+                items: vec![item],
+            }],
+            true,
+        );
+        assert!(inv.unresolved_folder_metadata.contains(&bought));
+        assert!(inv.take_parent_repairs().is_none(), "still within the wait window");
+
+        inv.descendents_updated(
+            inv.root,
+            6,
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert_eq!(inv.folders[&bought].info.parent, inv.root);
+        assert_eq!(inv.folders[&bought].info.name, "Object Contents");
+        assert!(!inv.unresolved_folder_metadata.contains(&bought));
+        assert!(inv.take_parent_repairs().is_none(), "no Lost and Found move after metadata arrives");
+        assert!(!inv.folders[&id(2)].children.contains(&bought));
+    }
+
+    /// Late folder metadata after a dispatched Lost and Found repair must
+    /// reconcile the server parent back to the intended folder.
+    #[test]
+    fn late_folder_metadata_after_repair_reconciles_server_parent() {
+        let mut inv = fixture(FetchState::Fetched);
+        inv.hierarchy_repaired = true;
+        let bought = id(40);
+        let item = object(20, bought);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![item.clone()]);
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: inv.owner,
+                version: 1,
+                folders: Vec::new(),
+                items: vec![item],
+            }],
+            true,
+        );
+        inv.unresolved_folder_since.insert(
+            bought,
+            std::time::Instant::now() - crate::world::inventory::FOLDER_METADATA_WAIT - std::time::Duration::from_secs(1),
+        );
+        let lost_move = inv.take_parent_repairs().expect("Lost and Found after the wait");
+        assert!(
+            matches!(&lost_move.operations[..], [Operation::Patch { id: folder, folder: true, body }] if *folder == bought && body["parent_id"].as_uuid() == id(2))
+        );
+        assert_eq!(inv.folders[&bought].info.parent, id(2));
+        assert!(inv.repaired_folder_parents.get(&bought) == Some(&id(2)));
+        assert!(!inv.pending_folder_repairs.contains(&bought));
+
+        inv.server_updated(
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: 1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert_eq!(inv.folders[&bought].info.parent, inv.root);
+        assert_eq!(inv.repaired_folder_parents.get(&bought), Some(&inv.root));
+        assert!(inv.pending_folder_repairs.contains(&bought));
+        let reconcile = inv.take_parent_repairs().expect("reconcile server parent");
+        assert!(
+            matches!(&reconcile.operations[..], [Operation::Patch { id: folder, folder: true, body }] if *folder == bought && body["parent_id"].as_uuid() == inv.root)
         );
     }
 }

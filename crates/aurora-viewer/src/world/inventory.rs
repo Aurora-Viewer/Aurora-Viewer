@@ -143,6 +143,11 @@ pub struct Inventory {
     /// (a Descendents stub that never received its folder packet). Bounded
     /// recovery files them under Lost and Found so their items stay in the tree.
     pub(crate) unresolved_folder_metadata: HashSet<Uuid>,
+    /// When each unresolved folder was first noticed, for the bounded wait
+    /// before a Lost and Found move (`FOLDER_METADATA_WAIT`).
+    pub(crate) unresolved_folder_since: HashMap<Uuid, std::time::Instant>,
+    /// Unresolved folders for which a root re-list was already requested.
+    pub(crate) unresolved_folder_recovery_asked: HashSet<Uuid>,
     /// Undo and redo of the session's inventory changes, shared by every
     /// inventory window (`undo`); a new login starts it empty.
     pub undo: undo::History,
@@ -184,6 +189,12 @@ pub const ITEM_GIVE_UP_ROUNDS: u32 = 6;
 /// The pause before a folder shown open whose read failed is asked for
 /// again (`Inventory::shown_needs_fetch`).
 pub const SHOWN_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a Descendents stub may wait for its own folder packet before
+/// recovery files it under Lost and Found. The social poll that dispatches
+/// parent repairs runs every 500 ms; this bound covers several polls so a
+/// late BulkUpdateInventory can still restore the intended parent.
+pub const FOLDER_METADATA_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 // v3 could store a no-copy original as removed even when the offer never
 // reached a simulator. The folder version alone cannot distinguish that cache.
@@ -496,18 +507,20 @@ impl Inventory {
             }
             // Inventory versions advance as copies arrive (Firestorm's
             // LLInventoryModel::accountForUpdate). A delayed pre-copy HTTP
-            // snapshot must not replace the newer, populated folder. The
-            // refetch's own answer is taken as it comes (the server's version
-            // is canonical: AISUpdate::parseCategory resets the version to
-            // unknown before it refetches), or a folder whose local version
-            // ran ahead of the server's would be read again forever.
-            // UDP complete listings use [`Self::apply_udp_snapshots`] so a
-            // stale packet is rejected while Fetching without gating HTTP.
+            // snapshot must not replace the newer, populated folder. For a
+            // Fetched folder, compare against the highest known listing
+            // version too: a partial UDP delivery can raise the watermark
+            // without certifying `info.version`, and a delayed older HTTP
+            // snapshot must not wipe those newer records. The refetch's own
+            // answer while Fetching is taken as it comes (the server's
+            // version is canonical: AISUpdate::parseCategory resets the
+            // version to unknown before it refetches), or a folder whose
+            // local version ran ahead of the server's would be read again
+            // forever. UDP complete listings use [`Self::apply_udp_snapshots`]
+            // so a stale packet is rejected while Fetching without gating HTTP.
+            let is_fetched = self.folders.get(&c.folder_id).is_some_and(|f| f.state == FetchState::Fetched);
             if self.changed_while_read.remove(&c.folder_id)
-                || self
-                    .folders
-                    .get(&c.folder_id)
-                    .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
+                || (is_fetched && self.known_descendents_version(c.folder_id).is_some_and(|known| c.version < known))
             {
                 stale.push(c.folder_id);
                 continue;
@@ -566,8 +579,11 @@ impl Inventory {
                 f.info.version = c.version;
             }
             if c.version >= 0 && !c.folder_id.is_nil() {
-                let listing = self.listing_versions.entry(c.folder_id).or_insert(-1);
-                *listing = (*listing).max(c.version);
+                // A complete HTTP (or accepted UDP) snapshot is authoritative
+                // for the folder's version, including a downward reset after
+                // a refetch. Keep the listing watermark aligned so later UDP
+                // deliveries are not rejected against a stale maximum.
+                self.listing_versions.insert(c.folder_id, c.version);
             }
             // A contents snapshot does not carry the listed folder's own name
             // or parent. Keep unresolved metadata tracked so recovery still
@@ -578,8 +594,11 @@ impl Inventory {
                     meta.is_some_and(|(empty_name, parent)| empty_name && (parent.is_nil() || !self.folders.contains_key(&parent)));
                 if unresolved {
                     self.unresolved_folder_metadata.insert(c.folder_id);
+                    self.unresolved_folder_since
+                        .entry(c.folder_id)
+                        .or_insert_with(std::time::Instant::now);
                 } else {
-                    self.unresolved_folder_metadata.remove(&c.folder_id);
+                    self.clear_unresolved_folder_metadata(c.folder_id);
                 }
             }
             self.retrying_folders.remove(&c.folder_id);
@@ -789,8 +808,24 @@ impl Inventory {
             folder.info.version = prior;
         }
         if version >= 0 && !folder_id.is_nil() && self.folders.contains_key(&folder_id) {
+            let confirmed = self.folders.get(&folder_id).map(|f| f.info.version).unwrap_or(-1);
             let listing = self.listing_versions.entry(folder_id).or_insert(-1);
+            let prior_listing = *listing;
+            let advanced = version > *listing;
             *listing = (*listing).max(version);
+            // A partial that raises a watermark already known while a read is
+            // on its way must discard that reply: it may predate the listing
+            // and would replace membership without the newly delivered
+            // records. The first listing of a new folder (no confirmed or
+            // prior listing version yet) must not force a reread. Do not
+            // reject Fetching HTTP replies against the watermark itself; a
+            // read started after the listing can still reset the server version.
+            if advanced
+                && (confirmed >= 0 || prior_listing >= 0)
+                && self.folders.get(&folder_id).is_some_and(|f| f.state == FetchState::Fetching)
+            {
+                self.changed_while_read.insert(folder_id);
+            }
         }
         for id in delivered {
             if self.folders.get(&id).is_some_and(|f| !matches!(f.state, FetchState::Fetched)) {
@@ -859,9 +894,19 @@ impl Inventory {
             // New folders, and Descendents stubs that now receive a real
             // record, both pick up items that arrived before the folder.
             let adopt_after = !self.folders.contains_key(&id) || self.descendents_parent_stub(id);
-            if self.repaired_folder_parents.get(&id).is_some_and(|known| *known != parent) {
-                self.repaired_folder_parents.remove(&id);
-                self.pending_folder_repairs.remove(&id);
+            if let Some(repaired) = self.repaired_folder_parents.get(&id).copied()
+                && repaired != parent
+            {
+                if self.pending_folder_repairs.contains(&id) {
+                    // Cancel a Lost and Found move that has not been sent yet.
+                    self.repaired_folder_parents.remove(&id);
+                    self.pending_folder_repairs.remove(&id);
+                } else {
+                    // The repair was already dispatched: reconcile the server
+                    // parent to the real folder record as well as the local tree.
+                    self.repaired_folder_parents.insert(id, parent);
+                    self.pending_folder_repairs.insert(id);
+                }
             }
             if let Some(old) = self.folders.get(&id) {
                 if old.info.parent != parent || old.info.name != folder.name {
@@ -882,7 +927,7 @@ impl Inventory {
             let resolved_meta = !folder.name.is_empty() || !parent.is_nil();
             self.upsert_folder(folder, false);
             if resolved_meta {
-                self.unresolved_folder_metadata.remove(&id);
+                self.clear_unresolved_folder_metadata(id);
             }
             if adopt_after {
                 adopt.push(id);
@@ -925,6 +970,12 @@ impl Inventory {
     /// intended parent until the real folder record (or a fetch) arrives.
     pub(crate) fn descendents_parent_stub(&self, id: Uuid) -> bool {
         self.folders.get(&id).is_some_and(|f| f.info.version < 0 && f.info.name.is_empty())
+    }
+
+    pub(crate) fn clear_unresolved_folder_metadata(&mut self, id: Uuid) {
+        self.unresolved_folder_metadata.remove(&id);
+        self.unresolved_folder_since.remove(&id);
+        self.unresolved_folder_recovery_asked.remove(&id);
     }
 
     /// Items delivered by InventoryDescendents before their parent folder
@@ -1287,6 +1338,10 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
+        self.unresolved_folder_metadata.retain(|id| !removed.contains(id));
+        self.unresolved_folder_since.retain(|id, _| !removed.contains(id));
+        self.unresolved_folder_recovery_asked.retain(|id| !removed.contains(id));
+        self.listing_versions.retain(|id, _| !removed.contains(id));
         self.waiting_moves.retain(|id, _| !removed.contains(id));
         if folders_removed {
             self.folders.retain(|id, _| !removed.contains(id));
@@ -2658,6 +2713,265 @@ mod tests {
         assert_eq!(inv.items[&item].name, "HTTP refetch");
         assert_eq!(inv.folders[&folder].info.version, 3);
         assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&3));
+    }
+
+    /// An authoritative HTTP refetch that lowers the confirmed version must
+    /// also reset the listing watermark, so a later mid-range UDP listing is
+    /// accepted on both the partial and complete UDP paths.
+    #[test]
+    fn http_version_reset_clears_listing_watermark_for_later_udp() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let folder = Uuid::from_u128(9870);
+        let item = Uuid::from_u128(9871);
+        let current = InvItem {
+            id: item,
+            parent: folder,
+            name: "Current name".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![current.clone()],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&5));
+
+        // Stale HTTP snapshot starts a refetch.
+        assert_eq!(
+            inv.apply_snapshots(
+                vec![FolderContents {
+                    folder_id: folder,
+                    owner_id: inv.owner,
+                    version: 4,
+                    folders: Vec::new(),
+                    items: vec![InvItem {
+                        name: "Stale".into(),
+                        ..current.clone()
+                    }],
+                }],
+                true,
+            ),
+            vec![folder]
+        );
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+
+        // Authoritative HTTP reply resets confirmed version 5 -> 3.
+        assert!(
+            inv.apply_snapshots(
+                vec![FolderContents {
+                    folder_id: folder,
+                    owner_id: inv.owner,
+                    version: 3,
+                    folders: Vec::new(),
+                    items: vec![current.clone()],
+                }],
+                true,
+            )
+            .is_empty()
+        );
+        assert_eq!(inv.folders[&folder].info.version, 3);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&3));
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        // Version-4 UDP must apply on both paths after the watermark reset.
+        let newer = InvItem {
+            id: Uuid::from_u128(9872),
+            parent: folder,
+            name: "Version four".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(folder, 4, Vec::new(), vec![newer.clone()]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9872)));
+        assert_eq!(inv.listing_versions.get(&folder), Some(&4));
+        assert_eq!(inv.folders[&folder].info.version, 3, "partial does not certify");
+
+        inv.mark_unread([folder]);
+        inv.request(folder);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+        // A complete UDP listing at version 4 is also accepted.
+        assert!(
+            inv.apply_udp_snapshots(
+                vec![FolderContents {
+                    folder_id: folder,
+                    owner_id: inv.owner,
+                    version: 4,
+                    folders: Vec::new(),
+                    items: vec![current, newer],
+                }],
+                true,
+            )
+            .is_empty()
+        );
+        assert_eq!(inv.folders[&folder].info.version, 4);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&4));
+        assert!(inv.items.contains_key(&Uuid::from_u128(9872)));
+    }
+
+    /// A delayed HTTP snapshot must not wipe records from a newer partial UDP
+    /// listing that raised the watermark without certifying the cache version.
+    #[test]
+    fn delayed_http_rejects_against_partial_listing_watermark() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let owner = inv.owner;
+        let folder = Uuid::from_u128(9875);
+        let mk = |n: u128, name: &str| InvItem {
+            id: Uuid::from_u128(n),
+            parent: folder,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9876, "One")],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9877, "Two")]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9877)));
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+
+        let stale = inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9876, "One")],
+            }],
+            true,
+        );
+        assert_eq!(stale, vec![folder], "delayed HTTP must not replace the partial listing");
+        assert!(inv.items.contains_key(&Uuid::from_u128(9877)), "version-6 record retained");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+    }
+
+    /// A partial listing that advances the watermark while Fetching must mark
+    /// the in-flight read so its older HTTP reply is discarded and reread.
+    #[test]
+    fn partial_during_fetch_marks_changed_while_read() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let owner = inv.owner;
+        let folder = Uuid::from_u128(9880);
+        let mk = |n: u128, name: &str| InvItem {
+            id: Uuid::from_u128(n),
+            parent: folder,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9881, "One")],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        // Start a refetch, then a newer partial arrives while Fetching.
+        inv.mark_unread([folder]);
+        inv.request(folder);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+        assert!(!inv.changed_while_read.contains(&folder));
+
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9882, "Link")]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9882)));
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+        assert!(
+            inv.changed_while_read.contains(&folder),
+            "partial during Fetching must force a reread"
+        );
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+        assert_eq!(inv.folders[&folder].info.version, 5, "partial does not certify");
+
+        // The older in-flight HTTP reply must not wipe the newly delivered item.
+        let stale = inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9881, "One")],
+            }],
+            true,
+        );
+        assert_eq!(stale, vec![folder]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9882)));
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching, "reread queued");
+        assert!(!inv.changed_while_read.contains(&folder));
     }
 
     /// A delayed older InventoryDescendents listing must not apply folder or
