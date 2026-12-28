@@ -185,6 +185,8 @@ impl Default for Profile {
                             "separator:metadata",
                             "properties",
                             "bulk-permissions",
+                            "auto-sort",
+                            "auto-sort-creator",
                             "rename",
                             "share",
                             "asset-uuid",
@@ -254,6 +256,8 @@ impl Profile {
             "new-outfit",
             "find-similar",
             "folder-color",
+            "auto-sort",
+            "auto-sort-creator",
         ] {
             let known = self.layout.placements.contains_key(id)
                 || self.layout.removed.contains(id)
@@ -329,6 +333,8 @@ impl Preferences {
                 ("recover-folder", "restore", TEXT),
                 ("copy-name", "image", "children:organize"),
                 ("find-similar", "find-links", "children:organize"),
+                ("auto-sort", "bulk-permissions", TEXT),
+                ("auto-sort-creator", "auto-sort", TEXT),
             ] {
                 let known = profile.layout.placements.contains_key(id)
                     || profile.layout.removed.contains(id)
