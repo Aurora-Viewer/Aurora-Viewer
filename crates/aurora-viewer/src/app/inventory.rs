@@ -1594,6 +1594,7 @@ impl App {
                 attachment.point = self.world.rlva_rez_point(attachment.item_id, attachment.point);
             }
         }
+        let forced = matches!(action, crate::world::appearance::Action::Force { .. });
         match crate::world::appearance::plan_limited(
             &self.world.inventory,
             action,
@@ -1620,6 +1621,10 @@ impl App {
                     self.appearance_ui.rlva_refused = true;
                     self.appearance_ui.attachments.clear();
                 } else if let NetCommand::UpdateOutfit { change, .. } = &mut command {
+                    if forced {
+                        self.world
+                            .rlva_force_sent(&self.appearance_ui.attachments, std::time::Instant::now());
+                    }
                     crate::world::appearance::defer_attachment_links(
                         &self.world.inventory,
                         change,

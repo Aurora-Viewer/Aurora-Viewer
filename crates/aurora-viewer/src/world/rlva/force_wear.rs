@@ -32,6 +32,15 @@ const DETACH_WAIT: Duration = Duration::from_secs(10);
 /// llattachmentsmgr.cpp): scripts send these many times a second.
 const WEAR_RETRY: Duration = Duration::from_secs(5);
 
+/// An attachment a forced batch asked for.
+pub struct Requested {
+    at: Instant,
+    /// The attachment limit it was asked under, until it is sent: a wear
+    /// refused for that limit is worth another try under a new one (the
+    /// region's features came), and its repeats are not before that.
+    unsent: Option<usize>,
+}
+
 /// The `Force` batch of `source` at the end of the queue, opened if needed.
 fn batch(queue: &mut Vec<(Uuid, Action)>, source: Uuid) -> (&mut Vec<Uuid>, &mut Vec<WearRequest>) {
     if !matches!(queue.last(), Some((s, Action::Force { .. })) if *s == source) {
@@ -107,22 +116,39 @@ impl World {
     /// LLAttachmentsMgr::onAttachmentRequested and onAttachmentArrived.
     pub fn rlva_force_settled(&mut self, action: &Action, now: Instant) -> bool {
         let points = self.outfit_attachment_points();
-        self.rlva
-            .requested_wears
-            .retain(|item, at| !points.contains_key(item) && now.saturating_duration_since(*at) < WEAR_RETRY);
+        let limit = self.attachment_limit();
+        self.rlva.requested_wears.retain(|item, request| {
+            !points.contains_key(item)
+                && now.saturating_duration_since(request.at) < WEAR_RETRY
+                && request.unsent.is_none_or(|asked_under| asked_under == limit)
+        });
         let requested = self.rlva.requested_wears.keys().copied().collect();
-        if appearance::force_changes_nothing(&self.inventory, action, &points, &requested, self.attachment_limit()) {
+        if appearance::force_changes_nothing(&self.inventory, action, &points, &requested, limit) {
             return true;
         }
         if let Action::Force { wear, .. } = action {
             for request in wear {
                 let item = super::super::inventory::actions::original(&self.inventory, request.item).unwrap_or(request.item);
                 if self.inventory.items.get(&item).is_some_and(|it| it.asset_type == 6) && !points.contains_key(&item) {
-                    self.rlva.requested_wears.insert(item, now);
+                    // (one already on its way stays so, if this batch is refused)
+                    self.rlva.requested_wears.entry(item).or_insert(Requested {
+                        at: now,
+                        unsent: Some(limit),
+                    });
                 }
             }
         }
         false
+    }
+
+    /// A forced batch was planned and goes out with `attachments`: those not
+    /// worn yet are on their way, whatever the attachment limit becomes.
+    pub fn rlva_force_sent(&mut self, attachments: &[aurora_net::AttachRequest], now: Instant) {
+        for attachment in attachments {
+            if let Some(request) = self.rlva.requested_wears.get_mut(&attachment.item_id) {
+                *request = Requested { at: now, unsent: None };
+            }
+        }
     }
 
     /// A detach this viewer asked for is still on the avatar: the next RLVa

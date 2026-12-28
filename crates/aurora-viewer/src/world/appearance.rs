@@ -4426,6 +4426,51 @@ mod tests {
         );
     }
 
+    /// A forced wear refused for the attachment limit is tried again as soon
+    /// as the region gives another limit; one that was sent is not.
+    #[test]
+    fn a_forced_wear_refused_for_the_limit_is_tried_under_a_new_one() {
+        for sent in [false, true] {
+            let mut world = super::super::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for event in crate::demo::events() {
+                world.apply(event);
+            }
+            // (OpenSim: the region gives the limit)
+            world.second_life = false;
+            world.inventory = fixture();
+            let item = Uuid::from_u128(990);
+            world.inventory.add_items(vec![InvItem {
+                id: item,
+                parent: world.inventory.root,
+                asset_type: 6,
+                inv_type: 6,
+                flags: 4,
+                name: "item".into(),
+                ..Default::default()
+            }]);
+            let action = Action::Force {
+                remove: Vec::new(),
+                wear: vec![WearRequest {
+                    item,
+                    replace: false,
+                    point: 0,
+                }],
+            };
+            let start = std::time::Instant::now();
+            let after = |ms| start + std::time::Duration::from_millis(ms);
+            assert!(!world.rlva_force_settled(&action, start));
+            if sent {
+                let attachments = attachments_for_action(&world.inventory, world.agent_id, &action);
+                world.rlva_force_sent(&attachments, start);
+            }
+            assert!(world.rlva_force_settled(&action, after(500)), "sent {sent}: a repeat waits");
+            let region = world.main_region.expect("a region");
+            world.regions.get_mut(&region).expect("the region").max_agent_attachments = Some(50);
+            assert_eq!(world.attachment_limit(), 50);
+            assert_eq!(world.rlva_force_settled(&action, after(1000)), sent, "sent {sent}: a new limit");
+        }
+    }
+
     /// The bridge item: on while it is worn, whether the COF links it or not,
     /// and only worn again when a link finds it really absent.
     #[test]
