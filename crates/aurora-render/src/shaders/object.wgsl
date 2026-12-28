@@ -3592,6 +3592,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     }
     col = rez_apply(rec, in, m.n, col);
     let in_water = water_fogs_source(in.world_pos);
+    shaded_in_water = in_water;
     if (!hazed || in_water) {
         col = apply_fog_known(col, in.world_pos, in_water);
     } else {
@@ -3758,7 +3759,8 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if (reflection_clip(in.world_pos) || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && late.color.a < rec.params.w)) {
             discard;
         }
-        return vec4<f32>(late.color.rgb, 1.0);
+        capture_sky_through(in.world_pos);
+        return vec4<f32>(late.color.rgb, capture_alpha(1.0));
     }
     if (reflection_clip(in.world_pos)) {
         discard;
@@ -3768,7 +3770,8 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
         discard;
     }
     let s = shade_material(in, m);
-    return vec4<f32>(s.color.rgb, 1.0);
+    capture_sky_through(in.world_pos);
+    return vec4<f32>(s.color.rgb, capture_alpha(1.0));
 }
 
 // The mirror's blended faces (lace, sheer cloth, hair strands, lashes,
