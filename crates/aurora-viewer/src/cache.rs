@@ -113,6 +113,13 @@ pub fn other_grid(store: &Path) -> Option<&std::ffi::OsStr> {
         .filter(|_| store.parent().and_then(Path::file_name).is_some_and(|folder| folder == GRIDS))
 }
 
+/// The store itself, from a grid's ([`grid_store`]): where the folders of
+/// [`DIRS`] that no grid has of its own ([`PER_GRID`]) are.
+pub fn shared_store(store: &Path) -> &Path {
+    let shared = other_grid(store).and_then(|_| store.parent()?.parent());
+    shared.unwrap_or(store)
+}
+
 /// The same for the store that `file` is in.
 pub fn other_grid_of(file: &Path) -> Option<&std::ffi::OsStr> {
     other_grid(file.parent()?.parent()?)
@@ -714,6 +721,12 @@ fn sweep_temporary(dir: &Path, now: SystemTime) -> u64 {
     freed
 }
 
+/// The same over the whole cache, the other grids' folders included.
+fn sweep_store(root: &Path, now: SystemTime) -> u64 {
+    let folders = DIRS.into_iter().chain([GRIDS]);
+    folders.map(|d| sweep_temporary(&root.join(d), now)).sum()
+}
+
 /// The files of `dir` and of its folders. False: some of it could not be read, and
 /// there may be more. (What is not there has no file.)
 fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) -> bool {
@@ -942,7 +955,7 @@ impl DiskCache {
                         }
                         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
                     };
-                    let left: u64 = DIRS.iter().map(|d| sweep_temporary(&root.join(d), SystemTime::now())).sum();
+                    let left = sweep_store(&root, SystemTime::now());
                     if left > 0 {
                         log::info!("cache: {} KB of unfinished files removed", left / 1024);
                     }
@@ -1103,6 +1116,30 @@ mod tests {
         assert_eq!(sweep_temporary(&root, now + TEMPORARY_FOR * 2), 10);
         assert!(own.exists(), "a write of this viewer");
         assert!(!left.exists() && sub.join("texture").exists() && sub.join("other.tmp").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Those of another grid's store go too.
+    #[test]
+    fn unfinished_files_are_swept_on_every_grid() {
+        let root = std::env::temp_dir().join(format!("aurora-sweep-{}", uuid::Uuid::new_v4()));
+        let grids = root.join(GRIDS);
+        let left = [
+            root.join("tex"),
+            grids.join("ab").join("tex"),
+            grids.join("ab").join("mesh"),
+            grids.join(SECOND_LIFE).join("sound"),
+        ]
+        .map(|folder| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
+            std::fs::write(&file, [1; 10]).unwrap();
+            file
+        });
+        let kept = grids.join("ab").join("tex").join("texture");
+        std::fs::write(&kept, [1; 10]).unwrap();
+        assert_eq!(sweep_store(&root, SystemTime::now() + TEMPORARY_FOR * 2), 40);
+        assert!(left.iter().all(|file| !file.exists()) && kept.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
