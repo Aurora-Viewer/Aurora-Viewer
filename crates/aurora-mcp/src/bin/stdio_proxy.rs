@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long one request may take. Tool calls run up to the viewer's own
 /// limits (viewer_call 60 s, uploads and compiles longer), so they get
@@ -18,6 +18,14 @@ const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 const OTHER_TIMEOUT: Duration = Duration::from_secs(30);
 const WORKER_THREADS: usize = 8;
 const WORK_QUEUE_CAP: usize = 256;
+/// Evict pooled keep-alive sockets comfortably below `server.rs`'s 60 s
+/// `HTTP_KEEP_ALIVE_IDLE_TIMEOUT` so idle pauses do not hit stale sockets.
+const KEEP_ALIVE_MAX_IDLE: Duration = Duration::from_secs(45);
+
+struct PooledConn {
+    reader: BufReader<TcpStream>,
+    last_used: Instant,
+}
 
 struct TokenCache {
     port: u16,
@@ -95,7 +103,7 @@ fn main() {
         let session_id = Arc::clone(&session_id);
         let tokens = Arc::clone(&tokens);
         let handle = std::thread::Builder::new().name(format!("aurora-stdio-{idx}")).spawn(move || {
-            let mut conn: Option<BufReader<TcpStream>> = None;
+            let mut conn: Option<PooledConn> = None;
             loop {
                 let item = {
                     let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
@@ -424,6 +432,7 @@ enum HttpAttempt {
     FailedAfterWrite(std::io::Error),
 }
 
+#[derive(Debug)]
 enum ForwardError {
     HttpStatus { status: u16, body: String },
     Transport(std::io::Error),
@@ -506,33 +515,40 @@ fn forward_http_once(
     session_id: &str,
     read_timeout: Duration,
     token: Option<&str>,
-    conn: &mut Option<BufReader<TcpStream>>,
+    conn: &mut Option<PooledConn>,
 ) -> HttpAttempt {
-    let reader = match conn.as_mut() {
-        Some(r) => r,
+    let was_reused = conn.is_some();
+    let pooled = match conn.as_mut() {
+        Some(p) => p,
         None => {
             // proxy-guard: loopback-only MCP stdio proxy connecting to 127.0.0.1
             let stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
                 Ok(s) => s,
                 Err(e) => return HttpAttempt::FailedBeforeWrite(e),
             };
-            conn.insert(BufReader::new(stream))
+            conn.insert(PooledConn {
+                reader: BufReader::new(stream),
+                last_used: Instant::now(),
+            })
         }
     };
+    let reader = &mut pooled.reader;
     let _ = reader.get_ref().set_read_timeout(Some(read_timeout));
     let _ = reader.get_ref().set_write_timeout(Some(Duration::from_secs(5)));
 
     let auth_line = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    let req = format!(
+    let header = format!(
         "POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth_line}Mcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
         body.len()
     );
-    if let Err(e) = reader.get_mut().write_all(req.as_bytes()) {
+    let mut frame = Vec::with_capacity(header.len() + body.len());
+    frame.extend_from_slice(header.as_bytes());
+    frame.extend_from_slice(body);
+    if let Err(e) = reader.get_mut().write_all(&frame).and_then(|()| reader.get_mut().flush()) {
         *conn = None;
-        return HttpAttempt::FailedBeforeWrite(e);
-    }
-    if let Err(e) = reader.get_mut().write_all(body).and_then(|()| reader.get_mut().flush()) {
-        *conn = None;
+        if was_reused && matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) {
+            return HttpAttempt::FailedBeforeWrite(e);
+        }
         return HttpAttempt::FailedAfterWrite(e);
     }
 
@@ -628,6 +644,8 @@ fn forward_http_once(
 
     if server_close || status_code == 401 {
         *conn = None;
+    } else if let Some(pooled) = conn.as_mut() {
+        pooled.last_used = Instant::now();
     }
     if status_code == 401 {
         return HttpAttempt::Unauthorized;
@@ -657,9 +675,51 @@ fn forward_http(
     read_timeout: Duration,
     idempotent: bool,
     tokens: &TokenCache,
-    conn: &mut Option<BufReader<TcpStream>>,
+    conn: &mut Option<PooledConn>,
+) -> Result<Option<String>, ForwardError> {
+    forward_http_with_idle_limit(addr, body, session_id, read_timeout, idempotent, tokens, conn, KEEP_ALIVE_MAX_IDLE)
+}
+
+/// Non-blocking pre-flight probe for an idle HTTP/1.1 keep-alive socket before
+/// writing a new request. On a healthy idle socket, `peek` returns `WouldBlock`;
+/// `Ok(0)` indicates peer FIN (`CLOSE-WAIT`), `Ok(n)` indicates unexpected trailing
+/// data, and any other error indicates a broken/reset socket.
+fn is_reused_conn_closed(reader: &mut BufReader<TcpStream>) -> bool {
+    if !reader.buffer().is_empty() {
+        return true;
+    }
+    let stream = reader.get_ref();
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut probe = [0u8; 1];
+    let dead = match stream.peek(&mut probe) {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
+        Err(_) => true,
+    };
+    let restore_ok = stream.set_nonblocking(false).is_ok();
+    dead || !restore_ok
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_http_with_idle_limit(
+    addr: SocketAddr,
+    body: &[u8],
+    session_id: &str,
+    read_timeout: Duration,
+    idempotent: bool,
+    tokens: &TokenCache,
+    conn: &mut Option<PooledConn>,
+    max_idle: Duration,
 ) -> Result<Option<String>, ForwardError> {
     for attempt in 0..3 {
+        if conn
+            .as_mut()
+            .is_some_and(|c| c.last_used.elapsed() >= max_idle || is_reused_conn_closed(&mut c.reader))
+        {
+            *conn = None;
+        }
         let was_reused = conn.is_some();
         let token = tokens.get();
         match forward_http_once(addr, body, session_id, read_timeout, token.as_deref(), conn) {
@@ -734,5 +794,397 @@ mod tests {
         );
         assert_eq!(err_rpc["id"], "req-7");
         assert_eq!(err_rpc["error"]["code"], -32600);
+    }
+
+    fn test_tokens() -> TokenCache {
+        TokenCache {
+            port: 0,
+            cached: Mutex::new(Some(None)),
+        }
+    }
+
+    fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                return Ok(Some(buf));
+            }
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return if buf.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(std::io::Error::new(ErrorKind::UnexpectedEof, "truncated request"))
+                };
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                header_end = Some(end);
+            }
+        }
+    }
+
+    #[test]
+    fn pooled_conn_evicts_after_idle_timeout_and_coalesces_request() {
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let single_read_body_seen = Arc::new(AtomicBool::new(false));
+        let accepts_srv = Arc::clone(&accepts);
+        let body_seen_srv = Arc::clone(&single_read_body_seen);
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                loop {
+                    let mut first = [0u8; 4096];
+                    match stream.read(&mut first) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let text = String::from_utf8_lossy(&first[..n]);
+                            if text.contains("\r\n\r\n") && text.contains("\"coalesced\":true") {
+                                body_seen_srv.store(true, Ordering::SeqCst);
+                            }
+                            let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}";
+                            if stream.write_all(resp).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let tokens = test_tokens();
+        let mut conn: Option<PooledConn> = None;
+        let body = br#"{"jsonrpc":"2.0","id":1,"coalesced":true}"#;
+        let idle_limit = Duration::from_millis(60);
+
+        // Two back-to-back calls reuse the same TCP connection.
+        assert_eq!(
+            forward_http_with_idle_limit(addr, body, "s1", Duration::from_secs(2), true, &tokens, &mut conn, idle_limit)
+                .expect("first call"),
+            Some("{}".to_owned())
+        );
+        assert_eq!(
+            forward_http_with_idle_limit(addr, body, "s1", Duration::from_secs(2), false, &tokens, &mut conn, idle_limit)
+                .expect("second call"),
+            Some("{}".to_owned())
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert!(single_read_body_seen.load(Ordering::SeqCst));
+
+        // After idle_limit elapses, the pooled socket is evicted before writing.
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            forward_http_with_idle_limit(addr, body, "s1", Duration::from_secs(2), false, &tokens, &mut conn, idle_limit)
+                .expect("third call after idle eviction"),
+            Some("{}".to_owned())
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        drop(conn);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn reused_socket_write_broken_pipe_or_reset_retries_once_for_mutating_call() {
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+
+        let srv = std::thread::spawn(move || {
+            // Connection 1: answer once with keep-alive, then immediately close the socket
+            // so the client's pooled socket sits in CLOSE_WAIT.
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s1.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s1).expect("req 1").is_some());
+            let resp1 = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}";
+            s1.write_all(resp1).unwrap();
+            drop(s1);
+
+            // Connection 2: receive the retried mutating call cleanly.
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s2.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s2).expect("req 2").is_some());
+            let resp2 = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+            s2.write_all(resp2).unwrap();
+        });
+
+        let tokens = test_tokens();
+        let mut conn: Option<PooledConn> = None;
+        let idle_limit = Duration::from_secs(60);
+
+        assert_eq!(
+            forward_http_with_idle_limit(
+                addr,
+                br#"{"id":1}"#,
+                "s1",
+                Duration::from_secs(2),
+                true,
+                &tokens,
+                &mut conn,
+                idle_limit
+            )
+            .expect("prime pool"),
+            Some("{}".to_owned())
+        );
+
+        // Give the peer FIN a brief moment to arrive on loopback.
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Large payload (> socket send buffer) ensures the single coalesced write_all
+        // hits BrokenPipe / ConnectionReset on the peer-closed reused socket.
+        let large_body = format!(r#"{{"id":2,"pad":"{}"}}"#, "x".repeat(1024 * 1024));
+        let res = forward_http_with_idle_limit(
+            addr,
+            large_body.as_bytes(),
+            "s1",
+            Duration::from_secs(2),
+            false,
+            &tokens,
+            &mut conn,
+            idle_limit,
+        );
+        assert_eq!(res.ok().flatten().as_deref(), Some(r#"{"ok":true}"#));
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn mutating_request_does_not_retry_when_peer_drops_after_write() {
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+        let second_req_deliveries = Arc::new(AtomicUsize::new(0));
+        let deliveries_srv = Arc::clone(&second_req_deliveries);
+
+        let srv = std::thread::spawn(move || {
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let _ = s1.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s1).expect("req 1").is_some());
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+                .unwrap();
+
+            // Accept and read the full mutating request, then drop without replying.
+            if read_http_request(&mut s1).expect("req 2").is_some() {
+                deliveries_srv.fetch_add(1, Ordering::SeqCst);
+            }
+            drop(s1);
+
+            // Second case (idempotent = true): serve prime, drop after reading req 2, then answer retry.
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            let _ = s2.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s2).expect("req 3").is_some());
+            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+                .unwrap();
+            assert!(read_http_request(&mut s2).expect("req 4").is_some());
+            drop(s2);
+
+            let (mut s3, _) = listener.accept().expect("accept 3");
+            let _ = s3.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s3).expect("req 4 retry").is_some());
+            s3.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"retry\":true}")
+                .unwrap();
+        });
+
+        let tokens = test_tokens();
+        let mut conn: Option<PooledConn> = None;
+        let idle_limit = Duration::from_secs(60);
+
+        // Mutating call: server accepted all bytes then closed -> must NOT retry.
+        assert!(
+            forward_http_with_idle_limit(
+                addr,
+                br#"{"id":1}"#,
+                "s1",
+                Duration::from_secs(2),
+                true,
+                &tokens,
+                &mut conn,
+                idle_limit
+            )
+            .is_ok()
+        );
+        let err = forward_http_with_idle_limit(
+            addr,
+            br#"{"id":2}"#,
+            "s1",
+            Duration::from_secs(2),
+            false,
+            &tokens,
+            &mut conn,
+            idle_limit,
+        );
+        assert!(matches!(err, Err(ForwardError::Transport(_))));
+        assert_eq!(second_req_deliveries.load(Ordering::SeqCst), 1);
+
+        // Idempotent call: server accepted all bytes then closed -> retries once and succeeds.
+        assert!(
+            forward_http_with_idle_limit(
+                addr,
+                br#"{"id":3}"#,
+                "s1",
+                Duration::from_secs(2),
+                true,
+                &tokens,
+                &mut conn,
+                idle_limit
+            )
+            .is_ok()
+        );
+        let ok = forward_http_with_idle_limit(
+            addr,
+            br#"{"id":4}"#,
+            "s1",
+            Duration::from_secs(2),
+            true,
+            &tokens,
+            &mut conn,
+            idle_limit,
+        );
+        assert_eq!(ok.ok().flatten().as_deref(), Some(r#"{"retry":true}"#));
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn small_mutating_payload_on_peer_closed_reused_socket_within_idle_window_succeeds() {
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+
+        let srv = std::thread::spawn(move || {
+            // Connection 1: answer once with keep-alive, then immediately close the socket
+            // so the client's pooled socket sits in CLOSE_WAIT well within the 45s idle limit.
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s1.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s1).expect("req 1").is_some());
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+                .unwrap();
+            drop(s1);
+
+            // Connection 2: receive the small (~250 B) mutating call cleanly.
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s2.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s2).expect("req 2").is_some());
+            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                .unwrap();
+        });
+
+        let tokens = test_tokens();
+        let mut conn: Option<PooledConn> = None;
+        let idle_limit = Duration::from_secs(60);
+
+        assert_eq!(
+            forward_http_with_idle_limit(
+                addr,
+                br#"{"id":1}"#,
+                "s1",
+                Duration::from_secs(2),
+                true,
+                &tokens,
+                &mut conn,
+                idle_limit
+            )
+            .expect("prime pool"),
+            Some("{}".to_owned())
+        );
+
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Small (~250-byte) mutating call (like lsl_write_and_compile dry_run): fits inside
+        // kernel send buffer on CLOSE_WAIT, so without a pre-write peek check, write_all
+        // succeeds and response read fails as FailedAfterWrite without retrying.
+        let small_mutating = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lsl_write_and_compile","arguments":{"object_local_id":1,"source_code":"default { state_entry() {} }","dry_run":true,"lease_id":"lease-1"}}}"#;
+        let res = forward_http_with_idle_limit(
+            addr,
+            small_mutating,
+            "s1",
+            Duration::from_secs(2),
+            false,
+            &tokens,
+            &mut conn,
+            idle_limit,
+        );
+        assert_eq!(res.expect("small mutating call should succeed"), Some(r#"{"ok":true}"#.to_owned()));
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn forward_http_once_classifies_reused_write_broken_pipe_or_reset_as_failed_before_write() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let _ = s1.set_read_timeout(Some(Duration::from_secs(2)));
+            assert!(read_http_request(&mut s1).expect("req 1").is_some());
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+                .unwrap();
+            drop(s1);
+        });
+
+        let mut conn: Option<PooledConn> = None;
+        assert!(matches!(
+            forward_http_once(addr, br#"{"id":1}"#, "s1", Duration::from_secs(2), None, &mut conn),
+            HttpAttempt::Reply(Some(ref s)) if s == "{}"
+        ));
+        assert!(conn.is_some());
+
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Bypass the pre-write peek check by calling forward_http_once directly with a
+        // large body so write_all itself hits BrokenPipe / ConnectionReset.
+        let large_body = format!(r#"{{"id":2,"pad":"{}"}}"#, "x".repeat(1024 * 1024));
+        let attempt = forward_http_once(addr, large_body.as_bytes(), "s1", Duration::from_secs(2), None, &mut conn);
+        assert!(
+            matches!(
+                attempt,
+                HttpAttempt::FailedBeforeWrite(ref e)
+                    if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
+            ),
+            "expected FailedBeforeWrite(BrokenPipe|ConnectionReset)"
+        );
+        assert!(conn.is_none());
+        let _ = srv.join();
     }
 }
