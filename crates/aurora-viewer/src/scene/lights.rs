@@ -357,6 +357,14 @@ impl ProbeLights {
         }
     }
 
+    /// A face of the capture on its way has its lights; the `last` one, and
+    /// the gobos of `list` may go: the next frame is the first to free them.
+    fn face_given(&mut self, last: bool) {
+        if last {
+            self.gobos.clear();
+        }
+    }
+
     /// Every texture held, one entry for each reference: none is after.
     pub(super) fn take_textures(&mut self) -> impl Iterator<Item = Uuid> + use<> {
         self.gobos.clear();
@@ -545,6 +553,7 @@ impl Scene {
                 self.probe_lights.gobos = gobos;
             }
             probes.lights.clone_from(&self.probe_lights.list);
+            self.probe_lights.face_given(capture.finish);
         }
         for id in self.probe_lights.textures.values().flatten() {
             self.textures.note_usage(id, PROBED_PIXELS);
@@ -1311,7 +1320,12 @@ mod tests {
         // the spot takes the circle in the middle of a capture
         scene.probe_lights.gobos = vec![window];
         scene.light_textures.insert(spot, (circle, 8));
+        scene.probe_lights.face_given(false);
         assert_eq!(held(&scene), [true, true]);
+        scene.probe_lights.face_given(true);
+        assert_eq!(held(&scene), [false, true], "no face is left");
+        // the logout ends a capture on its way
+        scene.probe_lights.gobos = vec![window];
         assert_eq!(scene.probe_lights.take_textures().count(), 0);
         assert_eq!(held(&scene), [false, true]);
     }
