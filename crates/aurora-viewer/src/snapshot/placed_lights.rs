@@ -543,7 +543,10 @@ impl PlacedLight {
         let (ahead, right) = self.aim();
         let beam = rotation * Vec3::NEG_Z;
         self.tilt = beam.dot(right.cross(ahead)).clamp(-1.0, 1.0).asin().to_degrees();
-        self.turn = beam.dot(right).atan2(beam.dot(ahead)).to_degrees();
+        // (a beam never points behind its light, [`ANGLE`]: one at a right
+        // angle must not come out past it by a rounding, for `mend` would
+        // turn its texture)
+        self.turn = beam.dot(right).atan2(beam.dot(ahead).max(0.0)).to_degrees();
         let rolled = rotation * self.rotation().inverse();
         let half = rolled.xyz().dot(beam).atan2(rolled.w);
         self.roll = wrapped(f64::from(2.0 * half.to_degrees())) as f32;
@@ -1337,6 +1340,43 @@ mod tests {
             let other = if own == Stays::Place { Stays::Studio } else { Stays::Place };
             lights.stay(&gone, slot, other);
             assert_eq!(lights.current().unwrap().stays, own);
+        }
+    }
+
+    /// Turned as far as it goes, a light's angles stay within their range when
+    /// what it stays with leans: read again at the next login, it shines where
+    /// it did, its texture the same way up.
+    #[test]
+    fn a_light_turned_right_aside_comes_back_as_it_was() {
+        let leans = [
+            Quat::from_rotation_x(90f32.to_radians()),
+            Quat::from_rotation_y(-90f32.to_radians()),
+            Quat::from_euler(glam::EulerRot::ZYX, 0.7, 1.1, -0.9),
+        ];
+        for lean in leans {
+            let stage = Stage {
+                avatar: (Vec3::new(128.0, 128.0, 25.0), lean),
+                ..STAGE
+            };
+            for (tilt, turn) in [(0.0, -90.0), (0.0, 90.0), (90.0, 0.0), (-90.0, 90.0), (45.0, -90.0)] {
+                let mut lights = PlacedLights::default();
+                let slot = lights
+                    .add(&stage, Vec3::new(124.0, 128.0, 25.0), Vec3::new(128.0, 128.0, 25.0))
+                    .unwrap();
+                let light = lights.current().unwrap();
+                (light.kind, light.tilt, light.turn) = (Kind::Spot, tilt, turn);
+                let before = light.rotation();
+                lights.stay(&stage, slot, Stays::Avatar);
+                let light = *lights.current().unwrap();
+                assert!(
+                    ANGLE.contains(&light.tilt) && ANGLE.contains(&light.turn),
+                    "{tilt} {turn}: {light:?}"
+                );
+                let mut read = vec![light];
+                mend_kept(&mut read);
+                let after = lean * read[0].rotation();
+                assert!(before.angle_between(after) < 2e-3, "{tilt} {turn}: {before:?} {after:?}");
+            }
         }
     }
 
