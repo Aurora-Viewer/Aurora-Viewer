@@ -19,10 +19,16 @@ pub enum Isolate {
     Picking(bool),
     /// A cross of the list.
     Remove(uuid::Uuid),
+    /// Clear every item from the active tab's list.
+    Clear,
     Transparent(bool),
+    /// Hide our own avatar in `Mode::Excluded`.
+    HideOwn(bool),
     /// A click while choosing, and the pointer over the frame (points).
     Click(Pos2),
     Hover(Pos2),
+    /// Pointer left the pickable scene area.
+    HoverNone,
 }
 
 /// A row of the list: what is chosen.
@@ -38,7 +44,7 @@ impl Viewfinder {
     pub(super) fn isolate_panel(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, out: &mut Vec<Out>) {
         let iso = f.isolation;
         side_panel::shell(ctx, p, "vf_isolate", screen, dock_left(screen, self.columns), &mut |ui| {
-            if side_panel::title(ui, p, aurora_i18n::tr!("photo-isolate")) {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-show-hide")) {
                 self.isolate = false;
                 out.push(Out::Isolate(Isolate::Picking(false)));
             }
@@ -57,20 +63,27 @@ impl Viewfinder {
                     ),
                     (
                         Mode::Chosen,
-                        aurora_i18n::tr!("photo-isolate-chosen"),
+                        aurora_i18n::tr!("photo-isolate-only"),
                         aurora_i18n::tr!("photo-isolate-chosen-tip"),
+                    ),
+                    (
+                        Mode::Excluded,
+                        aurora_i18n::tr!("photo-isolate-excluded"),
+                        aurora_i18n::tr!("photo-isolate-excluded-tip"),
                     ),
                 ];
                 let items: Vec<(&str, bool, &str)> = modes.iter().map(|(m, t, tip)| (*t, iso.mode == *m, *tip)).collect();
                 if let Some(i) = segmented(ui, p, &items, Some(ui.available_width())) {
                     out.push(Out::Isolate(Isolate::Mode(modes[i].0)));
                 }
-                if iso.mode == Mode::Chosen {
+                if iso.mode.uses_list() {
                     ui.add_space(8.0);
                     self.isolate_list(ui, p, f, out);
                     ui.add_space(6.0);
                     let (glyph, label) = if iso.picking {
                         ("check", aurora_i18n::tr!("photo-isolate-pick-done"))
+                    } else if iso.mode == Mode::Excluded {
+                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-excluded-pick"))
                     } else {
                         ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"))
                     };
@@ -79,13 +92,34 @@ impl Viewfinder {
                     } else {
                         widgets::ActionKind::Flat
                     };
-                    let resp = widgets::action_button(ui, p, glyph, label, kind, Vec2::new(ui.available_width(), 30.0));
-                    keep_keys(&resp);
-                    if resp.clicked() {
-                        out.push(Out::Isolate(Isolate::Picking(!iso.picking)));
-                    }
+                    let gap = ui.spacing().item_spacing.x;
+                    let half = ((ui.available_width() - gap) * 0.5).max(0.0);
+                    let size = Vec2::new(half, 30.0);
+                    ui.horizontal(|ui| {
+                        let resp = widgets::action_button(ui, p, glyph, label, kind, size);
+                        keep_keys(&resp);
+                        if resp.clicked() {
+                            out.push(Out::Isolate(Isolate::Picking(!iso.picking)));
+                        }
+                        let clear = ui
+                            .add_enabled_ui(!f.isolate_rows.is_empty(), |ui| {
+                                widgets::action_button(ui, p, "x", aurora_i18n::tr!("photo-isolate-clear"), widgets::ActionKind::Flat, size)
+                            })
+                            .inner
+                            .on_hover_text(aurora_i18n::tr!("photo-isolate-clear-tip"));
+                        keep_keys(&clear);
+                        if clear.clicked() {
+                            out.push(Out::Isolate(Isolate::Clear));
+                        }
+                    });
                 }
-                if iso.mode != Mode::Off {
+                if iso.mode == Mode::Excluded {
+                    ui.add_space(8.0);
+                    let mut on = iso.hide_own;
+                    if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-hide-own")).changed() {
+                        out.push(Out::Isolate(Isolate::HideOwn(on)));
+                    }
+                } else if iso.mode != Mode::Off {
                     ui.add_space(8.0);
                     let mut on = iso.transparent;
                     if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-transparent")).changed() {
@@ -93,8 +127,10 @@ impl Viewfinder {
                     }
                 }
                 let hint = match (iso.mode, iso.picking) {
+                    (Mode::Excluded, true) => Some(aurora_i18n::tr!("photo-isolate-excluded-pick-hint")),
                     (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-hint")),
-                    (Mode::Off, _) => Some(aurora_i18n::tr!("photo-isolate-hint")),
+                    (Mode::Off, _) => Some(aurora_i18n::tr!("photo-show-hide-hint")),
+                    (Mode::Excluded, false) => None,
                     _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
                     _ => None,
                 };
@@ -108,14 +144,21 @@ impl Viewfinder {
 
     /// What is chosen, a row each with its cross.
     fn isolate_list(&mut self, ui: &mut egui::Ui, p: &Palette, f: &Frame, out: &mut Vec<Out>) {
+        let excluded = f.isolation.mode == Mode::Excluded;
         if f.isolate_rows.is_empty() {
-            ui.label(
-                egui::RichText::new(aurora_i18n::tr!("photo-isolate-none"))
-                    .size(12.0)
-                    .color(p.muted),
-            );
+            let empty = if excluded {
+                aurora_i18n::tr!("photo-isolate-excluded-none")
+            } else {
+                aurora_i18n::tr!("photo-isolate-none")
+            };
+            ui.label(egui::RichText::new(empty).size(12.0).color(p.muted));
             return;
         }
+        let remove_tip = if excluded {
+            aurora_i18n::tr!("photo-isolate-excluded-restore")
+        } else {
+            aurora_i18n::tr!("photo-isolate-remove")
+        };
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("vf_isolate_list")
             .max_height(170.0)
@@ -131,7 +174,7 @@ impl Viewfinder {
                             ui.set_min_width(room);
                             ui.add(egui::Label::new(egui::RichText::new(&row.name).size(12.5).color(p.ink)).truncate());
                         });
-                        if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("photo-isolate-remove"), true) {
+                        if widgets::icon_button(ui, p, "x", remove_tip, true) {
                             out.push(Out::Isolate(Isolate::Remove(row.id)));
                         }
                     });
@@ -153,6 +196,9 @@ impl Viewfinder {
                 let (rect, resp) = ui.allocate_exact_size(frame.size(), Sense::click());
                 keep_keys(&resp);
                 let Some(at) = resp.hover_pos() else {
+                    if f.isolate_hover.is_some() {
+                        out.push(Out::Isolate(Isolate::HoverNone));
+                    }
                     return;
                 };
                 ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -161,7 +207,8 @@ impl Viewfinder {
                     out.push(Out::Isolate(Isolate::Click(at)));
                 }
                 if let Some((name, chosen)) = &f.isolate_hover {
-                    let text = if *chosen {
+                    let removing = if f.isolation.mode == Mode::Excluded { !*chosen } else { *chosen };
+                    let text = if removing {
                         aurora_i18n::tr!("photo-isolate-hover-remove", name = name.as_str())
                     } else {
                         aurora_i18n::tr!("photo-isolate-hover-add", name = name.as_str())
@@ -173,7 +220,7 @@ impl Viewfinder {
                         Align2::LEFT_TOP,
                         &text,
                         bold(ctx, 13.0),
-                        if *chosen { p.danger } else { p.ink },
+                        if removing { p.danger } else { p.ink },
                     );
                 }
             });

@@ -187,10 +187,11 @@ impl State {
         self.entries.iter().find(|entry| entry.created)
     }
 
-    /// Photo isolation leaves world portal surfaces and their labels out.
+    /// Photo isolation leaves world portal surfaces and their labels out,
+    /// except in Exclude mode where the rest of the scene stays visible.
     /// The portals, their crossing guards and the posed body cuts remain.
     pub fn visible<'a>(&'a self, world: &'a World) -> impl Iterator<Item = &'a Entry> {
-        let shown = !world.photo_isolation.applied();
+        let shown = !world.photo_isolation.applied() || world.photo_isolation.mode == crate::snapshot::isolate::Mode::Excluded;
         self.entries.iter().filter(move |_| shown)
     }
 

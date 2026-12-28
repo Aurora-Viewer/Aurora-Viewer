@@ -167,7 +167,7 @@ impl Tools<'_> {
             DockButton::Pad => tr!("photo-vf-pad-toggle-tip"),
             DockButton::FreezeWorld => tr!("photo-freeze-world-tip"),
             DockButton::Light => tr!("photo-vf-light-tip"),
-            DockButton::Isolate => tr!("photo-isolate-tip"),
+            DockButton::Isolate => tr!("photo-show-hide-tip"),
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
             DockButton::Poser => tr!("photo-vf-poser-tip"),

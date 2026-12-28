@@ -586,6 +586,387 @@ impl Rez {
     }
 }
 
+/// Quick rez/derez durations for Show / Hide (`snapshot::isolate`) transitions.
+const ISOLATE_SWEEP: Duration = Duration::from_millis(280);
+const ISOLATE_DEREZ: Duration = Duration::from_millis(380);
+/// Caps so mass-hiding a dense region never spikes blended face sorting.
+const ISOLATE_MAX_ROOTS: usize = 20;
+const ISOLATE_MAX_FACES: usize = 1200;
+const ISOLATE_SINGLE_MAX_FACES: usize = 2400;
+
+struct SavedFacePass {
+    record: u32,
+    pass: super::Pass,
+    alpha_blend: bool,
+}
+
+struct IsolateFade {
+    hiding: bool,
+    started: Instant,
+    duration: Duration,
+    members: Vec<usize>,
+    targets: Vec<(usize, (bool, bool))>,
+    saved_passes: Vec<(usize, Vec<SavedFacePass>)>,
+}
+
+#[derive(Default)]
+pub(super) struct IsolateFades {
+    active: Vec<IsolateFade>,
+    held_visible: HashSet<usize>,
+    values: HashMap<usize, [u32; 4]>,
+}
+
+impl IsolateFades {
+    pub(super) fn holds_visible(&self, idx: usize) -> bool {
+        self.held_visible.contains(&idx)
+    }
+
+    pub(super) fn value_of(&self, idx: usize) -> Option<([u32; 4], bool)> {
+        self.values.get(&idx).copied().map(|v| (v, true))
+    }
+
+    pub(super) fn forget(&mut self, idx: usize) {
+        self.held_visible.remove(&idx);
+        self.values.remove(&idx);
+        for f in &mut self.active {
+            f.members.retain(|&m| m != idx);
+            f.targets.retain(|(m, _)| *m != idx);
+            f.saved_passes.retain(|(m, _)| *m != idx);
+        }
+        self.active.retain(|f| !f.members.is_empty());
+    }
+
+    /// Keep a hiding object's derez fade blended across a mid-fade geometry
+    /// rebuild (`Scene::finish_faces`), replacing stale saved face records.
+    pub(super) fn rebuild_hiding_faces(&mut self, idx: usize, renderer: &mut Renderer, faces: &mut [super::FaceDraw], promote: bool) {
+        let Some(fade) = self.active.iter_mut().find(|f| f.hiding && f.members.contains(&idx)) else {
+            return;
+        };
+        fade.saved_passes.retain(|(m, _)| *m != idx);
+        if promote {
+            let (saved, _) = promote_derez_faces(renderer, idx, faces);
+            if !saved.is_empty() {
+                fade.saved_passes.push((idx, saved));
+            }
+        }
+    }
+}
+
+fn promote_derez_faces(renderer: &mut Renderer, idx: usize, faces: &mut [super::FaceDraw]) -> (Vec<SavedFacePass>, bool) {
+    let mut saved = Vec::new();
+    let mut changed = false;
+    for (fi, f) in faces.iter_mut().enumerate() {
+        if f.pass == super::Pass::Hidden || f.pass == super::Pass::Blend {
+            continue;
+        }
+        let orig_pass = f.pass;
+        f.pass = super::Pass::Blend;
+        changed = true;
+        let mut orig_alpha_blend = false;
+        if let Some(mut r) = renderer.records.get(f.record).copied() {
+            orig_alpha_blend = (r.flags[0] & aurora_render::flags::ALPHA_BLEND) != 0;
+            r.flags[0] |= aurora_render::flags::ALPHA_BLEND;
+            renderer.records.set(f.record, r);
+        }
+        renderer.records.set_face(f.record, super::cull_face(f, idx, fi == 0));
+        saved.push(SavedFacePass {
+            record: f.record,
+            pass: orig_pass,
+            alpha_blend: orig_alpha_blend,
+        });
+    }
+    (saved, changed)
+}
+
+impl Scene {
+    fn finish_isolate_fade(&mut self, renderer: &mut Renderer, world: &crate::world::World, fade: IsolateFade, use_targets: bool) {
+        for (m, saved) in &fade.saved_passes {
+            if self.rez.units.contains_key(m) || self.rez.member_of.contains_key(m) {
+                continue;
+            }
+            let Some(g) = self.gpu.get_mut(*m) else {
+                continue;
+            };
+            let mut changed = false;
+            for (fi, f) in g.faces.iter_mut().enumerate() {
+                if let Some(orig) = saved.iter().find(|s| s.record == f.record) {
+                    f.pass = orig.pass;
+                    if let Some(mut r) = renderer.records.get(f.record).copied() {
+                        if orig.alpha_blend {
+                            r.flags[0] |= aurora_render::flags::ALPHA_BLEND;
+                        } else {
+                            r.flags[0] &= !aurora_render::flags::ALPHA_BLEND;
+                        }
+                        renderer.records.set(f.record, r);
+                    }
+                    renderer.records.set_face(f.record, super::cull_face(f, *m, fi == 0));
+                    changed = true;
+                }
+            }
+            if changed {
+                g.special = super::is_special(&g.faces);
+                self.list_index.set(*m, g);
+            }
+        }
+        let clear: Vec<usize> = fade
+            .members
+            .iter()
+            .copied()
+            .filter(|m| !self.rez.units.contains_key(m) && !self.rez.member_of.contains_key(m))
+            .collect();
+        self.write_rez(renderer, &clear, [0; 4], false);
+
+        if fade.hiding {
+            if use_targets {
+                for &(m, out) in &fade.targets {
+                    let anchor = self.anchors.of(m);
+                    if let Some(g) = self.gpu.get_mut(m)
+                        && (g.hidden, g.unseen) != out
+                    {
+                        (g.hidden, g.unseen) = out;
+                        renderer.cull.objects.set(m, g.cull_object(m, anchor));
+                    }
+                }
+            } else {
+                for &m in &fade.members {
+                    let Some(hud) = self.gpu.get(m).map(|g| g.hud) else {
+                        continue;
+                    };
+                    let out = self.photo_isolation_out(world, m, hud);
+                    let anchor = self.anchors.of(m);
+                    if let Some(g) = self.gpu.get_mut(m)
+                        && (g.hidden, g.unseen) != out
+                    {
+                        (g.hidden, g.unseen) = out;
+                        renderer.cull.objects.set(m, g.cull_object(m, anchor));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn cancel_isolate_fades_for_diff(&mut self, renderer: &mut Renderer, world: &crate::world::World) {
+        if self.iso_fades.active.is_empty() {
+            return;
+        }
+        self.iso_fades.held_visible.clear();
+        self.iso_fades.values.clear();
+        let active = std::mem::take(&mut self.iso_fades.active);
+        for fade in active {
+            self.finish_isolate_fade(renderer, world, fade, true);
+        }
+    }
+
+    fn flush_isolate_fades(&mut self, renderer: &mut Renderer, world: &crate::world::World) {
+        if self.iso_fades.active.is_empty() {
+            return;
+        }
+        self.iso_fades.held_visible.clear();
+        self.iso_fades.values.clear();
+        let active = std::mem::take(&mut self.iso_fades.active);
+        for fade in active {
+            self.finish_isolate_fade(renderer, world, fade, false);
+        }
+    }
+
+    fn update_isolate_fades(&mut self, renderer: &mut Renderer, world: &crate::world::World, covered: bool, now: Instant) {
+        if self.iso_fades.active.is_empty() {
+            return;
+        }
+        if !self.rez.enabled || covered || self.isolate_fade_flush || self.held_at.is_some() {
+            self.flush_isolate_fades(renderer, world);
+            return;
+        }
+        let mut finished = Vec::new();
+        let mut i = 0;
+        while i < self.iso_fades.active.len() {
+            let done = {
+                let f = &self.iso_fades.active[i];
+                now.duration_since(f.started) >= f.duration + SWEEP_TAIL
+            };
+            if done {
+                finished.push(self.iso_fades.active.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        for fade in finished {
+            for &m in &fade.members {
+                self.iso_fades.held_visible.remove(&m);
+                self.iso_fades.values.remove(&m);
+            }
+            self.finish_isolate_fade(renderer, world, fade, false);
+        }
+    }
+
+    pub(super) fn start_isolate_fades(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &crate::world::World,
+        hiding: Vec<(usize, (bool, bool))>,
+        showing: Vec<usize>,
+    ) {
+        let apply_hidden = |scene: &mut Scene, renderer: &mut Renderer, targets: &[(usize, (bool, bool))]| {
+            for &(idx, out) in targets {
+                let anchor = scene.anchors.of(idx);
+                if let Some(g) = scene.gpu.get_mut(idx)
+                    && (g.hidden, g.unseen) != out
+                {
+                    (g.hidden, g.unseen) = out;
+                    renderer.cull.objects.set(idx, g.cull_object(idx, anchor));
+                }
+            }
+        };
+        let Some(view) = self.last_cull else {
+            apply_hidden(self, renderer, &hiding);
+            return;
+        };
+        let root_of = |idx: usize| -> usize {
+            let mut cur = idx;
+            while let Some(o) = world.objects.get(cur)
+                && o.parent_id != 0
+                && let Some(p) = world.objects.parent_of(o)
+                && p != cur
+            {
+                cur = p;
+            }
+            cur
+        };
+
+        struct Group {
+            root: usize,
+            hiding: bool,
+            members: Vec<usize>,
+            targets: Vec<(usize, (bool, bool))>,
+            face_count: usize,
+            score: f32,
+        }
+
+        let mut grouped: HashMap<(usize, bool), (Vec<usize>, Vec<(usize, (bool, bool))>)> = HashMap::new();
+        for (idx, out) in hiding {
+            let entry = grouped.entry((root_of(idx), true)).or_default();
+            entry.0.push(idx);
+            entry.1.push((idx, out));
+        }
+        for idx in showing {
+            let entry = grouped.entry((root_of(idx), false)).or_default();
+            entry.0.push(idx);
+        }
+
+        let mut candidates = Vec::new();
+        for ((root, is_hiding), (members, targets)) in grouped {
+            let busy = members
+                .iter()
+                .any(|m| self.rez.units.contains_key(m) || self.rez.member_of.contains_key(m));
+            if busy {
+                if is_hiding {
+                    apply_hidden(self, renderer, &targets);
+                }
+                continue;
+            }
+            let mut visible = false;
+            let mut score = 0.0_f32;
+            let (rv, rs) = self.rez_visible(&view, root);
+            if rv {
+                visible = true;
+                score = rs;
+            } else {
+                for &m in &members {
+                    let (mv, ms) = self.rez_visible(&view, m);
+                    if mv {
+                        visible = true;
+                        score = score.max(ms);
+                    }
+                }
+            }
+            let face_count: usize = members.iter().filter_map(|&m| self.gpu.get(m)).map(|g| g.faces.len()).sum();
+            if !visible || face_count == 0 {
+                if is_hiding {
+                    apply_hidden(self, renderer, &targets);
+                }
+                continue;
+            }
+            candidates.push(Group {
+                root,
+                hiding: is_hiding,
+                members,
+                targets,
+                face_count,
+                score,
+            });
+        }
+
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let now = Instant::now();
+        let ms = renderer.anim_clock().ms(now);
+        let mut started_roots = 0usize;
+        let mut started_faces = 0usize;
+
+        for cand in candidates {
+            let face_limit = if started_roots == 0 {
+                ISOLATE_SINGLE_MAX_FACES
+            } else {
+                ISOLATE_MAX_FACES
+            };
+            if started_roots >= ISOLATE_MAX_ROOTS || started_faces + cand.face_count > face_limit {
+                if cand.hiding {
+                    apply_hidden(self, renderer, &cand.targets);
+                }
+                continue;
+            }
+            let Some((mut lo, height)) = self.gpu_bounds(&cand.members) else {
+                if cand.hiding {
+                    apply_hidden(self, renderer, &cand.targets);
+                }
+                continue;
+            };
+            let mut hi = lo + height;
+            let avatar = world.objects.get(cand.root).is_some_and(|o| o.is_avatar());
+            if avatar && let Some(g) = self.gpu.get(cand.root) {
+                let c = g.center.z;
+                lo = lo.max(c - 1.1);
+                hi = hi.min(c + 1.2);
+            }
+            let duration = if cand.hiding { ISOLATE_DEREZ } else { ISOLATE_SWEEP };
+            let mode = if cand.hiding { rez_mode::DEREZ } else { rez_mode::SWEEP };
+            let style = self.rez.style_of(cand.root);
+            let value = with_style(record_value(mode, ms, duration, lo, (hi - lo).max(0.05)), style);
+
+            let mut saved_passes = Vec::new();
+            if cand.hiding {
+                for &m in &cand.members {
+                    let Some(g) = self.gpu.get_mut(m) else {
+                        continue;
+                    };
+                    let (saved, changed) = promote_derez_faces(renderer, m, &mut g.faces);
+                    if changed {
+                        g.special = true;
+                        self.list_index.set(m, g);
+                    }
+                    if !saved.is_empty() {
+                        saved_passes.push((m, saved));
+                    }
+                    self.iso_fades.held_visible.insert(m);
+                }
+            }
+            self.write_rez(renderer, &cand.members, value, true);
+            for &m in &cand.members {
+                self.iso_fades.values.insert(m, value);
+            }
+            self.iso_fades.active.push(IsolateFade {
+                hiding: cand.hiding,
+                started: now,
+                duration,
+                members: cand.members,
+                targets: cand.targets,
+                saved_passes,
+            });
+            started_roots += 1;
+            started_faces += cand.face_count;
+        }
+    }
+}
+
 /// What a frame's look at the units knows.
 struct Frame<'a> {
     world: &'a crate::world::World,
@@ -1145,6 +1526,7 @@ impl Scene {
         covered: bool,
         now: Instant,
     ) {
+        self.update_isolate_fades(renderer, world, covered, now);
         let mut rez = std::mem::take(&mut self.rez);
         for m in rez.to_clear.drain(..) {
             self.write_rez(renderer, &[m], [0; 4], false);

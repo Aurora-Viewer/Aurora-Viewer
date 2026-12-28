@@ -81,11 +81,26 @@ impl App {
                 .and_then(|(idx, _)| isolate::root_of(&self.world, idx))
                 .map(|(_, id)| id);
             match pick {
-                Pick::Hover => self.snapshots.isolate_hover = root,
+                Pick::Hover => {
+                    let skip_own = self.world.photo_isolation.picking
+                        && self.world.photo_isolation.mode == isolate::Mode::Excluded
+                        && root == Some(self.world.agent_id);
+                    self.snapshots.isolate_hover = if skip_own { None } else { root };
+                }
                 Pick::Toggle => {
                     if let Some(id) = root {
+                        let excluded = self.world.photo_isolation.mode == isolate::Mode::Excluded;
+                        if excluded && id == self.world.agent_id {
+                            continue;
+                        }
                         let added = self.world.photo_isolation.toggle(id);
-                        log::info!("photo isolation: {id} {}", if added { "chosen" } else { "removed" });
+                        let verb = match (excluded, added) {
+                            (true, true) => "excluded",
+                            (true, false) => "restored",
+                            (false, true) => "chosen",
+                            (false, false) => "removed",
+                        };
+                        log::info!("photo isolation: {id} {verb}");
                     }
                 }
                 Pick::Anchor => {
@@ -109,11 +124,17 @@ impl App {
             }
             picks.push((renderer.request_drawn(x, y, DrawnMode::Visible), pick));
         }
+        self.world.photo_isolation.hover = if self.world.photo_isolation.picking && self.world.photo_isolation.mode.uses_list() {
+            let skip_own = self.world.photo_isolation.mode == isolate::Mode::Excluded;
+            self.snapshots.isolate_hover.filter(|id| !skip_own || *id != self.world.agent_id)
+        } else {
+            None
+        };
         // the names of the objects listed or under the pointer
         let wanted: Vec<Uuid> = self
             .world
             .photo_isolation
-            .chosen()
+            .listed()
             .iter()
             .copied()
             .chain(self.snapshots.isolate_hover)
@@ -166,7 +187,7 @@ impl App {
     pub(super) fn photo_isolate_rows(&self) -> (Vec<IsolateRow>, Option<(String, bool)>) {
         let iso = &self.world.photo_isolation;
         let rows = iso
-            .chosen()
+            .listed()
             .iter()
             .map(|id| {
                 let (name, avatar) = self.photo_isolate_name(id);
@@ -238,17 +259,28 @@ impl App {
         match o {
             Isolate::Mode(mode) => {
                 iso.set_mode(mode);
-                // nothing chosen yet: straight to choosing
-                iso.set_picking(mode == isolate::Mode::Chosen && iso.chosen().is_empty());
+                // nothing listed yet: straight to choosing
+                iso.set_picking(mode.uses_list() && iso.listed().is_empty());
             }
             Isolate::Picking(on) => iso.set_picking(on),
             Isolate::Remove(id) => iso.remove(&id),
+            Isolate::Clear => {
+                iso.clear();
+                if iso.mode == isolate::Mode::Chosen && !iso.picking {
+                    iso.set_picking(true);
+                }
+            }
             Isolate::Transparent(on) => iso.set_transparent(on),
+            Isolate::HideOwn(on) => iso.set_hide_own(on),
             Isolate::Click(at) => self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Toggle)),
             Isolate::Hover(at) => {
                 if self.snapshots.isolate_point.is_none() {
                     self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover));
                 }
+            }
+            Isolate::HoverNone => {
+                self.snapshots.isolate_hover = None;
+                iso.hover = None;
             }
         }
     }

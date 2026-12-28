@@ -7262,6 +7262,7 @@ struct Ranges {
     physics_shapes: (u64, u32),
     select_child: (u64, u32),
     select_faces: (u64, u32),
+    select_hover_faces: (u64, u32),
     select_outline_root: (u64, u32),
     select_outline_child: (u64, u32),
     select_pattern: (u64, u32),
@@ -17078,7 +17079,7 @@ impl Backend {
                 });
             }
         }
-        if !lists.select_faces.is_empty() {
+        if !lists.select_faces.is_empty() || !lists.select_hover_faces.is_empty() {
             let size = [post_size.0, post_size.1];
             if self.selection.as_ref().is_none_or(|selection| selection.size != size) {
                 let format = self.config.format;
@@ -17087,7 +17088,12 @@ impl Backend {
                 });
             }
             if let Some(selection) = &self.selection {
-                selection.update(&self.queue, f.selection_color, f.selection_pulse, f.selection_scale);
+                if !lists.select_faces.is_empty() {
+                    selection.update(&self.queue, f.selection_color, f.selection_pulse, f.selection_scale);
+                }
+                if !lists.select_hover_faces.is_empty() {
+                    selection.update_hover(&self.queue, f.selection_color, f.selection_scale);
+                }
             }
         }
         // the subject's faces serve the pick (Ctrl over it) and the overlay
@@ -18786,6 +18792,7 @@ impl Backend {
         rg.physics_shapes = push(cpu, &lists.physics_shapes);
         rg.select_child = push(cpu, &lists.select_child);
         rg.select_faces = push(cpu, &lists.select_faces);
+        rg.select_hover_faces = push(cpu, &lists.select_hover_faces);
         rg.select_outline_root = push(cpu, &lists.select_outline_root);
         rg.select_outline_child = push(cpu, &lists.select_outline_child);
         let world_outline_layers = queue_outline_layers(&lists.select_outline_prims, main_vp, world_outline_size, main.curvature, |cmds| {
@@ -23479,7 +23486,7 @@ impl Backend {
         // the selection outline is drawn only when its images exist (an
         // outline refused by a full video memory is not): the frame's last
         // timestamp goes to whichever pass really ends it
-        let draws_selection = rg.select_faces.1 > 0 && self.selection.is_some();
+        let draws_selection = (rg.select_faces.1 > 0 || rg.select_hover_faces.1 > 0) && self.selection.is_some();
         let draws_solid_outlines = (rg.select_outline_root.1 > 0 || rg.select_outline_child.1 > 0) && self.prim_outlines.is_some();
         let draws_transparent_outlines = !world_outline_layers.is_empty() && self.transparent_prim_outlines.is_some();
         let draws_prim_outlines = draws_solid_outlines || draws_transparent_outlines;
@@ -23666,23 +23673,40 @@ impl Backend {
                 world_outlines_last,
             );
         }
-        if rg.select_faces.1 > 0
-            && let Some(selection) = &self.selection
-        {
-            let mut pass = selection.begin_mask(&mut encoder, post_depth);
-            bind_mesh(&mut pass, &self.groups.b);
-            draw(&mut pass, &self.pipelines.selection_mask, rg.select_faces);
-            drop(pass);
-            let timestamps = match (&self.timer, timer_slot) {
-                (Some(t), Some(_)) if !draw_huds && !draws_part && !draws_fit => Some(wgpu::RenderPassTimestampWrites {
-                    query_set: &t.query_set,
-                    beginning_of_pass_write_index: None,
-                    end_of_pass_write_index: Some(1),
-                }),
-                _ => None,
-            };
-            selection.encode(&mut encoder, scene_target, timestamps);
-            calls.set(calls.get() + 2);
+        if draws_selection && let Some(selection) = &self.selection {
+            let last_is_selection = !draw_huds && !draws_part && !draws_fit;
+            if rg.select_hover_faces.1 > 0 {
+                let mut pass = selection.begin_mask(&mut encoder, post_depth);
+                bind_mesh(&mut pass, &self.groups.b);
+                draw(&mut pass, &self.pipelines.selection_mask, rg.select_hover_faces);
+                drop(pass);
+                let timestamps = match (&self.timer, timer_slot) {
+                    (Some(t), Some(_)) if last_is_selection && rg.select_faces.1 == 0 => Some(wgpu::RenderPassTimestampWrites {
+                        query_set: &t.query_set,
+                        beginning_of_pass_write_index: None,
+                        end_of_pass_write_index: Some(1),
+                    }),
+                    _ => None,
+                };
+                selection.encode_hover(&mut encoder, scene_target, timestamps);
+                calls.set(calls.get() + 2);
+            }
+            if rg.select_faces.1 > 0 {
+                let mut pass = selection.begin_mask(&mut encoder, post_depth);
+                bind_mesh(&mut pass, &self.groups.b);
+                draw(&mut pass, &self.pipelines.selection_mask, rg.select_faces);
+                drop(pass);
+                let timestamps = match (&self.timer, timer_slot) {
+                    (Some(t), Some(_)) if last_is_selection => Some(wgpu::RenderPassTimestampWrites {
+                        query_set: &t.query_set,
+                        beginning_of_pass_write_index: None,
+                        end_of_pass_write_index: Some(1),
+                    }),
+                    _ => None,
+                };
+                selection.encode(&mut encoder, scene_target, timestamps);
+                calls.set(calls.get() + 2);
+            }
         }
 
         // Resolve subject coverage against private depth. Without depth

@@ -37,9 +37,18 @@ pub enum Mode {
     Own,
     /// The avatars and objects chosen.
     Chosen,
+    /// Everything except the avatars and objects chosen to exclude.
+    Excluded,
     /// Everything but the other avatars (and what they wear): the outfit
     /// portrait in its region (`snapshot::portrait`).
     OthersHidden,
+}
+
+impl Mode {
+    /// Whether this mode uses a scene-picked list of avatars and objects.
+    pub fn uses_list(self) -> bool {
+        matches!(self, Mode::Chosen | Mode::Excluded)
+    }
 }
 
 /// The isolation of the photo session.
@@ -49,13 +58,22 @@ pub struct Isolation {
     /// The roots chosen (an avatar, or the root prim of a linkset), in the
     /// order they were chosen.
     chosen: Vec<Uuid>,
+    /// The roots excluded in `Mode::Excluded`, in the order they were
+    /// excluded.
+    excluded: Vec<Uuid>,
     /// Our own avatar (`Mode::Own`).
     own: Uuid,
     /// The background is left empty: no sky, terrain, water or clouds,
-    /// and the photo's alpha is kept.
+    /// and the photo's alpha is kept (`Mode::Own` / `Mode::Chosen`).
     pub transparent: bool,
-    /// Choosing in the scene: everything drawn, the chosen outlined, a
-    /// click adds or removes what it lands on.
+    /// Hide our own avatar (and what it wears) in `Mode::Excluded`.
+    pub hide_own: bool,
+    /// Root currently hovered while picking in `Mode::Chosen` or
+    /// `Mode::Excluded` (drawn with a thinner outline in the scene).
+    pub hover: Option<Uuid>,
+    /// Choosing in the scene: everything is drawn, with listed items outlined
+    /// and the hovered target drawn with a thinner outline until Done is
+    /// pressed.
     pub picking: bool,
     /// The photo mode is open: outside it everything is drawn, the mode and
     /// the choices kept for its next opening.
@@ -74,8 +92,11 @@ impl Default for Isolation {
         Isolation {
             mode: Mode::Off,
             chosen: Vec::new(),
+            excluded: Vec::new(),
             own: Uuid::nil(),
             transparent: true,
+            hide_own: false,
+            hover: None,
             picking: false,
             open: false,
             version: 0,
@@ -105,7 +126,7 @@ impl Isolation {
 
     /// The background is left empty now (and the photo keeps its alpha).
     pub fn empty_background(&self) -> bool {
-        self.applied() && self.transparent
+        self.applied() && self.mode != Mode::Excluded && self.transparent
     }
 
     /// Whether the avatar or linkset whose root is `root` is drawn;
@@ -118,26 +139,46 @@ impl Isolation {
             Mode::Off => true,
             Mode::Own => *root == self.own,
             Mode::Chosen => self.chosen.contains(root),
+            Mode::Excluded => !(self.excluded.contains(root) || (self.hide_own && *root == self.own)),
             Mode::OthersHidden => !avatar || *root == self.own,
         }
     }
 
     pub fn is_chosen(&self, root: &Uuid) -> bool {
-        self.chosen.contains(root)
+        self.listed().contains(root)
     }
 
     pub fn chosen(&self) -> &[Uuid] {
         &self.chosen
     }
 
+    /// The list active for the current mode (`excluded` in `Mode::Excluded`,
+    /// otherwise `chosen`).
+    pub fn listed(&self) -> &[Uuid] {
+        if self.mode == Mode::Excluded {
+            &self.excluded
+        } else {
+            &self.chosen
+        }
+    }
+
     /// A click on `root` while choosing: added, or removed when it was
-    /// chosen. True when added.
+    /// already listed. True when added. In `Mode::Excluded`, our own avatar
+    /// is controlled by `hide_own` instead of scene clicks.
     pub fn toggle(&mut self, root: Uuid) -> bool {
-        let added = if let Some(i) = self.chosen.iter().position(|id| *id == root) {
-            self.chosen.remove(i);
+        if self.mode == Mode::Excluded && root == self.own {
+            return false;
+        }
+        let list = if self.mode == Mode::Excluded {
+            &mut self.excluded
+        } else {
+            &mut self.chosen
+        };
+        let added = if let Some(i) = list.iter().position(|id| *id == root) {
+            list.remove(i);
             false
         } else {
-            self.chosen.push(root);
+            list.push(root);
             true
         };
         self.choice_changed();
@@ -145,18 +186,40 @@ impl Isolation {
     }
 
     pub fn remove(&mut self, root: &Uuid) {
-        if let Some(i) = self.chosen.iter().position(|id| id == root) {
-            self.chosen.remove(i);
+        let list = if self.mode == Mode::Excluded {
+            &mut self.excluded
+        } else {
+            &mut self.chosen
+        };
+        if let Some(i) = list.iter().position(|id| id == root) {
+            list.remove(i);
+            self.choice_changed();
+        }
+    }
+
+    /// Clear every entry from the active tab's list without touching the other tab.
+    pub fn clear(&mut self) {
+        let list = match self.mode {
+            Mode::Excluded => &mut self.excluded,
+            Mode::Chosen => &mut self.chosen,
+            _ => return,
+        };
+        if !list.is_empty() {
+            list.clear();
             self.choice_changed();
         }
     }
 
     /// Forget the roots that left the scene (a teleport, an avatar gone).
     pub fn retain(&mut self, mut present: impl FnMut(&Uuid) -> bool) {
-        let before = self.chosen.len();
+        let before_chosen = self.chosen.len();
         self.chosen.retain(|id| present(id));
-        if self.chosen.len() != before {
-            self.choice_changed();
+        let before_excluded = self.excluded.len();
+        self.excluded.retain(|id| present(id));
+        let changed = (self.mode == Mode::Chosen && self.chosen.len() != before_chosen)
+            || (self.mode == Mode::Excluded && self.excluded.len() != before_excluded);
+        if changed && self.applied() {
+            self.bump();
         }
     }
 
@@ -164,6 +227,7 @@ impl Isolation {
         if self.mode != mode {
             let applied = self.applied();
             self.mode = mode;
+            self.hover = None;
             if applied || self.applied() {
                 self.bump();
             }
@@ -174,7 +238,7 @@ impl Isolation {
     pub fn set_own(&mut self, own: Uuid) {
         if self.own != own {
             self.own = own;
-            if self.applied() && matches!(self.mode, Mode::Own | Mode::OthersHidden) {
+            if self.applied() && (matches!(self.mode, Mode::Own | Mode::OthersHidden) || (self.mode == Mode::Excluded && self.hide_own)) {
                 self.bump();
             }
         }
@@ -185,10 +249,23 @@ impl Isolation {
         self.transparent = on;
     }
 
+    /// Hide our own avatar (and what it wears) in `Mode::Excluded`.
+    pub fn set_hide_own(&mut self, on: bool) {
+        if self.hide_own != on {
+            self.hide_own = on;
+            if self.applied() && self.mode == Mode::Excluded {
+                self.bump();
+            }
+        }
+    }
+
     pub fn set_picking(&mut self, on: bool) {
         if self.picking != on {
             let applied = self.applied();
             self.picking = on;
+            if !on {
+                self.hover = None;
+            }
             if applied != self.applied() {
                 self.bump();
             }
@@ -201,6 +278,7 @@ impl Isolation {
             let applied = self.applied();
             self.open = open;
             self.picking = false;
+            self.hover = None;
             if applied != self.applied() {
                 self.bump();
             }
@@ -208,7 +286,7 @@ impl Isolation {
     }
 
     fn choice_changed(&mut self) {
-        if self.applied() && self.mode == Mode::Chosen {
+        if self.applied() && self.mode.uses_list() {
             self.bump();
         }
     }
@@ -330,10 +408,10 @@ pub fn object_view(world: &crate::world::World, index: usize) -> View {
     if iso.hide_avatars && avatar {
         return View::Gone;
     }
-    match (iso.root_visible(&root, avatar), avatar) {
-        (true, _) => View::Drawn,
-        (false, true) => View::Gone,
-        (false, false) => View::Unseen,
+    match (iso.root_visible(&root, avatar), avatar, iso.mode) {
+        (true, _, _) => View::Drawn,
+        (false, true, _) | (false, false, Mode::Excluded) => View::Gone,
+        (false, false, _) => View::Unseen,
     }
 }
 
@@ -603,5 +681,112 @@ mod tests {
             (7, Mode::Own, &[id(4)][..]),
             "the mode and the choices kept"
         );
+    }
+
+    #[test]
+    fn excluded_hides_listed_roots_after_done_and_restores_while_picking() {
+        let mut iso = opened();
+        assert!(iso.transparent);
+        iso.set_mode(Mode::Excluded);
+        assert!(!iso.empty_background(), "exclude never cuts out the background");
+        assert!(iso.root_visible(&id(9), true));
+        assert!(iso.root_visible(&id(1), true));
+        assert!(iso.root_visible(&id(2), false));
+
+        iso.set_picking(true);
+        let before = iso.version;
+        assert!(!iso.toggle(id(9)), "clicking own avatar does not exclude it");
+        assert_eq!(iso.version, before);
+        assert!(iso.listed().is_empty());
+
+        // Picking marks items in the list without hiding them until Done
+        assert!(iso.toggle(id(1)));
+        assert_eq!(iso.version, before, "picking draws everything until Done");
+        assert!(iso.root_visible(&id(1), true));
+        assert_eq!(iso.listed(), &[id(1)]);
+
+        // Clicking Done hides the listed items
+        iso.set_picking(false);
+        assert_ne!(iso.version, before);
+        assert!(!iso.root_visible(&id(1), true));
+        assert!(iso.root_visible(&id(2), false));
+
+        // Clicking Exclude in the scene brings everything back while keeping the list
+        let before = iso.version;
+        iso.set_picking(true);
+        assert_ne!(iso.version, before);
+        assert!(iso.root_visible(&id(1), true));
+        assert_eq!(iso.listed(), &[id(1)]);
+        iso.set_picking(false);
+        assert!(!iso.root_visible(&id(1), true));
+
+        // Hide my avatar toggle works independently of scene clicks
+        let before = iso.version;
+        iso.set_hide_own(true);
+        assert_ne!(iso.version, before);
+        assert!(!iso.root_visible(&id(9), true));
+        iso.set_hide_own(false);
+        assert!(iso.root_visible(&id(9), true));
+
+        // Cross in the list restores an item immediately
+        let before = iso.version;
+        iso.remove(&id(1));
+        assert_ne!(iso.version, before);
+        assert!(iso.root_visible(&id(1), true));
+        assert!(iso.listed().is_empty());
+
+        iso.toggle(id(2));
+        iso.set_mode(Mode::Chosen);
+        assert!(iso.listed().is_empty());
+        assert!(iso.transparent, "Isolate keeps its transparent background setting");
+        iso.toggle(id(3));
+        iso.set_mode(Mode::Excluded);
+        assert_eq!(iso.listed(), &[id(2)]);
+        assert!(!iso.empty_background());
+
+        // Clear empties only the active tab's list
+        let before = iso.version;
+        iso.clear();
+        assert_ne!(iso.version, before);
+        assert!(iso.listed().is_empty());
+        assert!(iso.root_visible(&id(2), false));
+        let empty_version = iso.version;
+        iso.clear();
+        assert_eq!(iso.version, empty_version, "clearing an empty list does not bump version");
+
+        iso.set_mode(Mode::Chosen);
+        assert_eq!(iso.listed(), &[id(3)], "clearing Exclude leaves Isolate intact");
+        let before = iso.version;
+        iso.clear();
+        assert_ne!(iso.version, before);
+        assert!(iso.listed().is_empty());
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let linkset = world
+            .objects
+            .iter()
+            .find_map(|(i, _)| {
+                let (ri, r) = root_of(&world, i)?;
+                (!world.objects.get(ri)?.is_avatar()).then_some((i, r))
+            })
+            .expect("demo linkset");
+        world.photo_isolation.set_open(true);
+        world.photo_isolation.set_own(world.agent_id);
+        world.photo_isolation.set_mode(Mode::Excluded);
+        world.photo_isolation.toggle(linkset.1);
+        assert_eq!(object_view(&world, linkset.0), View::Gone);
+        let own = world.objects.index_of_uuid(&world.agent_id).expect("demo avatar");
+        assert_eq!(object_view(&world, own), View::Drawn);
+        world.photo_isolation.set_hide_own(true);
+        assert_eq!(object_view(&world, own), View::Gone);
+        world.photo_isolation.set_hide_own(false);
+        let before = world.photo_isolation.version;
+        world.photo_isolation.retain(|r| *r != linkset.1);
+        assert_ne!(world.photo_isolation.version, before);
+        assert!(world.photo_isolation.listed().is_empty());
+        assert_eq!(object_view(&world, linkset.0), View::Drawn);
     }
 }
