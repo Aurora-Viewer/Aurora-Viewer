@@ -1337,7 +1337,7 @@ mod tests {
     #[test]
     fn the_user_brings_back_a_nearby_chat_whose_close_still_waits() {
         type WayIn = fn(&mut Kit, &egui::Context);
-        let ways: [(&str, WayIn); 5] = [
+        let ways: [(&str, WayIn); 6] = [
             ("the shortcut", |kit, ctx| kit.st.toggle_nearby_chat(ctx, &mut kit.main_open)),
             ("the chat island's button", |kit, ctx| kit.st.toggle_nearby_window(ctx)),
             ("the Conversations button", |kit, ctx| {
@@ -1354,6 +1354,10 @@ mod tests {
                 kit.world.social.focus_im = Some(Uuid::nil());
                 kit.world.social.focus_im_to_type = true;
             }),
+            ("a notification of the desktop clicked", |kit, ctx| {
+                kit.world.social.focus_im = Some(Uuid::nil());
+                kit.st.drop_waiting_close(ctx, None);
+            }),
         ];
         for style in STYLES {
             for (way, open) in ways {
@@ -1364,6 +1368,46 @@ mod tests {
                 settle(&mut frames, &mut kit);
                 assert!(drawn(&frames, &source), "{style:?}, {way}: shown again");
                 assert!(kit.st.popped.shown(None), "{style:?}, {way}: not put away");
+            }
+        }
+    }
+
+    /// A call shows a conversation whose close still waits, while something
+    /// else asked for the keyboard in the same frame: the user's close stays.
+    #[test]
+    fn a_call_leaves_a_close_that_still_waits() {
+        for style in STYLES {
+            let (mut kit, mut frames, source) = detached_fixture(style, false);
+            let ctx = frames.ctx.clone();
+            crate::ui::widgets::close_floater(&ctx, &source);
+            kit.st.conv_focus_request = true;
+            kit.world.social.focus_im = Some(Uuid::nil());
+            settle(&mut frames, &mut kit);
+            assert!(!drawn(&frames, &source) && !kit.st.popped.shown(None), "{style:?}: closed");
+        }
+    }
+
+    /// The Contacts tab opened by the user in the frame a call shows a
+    /// conversation with its own window: Conversations stays open on it.
+    #[test]
+    fn contacts_opened_with_a_call_stays_open() {
+        for style in STYLES {
+            for asked in [false, true] {
+                let (mut kit, mut frames, _) = detached_fixture(style, false);
+                let ctx = frames.ctx.clone();
+                kit.show_contacts_tab = true;
+                kit.main_open = false;
+                settle(&mut frames, &mut kit);
+                kit.world.social.focus_im = Some(JANE);
+                kit.st.open_unasked(&ctx, &mut kit.main_open);
+                if asked {
+                    // (`App::reveal_contacts`, docked)
+                    kit.st.open_asked(&ctx, &mut kit.main_open);
+                    kit.st.contacts = true;
+                }
+                settle(&mut frames, &mut kit);
+                assert_eq!(kit.main_open, asked, "{style:?}");
+                assert!(!asked || kit.st.contacts, "{style:?}: on Contacts");
             }
         }
     }

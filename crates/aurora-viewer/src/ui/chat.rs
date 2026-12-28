@@ -867,8 +867,15 @@ impl ChatUi {
     /// the keyboard: a close that still waits does not take it away again.
     /// False when it has no window of its own.
     fn raise_nearby(&mut self, ctx: &egui::Context) -> bool {
-        super::widgets::drop_close(ctx, &popout::floater_id(None));
+        self.drop_waiting_close(ctx, None);
         self.popped.raise(None, true)
+    }
+
+    /// The user opens `conversation` (None = nearby chat): a close of its own
+    /// window that still waits (the window outside closed while the interface
+    /// is hidden) is over. A call or a message that shows it leaves the close.
+    pub fn drop_waiting_close(&self, ctx: &egui::Context, conversation: Option<uuid::Uuid>) {
+        super::widgets::drop_close(ctx, &popout::floater_id(conversation));
     }
 
     /// The chat island's button with the nearby chat in its own window:
@@ -921,7 +928,7 @@ impl ChatUi {
                 self.contacts = false;
                 self.show_profile = false;
                 self.conv_focus_request = true;
-                super::widgets::open_floater(ctx, "conversations", conversations_open);
+                self.open_asked(ctx, conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
             NearbyChatShortcut::CloseDocked => {
@@ -954,7 +961,9 @@ impl ChatUi {
 
     /// The user opens the Conversations window: with nothing to show, it
     /// brings the nearby chat back, even when the viewer opened it as well
-    /// before it is drawn ([`Self::open_unasked`]).
+    /// before it is drawn ([`Self::open_unasked`]). What the user opened it
+    /// for (Contacts, the nearby chat's tab) shows, even when a conversation
+    /// with its own window is opened before that draw too.
     pub fn open_asked(&mut self, ctx: &egui::Context, open: &mut bool) {
         super::widgets::asked_open(ctx, "conversations", true);
         super::widgets::open_floater(ctx, "conversations", open);
@@ -4654,9 +4663,10 @@ pub fn show(
             if own_window {
                 // the keyboard asked of the Conversations window goes to its own
                 let focus = std::mem::take(&mut st.conv_focus_request) || take_keyboard;
-                if focus {
-                    // (opened by the user: a close that still waits is over)
-                    super::widgets::drop_close(ctx, &popout::floater_id(conversation));
+                if take_keyboard {
+                    // opened by the user, not by a call (`focus` may be
+                    // another request's)
+                    st.drop_waiting_close(ctx, conversation);
                 }
                 st.popped.pop_out(conversation, st.members_open, st.stage_mini, focus);
                 // and the Conversations window, opened for it, stays closed

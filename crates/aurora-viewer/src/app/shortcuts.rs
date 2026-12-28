@@ -85,7 +85,7 @@ impl App {
                 // addFloater(this, true): docked into Conversations, selected
                 self.settings.contacts.torn_off = false;
                 self.panels.contacts = false;
-                crate::ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
                 self.chat_ui.contacts = true;
             }
         }

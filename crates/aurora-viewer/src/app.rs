@@ -12031,7 +12031,7 @@ impl App {
                     self.settings.contacts.torn_off = true;
                 } else {
                     ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
-                    ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                    self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
                 }
             }
         }
