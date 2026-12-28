@@ -1413,14 +1413,28 @@ mod raw {
         Submitted(Copy),
     }
 
+    /// Whether a present that failed with `error` was enqueued all the same,
+    /// and only refused by the presentation engine: its semaphore wait runs
+    /// and its image is given back, as after any present (Vulkan
+    /// specification, `vkQueuePresentKHR`). A window resized or moved to
+    /// another screen gives these. Short of memory nothing was enqueued.
+    fn rejected(error: vk::Result) -> bool {
+        matches!(
+            error,
+            vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR | vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+        )
+    }
+
     impl Acquisition {
+        /// The copy submitted, and whether its present was `rejected`: the
+        /// swapchain is then to be made again, with nothing owed.
         fn present(
             &mut self,
             acquire: impl FnOnce() -> Result<u32, vk::Result>,
             wait: impl FnOnce() -> Result<(), vk::Result>,
             submit: impl FnOnce(u32) -> Result<(Copy, vk::Semaphore), vk::Result>,
             present: impl FnOnce(u32, vk::Semaphore) -> Result<bool, vk::Result>,
-        ) -> Result<Copy, vk::Result> {
+        ) -> Result<(Copy, bool), vk::Result> {
             // A generated frame can fail just before its real frame.
             // Never reset a pending fence or acquire a second image.
             if *self != Self::Idle {
@@ -1432,13 +1446,17 @@ mod raw {
             *self = Self::Available(index);
             let (copy, signal) = submit(index)?;
             *self = Self::Submitted(copy);
-            present(index, signal)?;
+            let outdated = match present(index, signal) {
+                Ok(_) => false,
+                Err(e) if rejected(e) => true,
+                Err(e) => return Err(e),
+            };
             *self = Self::Idle;
-            Ok(copy)
+            Ok((copy, outdated))
         }
 
         fn reconfigure(self, error: vk::Result) -> bool {
-            error != vk::Result::ERROR_DEVICE_LOST && (self != Self::Idle || error == vk::Result::ERROR_OUT_OF_DATE_KHR)
+            error != vk::Result::ERROR_DEVICE_LOST && (self != Self::Idle || rejected(error))
         }
 
         // An acquire signal is not submitted on our queue. Queue idle
@@ -1497,6 +1515,47 @@ mod raw {
     /// theirs until it is idle, and a presenter made meanwhile goes
     /// without it (wgpu's queue).
     static ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// What `AURORA_FG_PRESENT_FAULT` makes of a present on the second queue.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Fault {
+        /// Presented, then said out of date.
+        Outdated,
+        /// Its image acquired, then not free in time.
+        Timeout,
+    }
+
+    /// `AURORA_FG_PRESENT_FAULT=outdated:300,timeout:900`: what the 300th
+    /// and the 900th presents on the second queue since the start meet
+    /// (testing: a driver gives neither on demand).
+    fn faults(text: &str) -> Vec<(u64, Fault)> {
+        text.split(',')
+            .filter_map(|part| {
+                let (kind, at) = part.trim().split_once(':')?;
+                let fault = match kind {
+                    "outdated" => Fault::Outdated,
+                    "timeout" => Fault::Timeout,
+                    _ => return None,
+                };
+                Some((at.parse().ok()?, fault))
+            })
+            .collect()
+    }
+
+    /// The fault of the present about to be made, which it counts.
+    fn next_fault() -> Option<Fault> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static FAULTS: std::sync::OnceLock<Vec<(u64, Fault)>> = std::sync::OnceLock::new();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let faults = FAULTS.get_or_init(|| faults(&std::env::var("AURORA_FG_PRESENT_FAULT").unwrap_or_default()));
+        if faults.is_empty() {
+            return None;
+        }
+        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        let fault = faults.iter().find(|&&(at, _)| at == n).map(|&(_, fault)| fault)?;
+        log::warn!("AURORA_FG_PRESENT_FAULT: present {n} on the second queue made to fail ({fault:?})");
+        Some(fault)
+    }
 
     /// `AURORA_FG_END_APART=1`: every end is waited for apart (testing).
     fn end_apart() -> bool {
@@ -1656,6 +1715,7 @@ mod raw {
             let src = if generated { self.composed[slot] } else { self.reals[slot] };
             let d = &self.device;
             let t = std::time::Instant::now();
+            let fault = next_fault();
             // SAFETY: the swapchain lock excludes reconfiguration throughout.
             // Only an idle acquisition may reset the fence. An interrupted
             // one retires the presenter with its synchronization objects.
@@ -1667,7 +1727,10 @@ mod raw {
                             .acquire_next_image(self.swapchain, self.acquire_timeout_ns, vk::Semaphore::null(), self.acquired)
                             .map(|(index, _)| index)
                     },
-                    || d.wait_for_fences(&[self.acquired], true, 1_000_000_000),
+                    || match fault {
+                        Some(Fault::Timeout) => Err(vk::Result::TIMEOUT),
+                        _ => d.wait_for_fences(&[self.acquired], true, 1_000_000_000),
+                    },
                     |index| {
                         let p = self.images.get_mut(index as usize).ok_or(vk::Result::ERROR_OUT_OF_DATE_KHR)?;
                         d.wait_for_fences(&[p.fence], true, 1_000_000_000)?;
@@ -1699,18 +1762,27 @@ mod raw {
                     },
                     |index, rendered| {
                         let _apart = crate::present_apart::showing();
-                        self.swapchain_fn.queue_present(
+                        let presented = self.swapchain_fn.queue_present(
                             self.queue,
                             &vk::PresentInfoKHR::default()
                                 .wait_semaphores(&[rendered])
                                 .swapchains(&[self.swapchain])
                                 .image_indices(&[index]),
-                        )
+                        );
+                        match fault {
+                            Some(Fault::Outdated) => presented.and(Err(vk::Result::ERROR_OUT_OF_DATE_KHR)),
+                            _ => presented,
+                        }
                     },
                 )
             };
             match result {
-                Ok(copy) => Some(copy),
+                Ok((copy, outdated)) => {
+                    if outdated {
+                        crate::present::main_outdated();
+                    }
+                    Some(copy)
+                }
                 Err(e) => {
                     if e == vk::Result::ERROR_DEVICE_LOST && !lost.get() {
                         lost.set_by("wait");
@@ -1950,7 +2022,7 @@ mod raw {
             generation: 1,
         };
 
-        fn retry(state: &mut Acquisition) -> Result<Copy, vk::Result> {
+        fn retry(state: &mut Acquisition) -> Result<(Copy, bool), vk::Result> {
             state.present(
                 || Ok(2),
                 || Ok(()),
@@ -1989,7 +2061,7 @@ mod raw {
             assert_eq!(result, Err(vk::Result::TIMEOUT));
             assert!(!state.reconfigure(vk::Result::TIMEOUT));
             assert!(state.reconfigure(vk::Result::ERROR_OUT_OF_DATE_KHR));
-            assert_eq!(retry(&mut state), Ok(COPY));
+            assert_eq!(retry(&mut state), Ok((COPY, false)));
             assert_eq!(state, Acquisition::Idle);
         }
 
@@ -2007,7 +2079,7 @@ mod raw {
             assert!(state.signal_settled(|| Err(vk::Result::ERROR_DEVICE_LOST)));
             // Resize/recovery starts with a fresh swapchain and fence.
             let mut next = Acquisition::Idle;
-            assert_eq!(retry(&mut next), Ok(COPY));
+            assert_eq!(retry(&mut next), Ok((COPY, false)));
             cannot_reacquire(&mut state);
         }
 
@@ -2030,18 +2102,41 @@ mod raw {
         }
 
         #[test]
-        fn rejected_present_keeps_the_submitted_copy_until_retirement() {
+        fn a_present_never_enqueued_keeps_the_submitted_copy_until_retirement() {
             let mut state = Acquisition::Idle;
             let result = state.present(
                 || Ok(2),
                 || Ok(()),
                 |_| Ok((COPY, vk::Semaphore::null())),
-                |_, _| Err(vk::Result::ERROR_SURFACE_LOST_KHR),
+                |_, _| Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
             );
-            assert_eq!(result, Err(vk::Result::ERROR_SURFACE_LOST_KHR));
+            assert_eq!(result, Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
             assert_eq!(state.submitted(), Some(COPY));
-            assert!(state.reconfigure(vk::Result::ERROR_SURFACE_LOST_KHR));
+            assert!(state.reconfigure(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
             cannot_reacquire(&mut state);
+        }
+
+        #[test]
+        fn a_rejected_present_gave_its_image_back() {
+            for error in [
+                vk::Result::ERROR_OUT_OF_DATE_KHR,
+                vk::Result::ERROR_SURFACE_LOST_KHR,
+                vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT,
+            ] {
+                let mut state = Acquisition::Idle;
+                let result = state.present(|| Ok(2), || Ok(()), |_| Ok((COPY, vk::Semaphore::null())), |_, _| Err(error));
+                assert_eq!(result, Ok((COPY, true)), "{error:?}: shown by nobody, but through");
+                assert_eq!(state, Acquisition::Idle, "{error:?}");
+                assert!(state.reconfigure(error), "the same from the acquire");
+                assert_eq!(retry(&mut state), Ok((COPY, false)));
+            }
+        }
+
+        #[test]
+        fn the_faults_asked_for_are_read() {
+            assert_eq!(faults("outdated:300, timeout:900"), [(300, Fault::Outdated), (900, Fault::Timeout)]);
+            assert_eq!(faults("lost:3,outdated,timeout:x,timeout:7"), [(7, Fault::Timeout)]);
+            assert_eq!(faults(""), []);
         }
     }
 }

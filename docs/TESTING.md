@@ -17030,6 +17030,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FG_SWAPCHAIN_LATENCY=<n>` | Swapchain frame latency while frame generation presents on its second queue (4 by default, 2 otherwise) |
 | `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
 | `AURORA_FG_END_APART=1` | Frame generation's second queue (Vulkan) is always ended on a thread of its own, as when the GPU hangs |
+| `AURORA_FG_PRESENT_FAULT=<fault>:<n>,…` | The n-th present on frame generation's second queue (Vulkan) made to fail: `outdated` or `timeout`; anything else is ignored |
 | `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
 | `AURORA_FG_LABELS=0` | Frame generation's frames with the name tags and floating texts of the next real frame over them, as before, instead of moved with the scene |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
@@ -18563,8 +18564,10 @@ What the inventory must show with these scenarios:
     simulates a timeout before and after acquiring an image, late signalling,
     copy failure, device loss and a rejected present without stalling a GPU.
     A timeout before acquisition permits another attempt. Once an image is
-    acquired, an interrupted frame retires the presenter. The render thread
-    replaces the swapchain unless the device was lost. The retirement worker
+    acquired, an interrupted frame retires the presenter. A present the
+    window system rejects (out of date, surface lost) has given its image
+    back: the pacing thread goes on, and only the swapchain is made again.
+    The render thread replaces the swapchain unless the device was lost. The retirement worker
     keeps any outstanding acquire fence and submitted copy alive.
     For the live control, use `AURORA_AA=7 AURORA_FSR_FG=1`,
     `AURORA_DEMO_WINDOW_SIZE_SWITCH=700:860x540,760:1060x648,830:960x600`,
@@ -18573,7 +18576,11 @@ What the inventory must show with these scenarios:
     resize and both switches, and no new fence, image or queue validation
     errors. Repeat with `AURORA_FG_END_APART=1` and then separately with
     `AURORA_FG_PRESENT_QUEUE=0`. These runs exercise normal retirement and
-    fallback. They do not force a driver timeout.
+    fallback. `AURORA_FG_PRESENT_FAULT=outdated:600` and `timeout:600` make
+    one present fail on the GPU itself. After `outdated` the log says
+    "presenting" and "presents on a second queue" again at once, never "the
+    pacing thread ended". After `timeout` it says "Vulkan presentation
+    interrupted", and frame generation comes back at once or 30 s later.
   - The optical flow skips the search of its finest level (8 x 8 blocks at
     the window's size, three quarters of its work): its vectors there are
     the half-size level's, upscaled and matched at full size.
