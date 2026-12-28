@@ -365,8 +365,8 @@ mod platform {
         pattern_add_char_set: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) -> FcBool,
         pattern_add_bool: unsafe extern "C" fn(*mut c_void, *const c_char, FcBool) -> FcBool,
         pattern_destroy: unsafe extern "C" fn(*mut c_void),
-        pattern_get_string: unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut *mut u8) -> FcBool,
-        pattern_get_integer: unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut c_int) -> FcBool,
+        pattern_get_string: unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut *mut u8) -> FcResult,
+        pattern_get_integer: unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut c_int) -> FcResult,
         char_set_create: unsafe extern "C" fn() -> *mut c_void,
         char_set_add_char: unsafe extern "C" fn(*mut c_void, u32) -> FcBool,
         char_set_destroy: unsafe extern "C" fn(*mut c_void),
@@ -415,11 +415,11 @@ mod platform {
             pattern_destroy: sym!("FcPatternDestroy", unsafe extern "C" fn(*mut c_void)),
             pattern_get_string: sym!(
                 "FcPatternGetString",
-                unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut *mut u8) -> FcBool
+                unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut *mut u8) -> FcResult
             ),
             pattern_get_integer: sym!(
                 "FcPatternGetInteger",
-                unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut c_int) -> FcBool
+                unsafe extern "C" fn(*const c_void, *const c_char, c_int, *mut c_int) -> FcResult
             ),
             char_set_create: sym!("FcCharSetCreate", unsafe extern "C" fn() -> *mut c_void),
             char_set_add_char: sym!("FcCharSetAddChar", unsafe extern "C" fn(*mut c_void, u32) -> FcBool),
@@ -470,7 +470,8 @@ mod platform {
                     return None;
                 }
                 let mut file: *mut u8 = ptr::null_mut();
-                let has_file = unsafe { (api.pattern_get_string)(matched, c"file".as_ptr(), 0, &mut file) } != 0 && !file.is_null();
+                let has_file =
+                    unsafe { (api.pattern_get_string)(matched, c"file".as_ptr(), 0, &mut file) } == FC_RESULT_MATCH && !file.is_null();
                 let path = if has_file {
                     let text = unsafe { CStr::from_ptr(file as *const c_char) }.to_str().ok()?;
                     Some(PathBuf::from(text))
@@ -478,7 +479,7 @@ mod platform {
                     None
                 };
                 let mut index = 0 as c_int;
-                if unsafe { (api.pattern_get_integer)(matched, c"index".as_ptr(), 0, &mut index) } == 0 {
+                if unsafe { (api.pattern_get_integer)(matched, c"index".as_ptr(), 0, &mut index) } != FC_RESULT_MATCH {
                     index = 0;
                 }
                 unsafe { (api.pattern_destroy)(matched) };
@@ -570,10 +571,14 @@ mod platform {
 
         fn GetNumberSubstitution(
             &self,
-            _textposition: u32,
-            _textlength: *mut u32,
+            textposition: u32,
+            textlength: *mut u32,
             numbersubstitution: OutRef<IDWriteNumberSubstitution>,
         ) -> windows::core::Result<()> {
+            let remaining = (self.0.len() as u32).saturating_sub(textposition);
+            unsafe {
+                *textlength = remaining;
+            }
             numbersubstitution.write(None)
         }
     }
@@ -584,7 +589,9 @@ mod platform {
     }
 
     pub fn init() -> Option<Inner> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
+        if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() } {
+            log::debug!("system fallback on demand: CoInitializeEx failed: {e}");
+        }
         let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? };
         let fallback = unsafe { factory.GetSystemFontFallback().ok()? };
         Some(Inner { factory, fallback })
@@ -709,10 +716,19 @@ mod tests {
         if backend.inner.is_none() {
             return;
         }
-        if font_for(&FontFamily::Proportional, 'A').is_none() {
-            eprintln!("no installed system font draws U+0041 A");
+        let faces = fallback::wait();
+        let probes: Vec<char> = ['ღ', 'A', 'あ', 'ᐰ']
+            .into_iter()
+            .filter(|&c| faces.iter().any(|face| face.has(c)))
+            .collect();
+        if probes.is_empty() {
+            eprintln!("no installed font from the configured list to probe the system lookup");
             return;
         }
+        assert!(
+            probes.iter().any(|&c| font_for(&FontFamily::Proportional, c).is_some()),
+            "the system lookup resolves a glyph an installed font draws: {probes:?}"
+        );
         assert!(
             font_for(&FontFamily::Proportional, '\u{0378}').is_none(),
             "an unassigned codepoint is a miss"
