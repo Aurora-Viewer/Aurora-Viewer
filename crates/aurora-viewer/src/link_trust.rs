@@ -201,7 +201,8 @@ const TRUSTED: &[&str] = &[
     "tenor.com",
 ];
 
-/// URL shorteners and link hubs: the real destination is hidden.
+/// URL shorteners: the real destination is hidden. A link hub (linktr.ee,
+/// lnk.bio) is not one: its page shows where each link leads (#7477).
 const HIDDEN_DESTINATION: &[&str] = &[
     "bit.ly",
     "bitly.com",
@@ -223,8 +224,6 @@ const HIDDEN_DESTINATION: &[&str] = &[
     "short.io",
     "shorte.st",
     "adf.ly",
-    "linktr.ee",
-    "lnk.bio",
     "grabify.link",
     "iplogger.org",
     "iplogger.com",
@@ -690,6 +689,9 @@ mod tests {
             "https://nottenor.com/view/x",
             "https://docs.google.com/forms/x",
             "https://www.dropbox.com/s/x",
+            // link hubs, which hide nothing (#7477)
+            "https://linktr.ee/x",
+            "https://lnk.bio/x",
             "ftp://secondlife.com/x",
             "secondlife.com",
         ] {
@@ -715,7 +717,6 @@ mod tests {
             "https://aurora-viewer-login.example",
             "https://youtube.com.evil.example/watch",
             "https://bit.ly/abc",
-            "https://linktr.ee/x",
             "https://abc.ngrok-free.app/login",
             "https://sl-login-demo.herokuapp.com/",
             "http://192.168.1.10/login",

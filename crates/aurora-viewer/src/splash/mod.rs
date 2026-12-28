@@ -134,7 +134,7 @@ fn spawn(title: Option<&str>, language: Option<&str>, shown: bool) -> std::io::R
         // the development build is a console program: no console window
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    command.spawn()
+    aurora_child::spawn(&mut command)
 }
 
 /// The updater helper's window over the switch to a new version

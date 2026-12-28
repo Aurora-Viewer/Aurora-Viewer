@@ -12,6 +12,7 @@
 
 mod head;
 
+use crate::snapshot::gobos;
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
 use crate::ui::snapshot::{chip, level_row, level_switch, tall_level_row};
@@ -132,7 +133,9 @@ impl TexturePick {
         let Some(asset) = self.picker.take_preview() else {
             return;
         };
-        light.texture = if world.local_assets.contains_key(&asset) {
+        light.texture = if let Some(gobo) = gobos::find(&asset) {
+            Some(LightTexture::Gobo(gobo))
+        } else if world.local_assets.contains_key(&asset) {
             Some(LightTexture::Local(asset))
         } else {
             // (a link's own texture, for the light not to lose it with the
@@ -455,7 +458,7 @@ fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, texture
     tall_level_row(ui, p, tr!("photo-placed-texture"), Some(name), SWATCH, |ui| {
         let wanted = &mut textures.pick.wanted;
         let swatch = crate::build::ui::texture_swatch(ui, p, textures.images, wanted, asset, "", SWATCH, false, true);
-        if swatch.on_hover_text(tr!("photo-placed-texture-tip")).clicked() {
+        if swatch.on_hover_text(tr!("photo-placed-picture-tip")).clicked() {
             textures.pick.open(light, asset);
         }
     });
@@ -630,6 +633,45 @@ mod tests {
         assert_eq!(lights.lights[0].texture, None);
         ui.click(tr!("common-cancel"), draw!());
         assert_eq!(lights.lights[0].texture, before);
+        assert!(!pick.is_open());
+    }
+
+    /// A gobo of the viewer goes to the light by its name, at once, and is
+    /// found by its own name or its maker's.
+    #[test]
+    fn a_gobo_is_chosen_in_its_tab_and_cancel_gives_the_old_texture_back() {
+        use crate::snapshot::gobos::Gobo;
+        let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, mut lights) = studio();
+        let mut pick = TexturePick::default();
+        let images = HashMap::new();
+        pick.open(&lights.lights[0], None);
+        macro_rules! draw {
+            () => {
+                |ctx, p| pick.show(ctx, p, &mut world, &images, &mut lights, true)
+            };
+        }
+        ui.settle(draw!());
+        assert!(ui.has(tr!("gobo-window")), "a light without a texture: the gobos show first");
+        assert_eq!(lights.lights[0].texture, None, "opening changes nothing");
+        ui.click(tr!("gobo-window"), draw!());
+        assert_eq!(lights.lights[0].texture, Some(LightTexture::Gobo(Gobo::Window)));
+        assert!(lights.lights[1].texture.is_none(), "the other light is left alone");
+        ui.click(tr!("gobo-sharp-circle"), draw!());
+        assert_eq!(lights.lights[0].texture, Some(LightTexture::Gobo(Gobo::SharpCircle)));
+        assert!(pick.is_open());
+        // another tab, then back
+        ui.click(tr!("picker-inventory-tab"), draw!());
+        ui.settle(draw!());
+        assert!(ui.has("Blinds") && ui.has("Blinds, a copy") && !ui.has(tr!("gobo-soft-circle")));
+        ui.click("Blinds", draw!());
+        assert_eq!(lights.lights[0].texture, Some(LightTexture::Item(ITEM)));
+        ui.click(tr!("picker-gobos-tab"), draw!());
+        ui.settle(draw!());
+        // ("Blinds" is still named beside the preview)
+        assert!(!ui.has("Blinds, a copy") && ui.has(tr!("gobo-soft-circle")));
+        ui.click(tr!("common-cancel"), draw!());
+        assert_eq!(lights.lights[0].texture, None);
         assert!(!pick.is_open());
     }
 
