@@ -1775,7 +1775,14 @@ when unfocused") is ignored during a screenshot.
   the first keyframe to the third and stops, the sun sinks toward the
   evening around the second keyframe and comes back, the depth of field
   narrows there, and the user's own sky and the track's lens are back once
-  the playback ends.
+  the playback ends. Rendered (the Output tab, Render), the film shows the
+  same: the avatar plays the animation from the first keyframe to the third
+  (`director: animation of item <id> started`, then `… stopped`, once each).
+  The first picture waits for the animation to be loaded (`director: the
+  first frame waited … ms for its animations`, ten seconds at the most), and
+  each starts at the same picture whatever a picture takes. In a render it
+  plays on this PC alone, on the grid too; in a playback it is asked of the
+  simulator, whose answer the demo does not have.
   `titles` adds fades of a second in and out and two titles (`director
   demo: fades of 1 s and two titles`), "Aurora Viewer / Director" in the
   centre at the start and "A lower third" (amber, lower left) from 1 s to

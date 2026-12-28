@@ -20,6 +20,9 @@
 //! of the simulator with AgentAnimation (LLAgent::sendAnimationRequest,
 //! ANIM_REQUEST_START, then ANIM_REQUEST_STOP), one message each; which
 //! animation may play is the shared rule (`actions::animation_playable`).
+//! In a render it plays here alone, as "Play locally" does: the simulator's
+//! answer comes in real time, which is another place in the film each time,
+//! and a slow render would have us dance for minutes before everyone.
 //! The Legacy Viewer's RLVa has no restriction on playing an animation (its
 //! @sendgesture is for gestures alone), and the track plays nothing while
 //! RLVa restricts the camera, since it does not play then. The time of day
@@ -50,9 +53,10 @@ pub(super) struct DirectorExtra {
     note: Option<Result<String, String>>,
     /// The animations the playback started.
     schedule: Schedule,
-    /// Those asked of the simulator: the item, and the asset it played (the
-    /// one its stop asks for, whatever the inventory became meanwhile).
-    sent: Vec<(Uuid, Uuid)>,
+    /// Those that play: the item, the asset it played (the one its stop asks
+    /// for, whatever the inventory became meanwhile), and whether it plays
+    /// here alone (a render's).
+    sent: Vec<(Uuid, Uuid, bool)>,
     /// The animations the keyframe's list offers, for an inventory's
     /// generation.
     choices: Option<(u64, Vec<AnimChoice>)>,
@@ -116,8 +120,8 @@ impl DirectorExtra {
 
 impl App {
     /// Each frame, after the playback's clock: the path being taken gets
-    /// the live view, and the keyframes the playback passed start and stop
-    /// their animations.
+    /// the live view, and the keyframes the playback or the render passed
+    /// start and stop their animations.
     pub(super) fn director_extra_frame(&mut self, open: bool) {
         if self.director.extra.taking() {
             if !open || self.world.teleporting || self.director_restricted() {
@@ -141,7 +145,9 @@ impl App {
                 }
             }
         }
-        let cues = self.director.extra.schedule.update(&self.director.d);
+        self.director_render_animations();
+        let film = self.director_render_time();
+        let cues = self.director.extra.schedule.update(&self.director.d, film);
         for cue in cues {
             self.director_cue(cue);
         }
@@ -155,27 +161,54 @@ impl App {
                     log::info!("director: the animation of item {item} is not in the inventory, skipped");
                     return;
                 };
+                let here = self.director_rendering();
                 log::info!("director: animation of item {item} started");
-                self.director_animation(asset, true);
-                self.director.extra.sent.push((item, asset));
+                self.director_animation(asset, true, here);
+                self.director.extra.sent.push((item, asset, here));
             }
             Cue::Stop(item) => {
-                if let Some(at) = self.director.extra.sent.iter().position(|(sent, _)| *sent == item) {
-                    let (_, asset) = self.director.extra.sent.remove(at);
+                if let Some(at) = self.director.extra.sent.iter().position(|(sent, ..)| *sent == item) {
+                    let (_, asset, here) = self.director.extra.sent.remove(at);
                     log::info!("director: animation of item {item} stopped");
-                    self.director_animation(asset, false);
+                    self.director_animation(asset, false, here);
                 }
             }
         }
     }
 
     /// LLPreviewAnim::play "Inworld": AgentAnimation, start or stop (in the
-    /// demo, played on our avatar here too, as the inventory's preview does).
-    fn director_animation(&mut self, asset: Uuid, start: bool) {
-        if self.demo {
+    /// demo, played on our avatar here too, as the inventory's preview does);
+    /// `here`: "Play locally" instead.
+    fn director_animation(&mut self, asset: Uuid, start: bool, here: bool) {
+        if here || self.demo {
             self.world.preview_animation(asset, start);
         }
-        self.send(NetCommand::AgentAnimation { anim: asset, start });
+        if !here {
+            self.send(NetCommand::AgentAnimation { anim: asset, start });
+        }
+    }
+
+    /// Each frame: the animations of a render's track are asked for, and its
+    /// first picture waits for them (`RenderJob::wait_for_animations`). One
+    /// that can't be had doesn't hold it.
+    fn director_render_animations(&mut self) {
+        if !self.director_render_awaits_animations() {
+            return;
+        }
+        let inv = &self.world.inventory;
+        let anims = &mut self.scene.anims;
+        let mut waiting = 0;
+        for start in self.director.d.track.keys().iter().filter_map(|key| key.extra.start) {
+            if let Some(asset) = rules::animation_playable(inv, start.item).map(|item| item.asset_id)
+                && anims.get(&asset).is_none()
+                && !anims.asset_settled(&asset)
+            {
+                waiting += 1;
+            }
+        }
+        if waiting == 0 {
+            self.director_render_animations_loaded();
+        }
     }
 
     /// Escape drops the path being taken; true when there was one.
