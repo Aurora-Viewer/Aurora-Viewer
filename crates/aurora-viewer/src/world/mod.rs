@@ -4224,6 +4224,11 @@ impl World {
                 }
                 applied
             }
+            NetEvent::ObjectsUnchanged { handle, local_ids } => {
+                let at = self.received.unwrap_or_else(Instant::now);
+                self.objects.nothing_new(handle, &local_ids, at);
+                None
+            }
             NetEvent::ObjectUpdates { handle, objects } => {
                 let me = self.agent_id;
                 // "About Land" open on a parcel of this region: a
