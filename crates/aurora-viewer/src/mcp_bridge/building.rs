@@ -5,7 +5,6 @@
 
 use super::*;
 use crate::build::materials::GltfUpdate;
-use crate::media::entry::MediaEntry;
 use aurora_assets::material::{AlphaMode, PbrOverride, TextureTransform};
 use aurora_net::RegionHandle;
 use aurora_net::build::{BuildCmd, TransformUpdate, perm};
@@ -562,8 +561,8 @@ impl App {
                     && restitution.is_some()
                     && gravity_multiplier.is_some();
                 let all_materials = density.is_some() && friction.is_some() && restitution.is_some() && gravity_multiplier.is_some();
-                let cached = self.build.physics.get(&local_id).copied();
-                let materials_ok = all_materials || self.build.physics_materials_known.contains(&local_id);
+                let cached = self.build.physics.get(&object_uuid).copied();
+                let materials_ok = all_materials || self.build.physics_materials_known.contains(&object_uuid);
                 if has_physics_params && !all_five && !(cached.is_some() && materials_ok) {
                     self.build.request_physics_data(handle, object_uuid);
                     self.flush_build();
@@ -957,19 +956,23 @@ impl App {
             )));
         }
         let obj_uuid = self.world.objects.get(idx).unwrap().full_id;
-        let mut faces: Vec<Option<MediaEntry>> = self
+        let announced = crate::media::entry::media_version(&self.world.objects.get(idx).unwrap().media_url).unwrap_or(0);
+        let mut data = self
             .build
             .object_media(&self.media, &obj_uuid)
-            .map(|d| d.faces.clone())
-            .unwrap_or_default();
-        if faces.len() < num_faces {
-            faces.resize_with(num_faces, || None);
+            .cloned()
+            .unwrap_or(crate::media::entry::ObjectMediaData {
+                version: 0,
+                faces: Vec::new(),
+            });
+        if data.faces.len() < num_faces {
+            data.faces.resize_with(num_faces, || None);
         }
 
         if clear {
-            faces[face as usize] = None;
+            data.faces[face as usize] = None;
         } else {
-            let mut entry = faces[face as usize].clone().unwrap_or_default();
+            let mut entry = data.faces[face as usize].clone().unwrap_or_default();
             if let Some(u) = spec.get("url").or_else(|| spec.get("current_url")).and_then(Value::as_str) {
                 let valid = super::validate_mcp_url(u, &["http://", "https://"], "current_url")?;
                 entry.current_url = valid.clone();
@@ -1010,7 +1013,7 @@ impl App {
             if let Some(arr) = spec.get("whitelist").and_then(Value::as_array) {
                 entry.whitelist = arr.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             }
-            faces[face as usize] = Some(entry);
+            data.faces[face as usize] = Some(entry);
         }
 
         // Update MF_HAS_MEDIA bit on the face's TextureEntry + dispatch ObjectMedia UPDATE.
@@ -1035,7 +1038,10 @@ impl App {
             }));
         }
 
-        self.build.media_update(&self.world, idx, &faces);
+        data.version = data.version.max(announced).saturating_add(1);
+        self.build.media_update(&self.world, idx, &data);
+        self.build.ui.media_data.insert(obj_uuid, data.clone());
+        self.media.set_object_media(obj_uuid, data, self.demo);
         self.flush_build();
         Ok(ViewerResponse::Json(json!({
             "ok": true,

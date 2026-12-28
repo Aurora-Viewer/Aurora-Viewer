@@ -218,7 +218,7 @@ pub(super) fn serialize_object_inspect(
         .filter_map(|&ci| world.objects.get(ci).map(|c| c.key.local_id))
         .collect();
     let land_impact = build.costs.objects.get(&root_id).map(|c| c.linked_set);
-    let phys = build.physics.get(&obj.key.local_id);
+    let phys = build.physics.get(&obj.full_id);
     let obj_media = build.object_media(media, &obj.full_id);
     let num_faces = build.num_faces(world, idx);
     let te_faces = obj.te.as_ref().map(|t| t.faces.as_slice()).unwrap_or(&[]);

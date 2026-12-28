@@ -17,8 +17,10 @@ pub(super) struct WindowPlan {
 
 impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
+        let inputs = self.main_title_inputs();
+        let title = self.attention.title.text(inputs).to_owned();
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
-            .with_title(crate::cli::window_title())
+            .with_title(title.as_str())
             // unpainted yet: not to be seen before its first frame
             // (window_show.rs)
             .with_visible(false)
@@ -32,6 +34,7 @@ impl App {
             attrs = attrs.with_position(position);
         }
         let window = Arc::new(event_loop.create_window(attrs)?);
+        self.attention.title.applied(window.id(), title);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
@@ -210,7 +213,8 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
 
 /// Until when one more loss closes the viewer ([`loss_step`]'s third): the
 /// oldest loss `history` counts, plus [`LOSS_SPAN`], once it holds two.
-/// Preferences asks before raising the graphics level until then (#6169).
+/// Preferences asks before raising the graphics level until then (#6169), and
+/// Photo quality before it goes on.
 pub(super) fn close_risk_until(history: &std::collections::VecDeque<Instant>) -> Option<Instant> {
     (history.len() >= 2)
         .then(|| history.front().map(|first| *first + LOSS_SPAN))
@@ -342,6 +346,7 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        self.director_films_lost();
         // an item's picture under way: failed, or the world would stay drawn
         // bare (`photo_pending`) with no answer to come
         if let Some(request) = self.inventory_images.capturing.take() {
@@ -392,6 +397,7 @@ impl App {
     /// stays on screen until the new one has presented (`retired_window`).
     /// False when no new renderer could be made: the caller closes as before.
     pub(super) fn recover_from_gpu_loss(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> bool {
+        let photo_quality = self.settings.snapshot.quality;
         let Some(started) = self.replace_renderer(event_loop, safe) else {
             return false;
         };
@@ -404,15 +410,28 @@ impl App {
             started.elapsed().as_millis(),
             if safe { ", with the safe graphics level" } else { "" }
         );
+        let mut text = if safe {
+            aurora_i18n::tr!("app-gpu-recovered-safe")
+        } else {
+            aurora_i18n::tr!("app-gpu-recovered")
+        }
+        .to_owned();
+        // (`safe_graphics_after_losses`)
+        if photo_quality && !self.settings.snapshot.quality {
+            let off = aurora_i18n::tr!("app-gpu-recovered-photo-quality-off");
+            text.push('\n');
+            text.push_str(off);
+            // the viewfinder hides the notices: on its own line too
+            // (egui's clock goes on in the new window)
+            if self.viewfinder_on() {
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.note(off, now, 15.0);
+            }
+        }
         self.world.notifications.push(
             crate::world::notifications::Kind::Alert,
             aurora_i18n::tr!("app-gpu-recovered-title"),
-            if safe {
-                aurora_i18n::tr!("app-gpu-recovered-safe")
-            } else {
-                aurora_i18n::tr!("app-gpu-recovered")
-            }
-            .to_owned(),
+            text,
             crate::world::notifications::Data::None,
         );
         true
@@ -536,9 +555,24 @@ impl App {
         let old = self.gfx.take()?;
         let old_win = old.window?;
         let started = Instant::now();
+        // Windows gives a minimized window no size and a place off every
+        // screen: the ones it had before, as the settings keep them
+        // (`record_window_geometry`)
+        let minimized = old_win.is_minimized().unwrap_or(false);
+        // (AURORA_WINDOW_SIZE is this run's size, never kept)
+        let (width, height) = forced_window_size().unwrap_or((self.settings.window_width.max(800), self.settings.window_height.max(600)));
         let plan = WindowPlan {
-            size: old_win.inner_size().into(),
-            position: old_win.outer_position().ok(),
+            size: if minimized {
+                winit::dpi::LogicalSize::new(width, height).into()
+            } else {
+                old_win.inner_size().into()
+            },
+            position: if minimized {
+                // (as at the start: its screen may be gone since)
+                self.kept_placement(event_loop, (width, height)).map(|(position, _)| position)
+            } else {
+                old_win.outer_position().ok()
+            },
             active: old_win.has_focus(),
             maximized: old_win.is_maximized(),
             // (borderless again only on a screen the system still

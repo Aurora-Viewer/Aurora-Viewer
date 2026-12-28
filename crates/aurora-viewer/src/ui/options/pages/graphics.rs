@@ -24,6 +24,7 @@
 
 use super::super::cx::{Custom, Cx, Nothing, field, fields};
 use super::super::{COMBO_W, blend_order_choice, blend_precisions, preset_choice, stepped, toggle};
+use crate::ui::widgets::ChoiceList as _;
 use egui::RichText;
 
 pub fn page(cx: &mut Cx, tab: usize) {
@@ -59,9 +60,9 @@ fn environment(cx: &mut Cx) {
                 egui::ComboBox::from_id_salt(ui.scope_id().with("tod"))
                     .width(COMBO_W)
                     .selected_text(names[s.time_of_day.min(crate::world::env::TIME_OF_DAY_PRESETS) as usize])
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for i in std::iter::once(0).chain(crate::world::env::TIME_OF_DAY_ORDER) {
-                            changed |= ui.selectable_value(&mut s.time_of_day, i, names[i as usize]).changed();
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.time_of_day, i, names[i as usize]).changed();
                         }
                     });
                 changed
@@ -710,7 +711,7 @@ fn frames_per_second(cx: &mut Cx) {
         // switch is turned on for
         cx.unfolded().toggle(
             tr!("extra-limit-frame-rate"),
-            tr!("ui-options-caps-frames-per-second-less-heat-and-noise-enabled"),
+            tr!("ui-options-limit-frame-rate-help"),
             &field!(fps_cap),
         );
         let off = !cx.s.fps_cap;
@@ -1200,7 +1201,7 @@ fn quality(cx: &mut Cx) {
         cx.toggle(tr!("photo-quality"), tr!("photo-quality-hint"), &field!(snapshot.quality));
         cx.toggle(
             tr!("photo-quality-off-after-crash"),
-            tr!("photo-quality-off-after-crash-help"),
+            tr!("photo-quality-off-after-trouble-help"),
             &field!(snapshot.quality_off_after_crash),
         );
     });
@@ -1500,6 +1501,26 @@ fn reflections_and_water(cx: &mut Cx) {
                     .custom_parser(aurora_i18n::parse_number)
                     .step_by(16.0)
                     .suffix(" m")
+                    .trailing_fill(true),
+                )
+                .changed()
+            },
+        );
+        cx.row(
+            tr!("ui-options-probe-refresh"),
+            tr!("ui-options-probe-refresh-help"),
+            &field!(probe_refresh),
+            |ui, s| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut s.probe_refresh,
+                        crate::settings::PROBE_REFRESH_MIN..=crate::settings::PROBE_REFRESH_MAX,
+                    )
+                    .custom_parser(aurora_i18n::parse_number)
+                    // one unit: the settings keep every rate in range, and
+                    // egui rounds the value to the step whenever it draws
+                    .step_by(1.0)
+                    .suffix(tr!("ui-options-probe-refresh-suffix"))
                     .trailing_fill(true),
                 )
                 .changed()
@@ -2184,7 +2205,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-max-blur"),
                 tr!("ui-options-dof-max-blur-help"),
                 &field!(dof.max_coc),
-                |ui, s| plain_slider(ui, &mut s.dof.max_coc, 1.0..=64.0, " px", 0),
+                |ui, s| plain_slider(ui, &mut s.dof.max_coc, crate::dof::MAX_COC, " px", 0),
             );
             cx.row(
                 tr!("ui-options-dof-transition"),
@@ -2196,7 +2217,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-quality"),
                 tr!("ui-options-dof-quality-help"),
                 &field!(dof.quality),
-                |ui, s| plain_slider(ui, &mut s.dof.quality, 0.25..=1.0, "", 2),
+                |ui, s| plain_slider(ui, &mut s.dof.quality, crate::dof::QUALITY, "", 2),
             );
         });
     });

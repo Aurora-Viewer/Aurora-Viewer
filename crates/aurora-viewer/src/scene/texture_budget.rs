@@ -14,6 +14,11 @@
 //! Texture memory budget: how much video memory the streamed textures may
 //! hold now, and how hard to press on them when they hold more.
 //!
+//! How hard: only with `AURORA_TEXTURE_SHARE=steps` ([`Pressure`],
+//! [`Foreground`], [`lowering_goal`]). By default the textures share what they
+//! are left by what each byte shows (`texture_share.rs`, `texture_fit.rs`), and
+//! of this file only the target and the window in the background count.
+//!
 //! What Firestorm does (LLViewerTexture::updateClass and
 //! LLViewerTextureList::updateImageDecodePriority in
 //! indra/newview/llviewertexture.cpp and llviewertexturelist.cpp,
@@ -21,9 +26,9 @@
 //! 2.1), kept here:
 //! - without memory pressure nothing loaded is lowered (its virtual size is a
 //!   running maximum);
-//! - the target is the video memory budget less 512 MB, at most 80 % of it,
-//!   never under 768 MB; the pressure rises only after a second above it and
-//!   falls only under 90 % of it;
+//! - the target is the video memory budget less 512 MB (but see `steady` at
+//!   [`texture_target`]), at most 80 % of it, never under 768 MB; the pressure
+//!   rises only after a second above it and falls only under 90 % of it;
 //! - under pressure textures come down to the size they have on screen now,
 //!   then lose up to two more levels, those out of view first;
 //! - a loaded texture is lowered on the GPU from the levels it already
@@ -37,7 +42,9 @@
 //!   behind leaves room to the one in front (#1808; on the grid, 6.6 and
 //!   5.9 GB on a 12 GB card overfilled it, GPU frames of 1 s). On purpose,
 //!   a window behind gives them back at once while the memory is short,
-//!   without waiting its minute.
+//!   without waiting its minute, and keeps them while the Director films
+//!   its view ([`Background::filmed`]). A live recording is drawn past the
+//!   driver's budget too, for [`FILM_SHORT_FOR`] at the most ([`FilmShort`]).
 //!
 //! What differs, on purpose:
 //! - the budget is read from the driver as it is now and the use is what
@@ -57,6 +64,7 @@
 //!   at step 0 five seconds later, and loaded them again as the camera
 //!   moved, every few minutes.
 
+use crate::scene::texture_share::GOAL;
 use aurora_render::vram::VideoMemory;
 use std::time::{Duration, Instant};
 
@@ -98,8 +106,14 @@ const RAISE_UNSETTLED_AFTER: Duration = Duration::from_secs(3);
 /// Under pressure, textures nothing uses are evicted after this long.
 pub const PRESSURE_EVICT: Duration = Duration::from_secs(5);
 
-/// The textures keep at least this much, whatever else fills the memory.
-const MIN_TEXTURE_BYTES: u64 = 256 * MB;
+/// The least that the textures are given of the card, whatever else fills it
+/// and with a smaller setting too: what those of a crowd take there for 256 MB
+/// of texels (aurora_render's texture_costs.rs). Less where the driver's
+/// budget, or the part of it that another viewer in front leaves
+/// (`instances::share_cap`), leaves less (`texture_share::under_budget`), and
+/// where the driver refuses pages. Where it gives no figures, the setting alone
+/// counts.
+const MIN_TEXTURE_BYTES: u64 = 384 * MB;
 
 /// What divides the size on screen of the textures at a pressure step: (in
 /// view, out of view), a factor of √2 per half level dropped.
@@ -131,8 +145,9 @@ pub fn below_estimate(bytes_below: u64, used: u64, live: u64) -> u64 {
 }
 
 /// AURORA_TEXTURE_BUDGET_MB: the texture memory target forced to this many
-/// megabytes, whatever the setting and the driver say (tests of the budget
-/// on any machine).
+/// megabytes, whatever the setting says (tests of the budget on any machine).
+/// With the share, what the driver leaves the viewer still bounds it
+/// (`texture_share::under_budget`).
 pub fn forced_target() -> Option<u64> {
     static FORCED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
@@ -156,12 +171,22 @@ pub fn forced_target() -> Option<u64> {
 /// hold memory of their own, given back to the driver as they shrink
 /// (aurora_render's dedicated.rs), and the room left belongs to the other
 /// resources.
-pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u64 {
+///
+/// `steady`: nothing of the rest takes a large amount at once, since the
+/// meshes' memory grows by blocks (aurora_render's geometry_memory.rs), and
+/// the textures are lowered as soon as they pass their target
+/// (texture_share.rs). A card of 2 GB then leaves a fifth of its budget, as
+/// the larger ones do. The reference viewers leave it half a gigabyte, for
+/// what they cannot count and for the other programs, which the driver's
+/// budget has already set aside: a third of what such a card gives us, that
+/// the textures stayed blurred for.
+pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>, steady: bool) -> u64 {
     let Some(v) = video else {
         return setting;
     };
     // target = max(min(budget - 512, budget * 0.8), MIN_VRAM_BUDGET)
-    let process = v.budget.saturating_sub(512 * MB).min(v.budget / 5 * 4).max(768 * MB);
+    let left = if steady { 0 } else { 512 * MB };
+    let process = v.budget.saturating_sub(left).min(v.budget / 5 * 4).max(768 * MB);
     let others = v.usage.max(v.allocated).saturating_sub(pages);
     let target = setting.min(process.saturating_sub(others)).max(MIN_TEXTURE_BYTES);
     if v.shared_budget > 0 && v.budget > v.shared_budget {
@@ -174,6 +199,65 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u
         target.min((v.shared_budget / 2).saturating_sub(others)).max(MIN_TEXTURE_BYTES)
     } else {
         target
+    }
+}
+
+/// Past this much of the driver's budget the memory is guarded: a tenth of it
+/// is to stay free (`TextureStreamer::press_share`).
+pub fn guarded_from(budget: u64) -> u64 {
+    budget - budget / 10
+}
+
+/// What the meshes may take more before the memory is guarded for it, once
+/// the textures, which hold `pages`, have all that they want (`wants`,
+/// `texture_share::Share::wants`). `left`: what all the programs leave of the
+/// card (`gpu_load::left`), if it is known. None when the driver tells nothing.
+pub fn room_for_meshes(pages: u64, wants: u64, video: Option<VideoMemory>, steady: bool, left: Option<u64>) -> Option<u64> {
+    let v = video.filter(|v| v.budget > 0)?;
+    let coming = wants.saturating_sub(pages);
+    let room = guarded_from(v.budget).saturating_sub(v.usage.max(v.allocated) + coming);
+    // The target that these textures need. The meshes and the other programs
+    // ([`Relief`]) take from it down to its minimum only.
+    let needs = (pages.max(wants) as f64 / GOAL) as u64;
+    if needs <= MIN_TEXTURE_BYTES {
+        return Some(room);
+    }
+    let target = texture_target(u64::MAX, pages, video, steady).saturating_sub(needs);
+    Some(room.min(target).min(left.map_or(u64::MAX, |left| left.saturating_sub(coming))))
+}
+
+/// What the viewer takes besides the textures, without what it takes for a
+/// moment only: a buffer that grows by copies is there twice for a few frames.
+/// Seen by one reading out of four a second, that was enough to lower the
+/// textures by 60 MB on a card of 2 GB, and to load them again for 8 s.
+#[derive(Debug)]
+pub struct Passing {
+    /// Of the two readings before, by the driver's count and by ours.
+    last: [[u64; 2]; 2],
+}
+
+impl Default for Passing {
+    fn default() -> Self {
+        Passing { last: [[u64::MAX; 2]; 2] }
+    }
+}
+
+impl Passing {
+    /// The reading `v`, taken while the textures hold `pages` and the meshes
+    /// `twice` more than they will in a moment, without that and with the least
+    /// that the last three found besides the textures. (The driver was asked a
+    /// moment ago: its figure has what they held twice then.)
+    pub fn left_out(&mut self, mut v: VideoMemory, pages: u64, twice: u64) -> VideoMemory {
+        v.usage = v.usage.saturating_sub(std::mem::take(&mut v.passing));
+        v.allocated = v.allocated.saturating_sub(twice);
+        let rest = [v.usage, v.allocated].map(|taken| taken.saturating_sub(pages));
+        let least = [0, 1].map(|n| self.last.iter().fold(rest[n], |least, before| least.min(before[n])));
+        self.last = [rest, self.last[0]];
+        VideoMemory {
+            usage: v.usage - (rest[0] - least[0]),
+            allocated: v.allocated - (rest[1] - least[1]),
+            ..v
+        }
     }
 }
 
@@ -331,6 +415,10 @@ pub struct Reading {
 pub const BACKGROUNDED_AFTER: Duration = Duration::from_secs(60);
 pub const MINIMIZED_AFTER: Duration = Duration::from_secs(1);
 
+/// What divides the sizes on screen of a window behind that gave its textures
+/// back, with the share: two levels, as at the highest step.
+const BEHIND: f32 = 4.0;
+
 /// Why the highest step is held on purpose: the window stepped back and
 /// gives its textures' video memory back, the memory is not short (the
 /// resource monitor says so rather than warn, `ui/monitor/overview.rs`).
@@ -343,12 +431,12 @@ pub enum SteppedBack {
     Behind,
 }
 
-/// The step held for a window in the background ([`Pressure::held`]),
-/// and why; None when nothing holds it, or when the viewer is past the
-/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// Why a window in the background gave its textures back
+/// ([`Background::away`]); None when it did not, or when the viewer is past
+/// the driver's budget now (`crowded`, the reading of this pass): the memory
 /// is short then, as the monitor's warning says.
-pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
-    if !held || crowded {
+pub fn stepped_back(away: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
+    if !away || crowded {
         return None;
     }
     Some(if gaming_mode {
@@ -358,6 +446,61 @@ pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: boo
     } else {
         SteppedBack::Behind
     })
+}
+
+/// What the Director makes of the window's view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Film {
+    #[default]
+    None,
+    /// Its offline render: past the driver's budget behind it waits, and
+    /// loses nothing by it.
+    Render,
+    /// A live recording: what is not drawn is missing from it.
+    Live,
+}
+
+/// How long a live recording goes on behind past the driver's budget. The
+/// textures come down meanwhile, as in front (`texture_fit.rs`). Counted from
+/// the budget and not from the smallest textures: those are never reached
+/// when it is not the textures that take the memory. Two viewers filled a
+/// card in 25 to 40 s (#1808), and a device was lost where the memory stayed
+/// past the budget (#1561).
+pub const FILM_SHORT_FOR: Duration = Duration::from_secs(10);
+
+/// The longest time one reading counts for: past it the computer slept.
+const READING_FOR: Duration = Duration::from_secs(2);
+
+/// How long the memory has been short during a live recording behind. The
+/// time under the budget is taken off again: a card that is short most of
+/// the time counts as short.
+#[derive(Debug, Default)]
+pub struct FilmShort {
+    short: Duration,
+    last: Option<Instant>,
+}
+
+impl FilmShort {
+    /// A reading: past the driver's budget or not; `None` without a live
+    /// recording, or in front, where the viewer keeps drawing whatever the
+    /// card has. Whether the recording is to stop.
+    pub fn update(&mut self, now: Instant, crowded: Option<bool>) -> bool {
+        let Some(crowded) = crowded else {
+            *self = FilmShort::default();
+            return false;
+        };
+        let passed = self
+            .last
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last))
+            .min(READING_FOR);
+        self.short = if crowded {
+            self.short + passed
+        } else {
+            self.short.saturating_sub(passed)
+        };
+        self.short >= FILM_SHORT_FOR
+    }
 }
 
 /// Whether the window has been in the background long enough to give its
@@ -401,6 +544,41 @@ impl Background {
         self.away
     }
 
+    /// The textures of the window went, since it is behind ([`Self::update`]).
+    pub fn away(&self) -> bool {
+        self.away
+    }
+
+    /// The window's state for [`Background::update`] (`in_front`,
+    /// `minimized`): while the Director films the view it counts as in
+    /// front, or a film whose viewer waits behind another window would lose
+    /// its textures a minute in. Not past the driver's budget, nor once the
+    /// textures went for it: the card is then as short as without a film.
+    /// (A live recording: [`Background::shown_as`].)
+    /// Asked anew each time: the minute behind begins when the film ends.
+    /// Neither the Second Life viewer nor Firestorm records films.
+    pub fn filmed(&self, in_front: bool, minimized: bool, filming: bool, crowded: bool) -> (bool, bool) {
+        if filming && !crowded && !self.crowded {
+            (true, false)
+        } else {
+            (in_front, minimized)
+        }
+    }
+
+    /// The window's state for [`Background::update`] with the `film` being
+    /// made of it. A live recording counts as in front past the driver's
+    /// budget too, or it would film the sky alone from there on: its
+    /// textures come down with the pressure's steps, as in front, and it
+    /// stops if that is not enough ([`FilmShort`]). One begun with the
+    /// drawing already paused has the world back.
+    pub fn shown_as(&self, in_front: bool, minimized: bool, film: Film, crowded: bool) -> (bool, bool) {
+        match film {
+            Film::Live => (true, false),
+            Film::Render => self.filmed(in_front, minimized, true, crowded),
+            Film::None => self.filmed(in_front, minimized, false, crowded),
+        }
+    }
+
     /// The window is behind and was past the driver's budget there: it
     /// stops drawing its 3D scene and its 3D targets shrink until it is in
     /// front again (the app's frame, #1808). Its textures alone were not
@@ -424,6 +602,19 @@ impl Background {
     /// Legacy Viewer, which has no gaming mode.
     pub fn drops_all(&self, stepped_back: bool) -> bool {
         self.crowded || (stepped_back && self.away)
+    }
+
+    /// What divides the sizes on screen at least, whatever room there is
+    /// (`texture_share::Room::least`): infinity for every texture at its last
+    /// level.
+    pub fn least(&self, stepped_back: bool) -> f32 {
+        if self.drops_all(stepped_back) {
+            f32::INFINITY
+        } else if self.away {
+            BEHIND
+        } else {
+            1.0
+        }
     }
 }
 
@@ -450,6 +641,12 @@ impl Pressure {
 
     pub fn step(&self) -> u8 {
         self.step
+    }
+
+    /// The step that the memory calls for: held at the highest behind, the one
+    /// it was at before.
+    pub fn called_for(&self) -> u8 {
+        self.held.unwrap_or(self.step)
     }
 
     /// Held at the highest step for a window in the background.
@@ -590,15 +787,16 @@ mod tests {
             usage: allocated,
             allocated,
             shared_budget: 0,
+            passing: 0,
         })
     }
 
     #[test]
     fn target_is_the_setting_while_the_card_has_room() {
         // 24 GB card, 16.8 GB for textures, 1 GB of render targets
-        assert_eq!(texture_target(16 * GB, 4 * GB, video(23 * GB, 5 * GB)), 16 * GB);
+        assert_eq!(texture_target(16 * GB, 4 * GB, video(23 * GB, 5 * GB), false), 16 * GB);
         // no figures from the driver: the setting alone
-        assert_eq!(texture_target(3 * GB, 9 * GB, None), 3 * GB);
+        assert_eq!(texture_target(3 * GB, 9 * GB, None, false), 3 * GB);
     }
 
     #[test]
@@ -606,25 +804,86 @@ mod tests {
         // a Radeon 610M under RADV: 21,982 MB of budget for 522 MB used
         // (the system's memory) leaves the 2 GB of auto_texture_budget
         let setting = 2 * GB;
-        assert_eq!(texture_target(setting, 4 * MB, video(21_982 * MB, 522 * MB)), setting);
+        assert_eq!(texture_target(setting, 4 * MB, video(21_982 * MB, 522 * MB), false), setting);
         // the other programs fill the memory: the budget says so
-        assert_eq!(texture_target(setting, GB, video(2 * GB, GB + GB / 2)), GB);
+        assert_eq!(texture_target(setting, GB, video(2 * GB, GB + GB / 2), false), GB);
     }
 
     #[test]
     fn target_leaves_room_for_the_rest_of_the_process() {
         // 8 GB card: the process may hold 80 % of the 7.5 GB it is given;
         // with 1.5 GB of render targets and geometry, textures get the rest
-        let t = texture_target(6 * GB, 4 * GB, video(7 * GB + GB / 2, 5 * GB + GB / 2));
+        let t = texture_target(6 * GB, 4 * GB, video(7 * GB + GB / 2, 5 * GB + GB / 2), false);
         assert_eq!(t, 6 * GB - GB / 2 - GB);
         // another program takes the card: the budget given to us falls,
         // the textures follow
-        let t = texture_target(6 * GB, 4 * GB, video(4 * GB, 5 * GB + GB / 2));
+        let t = texture_target(6 * GB, 4 * GB, video(4 * GB, 5 * GB + GB / 2), false);
         assert_eq!(t, (4 * GB / 5 * 4) - (GB + GB / 2));
         // small budgets: 512 MB are left free rather than 20 %, never
-        // under 768 MB for the process nor 256 MB for the textures
-        assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0)), 2 * GB - 512 * MB);
-        assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB)), 256 * MB);
+        // under 768 MB for the process nor 384 MB for the textures
+        assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0), false), 2 * GB - 512 * MB);
+        assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB), false), 384 * MB);
+    }
+
+    /// A GTX 660 on the grid: 1,640 MB for the viewer, 700 of them for the
+    /// meshes and the rest.
+    #[test]
+    fn a_small_card_leaves_a_fifth_once_nothing_grows_at_once() {
+        let card = video(1640 * MB, 1116 * MB);
+        assert_eq!(texture_target(6 * GB, 416 * MB, card, false), 1640 * MB - 512 * MB - 700 * MB);
+        assert_eq!(texture_target(6 * GB, 416 * MB, card, true), 1640 * MB / 5 * 4 - 700 * MB);
+        // the least of each stays, and a larger card has the same as before
+        assert_eq!(texture_target(6 * GB, 0, video(900 * MB, 300 * MB), true), 468 * MB);
+        assert_eq!(texture_target(6 * GB, 0, video(GB, GB), true), MIN_TEXTURE_BYTES);
+        for budget in [2560, 4000, 7000, 23_000] {
+            let card = video(budget * MB, 900 * MB);
+            let of = |steady| texture_target(16 * GB, 300 * MB, card, steady);
+            assert_eq!(of(true), of(false), "{budget} MB");
+        }
+    }
+
+    #[test]
+    fn what_is_there_twice_for_a_moment_lowers_no_texture() {
+        let read = |usage: u64, allocated: u64| VideoMemory {
+            budget: 1640 * MB,
+            usage: usage * MB,
+            allocated: allocated * MB,
+            shared_budget: 0,
+            passing: 0,
+        };
+        let mut passing = Passing::default();
+        let mut taken = |usage, allocated, pages: u64| {
+            let v = passing.left_out(read(usage, allocated), pages * MB, 0);
+            assert_eq!(v.budget, 1640 * MB);
+            (v.usage / MB, v.allocated / MB)
+        };
+        assert_eq!(taken(1295, 1200, 242), (1295, 1200));
+        // the old buffer and the new one, in one reading or two
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1373, 1280, 242), (1373, 1280));
+        // what lasts counts at the third, and what goes at once
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1500, 1400));
+        assert_eq!(taken(1100, 1000, 242), (1100, 1000));
+        // the textures' own part counts at once, whatever the rest does
+        assert_eq!(taken(1200, 1100, 342), (1200, 1100));
+        assert_eq!(taken(1400, 1300, 342), (1200, 1100));
+        // (pages that the driver has not counted yet)
+        assert_eq!(taken(300, 200, 342), (300, 200));
+        // meshes on their way to memory of their size never count twice,
+        // however long that takes, nor for nothing: the driver's figure is of a
+        // moment ago, when others were
+        let mut passing = Passing::default();
+        for (then, now) in [(0, 32), (32, 32), (32, 32), (32, 32), (32, 9), (9, 0), (9, 0), (0, 0)] {
+            let v = VideoMemory {
+                passing: then * MB,
+                ..read(1200 + then, 1100 + now)
+            };
+            let v = passing.left_out(v, 342 * MB, now * MB);
+            assert_eq!((v.usage, v.allocated), (1200 * MB, 1100 * MB), "{then} MB twice then, {now} now");
+        }
     }
 
     #[test]
@@ -634,12 +893,13 @@ mod tests {
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
-        assert_eq!(texture_target(12 * GB, GB, Some(apu)), 3124 * MB);
+        assert_eq!(texture_target(12 * GB, GB, Some(apu), false), 3124 * MB);
 
         let discrete = VideoMemory { shared_budget: 0, ..apu };
         assert_eq!(
-            texture_target(12 * GB, GB, Some(discrete)),
+            texture_target(12 * GB, GB, Some(discrete), false),
             (apu.budget / 5 * 4).min(apu.budget.saturating_sub(512 * MB)) - (apu.usage - GB)
         );
 
@@ -648,9 +908,10 @@ mod tests {
             usage: 0,
             allocated: 0,
             shared_budget: 100 * MB,
+            passing: 0,
         };
         // never under the minimum, however tight the shared heap
-        assert_eq!(texture_target(2 * GB, 0, Some(tight_shared)), MIN_TEXTURE_BYTES);
+        assert_eq!(texture_target(2 * GB, 0, Some(tight_shared), false), MIN_TEXTURE_BYTES);
 
         // a unified heap (Intel, RADV on APUs) is all "shared": it is the heap
         // the budget always counted, so the target stays as on main
@@ -659,14 +920,15 @@ mod tests {
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
         let as_before = VideoMemory {
             shared_budget: 0,
             ..unified
         };
         assert_eq!(
-            texture_target(12 * GB, GB, Some(unified)),
-            texture_target(12 * GB, GB, Some(as_before))
+            texture_target(12 * GB, GB, Some(unified), false),
+            texture_target(12 * GB, GB, Some(as_before), false)
         );
     }
 
@@ -691,12 +953,13 @@ mod tests {
                 usage,
                 allocated: 4 * GB + GB / 2,
                 shared_budget: 0,
+                passing: 0,
             })
         };
-        assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2)), 6 * GB - GB / 2 - GB - GB);
+        assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2), false), 6 * GB - GB / 2 - GB - GB);
         // the driver behind the counters (a buffer just created): the live
         // resources at least
-        assert_eq!(texture_target(6 * GB, 3 * GB, v(4 * GB)), 6 * GB - GB / 2 - GB);
+        assert_eq!(texture_target(6 * GB, 3 * GB, v(4 * GB), false), 6 * GB - GB / 2 - GB);
     }
 
     #[test]
@@ -707,7 +970,7 @@ mod tests {
         // the target when it is lower already
         assert_eq!(relieve(2000 * MB, relief.update(3, 3000 * MB, 500 * MB)), 2000 * MB);
         // the minimum when little is left
-        assert_eq!(relieve(4000 * MB, relief.update(4, 300 * MB, 500 * MB)), 256 * MB);
+        assert_eq!(relieve(4000 * MB, relief.update(4, 300 * MB, 500 * MB)), MIN_TEXTURE_BYTES);
     }
 
     #[test]
@@ -922,21 +1185,26 @@ mod tests {
         let mut g = Background::default();
         g.update(t0, true, true, false);
         assert!(!g.drops_all(true), "not before its textures go");
+        assert_eq!((g.away(), g.least(true)), (false, 1.0));
         g.update(t0 + MINIMIZED_AFTER, true, true, false);
         assert!(g.drops_all(true));
+        assert_eq!((g.away(), g.least(true)), (true, f32::INFINITY));
         assert!(!g.paused(), "gaming mode pauses the drawing itself, under budget");
         g.update(t0 + s(30), true, false, false);
         assert!(!g.drops_all(true), "it ended");
+        assert_eq!((g.away(), g.least(true)), (false, 1.0));
         // minimised alone: the objects' textures go, the bakes stay
         let mut m = Background::default();
         m.update(t0, false, true, false);
         assert!(m.update(t0 + MINIMIZED_AFTER, false, true, false));
         assert!(!m.drops_all(false));
+        assert_eq!(m.least(false), BEHIND);
         // past the driver's budget behind: everything goes, gaming mode or not
         let mut c = Background::default();
         c.update(t0, false, false, true);
         assert!(c.paused());
         assert!(c.drops_all(false) && c.drops_all(true));
+        assert_eq!(c.least(false), f32::INFINITY);
     }
 
     #[test]
@@ -947,7 +1215,7 @@ mod tests {
         assert_eq!(p.update(t0, reading(1007, true, 1007)), 1);
         p.hold_max(t0 + s(1));
         assert!(p.held());
-        assert_eq!(p.step(), MAX_PRESSURE);
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 1));
         // readings change nothing while held, under the target or over it
         assert_eq!(p.update(t0 + s(20), reading(100, true, 100)), MAX_PRESSURE);
         assert_eq!(p.update(t0 + s(30), reading(2000, true, 2000)), MAX_PRESSURE);
@@ -962,6 +1230,109 @@ mod tests {
         // releasing what is not held changes nothing
         p.release(t0 + s(50));
         assert_eq!(p.step(), 0);
+        // behind with room for all: the memory calls for nothing
+        p.hold_max(t0 + s(51));
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 0));
+    }
+
+    /// `Textures::press` one pass: the state as filmed, then the update.
+    fn pass(b: &mut Background, now: Instant, window: (bool, bool), filming: bool, crowded: bool) -> bool {
+        let (in_front, minimized) = b.filmed(window.0, window.1, filming, crowded);
+        b.update(now, in_front, minimized, crowded)
+    }
+
+    #[test]
+    fn a_window_filmed_behind_keeps_its_textures_until_the_film_ends() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let (behind, minimized) = ((false, false), (false, true));
+        let mut b = Background::default();
+        for at in 0..300 {
+            assert!(!pass(&mut b, t0 + s(at), behind, true, false), "behind at {at} s");
+            assert!(!pass(&mut b, t0 + s(at), minimized, true, false), "minimised at {at} s");
+        }
+        // the film over (finished, stopped or failed): the usual minute from
+        // there, the usual second when minimised
+        assert!(!pass(&mut b, t0 + s(300), behind, false, false));
+        assert!(!pass(&mut b, t0 + s(359), behind, false, false));
+        assert!(pass(&mut b, t0 + s(360), behind, false, false));
+        let mut m = Background::default();
+        assert!(!pass(&mut m, t0, minimized, true, false));
+        assert!(!pass(&mut m, t0 + s(1), minimized, false, false));
+        assert!(pass(&mut m, t0 + s(2), minimized, false, false));
+        // a film begun with the textures gone has them back
+        assert!(!pass(&mut b, t0 + s(361), behind, true, false));
+    }
+
+    #[test]
+    fn a_window_filmed_behind_past_the_budget_gives_way_as_without_a_film() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let behind = (false, false);
+        let mut b = Background::default();
+        assert!(!pass(&mut b, t0, behind, true, false));
+        assert!(pass(&mut b, t0 + s(1), behind, true, true));
+        assert!(b.paused());
+        // their going brings the viewer under the budget: not back at once,
+        // or they would come and go for the whole film
+        assert!(pass(&mut b, t0 + s(2), behind, true, false));
+        assert!(b.paused());
+        // in front, as ever
+        assert!(!pass(&mut b, t0 + s(3), (true, false), true, true));
+        assert!(!b.paused());
+    }
+
+    #[test]
+    fn a_live_recording_behind_is_drawn_past_the_budget() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let pass = |b: &mut Background, at, (in_front, minimized), film, crowded| {
+            let (in_front, minimized) = b.shown_as(in_front, minimized, film, crowded);
+            b.update(t0 + s(at), in_front, minimized, crowded)
+        };
+        let (behind, minimized) = ((false, false), (false, true));
+        let mut b = Background::default();
+        for at in 0..5 {
+            assert!(!pass(&mut b, at, behind, Film::Live, true), "behind at {at} s");
+            assert!(!pass(&mut b, at, minimized, Film::Live, true), "minimised at {at} s");
+            assert!(!b.paused());
+        }
+        // it ends, or is stopped: the textures go and the drawing pauses at
+        // once, as without a film
+        assert!(pass(&mut b, 5, behind, Film::None, true));
+        assert!(b.paused());
+        // begun with the drawing paused, whatever the memory does since: back
+        assert!(!pass(&mut b, 6, behind, Film::Live, true));
+        assert!(!b.paused());
+        // the offline render gives way and waits
+        assert!(pass(&mut b, 7, behind, Film::Render, true));
+        assert!(b.paused());
+        assert!(pass(&mut b, 8, behind, Film::Render, false));
+        assert!(b.paused());
+    }
+
+    #[test]
+    fn a_live_recording_stops_once_the_memory_stays_short() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // four readings a second, all past the budget: 10 s
+        let stops = |crowded: &dyn Fn(u64) -> bool| {
+            let mut short = FilmShort::default();
+            (0..240).map(|n| n * 250).find(|&ms| short.update(at(ms), Some(crowded(ms))))
+        };
+        assert_eq!(stops(&|_| true), Some(10_000));
+        // the textures make room in time, and later once more
+        assert_eq!(stops(&|ms| ms % 30_000 < 9_000), None);
+        // short three quarters of the time, no single stretch long enough
+        assert_eq!(stops(&|ms| ms % 4_000 < 3_000).map(|ms| ms / 1000), Some(18));
+        // in front for a moment, or the film over: counted anew
+        let mut short = FilmShort::default();
+        for n in 0..39 {
+            assert!(!short.update(at(n * 250), Some(true)));
+        }
+        assert!(!short.update(at(9_750), None));
+        assert!(!short.update(at(10_000), Some(true)));
+        assert!(!short.update(at(19_750), Some(true)), "a long stall counts for 2 s");
     }
 
     #[test]

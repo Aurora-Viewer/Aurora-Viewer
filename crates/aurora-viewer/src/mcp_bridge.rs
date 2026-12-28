@@ -1621,8 +1621,8 @@ impl App {
         while let Some(edit) = self.mcp_bridge.pending_physics_edits.pop_front() {
             let need_materials =
                 edit.density.is_none() || edit.friction.is_none() || edit.restitution.is_none() || edit.gravity_multiplier.is_none();
-            let cached = self.build.physics.get(&edit.local_id).copied();
-            let materials_ok = !need_materials || self.build.physics_materials_known.contains(&edit.local_id);
+            let cached = self.build.physics.get(&edit.object_uuid).copied();
+            let materials_ok = !need_materials || self.build.physics_materials_known.contains(&edit.object_uuid);
             if let Some(base) = cached
                 && materials_ok
             {
@@ -7750,8 +7750,8 @@ impl App {
             let all_five =
                 shape_type_u8.is_some() && density.is_some() && friction.is_some() && restitution.is_some() && gravity_multiplier.is_some();
             let all_materials = density.is_some() && friction.is_some() && restitution.is_some() && gravity_multiplier.is_some();
-            let cached = self.build.physics.get(&local_id).copied();
-            let materials_ok = all_materials || self.build.physics_materials_known.contains(&local_id);
+            let cached = self.build.physics.get(&object_uuid).copied();
+            let materials_ok = all_materials || self.build.physics_materials_known.contains(&object_uuid);
             if !all_five && !(cached.is_some() && materials_ok) {
                 self.build.request_physics_data(handle, object_uuid);
                 self.flush_build();
@@ -7823,7 +7823,7 @@ impl App {
         animated_mesh: Option<bool>,
         baseline: Option<aurora_net::build::PhysicsParams>,
     ) -> Result<ViewerResponse, McpError> {
-        let (idx, _uuid) = self.resolve_prim_by_local_id(local_id)?;
+        let (idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
         let obj = self
             .world
             .objects
@@ -7880,9 +7880,9 @@ impl App {
                 restitution: restitution.unwrap_or(base.restitution),
                 gravity_multiplier: gravity_multiplier.unwrap_or(base.gravity_multiplier),
             };
-            self.build.physics.insert(local_id, params);
+            self.build.physics.insert(object_uuid, params);
             if density.is_some() && friction.is_some() && restitution.is_some() && gravity_multiplier.is_some() {
-                self.build.physics_materials_known.insert(local_id);
+                self.build.physics_materials_known.insert(object_uuid);
             }
             self.send(NetCommand::Build(BuildCmd::SetPhysicsParams {
                 handle,

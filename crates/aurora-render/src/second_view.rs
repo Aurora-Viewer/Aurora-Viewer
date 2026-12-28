@@ -256,6 +256,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.rain_look.fall_seen = job.fall_seen;
     params.photo_tile = Mat4::IDENTITY;
     params.photo_scale = 1.0;
+    params.photo_reduced = 1;
     params.photo_context = crate::types::PhotoContext::None;
     params.photo_job = None;
     params.film_job = None;
@@ -292,6 +293,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         drawn: Vec::new(),
         drawn_forgotten: Vec::new(),
         capture: None,
+        capture_under_way: main.capture_under_way,
+        film_begins: false,
         memory_free: None,
         equirect: None,
         histogram: None,
