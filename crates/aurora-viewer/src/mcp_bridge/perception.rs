@@ -71,6 +71,7 @@ pub(super) fn resolve_object_world_pose(world: &World, idx: usize) -> Option<(Ve
 /// Avatar profile request awaiting `Profiles::get(&agent_id)`.
 pub(super) struct PendingProfile {
     agent_id: Uuid,
+    refresh: bool,
     started: Instant,
     deadline: Duration,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
@@ -1224,6 +1225,7 @@ impl App {
         }
         self.mcp_bridge.pending_profiles.push_back(PendingProfile {
             agent_id,
+            refresh,
             started: Instant::now(),
             deadline: Duration::from_millis(timeout_ms.clamp(300, 15_000)),
             reply_tx,
@@ -1233,7 +1235,10 @@ impl App {
     pub(super) fn poll_mcp_profile(&mut self) {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_profiles) {
-            if let Some(prof) = self.world.profiles.get(&p.agent_id) {
+            let ready = (!p.refresh || !self.world.profiles.awaiting(&p.agent_id))
+                .then(|| self.world.profiles.get(&p.agent_id))
+                .flatten();
+            if let Some(prof) = ready {
                 let _ = p.reply_tx.send(Ok(ViewerResponse::Json(serialize_profile(prof, &self.world))));
             } else if now.duration_since(p.started) >= p.deadline {
                 let _ = p.reply_tx.send(Err(McpError::Timeout(p.deadline.as_millis() as u64)));

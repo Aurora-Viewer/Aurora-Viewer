@@ -522,6 +522,8 @@ pub struct Selection {
     pub dwell: Option<f32>,
     pub access: Vec<AccessEntry>,
     pub bans: Vec<AccessEntry>,
+    pub access_loaded: bool,
+    pub bans_loaded: bool,
     pub allowed_experiences: Vec<Uuid>,
     pub blocked_experiences: Vec<Uuid>,
     pub owners: OwnerList,
@@ -565,6 +567,8 @@ impl Selection {
             dwell: None,
             access: Vec::new(),
             bans: Vec::new(),
+            access_loaded: false,
+            bans_loaded: false,
             allowed_experiences: Vec::new(),
             blocked_experiences: Vec::new(),
             owners: OwnerList::Idle,
@@ -927,8 +931,10 @@ impl Land {
                 };
                 if flags & land::AL_ACCESS != 0 {
                     merge(&mut sel.access);
+                    sel.access_loaded = true;
                 } else if flags & land::AL_BAN != 0 {
                     merge(&mut sel.bans);
+                    sel.bans_loaded = true;
                 } else if flags & land::AL_ALLOW_EXPERIENCE != 0 {
                     merge_ids(&mut sel.allowed_experiences);
                 } else if flags & land::AL_BLOCK_EXPERIENCE != 0 {
@@ -1103,6 +1109,8 @@ impl Land {
         // sendParcelAccessListRequest clears the lists it asks for
         sel.access.clear();
         sel.bans.clear();
+        sel.access_loaded = false;
+        sel.bans_loaded = false;
         sel.allowed_experiences.clear();
         sel.blocked_experiences.clear();
         sel.dwell = None;

@@ -402,6 +402,11 @@ impl AutoPilot {
         self
     }
 
+    /// Effective stop distance in metres after normalization.
+    pub fn stop_distance(&self) -> f32 {
+        self.stop_distance
+    }
+
     /// startAutoPilotGlobal with a stop distance and a finish callback.
     pub fn start_to(from: Vec3, target: Vec3, stop_distance: f32, arrival: Arrival, now: Instant) -> AutoPilot {
         AutoPilot {

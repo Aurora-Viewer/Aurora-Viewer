@@ -147,24 +147,64 @@ impl App {
 
         // 1. Ad-hoc conference creation/send.
         if !participants.is_empty() {
-            if !self.world.rlva_start_ims(&participants) {
+            let normalized = self.world.conference_agents(participants);
+            if normalized.is_empty() {
+                return Err(McpError::InvalidParams(
+                    "participants must include at least one valid non-self resident UUID".into(),
+                ));
+            }
+            if normalized.len() == 1 {
+                let to = normalized[0];
+                if !self.world.rlva_can_start_im(to) {
+                    return Err(McpError::PermissionDenied("RLVa prevents sending IM to that resident".into()));
+                }
+                self.mcp_send(NetCommand::SendIm {
+                    to,
+                    message: text.to_owned(),
+                })?;
+                return Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "kind": "im",
+                    "target_uuid": to.to_string(),
+                    "session_id": to.to_string(),
+                    "participants_count": 1,
+                    "sent": true,
+                    "queued": false,
+                })));
+            }
+            if !self.world.rlva_start_ims(&normalized) {
                 return Err(McpError::PermissionDenied("RLVa prevents starting IM conversations".into()));
             }
-            self.world.start_text_conference(participants.clone());
-            let conf_session = self.world.social.focus_im;
-            if let Some(sid) = conf_session {
-                self.world.send_session_im(sid, text);
-            }
+            let Some(conf_session) = self.world.start_text_conference(normalized.clone()) else {
+                return Err(McpError::PermissionDenied(
+                    "conference could not be started for the requested participants".into(),
+                ));
+            };
+            let outcome = self.world.send_session_im(conf_session, text);
             for cmd in self.world.groups.take_commands() {
                 self.mcp_send(cmd)?;
             }
-            return Ok(ViewerResponse::Json(json!({
-                "ok": true,
-                "kind": "conference",
-                "session_id": conf_session.map(|u| u.to_string()),
-                "participants_count": participants.len(),
-                "sent": true,
-            })));
+            return match outcome {
+                crate::world::groups::SessionSendOutcome::Refused => Err(McpError::PermissionDenied(
+                    "conference message could not be sent (session refused or failed to start)".into(),
+                )),
+                crate::world::groups::SessionSendOutcome::Sent => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "kind": "conference",
+                    "session_id": conf_session.to_string(),
+                    "participants_count": normalized.len(),
+                    "sent": true,
+                    "queued": false,
+                }))),
+                crate::world::groups::SessionSendOutcome::Queued => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "kind": "conference",
+                    "session_id": conf_session.to_string(),
+                    "participants_count": normalized.len(),
+                    "sent": false,
+                    "queued": true,
+                }))),
+            };
         }
 
         // 2. Group chat or active group/conference session.
@@ -177,16 +217,30 @@ impl App {
                 }
                 self.world.start_group_chat(gid, false);
             }
-            self.world.send_session_im(gid, text);
+            let outcome = self.world.send_session_im(gid, text);
             for cmd in self.world.groups.take_commands() {
                 self.mcp_send(cmd)?;
             }
-            return Ok(ViewerResponse::Json(json!({
-                "ok": true,
-                "kind": if self.world.groups.is_member(&gid) { "group" } else { "conference" },
-                "session_id": gid.to_string(),
-                "sent": true,
-            })));
+            let kind = if self.world.groups.is_member(&gid) { "group" } else { "conference" };
+            return match outcome {
+                crate::world::groups::SessionSendOutcome::Refused => Err(McpError::PermissionDenied(
+                    "session message was refused (session unjoined or conference start failed)".into(),
+                )),
+                crate::world::groups::SessionSendOutcome::Sent => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "kind": kind,
+                    "session_id": gid.to_string(),
+                    "sent": true,
+                    "queued": false,
+                }))),
+                crate::world::groups::SessionSendOutcome::Queued => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "kind": kind,
+                    "session_id": gid.to_string(),
+                    "sent": false,
+                    "queued": true,
+                }))),
+            };
         }
 
         // 3. Direct 1:1 IM.
@@ -345,17 +399,19 @@ impl App {
     }
 
     pub(super) fn handle_mcp_social_offer_respond(&mut self, notification_id: u64, accept: bool) -> Result<ViewerResponse, McpError> {
-        let kind = self
+        let (kind_name, subject_id, group_fee_pending) = self
             .world
             .notifications
             .list
             .iter()
             .find(|n| n.id == notification_id)
             .and_then(|n| match &n.data {
-                Data::Lure { from, .. } => Some(("teleport_lure", *from)),
-                Data::TeleportRequest { from, .. } => Some(("teleport_request", *from)),
-                Data::Friend { from, .. } => Some(("friendship_offer", *from)),
-                Data::Group { group, .. } => Some(("group_invitation", *group)),
+                Data::Lure { from, .. } => Some(("teleport_lure", *from, None)),
+                Data::TeleportRequest { from, .. } => Some(("teleport_request", *from, None)),
+                Data::Friend { from, .. } => Some(("friendship_offer", *from, None)),
+                Data::Group {
+                    group, fee, confirming, ..
+                } => Some(("group_invitation", *group, (*fee > 0 && !*confirming).then_some(*fee))),
                 _ => None,
             })
             .ok_or_else(|| {
@@ -364,11 +420,54 @@ impl App {
                 ))
             })?;
 
-        if accept && kind.0 == "teleport_lure" && !self.world.rlva_can_accept_teleport(kind.1, false) {
+        if accept && kind_name == "teleport_lure" && !self.world.rlva_can_accept_teleport(subject_id, false) {
             return Err(McpError::PermissionDenied("RLVa prevents accepting teleport lures".into()));
         }
-        if accept && kind.0 == "teleport_request" && !self.world.rlva_can_offer_teleport(kind.1) {
+        if accept && kind_name == "teleport_request" && !self.world.rlva_can_offer_teleport(subject_id) {
             return Err(McpError::PermissionDenied("RLVa prevents offering teleports".into()));
+        }
+
+        if accept && let Some(fee) = group_fee_pending {
+            if self.world.balance.is_some_and(|balance| balance < fee) {
+                let _ = self.world.respond_notification(notification_id, Response::Accept);
+                return Err(McpError::InvalidParams(format!(
+                    "insufficient L$ balance to pay group join fee of L${fee}"
+                )));
+            }
+            let before_ids: std::collections::HashSet<u64> = self.world.notifications.list.iter().map(|n| n.id).collect();
+            let (commands, error_note) = self.world.respond_notification(notification_id, Response::Accept);
+            if let Some(err) = error_note {
+                return Err(McpError::PermissionDenied(err));
+            }
+            for cmd in commands {
+                self.mcp_send(cmd)?;
+            }
+            let confirmation_id = self
+                .world
+                .notifications
+                .list
+                .iter()
+                .find(|n| {
+                    !before_ids.contains(&n.id)
+                        && matches!(
+                            n.data,
+                            Data::Group {
+                                group,
+                                confirming: true,
+                                ..
+                            } if group == subject_id
+                        )
+                })
+                .map(|n| n.id);
+            return Ok(ViewerResponse::Json(json!({
+                "ok": true,
+                "notification_id": notification_id,
+                "kind": kind_name,
+                "accepted": false,
+                "pending_fee_confirmation": true,
+                "fee": fee,
+                "confirmation_notification_id": confirmation_id,
+            })));
         }
 
         let (commands, error_note) = self
@@ -383,7 +482,7 @@ impl App {
         Ok(ViewerResponse::Json(json!({
             "ok": true,
             "notification_id": notification_id,
-            "kind": kind.0,
+            "kind": kind_name,
             "accepted": accept,
         })))
     }

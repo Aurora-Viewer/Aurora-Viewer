@@ -504,28 +504,30 @@ impl World {
 
     /// A text conference with several residents (LLAvatarActions::
     /// startConference, the "IM" of a multiple selection); one resident is
-    /// an ordinary conversation (startIM).
-    pub fn start_text_conference(&mut self, residents: Vec<Uuid>) {
+    /// an ordinary conversation (startIM). Returns the opened conversation or
+    /// conference session id, or `None` if no valid participants remained or
+    /// RLVa refused starting IMs.
+    pub fn start_text_conference(&mut self, residents: Vec<Uuid>) -> Option<Uuid> {
         let agents = self.conference_agents(residents);
         if !self.rlva_start_ims(&agents) {
-            return;
+            return None;
         }
         match agents.len() {
-            0 => {}
+            0 => None,
             1 => {
-                self.social.session_mut(agents[0]);
-                self.focus_conversation(agents[0], true);
+                let id = agents[0];
+                self.social.session_mut(id);
+                self.focus_conversation(id, true);
                 self.ui_sounds.push(crate::ui_sound::UiSound::StartIm);
+                Some(id)
             }
-            _ => {
-                self.open_conference(agents, false);
-            }
+            _ => Some(self.open_conference(agents, false)),
         }
     }
 
     /// The residents of a new conference: ourselves, nil ids and repeats
     /// left out, in their order.
-    fn conference_agents(&self, residents: Vec<Uuid>) -> Vec<Uuid> {
+    pub(crate) fn conference_agents(&self, residents: Vec<Uuid>) -> Vec<Uuid> {
         let me = self.agent_id;
         let mut agents: Vec<Uuid> = Vec::new();
         for id in residents {

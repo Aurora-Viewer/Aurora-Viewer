@@ -402,6 +402,17 @@ pub fn plan_group_list<'a, T>(groups: &'a [T], filter: &str, name_of: impl Fn(&T
     }
 }
 
+/// Result of [`World::send_session_im`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSendOutcome {
+    /// Dispatched immediately to an active group or conference session.
+    Sent,
+    /// Queued locally until an ad-hoc conference completes initialization.
+    Queued,
+    /// Refused (unjoined restoring preview or failed conference start).
+    Refused,
+}
+
 impl World {
     /// Group used by LLToolPlacer::addObject, LLToolDragAndDrop::dropObject
     /// and cmdline_rezplat: FSCommon::getGroupForRezzing
@@ -588,18 +599,20 @@ impl World {
     }
 
     /// Send text to a group / conference session (IM_SESSION_SEND).
-    pub fn send_session_im(&mut self, session: Uuid, text: &str) {
+    /// Returns whether the message was dispatched immediately (`Sent`), queued
+    /// waiting for conference initialization (`Queued`), or refused (`Refused`).
+    pub fn send_session_im(&mut self, session: Uuid, text: &str) -> SessionSendOutcome {
         // Sending is an explicit request to open the displayed conversation,
         // just like its call button; do not send into an unjoined preview.
         if self.groups.restoring.contains(&session) {
             self.start_group_chat(session, false);
             if self.groups.restoring.contains(&session) {
-                return;
+                return SessionSendOutcome::Refused;
             }
         }
         if self.groups.sessions.get(&session).is_some_and(|s| s.failed_conference_start) {
             self.session_system(session, aurora_i18n::tr!("world-groups-message-not-sent"));
-            return;
+            return SessionSendOutcome::Refused;
         }
         // A conference we started and whose start reply has not come yet has
         // no speaker yet in the Legacy Viewer: LLIMModel::LLIMSession starts
@@ -608,12 +621,18 @@ impl World {
         // chatters fill. FSFloaterIM::sendMsg (fsfloaterim.cpp) checks
         // @sendim against that list for an ad-hoc session, so a line queued
         // before init finds no one to refuse and leaves unchanged.
-        let text = if self.calls.conferences.contains_key(&session) {
+        let is_pending_conference = self.calls.conferences.contains_key(&session);
+        let text = if is_pending_conference {
             text.to_owned()
         } else {
             self.rlva_outgoing_im_text(session, true, text).into_owned()
         };
         self.send_session_text(session, text, false);
+        if is_pending_conference {
+            SessionSendOutcome::Queued
+        } else {
+            SessionSendOutcome::Sent
+        }
     }
 
     /// A line of a session, its RLVa text already chosen; `decided`: it was

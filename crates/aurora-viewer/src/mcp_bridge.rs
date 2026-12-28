@@ -382,6 +382,7 @@ struct PendingScriptCreation {
     local_id: u32,
     object_uuid: Uuid,
     known_script_ids: HashSet<Uuid>,
+    wanted_name: String,
     script_name: String,
     source_code: String,
     source_bytes: usize,
@@ -392,6 +393,25 @@ struct PendingScriptCreation {
     started_at: Instant,
     last_requested: Instant,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+}
+
+/// Matches a newly listed task script against the `RezScript` request's owner
+/// and requested name (allowing simulator numeric disambiguation suffixes like
+/// `"MyScript 1"`), preventing accidental overwrites of unrelated scripts.
+fn matches_created_script(it: &aurora_net::build::TaskItem, me: Uuid, wanted_name: &str) -> bool {
+    if it.asset_type != 10 && it.inv_type != 10 {
+        return false;
+    }
+    if !me.is_nil() && (it.owner_id != me || (!it.creator_id.is_nil() && it.creator_id != me)) {
+        return false;
+    }
+    if it.name == wanted_name {
+        return true;
+    }
+    it.name
+        .strip_prefix(wanted_name)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
 }
 
 struct PendingNotecardTaskTarget {
@@ -474,7 +494,9 @@ pub struct McpBridge {
     pending_script_inspects: VecDeque<PendingScriptInspect>,
     pending_script_creations: VecDeque<PendingScriptCreation>,
     pending_contents: VecDeque<contents::PendingContents>,
+    early_copied_folders: HashMap<Uuid, Result<Uuid, String>>,
     pending_takes: VecDeque<PendingTake>,
+    claimed_take_item_ids: HashSet<Uuid>,
     pending_saves: VecDeque<PendingSaveToContents>,
     pending_trash: VecDeque<inv_tools::PendingTrash>,
     pending_radar: VecDeque<PendingRadar>,
@@ -1230,6 +1252,14 @@ impl App {
         if !self.mcp_bridge.is_active() {
             return;
         }
+        // Automatically expire timed-out leases and restore temporary viewer
+        // overrides even when no further MCP requests arrive.
+        if let Some(leases) = self.mcp_bridge.server_handle.as_ref().map(|h| h.leases.clone()) {
+            let (_expired, rollbacks) = leases.drain_expired_and_pending_rollbacks();
+            if !rollbacks.is_empty() {
+                self.mcp_apply_rollbacks(rollbacks);
+            }
+        }
         let start = Instant::now();
 
         if let Some(snapshot) = &self.mcp_bridge.status_snapshot
@@ -1483,15 +1513,26 @@ impl App {
                     .items
                     .iter()
                     .filter_map(|id| inv.items.get(id))
-                    .find(|it| it.parent == take.folder && it.name == take.name && !take.before.contains(&it.id))
+                    .find(|it| {
+                        it.parent == take.folder
+                            && it.name == take.name
+                            && !take.before.contains(&it.id)
+                            && !self.mcp_bridge.claimed_take_item_ids.contains(&it.id)
+                    })
                     .map(|it| it.id)
             } else {
                 inv.items
                     .values()
-                    .find(|it| it.parent == take.folder && it.name == take.name && !take.before.contains(&it.id))
+                    .find(|it| {
+                        it.parent == take.folder
+                            && it.name == take.name
+                            && !take.before.contains(&it.id)
+                            && !self.mcp_bridge.claimed_take_item_ids.contains(&it.id)
+                    })
                     .map(|it| it.id)
             };
             if let Some(item_id) = made {
+                self.mcp_bridge.claimed_take_item_ids.insert(item_id);
                 let _ = take.reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "ok": true,
                     "verified": true,
@@ -1504,6 +1545,9 @@ impl App {
             } else {
                 self.mcp_bridge.pending_takes.push_back(take);
             }
+        }
+        if self.mcp_bridge.pending_takes.is_empty() {
+            self.mcp_bridge.claimed_take_item_ids.clear();
         }
 
         // 2a''. Save back to object contents waiting for full ObjectProperties (from_task_id)
@@ -1592,18 +1636,19 @@ impl App {
 
         // 2b. Progress pending async RezScript creations awaiting task inventory
         let mut remaining_creations = VecDeque::new();
+        let me = self.world.agent_id;
         while let Some(mut creation) = self.mcp_bridge.pending_script_creations.pop_front() {
-            let new_item_id = self
+            let candidates: Vec<Uuid> = self
                 .build
                 .contents
                 .objects
                 .get(&creation.object_uuid)
                 .filter(|inv| !inv.loading)
-                .and_then(|inv| {
+                .map(|inv| {
                     inv.items
                         .iter()
-                        .rfind(|it| {
-                            (it.asset_type == 10 || it.inv_type == 10)
+                        .filter(|it| {
+                            matches_created_script(it, me, &creation.wanted_name)
                                 && !creation.known_script_ids.contains(&it.item_id)
                                 && !self.mcp_bridge.claimed_script_ids.contains(&it.item_id)
                                 && !self
@@ -1613,8 +1658,16 @@ impl App {
                                     .any(|c| c.object_uuid == creation.object_uuid && c.item_id == it.item_id)
                         })
                         .map(|it| it.item_id)
-                });
-            if let Some(item_id) = new_item_id {
+                        .collect()
+                })
+                .unwrap_or_default();
+            if candidates.len() > 1 {
+                let _ = creation.reply_tx.send(Err(McpError::Internal(format!(
+                    "ambiguous script creation: {} newly listed scripts matched '{}'; inspect object scripts and retry with script_item_id",
+                    candidates.len(),
+                    creation.wanted_name
+                ))));
+            } else if let Some(&item_id) = candidates.first() {
                 self.mcp_bridge.claimed_script_ids.insert(item_id);
                 let request = Uuid::new_v4();
                 let target = ScriptTarget {
@@ -1690,6 +1743,20 @@ impl App {
         // 2b''. Progress partial physics edits awaiting GetObjectPhysicsData.
         let mut remaining_physics = VecDeque::new();
         while let Some(edit) = self.mcp_bridge.pending_physics_edits.pop_front() {
+            let still_matches = self.world.main_region == Some(edit.handle)
+                && self
+                    .world
+                    .objects
+                    .index_of_uuid(&edit.object_uuid)
+                    .and_then(|i| self.world.objects.get(i))
+                    .is_some_and(|o| o.key.region == edit.handle && o.key.local_id == edit.local_id);
+            if !still_matches {
+                let _ = edit.reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "target prim {} (local_id {}) is no longer present in its original region",
+                    edit.object_uuid, edit.local_id
+                ))));
+                continue;
+            }
             let need_materials =
                 edit.density.is_none() || edit.friction.is_none() || edit.restitution.is_none() || edit.gravity_multiplier.is_none();
             let cached = self.build.physics.get(&edit.object_uuid).copied();
@@ -2545,21 +2612,28 @@ impl App {
                         return;
                     }
                 }
+                if !stop_distance.is_finite() || stop_distance <= 0.0 {
+                    let _ = reply_tx.send(Err(McpError::InvalidParams(
+                        "stop_distance must be a finite positive number".into(),
+                    )));
+                    return;
+                }
                 let now = Instant::now();
                 let pilot =
                     crate::autopilot::AutoPilot::start(self.world.agent.position, target, false, now).with_stop_distance(stop_distance);
+                let effective_stop_distance = pilot.stop_distance();
                 self.autopilot = Some(pilot);
                 self.mcp_bridge.mcp_walk = Some(McpWalk {
                     op_id,
                     target,
-                    stop_distance,
+                    stop_distance: effective_stop_distance,
                     deadline: (timeout_ms > 0).then(|| now + Duration::from_millis(timeout_ms)),
                     outcome: None,
                 });
                 let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "status": "moving",
                     "target": position,
-                    "stop_distance": stop_distance,
+                    "stop_distance": effective_stop_distance,
                     "timeout_ms": timeout_ms,
                     "flying": self.world.agent.flying,
                     "note": "poll avatar_movement_status for walk_outcome, or subscribe to the 'nav' event source",
@@ -4832,7 +4906,7 @@ impl App {
                 return Err(McpError::PermissionDenied("you do not have Modify rights on this object".into()));
             }
             match props {
-                Some(props) if (props.owner_mask & perm::MODIFY) == 0 => {
+                Some(props) if !crate::world::inventory::actions::can_modify_object(owner_id, props.owner_mask, self.world.agent_id) => {
                     return Err(McpError::PermissionDenied("object lacks Modify permission".into()));
                 }
                 None if !self.demo => {
@@ -5370,7 +5444,7 @@ impl App {
                 inv_type: 10,
                 flags: u32::from(is_lua),
                 sale_price: 10,
-                name: wanted_name,
+                name: wanted_name.clone(),
                 creation_date: now,
                 ..Default::default()
             };
@@ -5384,17 +5458,18 @@ impl App {
             self.build.contents_changed(object_uuid);
             self.build.request_contents(&self.world, idx, true);
             self.flush_build();
-            let immediate_new = self
+            let me = self.world.agent_id;
+            let immediate_candidates: Vec<Uuid> = self
                 .build
                 .contents
                 .objects
                 .get(&object_uuid)
                 .filter(|inv| !inv.loading)
-                .and_then(|inv| {
+                .map(|inv| {
                     inv.items
                         .iter()
-                        .rfind(|it| {
-                            (it.asset_type == 10 || it.inv_type == 10)
+                        .filter(|it| {
+                            matches_created_script(it, me, &wanted_name)
                                 && !known_script_ids.contains(&it.item_id)
                                 && !self.mcp_bridge.claimed_script_ids.contains(&it.item_id)
                                 && !self
@@ -5404,13 +5479,24 @@ impl App {
                                     .any(|c| c.object_uuid == object_uuid && c.item_id == it.item_id)
                         })
                         .map(|it| it.item_id)
-                });
-            let Some(new_id) = immediate_new else {
+                        .collect()
+                })
+                .unwrap_or_default();
+            if immediate_candidates.len() > 1 {
+                let _ = reply_tx.send(Err(McpError::Internal(format!(
+                    "ambiguous script creation: {} newly listed scripts matched '{}'; inspect object scripts and retry with script_item_id",
+                    immediate_candidates.len(),
+                    wanted_name
+                ))));
+                return;
+            }
+            let Some(&new_id) = immediate_candidates.first() else {
                 self.mcp_bridge.pending_script_creations.push_back(PendingScriptCreation {
                     handle,
                     local_id: object_local_id,
                     object_uuid,
                     known_script_ids,
+                    wanted_name,
                     script_name,
                     source_code,
                     source_bytes,
@@ -5662,16 +5748,23 @@ impl App {
                     restored += 1;
                 }
                 RollbackAction::RestoreEnvironment { time_of_day } => {
-                    if let Some(saved_local) = self.mcp_bridge.pre_lease_local_env.take() {
-                        self.world.eep.restore_local_snapshot(saved_local);
-                    } else if time_of_day == 0 {
-                        self.world.eep.clear_local();
-                    } else {
-                        self.world.eep.set_time_of_day(time_of_day);
+                    if let Some(saved_local) = self.mcp_bridge.pre_lease_local_env.as_ref() {
+                        if self.world.eep.restore_local_snapshot(saved_local.clone()) {
+                            self.mcp_bridge.pre_lease_local_env = None;
+                            self.panels.time_of_day = time_of_day;
+                            self.settings.time_of_day = time_of_day;
+                            restored += 1;
+                        }
+                    } else if !self.world.eep.rlva_locked {
+                        if time_of_day == 0 {
+                            self.world.eep.clear_local();
+                        } else {
+                            self.world.eep.set_time_of_day(time_of_day);
+                        }
+                        self.panels.time_of_day = time_of_day;
+                        self.settings.time_of_day = time_of_day;
+                        restored += 1;
                     }
-                    self.panels.time_of_day = time_of_day;
-                    self.settings.time_of_day = time_of_day;
-                    restored += 1;
                 }
                 RollbackAction::StopVoiceTransmit => {
                     self.mcp_bridge.voice_transmit_lease = None;
@@ -6619,6 +6712,60 @@ impl App {
             }
         }
 
+        // Resolve existing legacy materials BEFORE mutating textures so an
+        // uncached face material is fetched without overwriting unrelated
+        // normal/specular maps with defaults.
+        let mut resolved_legacy_puts: Option<Vec<(usize, u8, Uuid, crate::scene::legacy_mat::LegacyMaterial)>> = None;
+        if let Some(am) = alpha_mode {
+            let clamped_mode = am.min(3);
+            let obj_uuid = self.world.objects.get(idx).map(|o| o.full_id).unwrap_or_default();
+            let region_cap = self.world.regions.get(&handle).and_then(|r| {
+                r.caps.get("RenderMaterials").map(|url| crate::scene::legacy_mat::RegionCap {
+                    url,
+                    limits: r.materials_limits,
+                })
+            });
+            let mut puts = Vec::with_capacity(target_indices.len());
+            let mut any_loading = false;
+            for &fi in &target_indices {
+                let face_u8 = fi as u8;
+                let tf_mat_id = self
+                    .world
+                    .objects
+                    .get(idx)
+                    .and_then(|o| o.te.as_ref())
+                    .and_then(|t| t.faces.get(fi))
+                    .map(|tf| tf.material_id)
+                    .unwrap_or_default();
+                let pending = self
+                    .build
+                    .ui
+                    .legacy_pending
+                    .get(&(obj_uuid, face_u8))
+                    .filter(|(old, _)| *old == tf_mat_id)
+                    .and_then(|(_, m)| m.clone());
+                let legacy = if let Some(m) = pending {
+                    Some(m)
+                } else if tf_mat_id.is_nil() {
+                    Some(crate::scene::legacy_mat::LegacyMaterial::default())
+                } else {
+                    self.scene.legacy_mats.get(&tf_mat_id, region_cap).map(|m| (*m).clone())
+                };
+                if let Some(mut mat) = legacy {
+                    mat.diffuse_alpha_mode = clamped_mode;
+                    puts.push((idx, face_u8, tf_mat_id, mat));
+                } else {
+                    any_loading = true;
+                }
+            }
+            if any_loading {
+                return Err(McpError::Internal(
+                    "existing face material is still loading; requested fetch from region — retry shortly".into(),
+                ));
+            }
+            resolved_legacy_puts = Some(puts);
+        }
+
         let te_changed = resolved_texture.is_some()
             || color.is_some()
             || repeats.is_some()
@@ -6641,40 +6788,15 @@ impl App {
             }));
         }
 
-        if let Some(am) = alpha_mode {
-            let clamped_mode = am.min(3);
-            let mut puts = Vec::with_capacity(target_indices.len());
+        if let Some(resolved_puts) = resolved_legacy_puts {
             let obj_uuid = self.world.objects.get(idx).map(|o| o.full_id).unwrap_or_default();
-            for &fi in &target_indices {
-                let face_u8 = fi as u8;
-                let tf_mat_id = self
-                    .world
-                    .objects
-                    .get(idx)
-                    .and_then(|o| o.te.as_ref())
-                    .and_then(|t| t.faces.get(fi))
-                    .map(|tf| tf.material_id)
-                    .unwrap_or_default();
-                let pending = self
-                    .build
-                    .ui
-                    .legacy_pending
-                    .get(&(obj_uuid, face_u8))
-                    .filter(|(old, _)| *old == tf_mat_id)
-                    .and_then(|(_, m)| m.clone());
-                let mut legacy = pending
-                    .or_else(|| {
-                        (!tf_mat_id.is_nil())
-                            .then(|| self.scene.legacy_mats.peek(&tf_mat_id).map(|m| (*m).clone()))
-                            .flatten()
-                    })
-                    .unwrap_or_default();
-                legacy.diffuse_alpha_mode = clamped_mode;
+            let mut puts = Vec::with_capacity(resolved_puts.len());
+            for (obj_idx, face_u8, tf_mat_id, legacy) in resolved_puts {
                 self.build
                     .ui
                     .legacy_pending
                     .insert((obj_uuid, face_u8), (tf_mat_id, Some(legacy.clone())));
-                puts.push((idx, face_u8, Some(legacy)));
+                puts.push((obj_idx, face_u8, Some(legacy)));
             }
             self.build.legacy_put(&self.world, puts);
             self.flush_build();
@@ -7894,7 +8016,7 @@ impl App {
             let _ = reply_tx.send(Err(McpError::NotInWorld));
             return;
         };
-        let (idx, object_uuid) = match self.resolve_prim_by_local_id(local_id) {
+        let (idx, _) = match self.resolve_prim_by_local_id(local_id) {
             Ok(v) => v,
             Err(e) => {
                 let _ = reply_tx.send(Err(e));
@@ -7905,6 +8027,10 @@ impl App {
             let _ = reply_tx.send(Err(e));
             return;
         }
+        let Some(object_uuid) = self.world.objects.get(idx).map(|o| o.full_id) else {
+            let _ = reply_tx.send(Err(McpError::InvalidParams(format!("prim with local_id {local_id} not found"))));
+            return;
+        };
         let shape_type_u8 = match shape_type {
             Some(st) => match st.trim().to_ascii_lowercase().as_str() {
                 "prim" => Some(0),
@@ -7998,13 +8124,14 @@ impl App {
         animated_mesh: Option<bool>,
         baseline: Option<aurora_net::build::PhysicsParams>,
     ) -> Result<ViewerResponse, McpError> {
-        let (idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
+        let (idx, _) = self.resolve_prim_by_local_id(local_id)?;
         self.check_object_modify_permission(idx)?;
         let obj = self
             .world
             .objects
             .get(idx)
             .ok_or_else(|| McpError::InvalidParams(format!("prim with local_id {local_id} not found")))?;
+        let object_uuid = obj.full_id;
 
         let f = obj.update_flags;
         let phys_flag = physics.unwrap_or(f & crate::build::edits::FLAGS_USE_PHYSICS != 0);
@@ -8047,7 +8174,7 @@ impl App {
             obj_mut.update_flags = updated_flags;
         }
 
-        let final_shape_u8 = if has_physics_params {
+        let final_shape_opt = if has_physics_params {
             let base = baseline.unwrap_or_default();
             let params = aurora_net::build::PhysicsParams {
                 shape_type: shape_type.unwrap_or(base.shape_type),
@@ -8068,7 +8195,7 @@ impl App {
                 phantom: phan_flag,
                 params,
             }));
-            params.shape_type
+            Some(params.shape_type)
         } else {
             self.send(NetCommand::Build(BuildCmd::SetFlags {
                 handle,
@@ -8077,14 +8204,17 @@ impl App {
                 temporary: temp_flag,
                 phantom: phan_flag,
             }));
-            baseline.map_or(0, |b| b.shape_type)
+            baseline
+                .or_else(|| self.build.physics.get(&object_uuid).copied())
+                .map(|b| b.shape_type)
         };
 
         let animated_flag = self.world.objects.get(idx).is_some_and(object_is_animated_mesh);
-        let shape_label = match final_shape_u8 {
-            2 => "convex_hull",
-            1 => "none",
-            _ => "prim",
+        let shape_label = match final_shape_opt {
+            Some(0) => "prim",
+            Some(1) => "none",
+            Some(2) => "convex_hull",
+            _ => "unknown",
         };
 
         Ok(ViewerResponse::Json(json!({
@@ -8431,36 +8561,92 @@ impl App {
             return Err(McpError::NotInWorld);
         };
         let target = Uuid::parse_str(avatar_uuid_str.trim()).map_err(|e| McpError::InvalidParams(format!("invalid avatar UUID: {e}")))?;
-
-        let local_id = self.world.parcel.as_ref().map(|p| p.local_id).unwrap_or(1);
-        let flags = if list.eq_ignore_ascii_case("ban") || list.eq_ignore_ascii_case("blacklist") {
-            AL_BAN
+        let is_add = if action.eq_ignore_ascii_case("add") {
+            true
+        } else if action.eq_ignore_ascii_case("remove") {
+            false
         } else {
-            AL_ACCESS
+            return Err(McpError::InvalidParams(format!(
+                "invalid action '{action}'; expected 'add' or 'remove'"
+            )));
+        };
+        let is_ban = if list.eq_ignore_ascii_case("ban") || list.eq_ignore_ascii_case("blacklist") {
+            true
+        } else if list.eq_ignore_ascii_case("allow") || list.eq_ignore_ascii_case("access") {
+            false
+        } else {
+            return Err(McpError::InvalidParams(format!("invalid list '{list}'; expected 'allow' or 'ban'")));
         };
 
-        let entries = if action.eq_ignore_ascii_case("add") {
-            vec![AccessEntry {
-                id: target,
-                time: 0,
-                flags: 0,
-            }]
-        } else {
-            Vec::new()
+        let Some(local_id) = self.world.parcel.as_ref().map(|p| p.local_id) else {
+            return Err(McpError::Internal(
+                "current parcel information is not loaded yet; retry shortly".into(),
+            ));
+        };
+        let flags = if is_ban { AL_BAN } else { AL_ACCESS };
+
+        let selected_matches = self
+            .world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|s| s.handle == handle && s.local_id() == Some(local_id));
+        if !selected_matches {
+            let region_size = self
+                .world
+                .main()
+                .map_or((256.0, 256.0), |r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32));
+            self.world.land.select_at(handle, self.world.agent.position, region_size);
+            for cmd in self.world.land.take_commands() {
+                self.mcp_send(cmd)?;
+            }
+            return Err(McpError::Internal(
+                "parcel access/ban list is not loaded yet; requested parcel selection and access lists — retry shortly".into(),
+            ));
+        }
+        let list_loaded = self
+            .world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|s| if is_ban { s.bans_loaded } else { s.access_loaded });
+        if !list_loaded {
+            self.mcp_send(NetCommand::Land(LandCommand::AccessListRequest { handle, local_id, flags }))?;
+            return Err(McpError::Internal("parcel access/ban list is loading; retry shortly".into()));
+        }
+
+        // Preserve all existing entries on the parcel list while applying only
+        // the requested add or remove mutation.
+        let entries = {
+            let sel = self.world.land.sel.as_mut().expect("checked parcel selection above");
+            let current = if is_ban { &mut sel.bans } else { &mut sel.access };
+            if is_add {
+                if !current.iter().any(|e| e.id == target) {
+                    current.push(AccessEntry {
+                        id: target,
+                        time: 0,
+                        flags: 0,
+                    });
+                }
+            } else {
+                current.retain(|e| e.id != target);
+            }
+            current.clone()
         };
 
         self.mcp_send(NetCommand::Land(LandCommand::AccessListUpdate {
             handle,
             local_id,
             flags,
-            entries,
+            entries: entries.clone(),
         }))?;
 
         Ok(ViewerResponse::Json(json!({
             "ok": true,
-            "action": action,
-            "list": if flags == AL_BAN { "ban" } else { "allow" },
+            "action": if is_add { "add" } else { "remove" },
+            "list": if is_ban { "ban" } else { "allow" },
             "avatar_uuid": target.to_string(),
+            "entry_count": entries.len(),
         })))
     }
 
@@ -8778,12 +8964,7 @@ impl App {
             return Err(McpError::InvalidParams("Environment is locked by RLVa @setenv".into()));
         }
 
-        let previous_time_of_day = self.panels.time_of_day;
-        self.mcp_bridge
-            .pre_lease_local_env
-            .get_or_insert_with(|| self.world.eep.snapshot_local());
-
-        // Validate all parameters before mutating environment state.
+        // Validate all parameters before capturing a pre-lease snapshot or mutating environment state.
         let parsed_preset: Option<u8> = match preset_str {
             None => None,
             Some(preset) => Some(match preset.trim().to_ascii_lowercase().as_str() {
@@ -8810,6 +8991,11 @@ impl App {
                 Some(Uuid::parse_str(water_uuid.trim()).map_err(|e| McpError::InvalidParams(format!("invalid water UUID: {e}")))?)
             }
         };
+
+        let previous_time_of_day = self.panels.time_of_day;
+        self.mcp_bridge
+            .pre_lease_local_env
+            .get_or_insert_with(|| self.world.eep.snapshot_local());
 
         if let Some(tod) = parsed_preset {
             if tod == 0 {

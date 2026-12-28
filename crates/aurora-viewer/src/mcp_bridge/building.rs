@@ -7,7 +7,7 @@ use super::*;
 use crate::build::materials::GltfUpdate;
 use aurora_assets::material::{AlphaMode, PbrOverride, TextureTransform};
 use aurora_net::RegionHandle;
-use aurora_net::build::{BuildCmd, TransformUpdate, perm};
+use aurora_net::build::{BuildCmd, TransformUpdate};
 use aurora_prim::extra::{
     FlexibleParams, LightParams, PARAMS_FLEXIBLE, PARAMS_LIGHT, PARAMS_SCULPT, pack_flexible, pack_light, pack_sculpt,
 };
@@ -27,6 +27,7 @@ pub(super) struct PendingDuplicate {
 }
 
 pub(super) struct PendingMediaEdit {
+    handle: RegionHandle,
     local_id: u32,
     object_uuid: Uuid,
     face: u8,
@@ -79,6 +80,13 @@ struct PrimSnapshot {
     touched_media: bool,
     touched_gltf: bool,
     touched_legacy: bool,
+    /// True when a root transform moved the entire linkset (`linked: true`).
+    linked_root_moved: bool,
+    /// True when a root transform also ran with `root_only: true` (`linked: false`).
+    root_only_moved: bool,
+    /// Pre-transaction poses `(local_id, idx, pos, rot, scale)` of linked children
+    /// when a root prim is transformed in a transaction.
+    linked_children: Vec<(u32, usize, Vec3, Quat, Vec3)>,
 }
 
 /// Pure helper computing batched [`TransformUpdate`]s for a linkset/group
@@ -193,6 +201,17 @@ fn parse_uuid_value(v: &Value, field: &str) -> Result<Uuid, McpError> {
     Uuid::parse_str(s).map_err(|e| McpError::InvalidParams(format!("invalid UUID for '{field}': {e}")))
 }
 
+fn parse_finite_f32(v: &Value, key: &str, index: usize) -> Result<f32, McpError> {
+    let n = v
+        .as_f64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}[{index}]' must be a finite number")))?;
+    let f = n as f32;
+    if !f.is_finite() {
+        return Err(McpError::InvalidParams(format!("'{key}[{index}]' must be a finite f32 value")));
+    }
+    Ok(f)
+}
+
 fn json_f32_3(v: Option<&Value>, key: &str) -> Result<Option<[f32; 3]>, McpError> {
     let Some(val) = v else { return Ok(None) };
     let arr = val
@@ -202,9 +221,9 @@ fn json_f32_3(v: Option<&Value>, key: &str) -> Result<Option<[f32; 3]>, McpError
         return Err(McpError::InvalidParams(format!("'{key}' must have 3 numbers")));
     }
     Ok(Some([
-        arr[0].as_f64().unwrap_or(0.0) as f32,
-        arr[1].as_f64().unwrap_or(0.0) as f32,
-        arr[2].as_f64().unwrap_or(0.0) as f32,
+        parse_finite_f32(&arr[0], key, 0)?,
+        parse_finite_f32(&arr[1], key, 1)?,
+        parse_finite_f32(&arr[2], key, 2)?,
     ]))
 }
 
@@ -217,10 +236,10 @@ fn json_f32_4(v: Option<&Value>, key: &str) -> Result<Option<[f32; 4]>, McpError
         return Err(McpError::InvalidParams(format!("'{key}' must have 4 numbers")));
     }
     Ok(Some([
-        arr[0].as_f64().unwrap_or(0.0) as f32,
-        arr[1].as_f64().unwrap_or(0.0) as f32,
-        arr[2].as_f64().unwrap_or(0.0) as f32,
-        arr[3].as_f64().unwrap_or(1.0) as f32,
+        parse_finite_f32(&arr[0], key, 0)?,
+        parse_finite_f32(&arr[1], key, 1)?,
+        parse_finite_f32(&arr[2], key, 2)?,
+        parse_finite_f32(&arr[3], key, 3)?,
     ]))
 }
 
@@ -258,7 +277,13 @@ impl App {
             if let Some(obj) = self.world.objects.get(idx) {
                 if self.world.god_level < crate::world::inventory::actions::GOD_MAINTENANCE && !self.demo {
                     match self.build.props.get(&obj.full_id) {
-                        Some(props) if (props.owner_mask & perm::COPY) == 0 => {
+                        Some(props)
+                            if !crate::world::inventory::actions::can_copy_object(
+                                props.owner_id,
+                                props.owner_mask,
+                                self.world.agent_id,
+                            ) =>
+                        {
                             let _ = reply_tx.send(Err(McpError::PermissionDenied(format!("prim {lid} lacks Copy permission"))));
                             return;
                         }
@@ -620,6 +645,17 @@ impl App {
                     });
                     legacy_faces.push((face_u8, tf_mat_id, legacy));
                 }
+                let is_root = o.parent_id == 0;
+                let linked_children = if is_root {
+                    self.world
+                        .objects
+                        .iter()
+                        .filter(|(_, child)| child.key.region == handle && child.parent_id == local_id)
+                        .map(|(cidx, child)| (child.key.local_id, cidx, child.position, child.rotation, child.scale))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 PrimSnapshot {
                     idx,
                     local_id,
@@ -646,12 +682,28 @@ impl App {
                     touched_media: false,
                     touched_gltf: false,
                     touched_legacy: false,
+                    linked_root_moved: false,
+                    root_only_moved: false,
+                    linked_children,
                 }
             });
             match kind {
                 "metadata" => snap.touched_metadata = true,
-                "transform" if op.get("name").is_some() || op.get("description").is_some() => {
-                    snap.touched_metadata = true;
+                "transform" => {
+                    if op.get("name").is_some() || op.get("description").is_some() {
+                        snap.touched_metadata = true;
+                    }
+                    let has_pose = op.get("position").is_some()
+                        || op.get("rotation_quat").is_some()
+                        || op.get("rotation_euler_deg").is_some()
+                        || op.get("scale").is_some();
+                    if has_pose && self.world.objects.get(idx).is_some_and(|o| o.parent_id == 0) {
+                        if op.get("root_only").and_then(Value::as_bool).unwrap_or(false) {
+                            snap.root_only_moved = true;
+                        } else {
+                            snap.linked_root_moved = true;
+                        }
+                    }
                 }
                 "physics" => {
                     snap.touched_physics_params = true;
@@ -791,7 +843,13 @@ impl App {
                 let Some(handle) = self.world.main_region else {
                     return Err(McpError::NotInWorld);
                 };
-                let (_idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
+                let (idx, _) = self.resolve_prim_by_local_id(local_id)?;
+                let object_uuid = self
+                    .world
+                    .objects
+                    .get(idx)
+                    .ok_or_else(|| McpError::InvalidParams(format!("prim {local_id} not found")))?
+                    .full_id;
                 let shape_type = match op.get("shape_type").and_then(Value::as_str) {
                     Some(st) => match st.trim().to_ascii_lowercase().as_str() {
                         "prim" => Some(0),
@@ -869,17 +927,38 @@ impl App {
                 o.material_dirty = true;
             }
         }
-        self.send(NetCommand::Build(BuildCmd::Transform {
-            handle,
-            updates: vec![TransformUpdate {
-                local_id: snap.local_id,
-                position: Some(snap.position),
-                rotation: Some(snap.rotation),
-                scale: Some(snap.scale),
-                linked: false,
-                uniform: false,
-            }],
-        }));
+        let restore_linked = snap.linked_root_moved && !snap.root_only_moved;
+        let mut updates = vec![TransformUpdate {
+            local_id: snap.local_id,
+            position: Some(snap.position),
+            rotation: Some(snap.rotation),
+            scale: Some(snap.scale),
+            linked: restore_linked,
+            uniform: false,
+        }];
+        if snap.linked_root_moved || snap.root_only_moved {
+            for &(clid, cidx, cpos, crot, cscale) in &snap.linked_children {
+                if let Some(child) = self.world.objects.get_mut(cidx)
+                    && child.key.region == handle
+                    && child.key.local_id == clid
+                {
+                    child.position = cpos;
+                    child.rotation = crot;
+                    child.scale = cscale;
+                }
+                if !restore_linked {
+                    updates.push(TransformUpdate {
+                        local_id: clid,
+                        position: Some(cpos),
+                        rotation: Some(crot),
+                        scale: Some(cscale),
+                        linked: false,
+                        uniform: false,
+                    });
+                }
+            }
+        }
+        self.send(NetCommand::Build(BuildCmd::Transform { handle, updates }));
         self.build.set_shape(&mut self.world, snap.idx, snap.volume);
         if let Some(te) = &snap.te {
             let num_faces = self.build.num_faces(&self.world, snap.idx);
@@ -1308,10 +1387,10 @@ impl App {
         spec: Value,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
-        if self.world.main_region.is_none() {
+        let Some(handle) = self.world.main_region else {
             let _ = reply_tx.send(Err(McpError::NotInWorld));
             return;
-        }
+        };
         let (idx, _) = match self.resolve_prim_by_local_id(local_id) {
             Ok(v) => v,
             Err(e) => {
@@ -1337,6 +1416,7 @@ impl App {
             self.build.media_get(&self.world, idx);
             self.flush_build();
             self.mcp_bridge.pending_media_edits.push_back(PendingMediaEdit {
+                handle,
                 local_id,
                 object_uuid: obj_uuid,
                 face,
@@ -1355,7 +1435,19 @@ impl App {
     pub(super) fn poll_mcp_prim_set_media(&mut self) {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_media_edits) {
-            if self.build.object_media(&self.media, &p.object_uuid).is_some() {
+            let still_matches = self.world.main_region == Some(p.handle)
+                && self
+                    .world
+                    .objects
+                    .index_of_uuid(&p.object_uuid)
+                    .and_then(|i| self.world.objects.get(i))
+                    .is_some_and(|o| o.key.region == p.handle && o.key.local_id == p.local_id);
+            if !still_matches {
+                let _ = p.reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "target prim {} (local_id {}) is no longer present in its original region",
+                    p.object_uuid, p.local_id
+                ))));
+            } else if self.build.object_media(&self.media, &p.object_uuid).is_some() {
                 let resp = self.handle_mcp_prim_set_media(p.local_id, p.face, p.clear, &p.spec);
                 let _ = p.reply_tx.send(resp);
             } else if now.duration_since(p.started) >= p.deadline {
@@ -1667,5 +1759,26 @@ impl App {
             "ok": true,
             "local_id": local_id,
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_json_f32_vectors_reject_invalid_and_non_finite_components() {
+        assert_eq!(
+            json_f32_3(Some(&json!([1.0, 2.5, -3.0])), "position").unwrap(),
+            Some([1.0, 2.5, -3.0])
+        );
+        assert_eq!(
+            json_f32_4(Some(&json!([0.1, 0.2, 0.3, 1.0])), "color").unwrap(),
+            Some([0.1, 0.2, 0.3, 1.0])
+        );
+        assert!(json_f32_3(Some(&json!([1, "bad", 3])), "position").is_err());
+        assert!(json_f32_4(Some(&json!([1, 2, null, 4])), "color").is_err());
+        assert!(json_f32_3(Some(&json!([1e308, 0.0, 0.0])), "position").is_err());
+        assert!(json_f32_4(Some(&json!([0.0, 0.0, 0.0, 1e308])), "rotation_quat").is_err());
     }
 }

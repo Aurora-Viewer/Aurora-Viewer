@@ -24538,7 +24538,9 @@ impl App {
                         }
                         ui::chat::ConvAction::Contacts(c) => contact_actions.push(c),
                         ui::chat::ConvAction::People(pa) => contacts_people.push(pa),
-                        ui::chat::ConvAction::OpenIm(id) => self.world.start_text_conference(vec![id]),
+                        ui::chat::ConvAction::OpenIm(id) => {
+                            let _ = self.world.start_text_conference(vec![id]);
+                        }
                         ui::chat::ConvAction::StartGroupChat(group) => self.world.start_group_chat(group, true),
                         // LLIMModel::sendTypingState: to the resident, in
                         // the session of the two of us (agent XOR other)

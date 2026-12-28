@@ -282,6 +282,7 @@ impl App {
     }
 
     pub(crate) fn mcp_on_contents_copy_created(&mut self, request_id: Uuid, folder: Uuid) {
+        let mut matched = false;
         for p in &mut self.mcp_bridge.pending_contents {
             if let Stage::Copied {
                 request_id: id,
@@ -293,7 +294,11 @@ impl App {
             {
                 *resolved_folder = Some(folder);
                 *last_checked_gen = None;
+                matched = true;
             }
+        }
+        if !matched {
+            self.mcp_bridge.early_copied_folders.insert(request_id, Ok(folder));
         }
     }
 
@@ -306,6 +311,7 @@ impl App {
                 return;
             }
         }
+        self.mcp_bridge.early_copied_folders.insert(request_id, Err(reason));
     }
 
     /// Correlates a `NetEvent::InventoryContentSaved` reply for a task notecard
@@ -589,32 +595,16 @@ impl App {
                         (owner_mask & perm::TRANSFER) != 0
                     ))));
                 }
-                let set = |m: u32, bit: u32, on: Option<bool>| match on {
-                    Some(true) => m | bit,
-                    Some(false) => m & !bit,
-                    None => m,
+                let next = match crate::world::inventory::actions::next_owner_mask_update(
+                    it.next_owner_mask,
+                    it.base_mask,
+                    copy,
+                    modify,
+                    transfer,
+                ) {
+                    Ok(mask) => mask,
+                    Err(reason) => return Some(Err(McpError::PermissionDenied(format!("{reason} on '{}'", it.name)))),
                 };
-                if modify == Some(true) && (it.base_mask & perm::MODIFY) == 0 {
-                    return Some(Err(McpError::PermissionDenied(format!(
-                        "cannot grant next-owner Modify on '{}' without base Modify permission",
-                        it.name
-                    ))));
-                }
-                if copy == Some(true) && (it.base_mask & perm::COPY) == 0 {
-                    return Some(Err(McpError::PermissionDenied(format!(
-                        "cannot grant next-owner Copy on '{}' without base Copy permission",
-                        it.name
-                    ))));
-                }
-                let mut next = it.next_owner_mask;
-                next = set(next, perm::COPY, copy);
-                next = set(next, perm::MODIFY, modify);
-                next = set(next, perm::TRANSFER, transfer);
-                if (next & (perm::COPY | perm::TRANSFER)) == 0 {
-                    next |= perm::TRANSFER;
-                }
-                // never more than the owner may give
-                next &= it.base_mask | perm::MOVE;
                 let mut updated = it.clone();
                 updated.next_owner_mask = next;
                 let (handle, local_id) = {
@@ -654,21 +644,20 @@ impl App {
                         "this object cannot have its next-owner permissions changed; requires ownership and Transfer rights".into(),
                     )));
                 }
-                if modify == Some(true) && (pr.base_mask & perm::MODIFY) == 0 {
-                    return Some(Err(McpError::PermissionDenied(
-                        "cannot grant next-owner Modify without base Modify permission".into(),
-                    )));
-                }
-                if copy == Some(true) && (pr.base_mask & perm::COPY) == 0 {
-                    return Some(Err(McpError::PermissionDenied(
-                        "cannot grant next-owner Copy without base Copy permission".into(),
-                    )));
-                }
+                let next = match crate::world::inventory::actions::next_owner_mask_update(
+                    pr.next_owner_mask,
+                    pr.base_mask,
+                    copy,
+                    modify,
+                    transfer,
+                ) {
+                    Ok(mask) => mask,
+                    Err(reason) => return Some(Err(McpError::PermissionDenied(reason.to_owned()))),
+                };
                 let (handle, local_id) = {
                     let o = self.world.objects.get(idx)?;
                     (o.key.region, o.key.local_id)
                 };
-                let mut next = pr.next_owner_mask;
                 for (bit, on) in [(perm::COPY, copy), (perm::MODIFY, modify), (perm::TRANSFER, transfer)] {
                     if let Some(on) = on {
                         self.send(NetCommand::Build(BuildCmd::SetPermissions {
@@ -678,14 +667,8 @@ impl App {
                             set: on,
                             mask: bit,
                         }));
-                        if on {
-                            next |= bit;
-                        } else {
-                            next &= !bit;
-                        }
                     }
                 }
-                next &= pr.base_mask | perm::MOVE;
                 self.flush_build();
                 self.relist(p.object_uuid);
                 p.stage = Stage::Verify {
@@ -711,10 +694,15 @@ impl App {
                 let names: Vec<String> = items.iter().map(|it| it.name.clone()).collect();
                 match self.mcp_copy_contents(p.object_uuid, name, items) {
                     Ok(request_id) => {
+                        let (resolved_folder, error) = match self.mcp_bridge.early_copied_folders.remove(&request_id) {
+                            Some(Ok(folder)) => (Some(folder), None),
+                            Some(Err(err)) => (None, Some(err)),
+                            None => (None, None),
+                        };
                         p.stage = Stage::Copied {
                             request_id,
-                            resolved_folder: None,
-                            error: None,
+                            resolved_folder,
+                            error,
                             names,
                             last_checked_gen: None,
                         };
@@ -806,6 +794,26 @@ impl App {
         if let Err(e) = self.check_object_modify_permission(idx) {
             return Some(Err(e));
         }
+        // Validate every drop rule (RLVa, worn items, marketplace, attachments,
+        // Modify/Transfer/Copy, accepts) BEFORE removing any existing item or dropping.
+        let drops = match crate::build::contents_drop::plan(
+            &self.world,
+            &[inventory_item],
+            idx,
+            !running,
+            crate::build::contents_drop::Target::Panel,
+        ) {
+            Ok(d) if !d.is_empty() => d,
+            Ok(_) => {
+                return Some(Err(McpError::InvalidParams(format!("'{}' cannot go into this object", item.name))));
+            }
+            Err(reason) => {
+                return Some(Err(McpError::PermissionDenied(format!(
+                    "'{}' cannot go into this object ({reason})",
+                    item.name
+                ))));
+            }
+        };
         let matches: Vec<&TaskItem> = items.iter().filter(|it| !it.is_folder && it.name == item.name).collect();
         if matches.len() > 1 {
             return Some(Err(McpError::InvalidParams(format!(
@@ -836,11 +844,8 @@ impl App {
             };
             return None;
         }
-        let Some(drop) = crate::build::contents_drop::item_drop(&self.world, idx, &item, running) else {
-            return Some(Err(McpError::InvalidParams(format!("'{}' cannot go into this object", item.name))));
-        };
         let before: HashSet<Uuid> = items.iter().map(|it| it.item_id).collect();
-        self.build.drop_inventory(&mut self.world, idx, vec![drop]);
+        self.build.drop_inventory(&mut self.world, idx, drops);
         self.flush_build();
         self.relist(p.object_uuid);
         let mut summary = note;
