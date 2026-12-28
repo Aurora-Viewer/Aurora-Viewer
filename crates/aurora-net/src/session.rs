@@ -8490,7 +8490,23 @@ mod event_queue_tests {
         session.on_command(NetCommand::Land(LandCommand::EnvironmentRequest { handle, local_id: 43 }));
         assert!(received.try_iter().any(|event| matches!(
             event,
-            (_, NetEvent::Land(LandEvent::Environment { handle: h, local_id: 43, result: Err(_) })) if h == handle
+            (_, NetEvent::Land(LandEvent::Environment { handle: h, local_id: 43, request: None, result: Err(_) })) if h == handle
+        )));
+        // an update's answer names the update, a failure's too
+        let id = Uuid::from_u128(9);
+        session.on_command(NetCommand::Land(LandCommand::EnvironmentApplyDay {
+            handle,
+            local_id: 43,
+            track: None,
+            day: aurora_llsd::Llsd::new_map(),
+            flags: 0,
+            day_length: -1,
+            day_offset: -1,
+            request: Some(id),
+        }));
+        assert!(received.try_iter().any(|event| matches!(
+            event,
+            (_, NetEvent::Land(LandEvent::Environment { request: Some(r), result: Err(_), .. })) if r == id
         )));
     }
 

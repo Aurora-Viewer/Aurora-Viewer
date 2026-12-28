@@ -95,7 +95,7 @@ $e = Get-Entry (New-Node 21 -Author 'dependabot[bot]' -Bot)
 Assert-Queue ($e.SkipKind -eq 'Bot') 'a bot''s PR is left out'
 $e = Get-Entry (New-Node 22 -Draft)
 Assert-Queue ($e.SkipKind -eq 'Draft') 'a draft is left out'
-foreach ($l in 'on-hold', 'waiting-for-slot', 'needs-description') {
+foreach ($l in 'on-hold', 'waiting-for-slot', 'needs-description', 'needs-viewer-test') {
     $e = Get-Entry (New-Node 23 -Labels $l)
     Assert-Queue ($e.SkipKind -eq 'Label') "the $l label is left out"
 }

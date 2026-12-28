@@ -186,3 +186,52 @@ fn a_refusal_gives_back_a_notice_but_no_progress() {
     vf.unsay(refusal, None, 50.1);
     assert_eq!(line(&vf), Some(notice.to_owned()));
 }
+
+/// What a photo lacks (#7166) is read before the progress of its saving, and
+/// does not put away a refusal.
+#[test]
+fn what_a_photo_lacks_stays_over_its_saving() {
+    let line = |vf: &Viewfinder| vf.message.as_ref().map(|(text, error, until)| (text.clone(), *error, *until));
+    let mut vf = Viewfinder::default();
+    vf.busy("Drawing", 9.9);
+    vf.say_lacking("Taken without ray tracing", 10.0, 5.0);
+    vf.busy("Saving", 14.9);
+    assert_eq!(line(&vf), Some(("Taken without ray tracing".to_owned(), false, 15.0)));
+    vf.busy("Saving", 15.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some("Saving".to_owned()));
+    // a photo that failed is said at once
+    vf.say_lacking("Taken without ray tracing", 20.0, 5.0);
+    vf.say("Not saved", true, 20.1);
+    assert_eq!(line(&vf).map(|l| l.0), Some("Not saved".to_owned()));
+    // after a refusal, not over it
+    vf.say_refusal("A window is open", 30.0);
+    vf.say_lacking("Taken without ray tracing", 30.5, 5.0);
+    assert_eq!(line(&vf), Some(("A window is open".to_owned(), false, 32.6)));
+    vf.unsay("A window is open", None, 31.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some("Taken without ray tracing".to_owned()));
+}
+
+/// #7166: it is shown for its own time after a refusal too, whichever of the
+/// two came first; an outcome after it, for an outcome's.
+#[test]
+fn what_a_photo_lacks_keeps_its_time_under_a_refusal() {
+    let (lacks, refusal) = ("Taken without ray tracing", "A window is open");
+    let line = |vf: &Viewfinder| vf.message.clone();
+    let mut vf = Viewfinder::default();
+    // said under the refusal
+    vf.say_refusal(refusal, 30.0);
+    vf.say_lacking(lacks, 30.5, 5.0);
+    vf.unsay(refusal, None, 31.0);
+    assert_eq!(line(&vf), Some((lacks.to_owned(), false, 36.0)));
+    vf.busy("Saving", 35.9);
+    assert_eq!(line(&vf).map(|l| l.0), Some(lacks.to_owned()), "read before the progress");
+    // covered by it
+    vf.say_lacking(lacks, 40.0, 5.0);
+    vf.say_refusal(refusal, 41.0);
+    vf.unsay(refusal, None, 42.0);
+    assert_eq!(line(&vf), Some((lacks.to_owned(), false, 47.0)));
+    vf.say_refusal(refusal, 43.0);
+    vf.say_outcome("LUT imported", false, 43.5);
+    vf.unsay(refusal, None, 44.0);
+    assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 46.6)));
+}

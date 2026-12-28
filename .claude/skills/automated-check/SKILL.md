@@ -70,9 +70,9 @@ the review threads, `issues/<n>/comments` the conversation.
   the human asks for it (a test). A merged PR's B2 is ➖ "merged", and what it
   finds is already in `main` (section 6).
 - **Held back by a label** (`on-hold`, `waiting-for-slot`,
-  `needs-description`): checked all the same, since this is a first pass and
-  not a review (AGENTS.md section 9 keeps the reviews off them); the label is
-  a note.
+  `needs-description`, `needs-viewer-test`): checked all the same, since this
+  is a first pass and not a review (AGENTS.md section 9 keeps the reviews off
+  them); the label is a note.
 - **Team or outside contributor**: from `author_association`. `OWNER` or
   `MEMBER` is the team, from a fork too; anything else is an outside
   contributor, whatever branch the PR comes from.
