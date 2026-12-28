@@ -6085,7 +6085,7 @@ pub fn events() -> Vec<NetEvent> {
     // Keep the manual click-action targets unobstructed. Reserve the same
     // ids so other demo objects and replies retain their identities.
     // AURORA_DEMO_TEXANIM puts its own panels there.
-    let texanim = std::env::var_os("AURORA_DEMO_TEXANIM").is_some();
+    let texanim = sprite::active();
     if !std::env::var("AURORA_DEMO_ACTIONS").is_ok_and(|m| m == "1") && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_none() && !texanim {
         let yaw = 0.4f32.atan2(0.8);
         let across = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);

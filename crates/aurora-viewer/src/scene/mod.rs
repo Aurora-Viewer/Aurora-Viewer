@@ -2215,6 +2215,16 @@ fn stacked_layer_rank(pass: Pass, te_index: u8) -> u32 {
     }
 }
 
+/// Transform (repeats and offsets, rotation) of a legacy normal or specular
+/// map on a face whose texture animation is a still frame: the diffuse
+/// map's, unless its own is the identity, which moves nothing
+/// (LLFace::getGeometryVolume, `tex_anim` and XFORM_BLINNPHONG_NORMAL /
+/// _SPECULAR, indra/newview/llface.cpp).
+fn still_frame_map(own: ([f32; 4], f32), diffuse: ([f32; 4], f32)) -> ([f32; 4], f32) {
+    let identity = own.0 == [1.0, 1.0, 0.0, 0.0] && own.1.sin_cos() == (0.0, 1.0);
+    if identity { own } else { diffuse }
+}
+
 /// Whether a texture animation set on `anim_face` (-1 = ALL_SIDES) moves
 /// face `fi`: see [`tex_anim_record`].
 fn tex_anim_targets(anim_face: i8, fi: usize) -> bool {
@@ -5925,8 +5935,16 @@ impl Scene {
                             .textures
                             .acquire_map(renderer, lm.specular_map, TexSource::Asset, ReadAs::Shine);
                     }
-                    rec.mat_uv = lm.normal_st;
-                    rec.spec_uv = lm.specular_st;
+                    let (mut normal, mut specular) = ((lm.normal_st, lm.normal_rot), (lm.specular_st, lm.specular_rot));
+                    if o.tex_anim
+                        .is_some_and(|a| tex_anim_targets(a.face, fi) && crate::world::objects::is_still_frame(&a))
+                    {
+                        let diffuse = (rec.uv_st, rec.params[0]);
+                        normal = still_frame_map(normal, diffuse);
+                        specular = still_frame_map(specular, diffuse);
+                    }
+                    rec.mat_uv = normal.0;
+                    rec.spec_uv = specular.0;
                     // without a specular map the material's specular color, exponent
                     // and environment are ignored: the face's shininess (none / low /
                     // medium / high) stands for all three (LLVolumeGeometryManager)
@@ -5942,7 +5960,7 @@ impl Scene {
                             lm.env_intensity as f32 / 255.0,
                         )
                     };
-                    rec.legacy = [lm.normal_rot, lm.specular_rot, gloss, env];
+                    rec.legacy = [normal.1, specular.1, gloss, env];
                     legacy_glare = gloss > 0.0 || env > 0.0;
                     rec.spec_color = [lin(spec_rgb[0]), lin(spec_rgb[1]), lin(spec_rgb[2]), 1.0];
                     rec.params[3] = lm.alpha_cutoff as f32 / 255.0;
@@ -10079,6 +10097,40 @@ mod tests {
         // A face the object does not have (face 2 on a one-face mesh)
         // animates nothing: face 0 stays still, as in the Legacy Viewer.
         assert!((0..1).all(|fi| !tex_anim_targets(2, fi)));
+    }
+
+    #[test]
+    fn a_still_frame_is_drawn_from_the_texture_entry_alone() {
+        let clock = aurora_render::tex_anim::AnimClock::new(Instant::now());
+        let mut world = World::new(Arc::new(avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world
+            .objects
+            .index_of(&crate::world::objects::ObjKey {
+                region: crate::demo::HANDLE,
+                local_id: 101,
+            })
+            .expect("a demo prim");
+        let o = world.objects.get_mut_untracked(idx).expect("a demo prim");
+        for (rate, animated) in [(0.0, false), (f32::NAN, false), (1.0, true)] {
+            o.tex_anim = Some(aurora_net::objects::TextureAnim {
+                mode: 1,
+                face: -1,
+                size_x: 4,
+                size_y: 4,
+                rate,
+                ..Default::default()
+            });
+            assert_eq!(tex_anim_record(o, 0, &TextureFace::default(), clock).is_some(), animated);
+        }
+        // its relief follows the texture, but for a map left as it is
+        let diffuse = ([0.25, 0.25, 0.125, -0.125], 0.5);
+        assert_eq!(still_frame_map(([0.25, 0.25, -0.375, 0.375], 0.0), diffuse), diffuse);
+        assert_eq!(still_frame_map(([1.0, 1.0, 0.0, 0.0], 0.25), diffuse), diffuse);
+        let plain = ([1.0, 1.0, 0.0, 0.0], 0.0);
+        assert_eq!(still_frame_map(plain, diffuse), plain);
     }
 
     #[test]

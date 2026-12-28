@@ -917,7 +917,11 @@ impl super::World {
         for &i in &tree {
             if let Some(o) = self.objects.get(i) {
                 self.scripted_camera.clear(o.full_id);
-                kept.push((o.key, crate::build::replace::demo_update(o)));
+                let mut u = crate::build::replace::demo_update(o);
+                // (its still frame is in the texture entry kept; back in the
+                // world, the simulator's answer brings the animation anew)
+                u.texture_anim = o.copied_tex_anim();
+                kept.push((o.key, u));
             }
         }
         log::info!("derender {by}: {} objects out of the world", kept.len());
@@ -1353,6 +1357,85 @@ mod tests {
         let requests = world.derender.take_requests();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].1.len(), 3);
+    }
+
+    /// A texture animation at rate 0 (`Object::bake_still_frame`): what an
+    /// object showed when it was hidden is what comes back, and the region's
+    /// answer, then the cache's confirmation, keep a still frame.
+    #[test]
+    fn a_still_frame_comes_back_from_a_derender_and_from_the_cache() {
+        use aurora_net::NetEvent;
+        use aurora_net::objects::TextureAnim;
+        let (mut world, handle) = demo_world();
+        let key = ObjKey {
+            region: handle,
+            local_id: 101,
+        };
+        let offset = |w: &super::super::World| {
+            let o = w.objects.get(w.objects.index_of(&key).expect("prim")).expect("prim");
+            let f = o.te.as_ref().expect("texture entry").face(0);
+            [f.offset_s, f.offset_t]
+        };
+        let mut sent = crate::build::replace::demo_update(world.objects.get(world.objects.index_of(&key).expect("prim")).expect("prim"));
+        let id = sent.full_id;
+        // frame 5 of a 4 x 4 sheet
+        sent.texture_anim = Some(TextureAnim {
+            mode: TextureAnim::ON,
+            face: -1,
+            size_x: 4,
+            size_y: 4,
+            start: 5.0,
+            length: 1.0,
+            rate: 0.0,
+        });
+        let send = |w: &mut super::super::World, u: &ObjectUpdate| {
+            let _ = w.apply(NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![u.clone()],
+            });
+        };
+        send(&mut world, &sent);
+        let frame = [-0.125, 0.125];
+        assert_eq!(offset(&world), frame);
+        world.derender(id, entry(Kind::Object, false));
+        world.underender(&[id]);
+        assert_eq!(offset(&world), frame);
+        for (region, ids) in world.derender.take_requests() {
+            world.objects.asked_again(region, &ids);
+        }
+        send(&mut world, &sent);
+        assert_eq!(offset(&world), frame, "after the region's answer");
+
+        // a script has moved the texture since: its place comes back
+        let mut te = (**sent.texture_entry.as_ref().expect("texture entry")).clone();
+        for f in &mut te.faces {
+            (f.offset_s, f.offset_t) = (0.375, -0.375);
+        }
+        let mut moved = sent.clone();
+        moved.texture_entry = Some(std::sync::Arc::new(te));
+        send(&mut world, &moved);
+        assert_eq!(offset(&world), [0.375, -0.375]);
+        world.derender(id, entry(Kind::Object, false));
+        world.underender(&[id]);
+        assert_eq!(offset(&world), [0.375, -0.375]);
+
+        // from the object cache, then confirmed by the region
+        world.objects.remove_idx(world.objects.index_of(&key).expect("prim"));
+        world.apply(NetEvent::SavedObjects {
+            handle,
+            objects: vec![sent.clone()],
+        });
+        assert_eq!(offset(&world), frame);
+        send(&mut world, &sent);
+        assert_eq!(offset(&world), frame, "confirmed");
+        // a client-side copy shows it too, with nothing to draw over it
+        let o = world.objects.get(world.objects.index_of(&key).expect("prim")).expect("prim");
+        for copy in [
+            super::super::mirror::copy_of(o, Uuid::from_u128(77), 7, 0),
+            super::super::avatar_cache::capture::drawing_update(o),
+        ] {
+            assert_eq!((copy.texture_anim, copy.texture_entry), (None, o.te.clone()));
+        }
     }
 
     #[test]

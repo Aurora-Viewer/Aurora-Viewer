@@ -3211,6 +3211,10 @@ impl App {
                 return;
             }
         }
+        // (the answer to it is told from what the region sends by itself)
+        if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+            self.world.objects.asked_again(*handle, local_ids);
+        }
         // (not before: a payment refused above waits for no answer)
         self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
         // one grant of rights in flight per friend (world/friend_rights.rs):

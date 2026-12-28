@@ -230,6 +230,12 @@ pub struct Object {
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
     pub tex_anim_clock: TexAnimClock,
+    /// `te` holds the still frame of `tex_anim` (`bake_still_frame`): no
+    /// texture entry has come from the simulator since.
+    still_frame: bool,
+    /// We asked the region for this object again (`ObjectStore::asked_again`):
+    /// its next full update answers us and says nothing new by itself.
+    asked_again: bool,
     pub update_flags: u32,
     pub owner_id: Uuid,
     pub tree_species: Option<u8>,
@@ -415,6 +421,8 @@ impl Object {
                 start: Instant::now(),
                 phase: 0.0,
             },
+            still_frame: false,
+            asked_again: false,
             update_flags: u.update_flags,
             owner_id: u.owner_id,
             tree_species: u.tree_species,
@@ -483,7 +491,10 @@ impl Object {
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
-        self.saved = false;
+        // the region's answer to our own question (an object of the cache
+        // confirmed, one asked for again) puts back a still frame it shows
+        let answer = std::mem::take(&mut self.saved) | std::mem::take(&mut self.asked_again);
+        let keep_still = answer && self.still_frame;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -532,6 +543,7 @@ impl Object {
         self.volume = u.volume;
         if u.texture_entry.is_some() {
             self.te = u.texture_entry;
+            self.still_frame = false;
         }
         self.extra = u.extra;
         // Follow LLViewerObject::processUpdateMessage:
@@ -548,9 +560,11 @@ impl Object {
         }
         // only a new still frame goes over the texture entry just received:
         // sent again unchanged, it leaves the script's own offsets alone
-        // (LLViewerTextureAnim::animateTextures, mLastFrame)
+        // (LLViewerTextureAnim::animateTextures, mLastFrame). Not so for an
+        // answer to a request of ours (hover tip, menu, "Reload avatar"),
+        // which those viewers do not send: it must not take the frame away.
         if let Some(new) = &self.tex_anim
-            && !old_anim.is_some_and(|old| same_still_frame(&old, new))
+            && (keep_still || !old_anim.is_some_and(|old| same_still_frame(&old, new)))
         {
             self.bake_still_frame();
         }
@@ -567,9 +581,12 @@ impl Object {
     /// sends replaces it: a script that moves the texture itself, over an
     /// animation left on at rate 0, shows its own offsets (#6157, #3405).
     ///
-    /// One difference: those viewers compare the frame number alone, and skip
-    /// a new still frame that has the number of the last one shown. Here any
-    /// change of the animation shows its frame.
+    /// Two differences. Those viewers compare the frame number alone, and
+    /// skip a new still frame that has the number of the last one shown; here
+    /// any change of the animation shows its frame. And their mode bit for
+    /// ON is also the one that says the offsets are animated (TRANSLATE), so
+    /// a ROTATE or SCALE at rate 0 clears the offsets of the texture entry;
+    /// here it keeps them, as a moving one does.
     fn bake_still_frame(&mut self) {
         let Some(a) = self.tex_anim.filter(is_still_frame) else { return };
         let Some(te) = &mut self.te else { return };
@@ -594,6 +611,7 @@ impl Object {
             [face.scale_s, face.scale_t] = x.scale;
             [face.offset_s, face.offset_t] = x.offset;
         }
+        self.still_frame = true;
         self.material_dirty = true;
     }
 
@@ -631,6 +649,7 @@ impl Object {
         if let Some(plane) = t.foot_plane {
             self.foot_plane = Some(plane);
         }
+        self.still_frame &= t.texture_entry.is_none();
         if let Some(te) = &t.texture_entry
             && self.te.as_ref() != Some(te)
         {
@@ -2316,6 +2335,18 @@ impl ObjectStore {
         false
     }
 
+    /// We ask the region for these objects again (RequestMultipleObjects).
+    pub fn asked_again(&mut self, region: RegionHandle, local_ids: &[u32]) {
+        for &local_id in local_ids {
+            if let Some(o) = self
+                .index_of(&ObjKey { region, local_id })
+                .and_then(|idx| self.get_mut_untracked(idx))
+            {
+                o.asked_again = true;
+            }
+        }
+    }
+
     pub fn mark_saved(&mut self, key: &ObjKey) {
         if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
             o.saved = true;
@@ -3323,6 +3354,16 @@ mod tests {
         // the same one again: the texture entry, as the reference viewers
         o.apply_full(still_update(frame(6.0), &te));
         assert_eq!(face_xform(&o, 2), plain);
+        // but not when we asked for it, or knew it from the cache
+        o.apply_full(still_update(frame(5.0), &te));
+        for from_cache in [false, true] {
+            (o.saved, o.asked_again) = (from_cache, !from_cache);
+            o.apply_full(still_update(frame(5.0), &te));
+            assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        }
+        // (once: the next one is the region's own)
+        o.apply_full(still_update(frame(5.0), &te));
+        assert_eq!(face_xform(&o, 2), plain);
         // off, then on again: the frame is new
         o.apply_full(still_update(TextureAnim { mode: 0, ..frame(6.0) }, &te));
         assert_eq!(face_xform(&o, 2), plain);
@@ -3341,7 +3382,12 @@ mod tests {
         assert_eq!(face_xform(&o, 0), ([0.25, 0.25], [0.125, 0.125], 0.5));
         let mut te = TextureEntry::default();
         te.faces[0].rotation = 1.25;
-        o.apply_terse(&terse_te(&o, Arc::new(te)));
+        let te = Arc::new(te);
+        o.apply_terse(&terse_te(&o, te.clone()));
+        assert_eq!(face_xform(&o, 0).2, 1.25);
+        // the script's own stays when we ask for the object again
+        o.asked_again = true;
+        o.apply_full(still_update(turned, &te));
         assert_eq!(face_xform(&o, 0).2, 1.25);
     }
 

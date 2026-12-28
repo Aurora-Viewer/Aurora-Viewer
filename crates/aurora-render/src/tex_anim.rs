@@ -38,7 +38,9 @@
 //!
 //! At rate 0 those viewers write the frame into the texture entry once: the
 //! viewer does the same (`Object::bake_still_frame`, aurora-viewer's
-//! `world/objects.rs`), and gives such an animation no draw record.
+//! `world/objects.rs`), and gives such an animation no draw record. The rate-0
+//! branches here serve that one evaluation; those of [`record_anim`] and of the
+//! shaders keep the port whole for a record written with one.
 
 use std::time::Instant;
 

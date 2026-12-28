@@ -6511,7 +6511,8 @@ both open states and the selection count. Capture at frame 620.
   a single face, a legacy material (the normal map follows) and a PBR face.
   A fifth panel of the lower row is a script that moves its texture itself,
   over an animation left on at rate 0 (`demo_sprite.rs`, #6157): one cell
-  of the sheet at a time, never the whole sheet.
+  of the sheet at a time, not the whole sheet (it shows for the few frames
+  before the script's first move, as in Firestorm).
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
