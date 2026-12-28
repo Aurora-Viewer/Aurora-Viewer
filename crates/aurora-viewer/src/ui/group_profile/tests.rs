@@ -89,6 +89,12 @@ fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>
         now: 0.0,
         group_calls: false,
     };
+    // (the creation window alone has no group window)
+    if classic && let Some(window) = st.current() {
+        // tall enough for every row in every language: French wraps some
+        let size = egui::Vec2::new(430.0, 960.0);
+        widgets::place_floater(&ctx, &window.win_id, Pos2::new(40.0, 40.0), size);
+    }
     let mut actions = Vec::new();
     let mut shapes = Vec::new();
     let mut buttons = Vec::new();
