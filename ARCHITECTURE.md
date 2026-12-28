@@ -130,7 +130,9 @@ starts from.
 `ui/toolbar/selection.rs` persists the selected built-in or saved interface identity
 and its confirmed portable snapshot separately from toolbar exports. The editor caches
 normalized presentation, highlights that identity and reports unsaved edits until a
-save; reverting restores the clean state. `notecards/save_picker.rs` presents
+save; reverting restores the clean state. The interface lock, the interfaces' eyes and
+their shortcuts belong to no interface, so they are no edit of one, here nor for
+`reconcile` (`profile::Profile::same_interface`). `notecards/save_picker.rs` presents
 one Save selector with an editable name and the saved interfaces for replacement.
 The selected-interface header and Save/Delete actions stay above the preset section. Save is present only for an unsaved interface; a clean personal interface retains Delete. The actions and conditional unsaved status share the selected-interface row, reserving their widths and eliding long names; the status follows the displayed name immediately. The customization heading has no separate Finish button: the normal floater close path ends editing. The draggable divider sits beside Main/Advanced, outside search filtering.
 `notecards/removal.rs` asks before the selected saved interface leaves the PC's list; no
