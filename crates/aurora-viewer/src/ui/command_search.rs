@@ -1,6 +1,7 @@
 //! The palette the user sees as "Quick Find"; the code and the settings call
 //! it Command Search.
 
+mod entries;
 pub(crate) mod rank;
 
 use super::bars::{self, BarAction, StatusInfo};
@@ -13,7 +14,7 @@ use aurora_i18n::tr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use uuid::Uuid;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Preferences(Page, usize),
     Teleport {
