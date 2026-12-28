@@ -60,6 +60,9 @@ pub(crate) struct SkyLight {
     pub zenith: Vec3,
     pub horizon: Vec3,
     pub ground: Vec3,
+    /// What the hits take of the sky's ambient (rt_shadows.rs
+    /// `traced_ambient`, as the shader reads it).
+    pub share: f32,
 }
 
 impl SkyLight {
@@ -144,13 +147,17 @@ fn mattering(light: f32, reach: f32, falloff: f32, sky: f32) -> f32 {
 }
 
 /// Whether the sun's or the sky's light is a quarter from what the history
-/// holds, or the sun elsewhere.
+/// holds, the sun elsewhere, or the hits' share of the ambient a quarter
+/// of it away (another sky's probe ambiance).
 fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
     let turned = match (then.sun, now.sun) {
         (Some(a), Some(b)) => a.angle_between(b) > SUN_TURN,
         _ => false,
     };
-    turned || changed(then.sunlight(), now.sunlight()) || changed(then.skylight(), now.skylight())
+    turned
+        || changed(then.sunlight(), now.sunlight())
+        || changed(then.skylight(), now.skylight())
+        || (now.share - then.share).abs() > CHANGE
 }
 
 /// `then` a frame's share nearer `now`, as the history takes a frame.
@@ -164,6 +171,7 @@ fn followed(then: &SkyLight, now: &SkyLight, follow: f32) -> SkyLight {
         zenith: then.zenith.lerp(now.zenith, follow),
         horizon: then.horizon.lerp(now.horizon, follow),
         ground: then.ground.lerp(now.ground, follow),
+        share: then.share + (now.share - then.share) * follow,
     }
 }
 
@@ -342,6 +350,7 @@ mod tests {
             zenith: Vec3::ZERO,
             horizon: Vec3::ZERO,
             ground: Vec3::ZERO,
+            share: 1.0,
         }
     }
 
@@ -352,6 +361,7 @@ mod tests {
             zenith: Vec3::splat(0.5),
             horizon: Vec3::splat(0.4),
             ground: Vec3::splat(0.2),
+            share: 1.0,
         }
     }
 
@@ -503,6 +513,26 @@ mod tests {
         }
         let dark = SkyLight { sun: None, ..night() };
         assert!(step(&mut c, &[], dark).everywhere);
+    }
+
+    #[test]
+    fn another_skys_share_of_the_ambient_is_a_change_everywhere() {
+        let mut c = started(&[], noon());
+        // a sky of a low probe ambiance in the place of one that has it whole
+        assert!(step(&mut c, &[], SkyLight { share: 0.15, ..noon() }).everywhere);
+        for _ in 0..HELD_FRAMES {
+            step(&mut c, &[], SkyLight { share: 0.15, ..noon() });
+        }
+        assert_eq!(step(&mut c, &[], SkyLight { share: 0.15, ..noon() }), Changed::default());
+        // a day cycle's blend, a hundredth a frame: the history follows it
+        let mut c = started(&[], noon());
+        for i in 1..=20 {
+            let sky = SkyLight {
+                share: 1.0 - 0.01 * i as f32,
+                ..noon()
+            };
+            assert_eq!(step(&mut c, &[], sky), Changed::default());
+        }
     }
 
     #[test]

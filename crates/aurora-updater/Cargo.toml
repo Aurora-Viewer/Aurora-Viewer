@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
+aurora-child = { version = "0.1.0", path = "../aurora-child" }
 aurora-proxy = { version = "0.1.0", path = "../aurora-proxy" }
 aurora-version = { version = "0.1.0", path = "../aurora-version" }
 directories = "6.0.0"
@@ -25,7 +26,7 @@ uuid = { version = "1.27.0", features = ["v4"] }
 zip = { version = "9.0.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

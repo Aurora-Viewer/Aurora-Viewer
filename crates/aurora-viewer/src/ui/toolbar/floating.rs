@@ -295,7 +295,7 @@ pub fn show(
             && drawer.buttons.iter().any(|button| button.command == command)
         {
             ctx.data_mut(|data| data.remove_temp::<String>(drag_id()));
-            let delta = ctx.input(|input| input.pointer.delta());
+            let delta = crate::ui::bar_scale::local_delta(ctx, ctx.input(|input| input.pointer.delta()));
             if delta != Vec2::ZERO
                 && let Some(rect) = ctx.memory(|memory| memory.area_rect(Id::unique(&window)))
             {

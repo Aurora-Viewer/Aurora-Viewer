@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec2, Vec4};
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::DrawCmd;
 use crate::water_effects::SEA_GRID;
@@ -177,7 +178,7 @@ impl ShoreMaps {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("shore map cells"),
             source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
                 &["water_shore.wgsl"],

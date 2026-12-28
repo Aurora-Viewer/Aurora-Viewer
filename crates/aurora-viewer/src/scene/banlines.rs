@@ -31,11 +31,12 @@ mod art;
 mod layout;
 
 use crate::world::World;
+use crate::world::worldmap::Refusal;
 use aurora_render::types::flags;
 use aurora_render::{DrawCmd, DrawRecord, MeshAlloc, MipLevel, Renderer, Vertex};
 use crossbeam_channel::{Receiver, TryRecvError};
 use glam::{Mat4, Vec3};
-use layout::{Art, Reason, Tint};
+use layout::{Art, Tint};
 use std::time::{Duration, Instant};
 
 const REGION_FLAGS_BLOCK_FLYOVER: u32 = 1 << 27;
@@ -107,7 +108,7 @@ pub struct BanLines {
     /// The ribbon's label: the reason and the language it is drawn for,
     /// then its texture, its width in metres and the share of its picture
     /// it takes.
-    label_for: Option<(Reason, &'static str)>,
+    label_for: Option<(Refusal, &'static str)>,
     label_drawn: Drawn<Option<art::Label>>,
     label: Option<(u32, f32, [f32; 2])>,
     /// Layers refused (video memory or the page table full): not asked
@@ -131,23 +132,17 @@ fn create(renderer: &mut Renderer, mips: &art::Mips) -> Option<u32> {
     renderer.create_texture(&levels)
 }
 
-/// The colors of a reason (sRGB): its own, a lighter one for the bright
-/// strokes, white, and the dark ink of the label. They are the wall's own,
-/// as Firestorm's yellow and green are its images': told apart over any
-/// scenery, whatever the interface's theme.
-fn color(reason: Reason, tint: Tint) -> [f32; 3] {
-    let main: [u8; 3] = match reason {
-        Reason::Banned => [255, 86, 110],
-        Reason::List => [255, 180, 70],
-        Reason::Group => [110, 160, 255],
-        Reason::Pass => [60, 220, 150],
-    };
+/// The colors of a reason (sRGB): its own (`Refusal::color`, the mini-map's
+/// too), a lighter one for the bright strokes, white, and the dark ink of
+/// the label.
+fn color(reason: Refusal, tint: Tint) -> [f32; 3] {
+    let main = reason.color();
     let rgb = match tint {
         Tint::Main => main,
         // 45 % of the way to white
         Tint::Light => main.map(|c| c + ((u16::from(255 - c) * 9) / 20) as u8),
         Tint::White => [255; 3],
-        Tint::Ink => [18, 14, 32],
+        Tint::Ink => Refusal::INK,
     };
     rgb.map(|c| f32::from(c) / 255.0)
 }
@@ -243,7 +238,7 @@ impl BanLines {
 
     /// The label of this reason in the interface's language, once drawn
     /// and accepted: drawn again when either changes.
-    fn label(&mut self, renderer: &mut Renderer, reason: Reason, now: Instant) -> Option<(u32, f32, [f32; 2])> {
+    fn label(&mut self, renderer: &mut Renderer, reason: Refusal, now: Instant) -> Option<(u32, f32, [f32; 2])> {
         let wanted = (reason, aurora_i18n::language());
         if self.label_for != Some(wanted) {
             self.label_for = Some(wanted);
@@ -251,7 +246,7 @@ impl BanLines {
                 renderer.free_texture(slot);
             }
             let words = art::words(reason);
-            self.label_drawn.start(move || art::label(art::icon(reason), words));
+            self.label_drawn.start(move || art::label(art::icon(reason)?, words));
         }
         if self.label.is_none()
             && let Some(Some(drawn)) = self.label_drawn.poll()
@@ -289,7 +284,7 @@ impl BanLines {
             self.quad = renderer.upload_mesh(&v, &[0, 1, 3, 0, 3, 2, 0, 3, 1, 0, 2, 3]);
         }
         let now = Instant::now();
-        let reason = Reason::of(c.kind, c.use_pass);
+        let reason = c.refusal();
         let shared = self.shared(renderer, now);
         // (the wall shows without its label until the label is drawn)
         let label = self.label(renderer, reason, now);
@@ -393,7 +388,7 @@ mod tests {
 
     #[test]
     fn each_reason_has_colors_of_its_own() {
-        let reasons = [Reason::Banned, Reason::Group, Reason::List, Reason::Pass];
+        let reasons = [Refusal::Banned, Refusal::Group, Refusal::List, Refusal::Pass];
         for (i, a) in reasons.iter().enumerate() {
             for b in &reasons[i + 1..] {
                 assert_ne!(color(*a, Tint::Main), color(*b, Tint::Main));

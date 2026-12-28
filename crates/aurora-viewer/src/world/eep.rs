@@ -42,7 +42,7 @@ pub const DEFAULT_BLOOM_ID: Uuid = uuid::uuid!("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc
 pub const LEGACY_DOME_OFFSET: f32 = 0.96;
 pub const LEGACY_DOME_RADIUS: f32 = 15000.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyFrame {
     pub sun_rotation: Quat,
     pub moon_rotation: Quat,
@@ -456,6 +456,26 @@ impl DayCycle {
             sky_tracks: [vec![(0.0, sky)], Vec::new(), Vec::new(), Vec::new()],
             water: vec![(0.0, water)],
         }
+    }
+
+    /// The settings map `from_settings` reads back: a frame per key, the
+    /// water track first. Its length and offset are not part of it.
+    pub fn settings_llsd(&self) -> Llsd {
+        use aurora_llsd::llsd_map;
+        let mut frames = aurora_llsd::Map::new();
+        let mut track = |keys: Vec<(f32, Llsd)>| {
+            let keys = keys.into_iter().map(|(pos, frame)| {
+                let name = format!("frame{}", frames.len());
+                frames.insert(name.clone(), frame);
+                llsd_map! {"key_keyframe" => pos as f64, "key_name" => name}
+            });
+            Llsd::Array(keys.collect())
+        };
+        let mut tracks = vec![track(self.water.iter().map(|(pos, w)| (*pos, w.settings_llsd())).collect())];
+        for sky in &self.sky_tracks {
+            tracks.push(track(sky.iter().map(|(pos, s)| (*pos, s.settings_llsd())).collect()));
+        }
+        llsd_map! {"type" => "daycycle", "frames" => Llsd::Map(frames), "tracks" => Llsd::Array(tracks)}
     }
 
     /// LLEnvironment::recordEnvironment: a day cycle is usable only with a

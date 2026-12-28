@@ -332,7 +332,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
     }
     if !dragging && s.estate_wide.day_drag.take().is_some() {
         let (day_length, day_offset) = day_seconds(length_h, offset_h);
-        world.estate.change_environment(LandCommand::EnvironmentUpdate {
+        world.estate.change_environment(|handle| LandCommand::EnvironmentUpdate {
+            handle,
             local_id: REGION_PARCEL_ID,
             day_length,
             day_offset,
@@ -382,7 +383,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
     let (day_length, day_offset) = summary.map_or((-1, -1), |e| (e.day_length as i32, e.day_offset as i32));
     if !alt_dragging && s.estate_wide.alt_drag.take().is_some() {
         // onAltSliderMouseUp: the day as it is, the three altitudes
-        world.estate.change_environment(LandCommand::EnvironmentAltitudes {
+        world.estate.change_environment(|handle| LandCommand::EnvironmentAltitudes {
+            handle,
             local_id: REGION_PARCEL_ID,
             day_length,
             day_offset,
@@ -435,7 +437,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
             .clicked()
             {
                 // onBtnRstAltitudes
-                world.estate.change_environment(LandCommand::EnvironmentAltitudes {
+                world.estate.change_environment(|handle| LandCommand::EnvironmentAltitudes {
+                    handle,
                     local_id: REGION_PARCEL_ID,
                     day_length,
                     day_offset,
@@ -464,7 +467,8 @@ pub(super) fn set_override(v: &View, world: &mut World, allow: bool) {
 
 /// resetRegion (SettingsConfirmReset answered yes).
 pub(super) fn reset_environment(world: &mut World) {
-    world.estate.change_environment(LandCommand::EnvironmentReset {
+    world.estate.change_environment(|handle| LandCommand::EnvironmentReset {
+        handle,
         local_id: REGION_PARCEL_ID,
     });
 }
@@ -755,7 +759,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 ui.add_space(4.0);
                 let needle = filter.trim().to_lowercase();
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_env_picker")
                     .max_height(240.0)
                     .min_scrolled_height(240.0)
@@ -859,7 +863,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let (there, default) = shown_ids(world, *list);
                 let results = world.land.experience_search.clone();
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_xp_picker")
                     .max_height(220.0)
                     .min_scrolled_height(220.0)
@@ -964,7 +968,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let order = crate::ui::inventory::view::picker_order(ctx, &world.inventory);
                 cards.sort_by_key(|(id, _)| order.rank(*id));
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_cov_picker")
                     .max_height(240.0)
                     .min_scrolled_height(240.0)
@@ -1057,7 +1061,8 @@ fn apply_settings(world: &mut World, track: Option<i32>, asset: Uuid, name: Stri
         .clone()
         .flatten()
         .map_or((-1, -1), |e| (e.day_length as i32, e.day_offset as i32));
-    world.estate.change_environment(LandCommand::EnvironmentApply {
+    world.estate.change_environment(|handle| LandCommand::EnvironmentApply {
+        handle,
         local_id: REGION_PARCEL_ID,
         track,
         asset,
@@ -1065,6 +1070,7 @@ fn apply_settings(world: &mut World, track: Option<i32>, asset: Uuid, name: Stri
         flags: crate::ui::land::settings_flags(owner_mask),
         day_length,
         day_offset,
+        request: None,
     });
 }
 

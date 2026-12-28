@@ -37,6 +37,12 @@ use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Vec2};
 const LOC_LEFT: f32 = 6.0;
 const LOC_RIGHT: f32 = 8.0;
 const LOC_GAP: f32 = 8.0;
+/// Between the place's text and its rights. The shader notice's spinner
+/// turns there (`ui/shader_notice.rs`), a slot in front of the first right:
+/// the room is kept at all times, so that nothing moves when it comes and
+/// goes.
+const BEFORE_RIGHTS: f32 = 20.0;
+const _: () = assert!(BEFORE_RIGHTS >= crate::ui::shader_notice::BAR_WIDTH + RIGHT_GAP);
 /// The rating badge.
 const BADGE: f32 = 15.0;
 /// Between two rights; after the name of a right.
@@ -221,7 +227,7 @@ fn measure(ui: &egui::Ui, st: &StatusInfo) -> Widths {
         0.0
     };
     let buttons = PAD + SLOT * 3.0 + favorites + SLOT + GAP * 4.0 + PAD;
-    let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + LOC_GAP * 2.0 + LOC_RIGHT;
+    let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + BEFORE_RIGHTS + LOC_RIGHT;
     let icons = rights_width(ui, &st.parcel_icons, Detail::Bare);
     let rights_gap = if st.parcel_icons.is_empty() { 0.0 } else { LOC_GAP };
     Widths {
@@ -357,6 +363,7 @@ fn place_options(resp: &egui::Response, p: &Palette, st: &StatusInfo, action: &m
 }
 
 fn options_body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut Option<BarAction>) {
+    let p = &p.window();
     let look = st.islands;
     if menu::check(
         ui,
@@ -467,7 +474,7 @@ fn place(
         (_, true) => position,
         (_, false) => format!("{region} {position}"),
     };
-    let room = (rights_left - LOC_GAP * 2.0 - x).max(0.0);
+    let room = (rights_left - BEFORE_RIGHTS - x).max(0.0);
     let region_g = painter.layout_no_wrap(region, FontId::proportional(12.0), p.muted);
     let parcel_room = (room - region_g.size().x - LOC_GAP).max(room.min(40.0));
     // both on one baseline, the parcel's capitals centred in the island
@@ -475,7 +482,7 @@ fn place(
     // a name longer than the room ends with "…"; a web address keeps the
     // chat links' colour and underline, and its visible part (the "…"
     // included) opens the whole address, shown whole or cut
-    let link_color = crate::ui::colors::text(crate::ui::colors::get().chat_urls);
+    let link_color = p.written_on_bar(crate::ui::colors::text(crate::ui::colors::get().chat_urls));
     let font = parcel_font(ui.ctx());
     let mut links: Vec<(Rect, &str)> = Vec::new();
     let mut parcel_w = 0.0;
@@ -501,7 +508,7 @@ fn place(
         left -= w;
     }
     x += parcel_w + LOC_GAP;
-    let region_room = (rights_left - LOC_GAP * 2.0 - x).max(0.0);
+    let region_room = (rights_left - BEFORE_RIGHTS - x).max(0.0);
     if region_g.size().x <= region_room + 0.5 {
         crate::ui::widgets::paint_on_baseline(&painter, region_g, x, baseline, p.muted);
     }
@@ -520,6 +527,12 @@ fn place(
 
     // the rights: each one says what it is; a click opens About Land
     let mut rx = rights_left;
+    // (in front of them, in the room the text leaves: the shader notice)
+    if let Some(work) = crate::ui::shader_notice::in_bar(ui.ctx()) {
+        let size = Vec2::new(crate::ui::shader_notice::BAR_WIDTH, SLOT_HEIGHT);
+        let slot = Rect::from_min_size(Pos2::new(rx - RIGHT_GAP - size.x, cy - SLOT_HEIGHT / 2.0), size);
+        crate::ui::shader_notice::bar_slot(ui, p, slot, work);
+    }
     for (i, it) in st.parcel_icons.iter().enumerate() {
         let w = right_width(ui, it, detail);
         let slot = Rect::from_min_size(Pos2::new(rx, cy - SLOT_HEIGHT / 2.0), Vec2::new(w, SLOT_HEIGHT));
@@ -576,6 +589,7 @@ fn place(
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
+    let p = &p.window();
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)

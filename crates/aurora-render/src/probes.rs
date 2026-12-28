@@ -7,6 +7,12 @@
 //   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llsettingsvo.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -26,13 +32,14 @@
 //!   (reflectionmipF), which the radiance pass filters into the probe's slot;
 //! - the probe list the scene shaders read (binding 9 of the frame group).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
 use crate::light_tiles::{self, SLICES, TILES};
 use crate::renderer::make_view;
-use crate::types::ProbeGpu;
+use crate::types::{ProbeFaceTimes, ProbeGpu};
 
 /// RenderReflectionProbeResolution.
 pub const PROBE_RES: u32 = 128;
@@ -142,6 +149,9 @@ pub const SHADOW_SIZE: u32 = 1024;
 /// How far around a probe the surfaces of its capture are shadowed (m):
 /// RenderReflectionProbeDrawDistance.
 pub const SHADOW_RANGE: f32 = 64.0;
+/// The radius under which an object casts nothing there (m): half a texel of
+/// the map (cull.wgsl).
+pub const CASTER_MIN: f32 = SHADOW_RANGE / SHADOW_SIZE as f32;
 
 /// The sun's view of the place around a probe, for its capture
 /// (display_cube_face calls generateSunShadow for every cube face; the sun and
@@ -178,6 +188,21 @@ pub(crate) mod capture_lighting {
             (LIT, LIT | AMBIANCE)
         }
     }
+}
+
+/// What is left of the sky's ambient in the irradiance capture: the cloud
+/// cover's share. The Second Life viewer takes the sky's ambient colour out
+/// of that pass (LLSettingsVOSky::applySpecial, indra/newview/
+/// llsettingsvo.cpp), and calcAtmosphericVars (atmosphericsFuncs.glsl) still
+/// lightens an ambient of zero by half the cloud shadow, then takes its 0.9
+/// curve and 0.57. The value before `ambientLighting` and before it is made
+/// linear (common.wgsl `shade_pbr`). It is what keeps a closed room from
+/// going black there. 0 for a sky without clouds.
+pub(crate) fn cloud_ambient(cloud_shadow: f32) -> f32 {
+    if !cloud_shadow.is_finite() {
+        return 0.0;
+    }
+    (0.5 * cloud_shadow.clamp(0.0, 1.0)).powf(0.9) * 0.57
 }
 
 /// How a fragment walks the probes (AURORA_PROBE_WALK; the image is the
@@ -318,6 +343,8 @@ pub fn box_mask(probes: &[ProbeGpu]) -> [u32; WORDS] {
 
 pub(crate) struct Probes {
     pub slots: u32,
+    /// Which set this is of all those made, from 1 (`RenderStats::probe_set`).
+    pub set: u32,
     /// Cube array view sampled by the scene shaders.
     pub array_view: wgpu::TextureView,
     /// Irradiance cubes (ambient of non classic skies), same slots.
@@ -364,6 +391,15 @@ pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
     u32::from(enabled && probes > 0)
 }
 
+/// Whether the view takes the clouds' share of the ambient from the probes,
+/// so that the traced hits leave it out (gi.rs `cloud_carried`): their
+/// captures keep it (`RenderSettings::probe_cloud_ambient`), and the shaders
+/// read them. Before the sky probe's first capture they do not, and the
+/// hits have it all.
+pub(crate) fn clouds_read(kept: bool, enabled: bool, probes: usize) -> bool {
+    kept && enabled_word(enabled, probes) != 0
+}
+
 impl Probes {
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
@@ -386,7 +422,7 @@ impl Probes {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: PROBE_FORMAT,
-                usage,
+                usage: crate::gpu_alloc::remake_usage(usage),
                 view_formats: &[],
             })
         };
@@ -499,7 +535,7 @@ impl Probes {
             label: Some("probe radiance"),
             entries: &[source_entry(1, wgpu::TextureViewDimension::Cube), sampler_entry, target_entry],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("probe filter"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/probe_filter.wgsl").into()),
         });
@@ -602,8 +638,12 @@ impl Probes {
         };
         let irradiance_bgs = irradiance_from(&cube);
         let irr_source_bgs = irradiance_from(&irr_cube);
+        // (of all renderers: the headset's eyes and a renderer made again
+        // whole hold sets of their own)
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Probes {
             slots,
+            set: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             array_view,
             irradiance_view,
             capture_targets,
@@ -755,6 +795,105 @@ pub fn face_view(origin: glam::Vec3, face: u32) -> glam::Mat4 {
     )
 }
 
+/// `AURORA_PROFILE`: the probe captures' GPU times, by variant of
+/// `AURORA_PROBE_SPLIT` (both while it alternates), logged every
+/// [`FaceProfile::BATCH`] frames measured.
+#[derive(Default)]
+pub struct FaceProfile {
+    variants: [Variant; 2],
+    frames: usize,
+}
+
+/// One variant's frames (`FaceProfile`).
+#[derive(Default)]
+struct Variant {
+    /// Frames measured.
+    frames: usize,
+    /// GPU time of every probe capture, the default probe's included (ms).
+    total: f32,
+    /// Each local probe capture's GPU time (ms).
+    captures: Vec<f32>,
+    /// Where each is drawn, in ms: the shadow maps (first captures), the
+    /// radiance faces, the irradiance faces, the filterings (last captures).
+    parts: [Vec<f32>; 4],
+}
+
+impl FaceProfile {
+    /// Frames measured between two log lines (about 10 s at 120 fps).
+    pub const BATCH: usize = 1200;
+
+    /// A frame measured: whether it drew its probe captures one pass a frame
+    /// (`ProbeFrame::split`), and the capture it drew, if any.
+    pub fn add_frame(&mut self, split: bool, capture: Option<ProbeFaceTimes>) {
+        let v = &mut self.variants[usize::from(split)];
+        v.frames += 1;
+        if let Some(t) = capture {
+            let sum: f32 = t.ms.iter().sum();
+            v.total += sum;
+            // (the default probe sees the sky and the terrain only)
+            if t.tag.slot != 0 {
+                v.captures.push(sum);
+                let drawn = [t.tag.first, t.tag.pass.radiance(), t.tag.pass.irradiance(), t.tag.finish];
+                for ((part, ms), drawn) in v.parts.iter_mut().zip(t.ms).zip(drawn) {
+                    if drawn {
+                        part.push(ms);
+                    }
+                }
+            }
+        }
+        self.frames += 1;
+        if self.frames >= Self::BATCH {
+            for line in self.lines() {
+                log::info!("probe captures: {line}");
+            }
+            *self = FaceProfile::default();
+        }
+    }
+
+    /// A line per variant measured: its frames, the probe captures' GPU
+    /// time per frame, the local probes' captures (how many, their median,
+    /// 95th percentile and longest), the median of each part where it is
+    /// drawn.
+    fn lines(&self) -> Vec<String> {
+        self.variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.frames > 0)
+            .map(|(k, v)| {
+                let mut c = v.captures.clone();
+                c.sort_by(f32::total_cmp);
+                let at = |q: f32| {
+                    c.get(((c.len() as f32 * q) as usize).min(c.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                format!(
+                    "split={k} frames={} per_frame={:.3} captures={} median={:.3} p95={:.3} max={:.3} \
+                     shadow={:.3} radiance={:.3} irradiance={:.3} filter={:.3}",
+                    v.frames,
+                    v.total / v.frames as f32,
+                    c.len(),
+                    at(0.5),
+                    at(0.95),
+                    c.last().copied().unwrap_or(0.0),
+                    median(v.parts[0].clone()),
+                    median(v.parts[1].clone()),
+                    median(v.parts[2].clone()),
+                    median(v.parts[3].clone()),
+                )
+            })
+            .collect()
+    }
+}
+
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,7 +973,7 @@ mod tests {
             16 + 4 * WORDS + std::mem::size_of::<ProbeSets>()
         );
         assert_eq!(std::mem::size_of::<ProbeHeader>() % 16, 0);
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         let set = &src[src.find("struct ProbeSet {").expect("ProbeSet")..];
         // the header, the mask, the sets (laid out as LightSets), the probes
         let fields = [
@@ -879,6 +1018,23 @@ mod tests {
     }
 
     #[test]
+    fn the_irradiance_capture_keeps_the_clouds_share_of_the_ambient() {
+        // (atmosphericsFuncs.glsl, an ambient colour of zero)
+        // the hits leave it out where the probes are read alone
+        for (kept, enabled, probes) in [(false, true, 3), (true, false, 3), (true, true, 0)] {
+            assert!(!clouds_read(kept, enabled, probes));
+        }
+        assert!(clouds_read(true, true, 1));
+        assert_eq!(cloud_ambient(0.0), 0.0);
+        assert!((cloud_ambient(0.27) - 0.5f32.mul_add(0.27, 0.0).powf(0.9) * 0.57).abs() < 1e-6);
+        assert!(cloud_ambient(0.5) > cloud_ambient(0.27));
+        assert_eq!(cloud_ambient(3.0), cloud_ambient(1.0));
+        for odd in [f32::NAN, f32::INFINITY, -1.0] {
+            assert_eq!(cloud_ambient(odd), 0.0, "{odd}");
+        }
+    }
+
+    #[test]
     fn captures_are_lit_by_the_probes_only_where_they_light_the_scene() {
         use capture_lighting::{AMBIANCE, DOME, LIT, bits};
         // the dome bit stands apart: every capture sets it, whatever the lighting
@@ -886,7 +1042,7 @@ mod tests {
         assert_eq!(bits(false, true), (LIT, LIT | AMBIANCE));
         assert_eq!(bits(true, true), (0, 0));
         assert_eq!(bits(false, false), (0, 0));
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         assert!(src.contains(&format!("const PROBE_CAPTURE_LIT: u32 = {LIT:#x}u;")));
         assert!(src.contains(&format!("const PROBE_CAPTURE_AMBIANCE: u32 = {AMBIANCE:#x}u;")));
     }
@@ -894,7 +1050,7 @@ mod tests {
     /// The walks as the shaders name them.
     #[test]
     fn walks_match_the_shaders() {
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         for (walk, list, name) in [
             (ProbeWalk::List, false, "LIST"),
             (ProbeWalk::Alternate, true, "LIST"),
@@ -1047,6 +1203,58 @@ mod tests {
 
     /// What the filter shader repeats of the sizes above.
     #[test]
+    fn the_face_profile_keeps_each_part_where_it_is_drawn() {
+        use crate::types::{CapturePass, ProbeFaceTag, ProbeFaceTimes};
+        let mut p = FaceProfile::default();
+        let capture = |slot: u32, face: u32, pass: CapturePass, ms: [f32; 4]| ProbeFaceTimes {
+            tag: ProbeFaceTag {
+                slot,
+                face,
+                pass,
+                first: face == 0 && pass != CapturePass::Radiance,
+                finish: face == 5 && pass != CapturePass::Irradiance,
+            },
+            ms,
+        };
+        // one pass a frame: a probe's six irradiance faces (its shadow map
+        // with the first), then its six radiance faces (the filtering after
+        // the last), a frame without a capture between each
+        for face in 0..6 {
+            let shadow = if face == 0 { 0.3 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Irradiance, [shadow, 0.0, 0.2, 0.0])));
+            p.add_frame(true, None);
+        }
+        for face in 0..6 {
+            let filter = if face == 5 { 0.1 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Radiance, [0.0, 0.5, 0.0, filter])));
+            p.add_frame(true, None);
+        }
+        // both together: the default probe's face counts in the time per
+        // frame only
+        p.add_frame(false, Some(capture(2, 0, CapturePass::Both, [0.3, 0.5, 0.2, 0.0])));
+        p.add_frame(false, Some(capture(0, 1, CapturePass::Both, [0.0, 0.1, 0.1, 0.0])));
+        let lines = p.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "split=0 frames=2 per_frame=0.600 captures=1 median=1.000 p95=1.000 max=1.000 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.000"
+        );
+        // 0.3 + 0.2 once, 0.2 five times, 0.5 six times and 0.1 once, over
+        // 24 frames
+        assert_eq!(
+            lines[1],
+            "split=1 frames=24 per_frame=0.192 captures=12 median=0.500 p95=0.600 max=0.600 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.100"
+        );
+        // a line every BATCH frames, and a fresh start
+        for _ in 0..FaceProfile::BATCH {
+            p.add_frame(true, None);
+        }
+        assert!(p.frames < FaceProfile::BATCH);
+    }
+
+    #[test]
     fn shader_constants_match() {
         let src = include_str!("shaders/probe_filter.wgsl");
         assert!(src.contains(&format!("const PROBE_RES: u32 = {PROBE_RES}u;")));
@@ -1133,11 +1341,17 @@ mod tests {
 
     /// The six faces of the capture cube, each of one color.
     fn capture(probes: &Probes, encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6]) {
-        capture_into(encoder, colors, |face| probes.capture_target(face));
+        capture_into(encoder, colors, 1.0, |face| probes.capture_target(face));
     }
 
-    /// The same into the faces `target` gives.
-    fn capture_into<'a>(encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6], target: impl Fn(u32) -> &'a wgpu::TextureView) {
+    /// The same into the faces `target` gives, `alpha` with it: in the
+    /// irradiance capture, the luminance of what the sky gives.
+    fn capture_into<'a>(
+        encoder: &mut wgpu::CommandEncoder,
+        colors: [[f64; 3]; 6],
+        alpha: f64,
+        target: impl Fn(u32) -> &'a wgpu::TextureView,
+    ) {
         for (face, c) in colors.into_iter().enumerate() {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -1150,7 +1364,7 @@ mod tests {
                             r: c[0],
                             g: c[1],
                             b: c[2],
-                            a: 1.0,
+                            a: alpha,
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1183,7 +1397,15 @@ mod tests {
             return;
         };
         let probes = Probes::new(&device, 8);
-        let close = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32)) && a[3] == 1.0;
+        let same = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32));
+        let close = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 1.0;
+        // an irradiance's alpha is the luminance of what the sky does not
+        // give: none told apart without the irradiance capture
+        let lit = |a: [f32; 4], b: [f64; 3], sky: f64| {
+            let grey = b[0] * 0.2126 + b[1] * 0.7152 + b[2] * 0.0722;
+            same(a, b) && (a[3] - (grey - sky).max(0.0) as f32).abs() <= 4e-3
+        };
+        let untold = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 0.0;
         // a cube of one color stays that color at every roughness
         let plain = [0.5, 2.0, 0.125];
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -1198,7 +1420,7 @@ mod tests {
                 assert_eq!(off, None, "radiance face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
             }
             let texels = read(&device, &queue, &probes.irradiance, 0, 3 * 6 + face);
-            let off = texels.iter().position(|t| !close(*t, plain));
+            let off = texels.iter().position(|t| !untold(*t, plain));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| texels[i]));
             // the slots around it are left alone
             for slot in [2, 4] {
@@ -1229,19 +1451,19 @@ mod tests {
         // with its irradiance capture, a probe's irradiance comes from it and
         // its radiance from the radiance capture, both stored as the Legacy
         // Viewer stores its probes: 0.7 truncated to 6 bits of mantissa in
-        // red and green, 5 in blue
+        // red and green, 5 in blue; a quarter of it the sky's
         let grey = [0.7, 0.7, 0.7];
         let stored = [0.6953125, 0.6953125, 0.6875];
         let mut encoder = device.create_command_encoder(&Default::default());
         capture(&probes, &mut encoder, [plain; 6]);
-        capture_into(&mut encoder, [grey; 6], |face| probes.irr_capture_target(face));
+        capture_into(&mut encoder, [grey; 6], 0.25, |face| probes.irr_capture_target(face));
         probes.filter(&mut encoder, 5, true, true);
         queue.submit([encoder.finish()]);
         for face in 0..6 {
             let radiance = read(&device, &queue, &probes.array, 0, 5 * 6 + face);
             assert!(radiance.iter().all(|t| close(*t, plain)), "radiance face {face}");
             let irradiance = read(&device, &queue, &probes.irradiance, 0, 5 * 6 + face);
-            let off = irradiance.iter().position(|t| !close(*t, stored));
+            let off = irradiance.iter().position(|t| !lit(*t, stored, 0.25));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| irradiance[i]));
         }
         // without HDR every stage is 8 bits: clamped to 1, in 1 / 255 steps
@@ -1251,15 +1473,24 @@ mod tests {
         for (slot, irr_capture) in [(6, false), (7, true)] {
             let mut encoder = device.create_command_encoder(&Default::default());
             capture(&probes, &mut encoder, [plain; 6]);
-            capture_into(&mut encoder, [plain; 6], |face| probes.irr_capture_target(face));
+            capture_into(&mut encoder, [plain; 6], 0.25, |face| probes.irr_capture_target(face));
             probes.filter(&mut encoder, slot, irr_capture, false);
             queue.submit([encoder.finish()]);
             for face in 0..6 {
-                for (texture, mip) in [(&probes.array, 0), (&probes.array, PROBE_MIPS - 1), (&probes.irradiance, 0)] {
-                    let texels = read(&device, &queue, texture, mip, slot * 6 + face);
+                for mip in [0, PROBE_MIPS - 1] {
+                    let texels = read(&device, &queue, &probes.array, mip, slot * 6 + face);
                     let off = texels.iter().position(|t| !close(*t, ldr));
                     assert_eq!(off, None, "slot {slot} face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
                 }
+                let texels = read(&device, &queue, &probes.irradiance, 0, slot * 6 + face);
+                let off = texels.iter().position(|t| {
+                    if irr_capture {
+                        !lit(*t, ldr, 64.0 / 255.0)
+                    } else {
+                        !untold(*t, ldr)
+                    }
+                });
+                assert_eq!(off, None, "irradiance slot {slot} face {face}: {:?}", off.map(|i| texels[i]));
             }
         }
     }

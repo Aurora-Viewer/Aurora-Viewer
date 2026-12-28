@@ -267,8 +267,8 @@ pub(crate) fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
     static DB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
     DB.get_or_init(|| {
         let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_font_data(crate::ui::fonts::INTER_SEMIBOLD_TTF.to_vec());
-        db.load_font_data(crate::ui::fonts::NOTO_SEMIBOLD_TTF.to_vec());
+        db.load_font_data(crate::ui::fonts::inter_semibold().to_vec());
+        db.load_font_data(crate::ui::fonts::noto_semibold().to_vec());
         db.load_system_fonts();
         std::sync::Arc::new(db)
     })
