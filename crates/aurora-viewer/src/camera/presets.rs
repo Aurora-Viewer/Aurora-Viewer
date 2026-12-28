@@ -182,19 +182,26 @@ impl LightFrame {
             LightFrame::Held { position, rotation } => into_frame(position, rotation, space.render(p)).map(f64::from),
         };
         Some(PlacedLight {
-            position: kept(light.position),
-            target: kept(light.target),
             keep: false,
             // (without an image of this PC, the spot comes back with its
             // round beam)
             texture: light.texture.filter(LightTexture::lasts),
-            ..*light
+            ..light.moved(self.turn().inverse() * space.turn(), kept)
         })
     }
 
+    /// How far its axes are turned from the world's.
+    fn turn(&self) -> Quat {
+        match *self {
+            LightFrame::World => Quat::IDENTITY,
+            LightFrame::Held { rotation, .. } => rotation,
+        }
+    }
+
     /// A light the preset kept, back on `stage`: with our avatar if it
-    /// followed it, else where the stage's own lights stay.
-    pub fn give(&self, stage: &Stage, light: &PlacedLight) -> Option<PlacedLight> {
+    /// followed it, else where the stage's own lights stay. `beams`: its
+    /// angles are the frame's too (`CameraShot::placed_beams`).
+    pub fn give(&self, stage: &Stage, light: &PlacedLight, beams: bool) -> Option<PlacedLight> {
         let stays = match light.stays {
             Stays::Avatar => Stays::Avatar,
             Stays::Place | Stays::Studio => stage.own(),
@@ -204,12 +211,19 @@ impl LightFrame {
             LightFrame::World => space.store_world(p),
             LightFrame::Held { position, rotation } => space.store(out_of_frame(position, rotation, p.map(|v| v as f32))),
         };
+        let light = if beams {
+            light.moved(space.turn().inverse() * self.turn(), given)
+        } else {
+            PlacedLight {
+                position: given(light.position),
+                target: given(light.target),
+                ..*light
+            }
+        };
         Some(PlacedLight {
-            position: given(light.position),
-            target: given(light.target),
             stays,
             keep: false,
-            ..*light
+            ..light
         })
     }
 }
@@ -297,6 +311,7 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
         }
         if shot.placed.as_ref().is_none_or(Vec::is_empty) {
             shot.placed_only = None;
+            shot.placed_beams = false;
         }
         if !shot.has_any() {
             shot.anchor = Some(Anchor::Avatar);
@@ -433,7 +448,7 @@ mod tests {
         };
         let again = |from: LightFrame, to: LightFrame, l: &PlacedLight| {
             let kept = from.keep(&world, l).expect("a light of the world");
-            to.give(&world, &kept).expect("back in the world")
+            to.give(&world, &kept, true).expect("back in the world")
         };
         let (here, there) = (Vec3::new(128.0, 128.0, 25.0), Vec3::new(20.0, 200.0, 60.0));
         let placed = lights(to_global(origin, here));
@@ -449,6 +464,90 @@ mod tests {
             }
             assert_eq!(again(LightFrame::World, LightFrame::World, l), *l);
         }
+    }
+
+    /// A spot goes with what holds the camera as if it were fixed to it: a
+    /// vehicle that leans, a seat, our avatar whichever way it is turned. Its
+    /// beam and its texture turn with it, whatever the light is measured from.
+    #[test]
+    fn a_studio_spot_leans_with_what_holds_the_camera() {
+        let origin = (256_000, 256_000);
+        let at = Vec3::new(128.0, 128.0, 25.0);
+        let level = Quat::from_rotation_z(0.4);
+        let leans = Quat::from_euler(glam::EulerRot::ZYX, 0.7, 1.1, -0.9);
+        let stood = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let held = |rotation: Quat| LightFrame::Held { position: at, rotation };
+        let shines = |stage: &Stage, l: &PlacedLight| {
+            let light = l.frame_light(&stage.space(l.stays).unwrap(), 0, None).unwrap().light;
+            let projector = light.projector.unwrap();
+            [projector.direction, projector.up]
+        };
+        let frames = [
+            (held(level), held(level), Quat::IDENTITY),
+            (held(stood), held(stood), Quat::IDENTITY),
+            (held(level), held(leans), leans * level.inverse()),
+            (held(leans), held(stood), stood * leans.inverse()),
+            (LightFrame::World, LightFrame::World, Quat::IDENTITY),
+        ];
+        // (on the side, turned from its subject, and straight above it)
+        let spots = [
+            ([-3.0, 0.5, 0.2], (0.0, 0.0)),
+            ([1.0, 2.0, 1.0], (20.0, -35.0)),
+            ([0.0, 0.0, 3.0], (0.0, 0.0)),
+        ];
+        for (then, now) in [(level, level), (leans, level), (level, stood)] {
+            let (then, now) = (world(origin, (at, then)), world(origin, (at, now)));
+            for ((offset, (tilt, turn)), stays) in spots.into_iter().zip([Stays::Place, Stays::Avatar, Stays::Place]) {
+                let space = then.space(stays).unwrap();
+                let l = PlacedLight {
+                    kind: crate::snapshot::placed_lights::Kind::Spot,
+                    stays,
+                    position: space.store(at + Vec3::from(offset)),
+                    target: space.store(at),
+                    tilt,
+                    turn,
+                    roll: 40.0,
+                    ..Default::default()
+                };
+                for (from, to, turned) in frames {
+                    let kept = from.keep(&then, &l).unwrap();
+                    let back = to.give(&now, &kept, true).unwrap();
+                    let (before, after) = (shines(&then, &l).map(|v| turned * v), shines(&now, &back));
+                    let same = before.iter().zip(&after).all(|(b, a)| b.distance(*a) < 3e-3);
+                    assert!(same, "{from:?} {to:?} {l:?}: {before:?} {after:?}");
+                }
+            }
+        }
+    }
+
+    /// A preset of the first betas has the angles of its lights from the
+    /// world's level: they are given back as they are.
+    #[test]
+    fn the_beams_of_an_older_preset_are_as_they_were() {
+        let old = r#"{"name":"Old","camera_offset":[-1.0,0.0,0.5],"focus_offset":[0.5,0.0,0.8],
+            "placed":[{"slot":0,"kind":"Spot","position":[1.0,2.0,1.0],"target":[0.0,0.0,0.0],"tilt":20.0,"turn":-35.0,"roll":40.0}]}"#;
+        let mut list = vec![serde_json::from_str::<CameraShot>(old).unwrap()];
+        sanitize(&mut list);
+        assert!(!list[0].placed_beams);
+        let light = list[0].placed.as_ref().unwrap()[0];
+        let stage = world((0, 0), (Vec3::ZERO, Quat::IDENTITY));
+        let leaning = LightFrame::Held {
+            position: Vec3::ZERO,
+            rotation: Quat::from_rotation_x(1.2),
+        };
+        let given = leaning.give(&stage, &light, list[0].placed_beams).unwrap();
+        assert_eq!((given.tilt, given.turn, given.roll), (20.0, -35.0, 40.0));
+        // a preset saved from now on says how its own are measured
+        let mut s = shot("New");
+        (s.placed, s.placed_beams) = (Some(lights([0.2, 0.0, 0.8])), true);
+        let text = serde_json::to_string(&s).unwrap();
+        let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
+        sanitize(&mut list);
+        assert!(list[0].placed_beams);
+        // and it does not outlive them
+        list[0].placed = None;
+        sanitize(&mut list);
+        assert!(!list[0].placed_beams);
     }
 
     /// A preset saved in the Avatar Studio's photo mode is given back in the
@@ -474,7 +573,7 @@ mod tests {
                 let l = PlacedLight { stays, keep: true, ..l };
                 for frame in [LightFrame::World, at(0.3)] {
                     let kept = frame.keep(&podium, &l).expect("a light of the stage");
-                    let (there, back) = (frame.give(&world, &kept).unwrap(), frame.give(&podium, &kept).unwrap());
+                    let (there, back) = (frame.give(&world, &kept, true).unwrap(), frame.give(&podium, &kept, true).unwrap());
                     assert_eq!((there.stays, back.stays, there.id), (in_world, stays, l.id));
                     assert!(!kept.keep && !there.keep && !back.keep, "kept on by the user alone");
                     for (from, there_at, back_at) in [(l.position, there.position, back.position), (l.target, there.target, back.target)] {
@@ -503,7 +602,7 @@ mod tests {
             (light.roll, light.blur) = (30.0, 0.5);
             let world = world((0, 0), (Vec3::ZERO, Quat::IDENTITY));
             let saved = LightFrame::World.keep(&world, &light).unwrap();
-            let back = LightFrame::World.give(&world, &saved).unwrap();
+            let back = LightFrame::World.give(&world, &saved, true).unwrap();
             assert_eq!((back.texture, back.roll, back.blur), (kept, 30.0, 0.5));
         }
     }

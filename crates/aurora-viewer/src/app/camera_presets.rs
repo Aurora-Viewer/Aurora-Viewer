@@ -101,6 +101,7 @@ impl App {
                 if !around.is_empty() {
                     shot.placed = Some(around);
                     shot.placed_only = Some(placed.only);
+                    shot.placed_beams = true;
                 }
             }
         }
@@ -241,7 +242,7 @@ impl App {
             && let Some(lights) = shot.placed.as_ref().filter(|l| !l.is_empty())
             && let Some((frame, stage)) = self.preset_light_frame(shot.anchor.as_ref())
         {
-            let lights = lights.iter().filter_map(|l| frame.give(&stage, l)).collect();
+            let lights = lights.iter().filter_map(|l| frame.give(&stage, l, shot.placed_beams)).collect();
             self.placed_let_go();
             let ui = &mut self.snapshots.ui.placed;
             let left_out = ui.give(&stage, lights);

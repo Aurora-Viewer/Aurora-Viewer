@@ -6,7 +6,8 @@
 //! written over, a damaged one is copied aside before it is, a value that
 //! cannot be read costs that value only, and a refused save is tried again
 //! (`save_retry`). The four follow what the review of kiss-spicoli's "My
-//! Lights" (K-Aurora) found.
+//! Lights" (K-Aurora) found. And one that finds no free number in the list
+//! waits for it in the file (`KeptFile::waiting`).
 //!
 //! A spot's texture is kept as its item of the inventory, never as an asset
 //! id: the right to copy it is looked up again at every frame. An image of
@@ -56,6 +57,9 @@ pub struct KeptFile {
     path: Option<PathBuf>,
     /// The lights the file holds, or will once written.
     saved: Vec<PlacedLight>,
+    /// Those of them that no number was free for when the file was read, late:
+    /// they stay in it, and come back once one is.
+    waiting: Vec<PlacedLight>,
     /// The file is there and could not be read (another program holds it, or
     /// the last session's save is still under way): when it is tried again.
     /// Nothing is written over it until then.
@@ -140,7 +144,7 @@ fn add_later(path: PathBuf, kept: Vec<PlacedLight>) {
         if let Some(bytes) = bytes {
             file.take(bytes, &mut all);
         }
-        all.restore(kept);
+        file.waiting.extend(all.restore(kept));
         if let Some(bytes) = file.changed(&all)
             && let Err(e) = OWED.write(&path, bytes)
         {
@@ -190,7 +194,7 @@ impl KeptFile {
         }
         log::info!("studio lights: {} kept on", kept.len());
         self.saved.clone_from(&kept);
-        lights.restore(kept);
+        self.waiting = lights.restore(kept);
     }
 
     /// A file that could not be read, tried again: its lights come beside
@@ -215,10 +219,11 @@ impl KeptFile {
     /// What the file is to hold, if the lights kept are no longer those it
     /// has.
     fn changed(&mut self, lights: &PlacedLights) -> Option<Vec<u8>> {
-        if lights.kept().map(stored).eq(self.saved.iter().copied()) {
+        let kept = || lights.kept().chain(&self.waiting).map(stored);
+        if kept().eq(self.saved.iter().copied()) {
             return None;
         }
-        self.saved = lights.kept().map(stored).collect();
+        self.saved = kept().collect();
         let file = File {
             lights: self.saved.clone(),
         };
@@ -231,6 +236,9 @@ impl KeptFile {
     pub fn save(&mut self, lights: &mut PlacedLights) {
         if self.unread.is_some_and(|at| Instant::now() >= at) {
             self.read_again(lights);
+        }
+        if !self.waiting.is_empty() && lights.has_number() {
+            self.waiting = lights.restore(std::mem::take(&mut self.waiting));
         }
         let Some(path) = self.path.clone().filter(|_| self.unread.is_none()) else {
             return;
@@ -443,6 +451,61 @@ mod tests {
         assert!(written(&path));
         let ids: Vec<_> = login(&path).1.lights.iter().map(|l| (l.slot, l.id.as_u128())).collect();
         assert_eq!(ids, [(0, 1), (1, 8), (7, 8)]);
+    }
+
+    /// A file read late, once lights not kept have taken every number: those
+    /// of the file wait for one, and are never lost to it meanwhile.
+    #[test]
+    fn lights_kept_wait_for_a_free_number() {
+        let folder = Folder::new();
+        let path = folder.file();
+        std::fs::create_dir(&path).unwrap();
+        let (mut file, mut now) = login(&path);
+        now.lights.extend((0..=u8::MAX).map(|n| light(n, false)));
+        std::fs::remove_dir(&path).unwrap();
+        let named = |n: u8, id: u128| PlacedLight {
+            id: Uuid::from_u128(id),
+            ..light(n, true)
+        };
+        let follows = PlacedLight {
+            stays: Stays::Avatar,
+            position: [2.0, 0.5, 1.0],
+            target: [0.0, 0.0, 0.7],
+            ..named(1, 1001)
+        };
+        let kept = File {
+            lights: vec![named(0, 1000), follows],
+        };
+        std::fs::write(&path, serde_json::to_vec(&kept).unwrap()).unwrap();
+        let ids = |lights: &PlacedLights| lights.kept().map(|l| l.id.as_u128()).collect::<Vec<_>>();
+        file.unread = Some(Instant::now());
+        file.save(&mut now);
+        assert!(written(&path));
+        assert!(ids(&now).is_empty(), "no number is free");
+        assert_eq!(ids(&login(&path).1), [1000, 1001], "both are still in the file");
+        // another one kept meanwhile joins them there
+        now.lights[9].keep = true;
+        file.save(&mut now);
+        assert!(written(&path));
+        assert_eq!(ids(&login(&path).1).len(), 3);
+        // one light goes: the first that waits takes its number
+        now.lights.retain(|l| l.slot != 5);
+        file.save(&mut now);
+        assert_eq!(ids(&now), [1000, 10]);
+        // and the session ends with one that still waits
+        file.close(&mut now);
+        assert!(written(&path));
+        let mut back = ids(&login(&path).1);
+        back.sort_unstable();
+        assert_eq!(back, [10, 1000, 1001]);
+        now.lights.retain(|l| l.slot != 200);
+        file.save(&mut now);
+        assert!(ids(&now).contains(&1001));
+        // once here, it is a light as any other: no longer kept, it goes
+        now.lights.iter_mut().for_each(|l| l.keep = false);
+        file.save(&mut now);
+        assert!(written(&path));
+        assert!(login(&path).1.lights.is_empty());
     }
 
     /// The last session's save is still under way at the login: the file holds

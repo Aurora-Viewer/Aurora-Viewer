@@ -227,7 +227,7 @@ impl Space {
     }
 
     /// How far its axes are turned from the world's.
-    fn turn(&self) -> Quat {
+    pub fn turn(&self) -> Quat {
         match *self {
             Space::World { .. } => Quat::IDENTITY,
             Space::Held { turn, .. } => turn,
@@ -542,6 +542,17 @@ impl PlacedLight {
         Quat::from_axis_angle(ahead, self.roll.to_radians()) * upright
     }
 
+    /// The light as it is measured from something else: `place` gives its
+    /// position and its subject there, `turn` how the axes it was measured in
+    /// are turned from the new ones. Its beam and its texture stay as they are.
+    pub fn moved(mut self, turn: Quat, place: impl Fn([f64; 3]) -> [f64; 3]) -> Self {
+        self.part_from_subject();
+        let rotation = turn * self.rotation();
+        (self.position, self.target) = (place(self.position), place(self.target));
+        self.point(rotation);
+        self
+    }
+
     /// The angles that give it `rotation` ([`PlacedLight::rotation`]) from
     /// where it is now, for a beam and a texture that stay as they are when
     /// what the light is measured from leans another way: `tilt` and `turn`
@@ -748,11 +759,7 @@ impl PlacedLights {
             self.put(light);
             return;
         };
-        light.part_from_subject();
-        let moved = |p: [f64; 3]| to.store(from.render(p));
-        let rotation = to.turn().inverse() * from.turn() * light.rotation();
-        (light.position, light.target) = (moved(light.position), moved(light.target));
-        light.point(rotation);
+        light = light.moved(to.turn().inverse() * from.turn(), |p| to.store(from.render(p)));
         light.stays = stays;
         light.slot = number;
         if self.selected == Some(slot) {
@@ -835,13 +842,23 @@ impl PlacedLights {
 
     /// The lights kept in an earlier session ([`mend_kept`]), beside those
     /// placed since. None of these is one of those, even with the same id: a
-    /// preset gives the same light in several places.
-    pub fn restore(&mut self, lights: Vec<PlacedLight>) {
-        for light in lights {
-            if let Some(slot) = self.number(light.stays, light.slot) {
-                self.put(PlacedLight { slot, ..light });
+    /// preset gives the same light in several places. Those no number is free
+    /// for are given back.
+    #[must_use]
+    pub fn restore(&mut self, mut lights: Vec<PlacedLight>) -> Vec<PlacedLight> {
+        lights.retain(|light| {
+            let slot = self.number(light.stays, light.slot);
+            if let Some(slot) = slot {
+                self.put(PlacedLight { slot, ..*light });
             }
-        }
+            slot.is_none()
+        });
+        lights
+    }
+
+    /// A number is free for a light, whatever it stays with.
+    pub fn has_number(&self) -> bool {
+        self.lights.len() <= usize::from(u8::MAX)
     }
 
     /// The frame's lights (`PlacedLight::frame_light`): those that shine
@@ -1585,7 +1602,7 @@ mod tests {
         // share an id too: a preset gave them in several places
         let mut placed = PlacedLights::default();
         add(&mut placed, EYE, SUBJECT);
-        placed.restore(lights);
+        assert!(placed.restore(lights).is_empty());
         assert_eq!(placed.lights.len(), MOST_READ + 1);
         let slots: std::collections::HashSet<_> = placed.lights.iter().map(|l| l.slot).collect();
         assert_eq!(slots.len(), MOST_READ + 1);
