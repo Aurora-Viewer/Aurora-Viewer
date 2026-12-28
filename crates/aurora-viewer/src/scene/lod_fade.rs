@@ -109,6 +109,14 @@ pub fn routed(mut face: CullFace) -> CullFace {
     face
 }
 
+/// `routed` for a face of the level that goes: the object's sphere is the
+/// new level's from now on, and may not hold it.
+pub fn leaving(face: CullFace) -> CullFace {
+    let mut face = routed(face);
+    face.bits |= gpu_cull::FACE_OLD_LEVEL;
+    face
+}
+
 /// What an object fading keeps of its old level until the fade is over.
 pub struct Fade {
     /// The geometry of the old level, still referenced.
@@ -323,6 +331,10 @@ mod tests {
             gpu_cull::FACE_FIRST
         );
         assert_eq!(routed(face(gpu_cull::pass::OPAQUE)).object, 4);
+        // the level that goes says so, with the passes of the other
+        let gone = leaving(face(gpu_cull::pass::OPAQUE));
+        assert_eq!(gone.bits, routed(face(gpu_cull::pass::OPAQUE)).bits | gpu_cull::FACE_OLD_LEVEL);
+        assert_eq!(routed(face(gpu_cull::pass::OPAQUE)).bits & gpu_cull::FACE_OLD_LEVEL, 0);
     }
 
     #[test]

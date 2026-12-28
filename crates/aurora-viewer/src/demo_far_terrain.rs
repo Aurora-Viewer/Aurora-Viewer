@@ -13,7 +13,8 @@
 //! second, `<km>o` the camera starts that far out that way, `<m/s>v` it
 //! flies that way at that speed, `towns` what was
 //! seen of the regions around from above (houses and towers), `cliff` one
-//! huge light object on the region to the east, which has not come. A sign hangs
+//! huge light object on the region to the east, which has not come, `bay` the
+//! demo's region stands in a bay, its shores some 700 m away. A sign hangs
 //! 70 m over the plaza: the survey of the demo's region leaves it out
 //! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
 
@@ -52,6 +53,8 @@ pub struct Scenario {
     pub objects: bool,
     /// One of them huge, on the region to the east (`cliff`).
     pub cliff: bool,
+    /// The coast moved so that the demo's region stands in a bay.
+    pub bay: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
     /// How far out that way the camera starts (m).
@@ -81,6 +84,7 @@ fn parse(value: &str) -> Option<Scenario> {
         towns: false,
         objects: false,
         cliff: false,
+        bay: false,
         speed: 0.0,
         out: 0.0,
     };
@@ -91,6 +95,7 @@ fn parse(value: &str) -> Option<Scenario> {
             "towns" => s.towns = true,
             "objects" => s.objects = true,
             "cliff" => (s.objects, s.cliff) = (true, true),
+            "bay" => s.bay = true,
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -356,12 +361,23 @@ fn noise(x: f64, y: f64, seed: u64) -> f64 {
 /// The land's height at a place (m from the demo region's corner): the demo's
 /// own around it, then the made-up coast.
 fn land(x: f64, y: f64) -> f32 {
+    land_from(x, y, if scenario().is_some_and(|s| s.bay) { BAY } else { (0.0, 0.0) })
+}
+
+/// Where the bay of `bay` lies (m from the demo's region).
+const BAY: (f64, f64) = (-2300.0, 2100.0);
+
+/// `land`, the coast around moved by `from`.
+fn land_from(x: f64, y: f64, from: (f64, f64)) -> f32 {
+    let demo = (x, y);
+    let (x, y) = (x + from.0, y + from.1);
     let broad = noise(x / 5200.0, y / 5200.0, 11) * 46.0 + noise(x / 2100.0, y / 2100.0, 12) * 24.0;
     let hills = noise(x / 800.0, y / 800.0, 13) * 11.0 + noise(x / 260.0, y / 260.0, 14) * 4.0 + noise(x / 90.0, y / 90.0, 15) * 1.2;
     // ridges, where the land is already high
     let ridge = 1.0 - noise(x / 3300.0, y / 3300.0, 16).abs() * 2.2;
     let mountains = ridge.max(0.0).powi(2) * 190.0 * ((broad + 12.0) / 40.0).clamp(0.0, 1.0);
     let far = 12.0 + broad + hills + mountains;
+    let (x, y) = demo;
     let (ox, oy) = ((x - 128.0).abs() - 128.0, (y - 128.0).abs() - 128.0);
     let away = ox.max(0.0).hypot(oy.max(0.0));
     let near = (-(away / 420.0).powi(2)).exp();
@@ -484,6 +500,7 @@ mod tests {
         assert!(s.objects && s.cliff, "the cliff is one of the light objects");
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
         assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
+        assert!(parse("30:bay").is_some_and(|s| s.bay));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:near"), None);
     }
@@ -503,6 +520,20 @@ mod tests {
         }
         assert!(highest > 120.0, "{highest}");
         assert!(sea > 100 && none > 20 && new > 50, "{sea} {none} {new}");
+    }
+
+    /// `bay`: sea all round the demo's region, and shores within a
+    /// kilometre of it.
+    #[test]
+    fn the_bay_has_its_shores_within_a_kilometre() {
+        let round = |r: f64| {
+            (0..72).filter(move |k| {
+                let (sin, cos) = (f64::from(*k) * 5.0).to_radians().sin_cos();
+                land_from(128.0 + sin * r, 128.0 + cos * r, BAY) < WATER
+            })
+        };
+        let (near, far) = (round(500.0).count(), round(1000.0).count());
+        assert!(near > 45 && far < 60, "{near} {far} of 72 are sea");
     }
 
     /// What the cliff is there for: the plaza is inside the sphere around

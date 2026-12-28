@@ -47,6 +47,17 @@ build about three times faster; its tests take about 1.6 times longer to
 run (21 s instead of 13 on an idle PC), and a failing test keeps files and
 lines in its backtrace (`RUST_BACKTRACE=1`).
 
+**Unit tests in another language**: the tests run in the language of the
+system. The merge queue runs the viewer's in English, then in French. To run
+them in French on a PC in another language, for example after a failure
+there (a code of `crates/aurora-i18n/locales/`, `ja` for Japanese):
+
+```powershell
+$env:AURORA_SYSTEM_LANGUAGE = "fr"
+cargo test --workspace --bin aurora-viewer
+Remove-Item Env:AURORA_SYSTEM_LANGUAGE
+```
+
 **Keyboard focus**: in demo mode, `AURORA_DEMO_OPTIONS=1` opens Preferences.
 Click its search field, then use Tab and Shift+Tab: the focused field,
 navigation entry, button or switch has a contrasting outline. Enter and
@@ -569,9 +580,27 @@ loading and full-resolution photos use ordinary geometry settings.
   Test on Vulkan in a separate process with `AURORA_GPU_OOM=81` and
   `cargo test --workspace pressured_arena_defers_tiny_copies_and_rearms_after_recovery -- --ignored`.
 - Start twice with an empty cache on the same route. Turn back and forth
-  across a detail boundary, then focus a distant outfit. On modest cards
-  the pressure policy waits three stable seconds to relax. Focus still
-  requests high detail immediately. In `mesh builds`, compare `first` and
+  across a detail boundary, then focus a distant outfit. Once the memory
+  was short, distant outfits have their detail back after three stable
+  seconds, if the card has room for what they gave back and a quarter more.
+  Each return that does not hold doubles that wait, up to five minutes.
+  Without the room, the detail is tried all the same after five minutes.
+  A teleport to another region begins anew: distant outfits that are light
+  then, or that a short card lightens in the half minute that follows, stay
+  light until it is over and three seconds are stable. Their detail then
+  comes back whatever the room: the meshes of the place left are gone by
+  then.
+  The log tells it (`geometry policy: pressure=`, then
+  `distant outfits stay light` with both sizes). To see it, use
+  `AURORA_DEMO_ARRIVAL` with a large crowd and heavy outfits, set
+  `AURORA_MAX_TEXTURE_RES=1024` (without it the rule is off on a larger PC)
+  and lower `AURORA_VRAM_BUDGET_MB`, 100 MB at a time, until the pressure
+  goes to 2 (the last tenth of the budget is guarded, more with many
+  textures). The second line follows within seconds, and the pressure stays
+  at 2 but for a try every five minutes. With much less the card is short all
+  the time and that line never comes: raise it then. Keep the window in
+  front: one behind gives its textures back.
+  Focus still requests high detail immediately. In `mesh builds`, compare `first` and
   `repeated` for the same asset, level and variant. The latter includes
   `repeated_after_refusal`. Check `cancelled_before_build` for withdrawn
   work and `repeated_hits` in `mesh cache` for reuses of small rebuilt levels.
@@ -713,7 +742,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or the Avatar Studio's window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1048,7 +1077,8 @@ viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open
-(with `drawer`, `camera` or `lens` its Camera or Focus tab), `mf` or `afc` the focus mode
+(with `drawer`, `camera` or `lens` its Camera or Focus tab), `pano` the
+360° format, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
 peaking), `aperture` the lens ring on the aperture (thirds of a stop from
 f/0.5 to f/128, then All sharp; with `drawer`, the drawer on Focus), `point` the Point area, `sharp` the aperture ring on All sharp (the
@@ -1132,6 +1162,20 @@ the worn lights are out, on the ground and in the reflections, and the
 viewfinder says "World lights off" (`none:only`: with no studio light, the sun,
 the moon and the sky alone). Compare with `:panel` at midnight, with
 `AURORA_DEMO_LIGHTS=<n>` for more lamps.
+With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
+place) the same scenarios light the Avatar Studio, from frame 720, with no photo
+mode: capture after frame 900. `:panel` opens its window there, `:only` with the
+stage's lamps and daylight out (with `environment`, the sun and the sky stay;
+`four:only`: the last light's handles are in view, on the left; drag one with
+`AURORA_DEMO_POINTER`). A spot and a
+softbox cast the avatar's shadow on the podium, the stage's own lamps none, ray
+tracing on or off; with no `AURORA_DEMO_PLACED_LIGHTS` the Studio is as it was
+without them. `cycle` leaves the Studio at frame 960: none of its lights is left
+in the world (the log counts the shadow maps again); add
+`AURORA_DEMO_PROJECTOR=1`, `AURORA_PROJECTOR_SHADOWS=1` and
+`AURORA_PROJECTOR_TRACE=1`: the prims' projectors have their maps back, at a fade
+of 1, in the first frame after it. With both
+`AURORA_DEMO_SNAPSHOT=viewfinder` and the Studio, they are in its photo mode.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
@@ -1157,7 +1201,12 @@ at its last size: the `snapshot` lines' memory, from one size to another,
 must grow by about that many bytes a pixel. With
 `AURORA_VRAM_BUDGET_MB` a little above the demo's use (3500 on a card that
 uses about 900 MB), an 8K photo is drawn in many parts, none of which
-takes more at its peak than half of what the budget leaves free. With
+takes more at its peak than half of what the budget leaves free. A size goes
+up to 15360 a side and 15360 x 8640 pixels in all: `save:15360x15360` saves
+11520 x 11520. While the window shows the exact order of the transparent
+surfaces, no part is larger than the card has its lists for (54 Mpx with
+bindings of 4 GB), except a photo with the interface or the HUDs that one
+pass draws: it stays whole, as parts leave them out. With
 `AURORA_DEMO_SNAPSHOT_TILE=2048`, an 8K photo is drawn in 15 tiles: compare
 it with the same photo in one pass, the tiles must not show (the demo's
 particles and animations make a few levels of difference everywhere). Each
@@ -1719,7 +1768,9 @@ when unfocused") is ignored during a screenshot.
   doubled images, and the render takes as many times longer.
   With another program in front, or minimised, a render and a live
   recording keep their speed and their picture: no background frame rate,
-  no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
+  no 10 frames a second beside another viewer in front
+  (`AURORA_DEMO_PEER_FRONT=1`), no pause on a busy card
+  (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
   window before and after them, not during them), and the textures stay
   past the minute behind. Past the driver's memory budget
   (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
@@ -2446,7 +2497,7 @@ when unfocused") is ignored during a screenshot.
   the cursor; a password field never offers Cut or Copy, a read-only one
   only Copy and Select All; the script editor and the notecards keep their
   own menu.
-- **`AURORA_DEMO_POINTER="x,y[,l|r|s|h][;x,y…]"`**: moves the interface
+- **`AURORA_DEMO_POINTER="x,y[,l|r|s|h|d][;x,y…]"`**: moves the interface
   pointer to these pixels of the window from frame 300, one point every
   60 frames (hover states, submenus); `,l` makes a left click, `,r` a right
   click on the interface at that spot. In the pie menu, the left click
@@ -2456,7 +2507,9 @@ when unfocused") is ignored during a screenshot.
     under a pointer at rest. `,h` holds the left button for 57 frames; use
     `AURORA_FPS_LIMIT=60` to exercise the 0.5-second hold that opens a
     person's contact settings in Contacts and People. Compare with `,l`:
-    a short click selects the row and keeps the list visible.
+    a short click selects the row and keeps the list visible. `,d` drags
+    with the left button from there to the next point, within its 60 frames
+    (the handles of a studio light, a slider).
 - **`AURORA_DEMO_HOVER=1`**: from frame 300, the cursor sweeps the window
   for 120 frames, stays still for 120 frames, and so on (search for the
   object under the cursor and answers kept from one frame to the next,
@@ -3139,7 +3192,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -3265,7 +3318,17 @@ clicker worn partly inside a mesh body (#1241): the press must touch it too
 enters mouselook with nothing taken and puts a touchable panel under the
 crosshair: `click bits 0x10000000`, `ObjectGrab 975`, `click bits
 0x20000000`. `ground` presses the floor beside the avatar: `click bits
-0x10000000` then `0x20000000` (a click nothing takes). All scenarios
+0x10000000` then `0x20000000` (a click nothing takes). `hud-plain` wears
+the demo HUDs without their touch scripts and set to the Disabled click
+action, makes a script take the left button and presses the top-left HUD
+(#6228): `demo hud-plain press: hud=Some(8240)`, the card linked in front
+of it (the press lands on the HUD, not on the ground, which sends the same
+bits), `demo world click UI: over_ui=false`, then `click bits 0x10000000`
+and `0x20000000`, and no `ObjectGrab`. The HUDs follow the saved Show HUDs
+setting, which the scenario leaves as it is: hidden HUDs give `hud=None`.
+`hud-plain-object-view` presses it in Object View (turned off again at the
+release): the same `hud=Some(8240)` and `over_ui=false`, and no `click
+bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
@@ -5576,7 +5639,8 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   animesh far 9203: … drawn from its point Some(3.500) m`.
 - **`AURORA_DEMO_ANIMESH_TRIS=<n>`**: with `AURORA_DEMO_ANIMESH`, adds
   about n triangles to the demo's rigged mesh, as opaque faces of 45,000
-  (each a thin tube around the torso, 7 faces at most). With
+  (each a thin tube around the torso, 7 faces at most; one lighter face
+  below 45,000). With
   `AURORA_DEMO_CROWD=<n>`, each avatar of the crowd wears this mesh: 200000
   gives avatars as heavy as those of the grid (3.6 million
   triangles on screen for 16 avatars drawn in full), which is what is needed
@@ -5796,6 +5860,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
+| `AURORA_LIGHT_PILLARS=off\|<0..1>[,<height>[,<variation>]]` | The light pillars off, or at this brightness (and height and variation, 0..1), until the Aurora Weather window is used |
+| `AURORA_DEMO_LIGHT_PILLARS=street\|day\|walk` | A street of lamps under a fixed night or day sky, the light pillars on, a placed camera; `walk`: at night, nothing held (demo only) |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
@@ -5824,6 +5890,27 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Light pillars (`AURORA_LIGHT_PILLARS`, `AURORA_DEMO_LIGHT_PILLARS`)**:
+  the Light pillars card of the Aurora Weather window, for this viewer only.
+  `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
+  environment with a fixed night, builds a street of lamps and houses with
+  more lamps on the hill behind, turns the pillars on at the sliders'
+  defaults and places the camera. Look for an upright beam over each street
+  lamp under its small cap, each porch light and each far lamp, in the lamp's
+  colour, about as tall in the view near and far, soft, some wider and some
+  hanging clear over their lamp, hidden by the houses in front; next to none
+  over the nearest lamps (none within 12 m, all of it from 45 m on), a faint
+  one over the glass lantern beside the pink sign; none over the lamp shut in
+  a metal box (the second on the left), over the one under the bus
+  shelter's roof (right), nor over the pink sign (left), which glows and
+  gives no light. `day` is the same street in the afternoon: no pillar. `walk` is the street at night to walk in: the
+  camera and the weather are left to you (turn the card on in the Aurora
+  Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
+  is the brightest and tallest, `=0.5,0.5,0` all alike and standing on
+  their lamp, `=0.5,0.5,1` as unlike as they get. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
+  snow on it, with the pillars off too. A
+  capture needs the default 620 frames or so: what covers the lamps is
+  looked for a few a frame, then the pillars fade in.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
@@ -6541,7 +6628,8 @@ both open states and the selection count. Capture at frame 620.
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
   see-through trees, in place of the blocks), `cliff` those and one huge one,
-  a rock as large as a region 140 m east of the plaza, a number alone the distance in km (16). A red sign hangs 70 m over
+  a rock as large as a region 140 m east of the plaza, `bay` the coast moved
+  so that the demo's region stands in a bay, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
@@ -6754,7 +6842,7 @@ both open states and the selection count. Capture at frame 620.
   lights chips), `snow` a snowfall that settles, with footprints (the
   ground card lists the snow's rows, the thunder card is greyed), `night`
   a clear sky with green northern lights (their preview shows the curtain
-  a little east of north). Click or drag on the wind's compass: the dot
+  a little east of north) and the light pillars on. Click or drag on the wind's compass: the dot
   goes where the pointer is, the arrow the other way, and "Wind from"
   follows in steps of 5°. Its switches are on (Precipitation off in
   `night`): turn the main switch on the summary's right off and every card
@@ -6824,6 +6912,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXTURES_CHURN=1` | With `AURORA_DEMO_TEXTURES`: textures renewed |
 | `AURORA_DEMO_CROWD=<n>[,busy]` or `<n>,<worn>[,<triangles>]` | Sync load test: n avatars; with `busy` what the sync still places itself, with `<worn>` avatars dressed in rigged meshes |
 | `AURORA_DEMO_CROWD_SKIN=mix`, `1`, `2`, `3`, `4` or `sparse` | With `AURORA_DEMO_ANIMESH=1` and `AURORA_DEMO_CROWD=<n>,1,<triangles>`, give each dancer one dense rigged shirt |
+| `AURORA_DEMO_HALL=1[,<seconds>]` | A closed hall around the crowd (28 × 22 m); with `seconds`, a panel of its roof goes away and comes back that often |
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
 | `AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]` | Rows of objects, and a draw distance that goes out and back every `seconds` |
@@ -16751,6 +16840,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADE_ONCE=0`, `1` or `alt` | The opaque and masked faces lit once a pixel by one full-screen pass: never, wherever the frame allows it, or both alternately, instead of by the scene's triangles (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
+| `AURORA_SYSTEM_LANGUAGE=<code>` | The language taken for the system's (`fr`, `ja`…), for the tests and for a viewer that follows the system; `--language` wins |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_DIRECT_PRESENT=0` or `1` | Forces the "Direct display" setting (Graphics › Smoothness) for the launch, on any card (Details) |
@@ -16798,6 +16888,7 @@ What the inventory must show with these scenarios:
 | `AURORA_TEXTURE_PLACES=0` or `1` | No texture of a known place loaded during the teleport there, or in demo mode too |
 | `AURORA_DEMO_STORE=<folder>` | Demo mode: the disk cache of the assets in this folder, empty or left by an earlier run |
 | `AURORA_DEMO_PEER=1` | Demo mode: the disk cache does as if another viewer were open, which writes in the same store |
+| `AURORA_DEMO_PEER_FRONT=1` | Demo mode: the window draws as if another viewer were in front on the same card: 10 frames a second at most while it is behind another program's window. Not while the Director films, in a capture or with `AURORA_PROFILE=1`, nor with "Limit when unfocused" off in Preferences |
 | `AURORA_RENDER_THREAD=0` | Frames drawn on the main thread |
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
@@ -16808,6 +16899,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
+| `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
 | `AURORA_MIP_FILTER=weighted` | Colour of the mips averaged by the alpha, as before, in the textures that the demo makes (distant foliage brighter than in the reference viewers) |
@@ -16961,7 +17053,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
 | `AURORA_SHADER_PRUNE=off`, `paths`, `alt` or `alt:all` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each; or everything against nothing, the folded sets with their own module against the generic pipelines of the plain shaders: same image, to measure what the removal gives |
-| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
+| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_SHADOW_OCCLUSION`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_CPU=portable\|sse41\|avx\|avx2` | Limit the instruction set used by Quasar mesh kernels |
@@ -19917,7 +20009,7 @@ What the inventory must show with these scenarios:
 - **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
   the alternations of `AURORA_PIPELINE_FOLD=alt`,
   `AURORA_PIPELINE_FOLD_MORE=alt`, `AURORA_RT_SUN_MORE_PASS=alt`,
-  `AURORA_RT_GLASS=alt` and
+  `AURORA_RT_GLASS=alt`, `AURORA_SHADOW_OCCLUSION=alt` and
   `AURORA_SHADER_PRUNE=alt` or `alt:all` (a whole number from 1 to 3600; five without it): a half is
   the seconds of the clock, divided by that length, being even or odd.
   With `30`, a measure can leave out the ten seconds that follow each
@@ -20718,6 +20810,25 @@ What the inventory must show with these scenarios:
   view. To be seen with `AURORA_DEMO_ALTITUDE=2085` and
   `AURORA_DEMO_CAMERA=drift,690,420,84` on consecutive screenshots (frames
   800 to 899): the edge of the panel drifts steadily, or jitters with `0`.
+- **`AURORA_SHADOW_OCCLUSION=0|alt|alt,1|check`**: with the GPU culling, the
+  sun's cascades leave out the objects that others hide from the light: under
+  a roof, behind a wall (`aurora-render/src/shadow_occlusion.rs`). The maps are
+  the same to the bit, so nothing must be seen changing. Where next to nothing
+  is hidden the test rests, and tries again every 90 frames; it is off with
+  the `Occlusion` setting and with `AURORA_NO_OCCLUSION`. `0` draws every
+  object as before. `alt` does so while the clock's seconds, divided by
+  `AURORA_ALT_SECONDS` (five by default), are even: compare
+  `g_shadows_depth` and `st_k0` to `st_k2` of the profile. `alt,1` too, the
+  test never resting: what it costs where it finds nothing. `check` draws
+  every object once more over the finished maps and logs `shadow occlusion
+  check: frame N: X texels differ`: X must stay 0. To run with
+  `AURORA_DEMO_HALL=1,3`, and in the open.
+- **`AURORA_DEMO_HALL=1[,<seconds>]`**: four walls and a roof around the first
+  120 avatars of `AURORA_DEMO_CROWD` (not those of `AURORA_DEMO_CROWD_SKIN`).
+  The start position is outside: go in with `AURORA_DEMO_POS=133,134`. No sun
+  must reach the ground nor the crowd; with `seconds`, a quarter of the roof
+  goes away and comes back that often, and the sun with the crowd's shadows must
+  be there at once, whole, on the first frame.
 - **`AURORA_SHADOW_LEGACY=1|splits|separate|ab|merge|sides|sides-ab`**: to compare the
   image and the measurements of the shadows. By default, each cascade only
   draws the objects whose shadow can fall on what the view reads in it
@@ -21210,7 +21321,9 @@ parts, against the scene without weather. `--scenes` picks some,
     each frame until they show), `rez` the rez effect, `lod_fades` smooth
     changes of level of detail, `clouds` the loading clouds' particles and
     the rez effect's clouds dropped, `lost_textures` textures the GPU lost
-    sent again, `lines` ban lines, portals and the other animated markers;
+    sent again, `lines` ban lines, portals and the other animated markers
+    (and `land_map`, counted in `lists`: the coarse land map and the water left
+    out under the land);
   - the parts of the interface (`u_*`, in `ui`): `bars` top and bottom
     bars, `tags` avatar name tags and floating texts, `overlays` beacon,
     HUD texts, build tools, debug and chat bubbles, `chat` conversations
@@ -21256,11 +21369,14 @@ parts, against the scene without weather. `--scenes` picks some,
     nearest to the farthest) and `g_depth` (depth prepass and occlusion).
     This split is indicative: the GPU overlaps neighbouring draws, and the
     vertex work of a cascade spills over onto what follows it; to compare
-    two paths, read their sum `g_shadows_depth`. Then, per cascade (suffix
-    0 to 2), what the shadows draw: `sd` draws, `sd_cpu` those of the CPU
+    two paths, read their sum `g_shadows_depth`. Where the casters hidden
+    from the sun are left out (`AURORA_SHADOW_OCCLUSION`), `g_shadow0` also
+    holds what the three cascades draw first and the test of the rest. Then,
+    per cascade (suffix 0 to 2), what the shadows draw: `sd` draws, `sd_cpu` those of the CPU
     lists (the terrain), `st_k` thousands of triangles, `sd_rig` and
-    `st_rig_k` the share of the avatars and of the rigged meshes (the
-    triangles only count the draws of the GPU lists). `shadow_path`: the
+    `st_rig_k` the share of the avatars and of the rigged meshes, before
+    those hidden from the sun are left out (the triangles only count the
+    draws of the GPU lists). `shadow_path`: the
     shadow path of the second (`AURORA_SHADOW_LEGACY`);
   - `g_depth_msaa`: with MSAA, the prepass of the multisampled depth from
     which the scene pass starts (0 outside MSAA), also counted in
@@ -21940,8 +22056,31 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
+| `AURORA_WATER_FAR=0` | The waves past the sea grid (some 250 m), and on land never visited within it, as high as in open sea, to compare (demo and grid) |
+| `AURORA_WATER_BURIED=0` | The water under the land drawn too, to compare (demo and grid) |
 | `AURORA_DEMO_SEA_PRESET=<preset>` | With the `:sea` modes: the Sea panel's preset (`calm`, `breeze`, `swell`, `storm`, `stylized`), set there |
 | `AURORA_DEMO_SEA_SHAPE=<wind m/s>,<swell>,<chop>,<crests>,<foam>,<spray>` | With the `:sea` modes: the Sea panel's sliders set to these (scales: 1 is 100 %), on `AURORA_DEMO_SEA_PRESET`'s shape or the default one, to reproduce a sea tuned on the grid |
+
+Distant shores and buried water: with
+`AURORA_DEMO_FAR_TERRAIN=30:flat:180d:3p:4:bay`,
+`AURORA_DEMO_WATER=high:sea` and `AURORA_DEMO_SEA_WIND=18,0`, the waves must
+end at every distant shore and be lower behind the islands, with no line some
+250 m out where the fine sea grid ends (no surf foam on the distant shores:
+their cells of 16 m are too coarse for it). `25:flat:285d:3p:4:bay:0.5o` in a
+wind of `18,100` looks at the bay's west shore: with `AURORA_WATER_FAR=0`, the
+"before", the troughs of full-size waves bare the ground in front of it.
+`25:flat:292d:6p:4:bay:2.43o` in a wind of `18,112` looks at the shore of regions
+never visited, their land the one the map picture shows, within the fine sea
+grid: the surf follows the beach, with no pale patch with straight edges.
+From above (`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
+sun glints, and no hole may show the sky where the far land has not come yet
+(slowest with `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
+`__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With
+`RUST_LOG=info,aurora_viewer=debug` the log says when a far sea is made
+(`water far sea:`) and how many of the water's 64 m patches lie under the land
+(`water: … under the land`): only where the land goes on unbroken from the
+camera, and none with the second camera window open. `AURORA_WATER_BURIED=0`
+must give the same picture as without it, from anywhere.
 
 Water exclusion: compare `off:exclusion-control` with `off:exclusion`, then
 `medium:exclusion-control` with `medium:exclusion`. The left red floor must

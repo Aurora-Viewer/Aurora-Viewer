@@ -18,7 +18,7 @@
 //! the core of its box. What moves or is physical is left to the caller to
 //! leave out: a boat must not calm the water it rides.
 
-use aurora_render::water_effects::{OPEN_CLEARANCE, OPEN_DEPTH};
+use aurora_render::water_effects::{FAR_EXTENT, FarSea, OPEN_CLEARANCE, OPEN_DEPTH, OPEN_SEA};
 use aurora_render::water_shore::{NONE, ShoreCell};
 use glam::{Quat, Vec2, Vec3};
 
@@ -307,6 +307,7 @@ pub fn sea_grid(
         wind,
         swell,
         None,
+        None,
     )
 }
 
@@ -334,7 +335,9 @@ pub fn sample_ground(origin: Vec2, extent: f32, ground_water: impl Fn(Vec2) -> [
 }
 
 /// `sea_grid` from `sample_ground`'s heights (the slow part: the
-/// refraction's marching, the shadow and the shelter; on a worker).
+/// refraction's marching, the shadow and the shelter; on a worker). `far`:
+/// the sea round it (water_far.rs), whose land shelters this one's water
+/// too, and into whose exposure this one's turns by its edge.
 pub fn bake_grid(
     origin: Vec2,
     extent: f32,
@@ -343,6 +346,7 @@ pub fn bake_grid(
     wind: Vec2,
     swell: Swell,
     shore: Option<&[ShoreCell]>,
+    far: Option<&super::water_far::FarGrid>,
 ) -> Vec<[f32; 8]> {
     let n = SEA_GRID + 2 * MARGIN;
     if heights.len() != n * n {
@@ -365,13 +369,19 @@ pub fn bake_grid(
         .iter()
         .map(|s| (s * 2.5).min(1.0))
         .collect::<Vec<f32>>();
-    let (reach, chop) = exposure(&depth, n, cell, swell.toward);
+    let (reach, chop) = exposure(&depth, n, cell, swell.toward, far.map(|f| (&*f.land, from)));
     // (land takes the water's beside it before the smoothing: counted as
     // open, it made a sheltered lake's shore look exposed to the ocean)
     let (reach, chop) = (from_water(&reach, &depth, n), from_water(&chop, &depth, n));
     let (reach, chop) = (smooth(&smooth(&reach, n, 2), n, 2), smooth(&smooth(&chop, n, 2), n, 2));
     let lakes = from_water(&lakes(&depth, n), &depth, n);
     let inner = |i: usize| (i / SEA_GRID + MARGIN) * n + i % SEA_GRID + MARGIN;
+    let around = far.map(|f| FarSea {
+        cells: f.cells.clone(),
+        origin: f.origin.to_array(),
+        blend: 1.0,
+        ..Default::default()
+    });
     let levels: Vec<f32> = (0..SEA_GRID * SEA_GRID).map(|i| heights[inner(i)][1]).collect();
     let shelter = bake(origin, extent, SEA_GRID, &levels, boxes, wind, shore);
     let calm: Vec<f32> = shelter.iter().map(|c| c[0]).collect();
@@ -390,8 +400,10 @@ pub fn bake_grid(
             let centre = origin + (Vec2::new((i % SEA_GRID) as f32, (i / SEA_GRID) as f32) + Vec2::splat(0.5)) * cell;
             let offset = travel[inner(i)] - (centre - origin).dot(toward);
             let open = faded(centre - origin, extent) * (1.0 - lakes[inner(i)]);
-            let opened = |v: f32| v + (1.0 - v) * open;
-            let [r, k] = aurora_render::water_effects::quantize_exposure(opened(reach[inner(i)]), opened(chop[inner(i)]));
+            let [_, far_reach, far_chop] = around.as_ref().map_or(OPEN_SEA, |f| f.at(centre));
+            let opened = |v: f32, to: f32| v + (to - v) * open;
+            let [r, k] =
+                aurora_render::water_effects::quantize_exposure(opened(reach[inner(i)], far_reach), opened(chop[inner(i)], far_chop));
             // and the ray label's, across the open sea's way (the swell's
             // sets lie along it: water_sets), back to the open sea's by
             // the grid's edge, as the point read past it takes; its seam
@@ -559,8 +571,10 @@ fn seams(label: &[f32], n: usize, cell: f32) -> Vec<f32> {
 /// the coasts' engineers (Saville, 1954): by the middle ray alone, the calm
 /// behind an island was a band as wide as it, straight-sided, down to the
 /// grid's edge, a square of still water on the sea. The caller smooths
-/// both, which softens the shadow's edges the way diffraction does.
-fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<f32>) {
+/// both, which softens the shadow's edges the way diffraction does. A ray
+/// that leaves the grid goes on over `beyond`: the far land, and where this
+/// grid's corner lies in the world.
+fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2, beyond: Option<(&FarLand, Vec2)>) -> (Vec<f32>, Vec<f32>) {
     /// The rays on either side of the middle one, and the angle between
     /// them.
     const SIDE: i32 = 6;
@@ -590,14 +604,20 @@ fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<
         while s <= steps {
             let p = start + dir * s as f32;
             if p.x < 0.0 || p.y < 0.0 || p.x >= n as f32 || p.y >= n as f32 {
-                return None;
+                let (land, from) = beyond?;
+                return land.meets(from + start * cell, dir, s as f32 * cell, REACH);
             }
             let i = p.y as usize * n + p.x as usize;
             if land(i) {
                 return Some(s as f32 * cell);
             }
             // (the cells' corners left to it on both sides)
-            s += ((far[i] / 1.083 - 1.5) as usize).max(1);
+            let mut leap = far[i] / 1.083 - 1.5;
+            if beyond.is_some() {
+                // (nor over the edge, past which there may be land)
+                leap = leap.min(p.min_element().min(n as f32 - p.max_element()));
+            }
+            s += (leap as usize).max(1);
         }
         None
     };
@@ -635,9 +655,108 @@ fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<
         .unzip()
 }
 
-/// How far into the open sea's waves a place `at` m from the grid's corner
-/// is taken (0..1), so that land's calm never reaches the grid's edge: cut
-/// there, it drew the edge, a straight line, on the sea. Round, from a
+/// The land round the sea grid on the far sea's cells (`FarSea`), and how far
+/// it is from each.
+pub struct FarLand {
+    origin: Vec2,
+    /// The water's depth over each cell's highest ground (m).
+    depth: std::sync::Arc<[f32]>,
+    /// How many cells off the land is (as `exposure`'s `far`).
+    off: std::sync::Arc<[f32]>,
+}
+
+/// The far sea's cells (m).
+const FAR_CELL: f32 = FAR_EXTENT / SEA_GRID as f32;
+
+impl FarLand {
+    /// `depths`: `SEA_GRID` cells a side from `origin`.
+    pub fn new(origin: Vec2, depths: &[f32]) -> FarLand {
+        let off: Vec<f32> = depths.iter().map(|d| if *d < 0.3 { 0.0 } else { 2.0 * SEA_GRID as f32 }).collect();
+        FarLand {
+            origin,
+            off: ramp(&off, SEA_GRID, 1.0).into(),
+            depth: depths.into(),
+        }
+    }
+
+    /// It in coordinates moved `by` (m).
+    pub fn moved(&self, by: Vec2) -> FarLand {
+        FarLand {
+            origin: self.origin + by,
+            depth: self.depth.clone(),
+            off: self.off.clone(),
+        }
+    }
+
+    /// How far from `start` (m), from `at` on and up to `reach`, a ray along
+    /// `dir` meets land.
+    fn meets(&self, start: Vec2, dir: Vec2, mut at: f32, reach: f32) -> Option<f32> {
+        while at <= reach {
+            let c = (start + dir * at - self.origin) / FAR_CELL;
+            if c.x < 0.0 || c.y < 0.0 || c.x >= SEA_GRID as f32 || c.y >= SEA_GRID as f32 {
+                return None;
+            }
+            let off = self.off.get(c.y as usize * SEA_GRID + c.x as usize)?;
+            if *off <= 0.0 {
+                return Some(at);
+            }
+            // (half a cell at least: a corner is not leapt over)
+            at += ((off / 1.083 - 1.5) * FAR_CELL).max(FAR_CELL * 0.5);
+        }
+        None
+    }
+
+    /// Which of the cells within reach of the sea grid at `at` are land:
+    /// what that grid's exposure takes from here. Whether any is.
+    pub fn mark(&self, at: Vec2, extent: f32, h: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        let mut some = false;
+        let lo = ((at - Vec2::splat(400.0) - self.origin) / FAR_CELL).floor().as_ivec2();
+        let hi = ((at + Vec2::splat(extent + 400.0) - self.origin) / FAR_CELL).ceil().as_ivec2();
+        let side = SEA_GRID as i32;
+        for y in lo.y.clamp(0, side)..hi.y.clamp(0, side) {
+            for x in lo.x.clamp(0, side)..hi.x.clamp(0, side) {
+                let land = self.off[(y * side + x) as usize] <= 0.0;
+                land.hash(h);
+                some |= land;
+            }
+        }
+        some
+    }
+}
+
+/// The far sea over `land` for a swell going `toward`: per cell its wave
+/// depth, how much of the swell reaches it and the chop there (`exposure`,
+/// as the sea grid's). A cell is as shallow as over its highest ground (the
+/// waves end before the shore, never past it), and its last cells are open
+/// sea, as all there is past them.
+pub fn bake_far(land: &FarLand, toward: Vec2) -> Vec<[f32; 3]> {
+    const OUT: f32 = 4.0;
+    let n = SEA_GRID;
+    if land.depth.len() != n * n {
+        return Vec::new();
+    }
+    let depth: Vec<f32> = land.depth.iter().map(|d| d.clamp(-LAND_DEPTH, OPEN_DEPTH)).collect();
+    let (reach, chop) = exposure(&depth, n, FAR_CELL, toward, None);
+    let (reach, chop) = (from_water(&reach, &depth, n), from_water(&chop, &depth, n));
+    let soft = |v: &[f32]| smooth(&smooth(v, n, 1), n, 1);
+    let (reach, chop, sloped) = (soft(&reach), soft(&chop), smooth(&depth, n, 1));
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let edge = x.min(y).min(n - 1 - x).min(n - 1 - y) as f32;
+            let t = (edge / OUT).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            let [r, c] = aurora_render::water_effects::quantize_exposure(1.0 + (reach[i] - 1.0) * t, 1.0 + (chop[i] - 1.0) * t);
+            [OPEN_DEPTH + (sloped[i].min(depth[i]) - OPEN_DEPTH) * t, r, c]
+        })
+        .collect()
+}
+
+/// How far into the far sea's waves (the open sea's without one) a place
+/// `at` m from the grid's corner is taken (0..1), so that land's calm never
+/// ends at the grid's edge: cut there, it drew the edge, a straight line, on
+/// the sea. Round, from a
 /// little over half the way out to just short of the edge.
 fn faded(at: Vec2, extent: f32) -> f32 {
     let half = extent * 0.5;
@@ -807,6 +926,30 @@ mod tests {
     }
     fn at(grid: &[[f32; 2]], x: f32, y: f32) -> [f32; 2] {
         grid[(y / 2.0) as usize * SIZE + (x / 2.0) as usize]
+    }
+
+    /// Land past the sea grid's edge shelters the water in it, as much as
+    /// the far sea beside it says.
+    #[test]
+    fn land_past_the_grid_calms_the_sea_in_it() {
+        use super::super::water_far::Far;
+        // land all along, from 300 m up the swell of the grid's corner
+        let up = |p: Vec2| if (-300.0..-100.0).contains(&p.x) { 30.0 } else { 0.0 };
+        let mut far = Far::default();
+        far.settle(&super::super::land_map::tests::land(up), SWELL.toward);
+        let bake = |far: Option<&super::super::water_far::FarGrid>| {
+            let heights = sample_ground(Vec2::ZERO, 512.0, |p| [up(p), 20.0]);
+            bake_grid(Vec2::ZERO, 512.0, &heights, &[], Vec2::ZERO, SWELL, None, far)
+        };
+        let reach = |g: &[[f32; 8]], x: usize| g[64 * SEA_GRID + x][4];
+        let (alone, with) = (bake(None), bake(far.grid().map(|g| &**g)));
+        assert!(reach(&alone, 40) > 0.99, "past its margin it sees none: {}", reach(&alone, 40));
+        assert!(reach(&with, 40) < 0.9, "{}", reach(&with, 40));
+        // at its edge, the far sea's own
+        let edge = far.sea(1e6).at(Vec2::new(2.0, 258.0))[1];
+        assert!((reach(&with, 0) - edge).abs() < 0.02, "{} {edge}", reach(&with, 0));
+        // and further down the swell the sea is open again
+        assert!(reach(&with, 100) > 0.9, "{}", reach(&with, 100));
     }
 
     #[test]

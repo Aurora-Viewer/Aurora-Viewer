@@ -5894,6 +5894,7 @@ const PART_AXIS: u32 = 4u;
 const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
+const PART_PILLAR: u32 = 64u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -5998,19 +5999,35 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // slot 0 is white: the default particle is a soft round dot
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
+    var opacity = in.color.a;
     if ((in.flags & PART_LINE) != 0u) {
         // a line's segment: soft across, even along (its neighbours carry
         // on). Lines are axis (AXIS) quads, whose v runs across and u
         // along (vs_particle); faded by u, each segment was a bead.
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    } else if ((in.flags & PART_PILLAR) != 0u) {
+        // Aurora Weather's light pillar, an axis quad too: u runs from its
+        // top (0) to the lamp (1), v across. A soft core in a wide
+        // halo; it comes in over the lamp's own light, or higher up (its
+        // colour's alpha says where on its height), the softer the higher,
+        // then fades all the way up.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        let a2 = a * a;
+        let across = 0.5 * a2 + 0.5 * a2 * a2;
+        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
+        let start = min(in.color.a, 0.9);
+        let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
+        let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
+        tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
+        opacity = 1.0;
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     }
     var col = tex.rgb * in.color.rgb;
-    var alpha = tex.a * in.color.a;
+    var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // lit by the environment: ambient plus a share of the sun
         let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
