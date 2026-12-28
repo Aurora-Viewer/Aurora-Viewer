@@ -3,8 +3,8 @@
 //! now with the main switch on its right; cards in as many columns as the
 //! window's width holds, one to five (narrowed, the right ones go under the
 //! left ones): what falls and what it leaves on the ground; the wind (with
-//! its compass), thunder and the northern lights (with their preview), each
-//! switch on its title row greying its card; the quality and the clean-up
+//! its compass), thunder, the northern lights (with their preview) and the
+//! light pillars, each switch on its title row greying its card; the quality and the clean-up
 //! and snow-fill actions at the foot. The window resizes by its edges: the
 //! summary stays on top and the foot at the bottom, the cards scrolling
 //! between them.
@@ -115,6 +115,7 @@ enum Card {
     Debris,
     Thunder,
     NorthernLights,
+    LightPillars,
 }
 
 /// How many columns of cards a body `width` wide holds, each at least
@@ -124,21 +125,43 @@ pub(crate) fn column_count(width: f32, gap: f32, column_min: f32) -> usize {
 }
 
 /// The cards of each of `n` columns, left to right: what falls and what it
-/// leaves together, then the fog, then the wind and thunder, then the
-/// northern lights; narrowed, the right columns go under the left ones.
+/// leaves together, then the fog, then the wind and thunder, then what
+/// lights the night; narrowed, the right columns go under the left ones.
 fn layout(n: usize) -> &'static [&'static [Card]] {
     use Card::*;
     match n {
-        0 | 1 => &[&[Precipitation, Tint, Ground, Fog, Wind, Debris, Thunder, NorthernLights]],
-        2 => &[&[Precipitation, Tint, Ground, Fog], &[Wind, Debris, Thunder, NorthernLights]],
-        3 => &[&[Precipitation, Tint, Ground], &[Fog, Wind], &[Debris, Thunder, NorthernLights]],
-        4 => &[&[Precipitation, Tint], &[Ground, Fog], &[Wind, Debris], &[Thunder, NorthernLights]],
+        0 | 1 => &[&[
+            Precipitation,
+            Tint,
+            Ground,
+            Fog,
+            Wind,
+            Debris,
+            Thunder,
+            NorthernLights,
+            LightPillars,
+        ]],
+        2 => &[
+            &[Precipitation, Tint, Ground, Fog],
+            &[Wind, Debris, Thunder, NorthernLights, LightPillars],
+        ],
+        3 => &[
+            &[Precipitation, Tint, Ground],
+            &[Fog, Wind],
+            &[Debris, Thunder, NorthernLights, LightPillars],
+        ],
+        4 => &[
+            &[Precipitation, Tint],
+            &[Ground, Fog],
+            &[Wind, Debris],
+            &[Thunder, NorthernLights, LightPillars],
+        ],
         _ => &[
             &[Precipitation, Tint],
             &[Ground],
             &[Fog],
             &[Wind, Debris],
-            &[Thunder, NorthernLights],
+            &[Thunder, NorthernLights, LightPillars],
         ],
     }
 }
@@ -196,6 +219,7 @@ fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card
         Card::Debris => debris_card(ui, p, w),
         Card::Thunder => thunder_card(ui, p, w),
         Card::NorthernLights => northern_lights_card(ui, p, w),
+        Card::LightPillars => light_pillars_card(ui, p, w),
     }
 }
 
@@ -340,7 +364,8 @@ fn summary(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
 }
 
 /// The chips under the sky's name: the wind, and what else the weather
-/// brings now (lightning, puddles, snow on the ground, the northern lights).
+/// brings now (lightning, puddles, snow on the ground, the northern lights,
+/// the light pillars).
 /// `w`: what is drawn ([`WeatherSettings::in_effect`]).
 fn chips(ui: &mut egui::Ui, p: &Palette, w: &WeatherSettings) {
     if !w.enabled {
@@ -373,6 +398,9 @@ fn chips(ui: &mut egui::Ui, p: &Palette, w: &WeatherSettings) {
                 aurora_top(p, w.aurora_colours),
                 aurora_i18n::tr!("ui-weather-northern-lights"),
             );
+        }
+        if w.pillars {
+            chip(ui, p, "bulb-filled", p.amber, aurora_i18n::tr!("ui-weather-pillars"));
         }
     });
 }
@@ -1540,6 +1568,81 @@ fn northern_lights_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings)
     );
 }
 
+/// "Light pillars" (weather/pillars.rs): the switch, how bright and how high
+/// the beams over the lamps are, and how much they differ.
+fn light_pillars_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    let mut on = w.pillars;
+    let head = Head {
+        on: &mut on,
+        tip: aurora_i18n::tr!("ui-weather-pillars-tip"),
+    };
+    card(
+        ui,
+        p,
+        "bulb-filled",
+        aurora_i18n::tr!("ui-weather-pillars"),
+        Some(head),
+        |ui, on| {
+            w.pillars = on;
+            ui.add_enabled_ui(w.pillars, |ui| {
+                let bright = format!("{:.0} %", w.pillars_brightness * 100.0);
+                slider_row(
+                    ui,
+                    p,
+                    (
+                        aurora_i18n::tr!("ui-weather-pillars-brightness"),
+                        aurora_i18n::tr!("ui-weather-pillars-brightness-tip"),
+                    ),
+                    &bright,
+                    Some((
+                        aurora_i18n::tr!("ui-weather-pillars-faint"),
+                        aurora_i18n::tr!("ui-weather-pillars-bright"),
+                    )),
+                    egui::Slider::new(&mut w.pillars_brightness, 0.0..=1.0),
+                );
+                let height = format!("{:.0} %", w.pillars_height * 100.0);
+                slider_row(
+                    ui,
+                    p,
+                    (
+                        aurora_i18n::tr!("ui-weather-pillars-height"),
+                        aurora_i18n::tr!("ui-weather-pillars-height-tip"),
+                    ),
+                    &height,
+                    Some((
+                        aurora_i18n::tr!("ui-weather-pillars-short"),
+                        aurora_i18n::tr!("ui-weather-pillars-tall"),
+                    )),
+                    egui::Slider::new(&mut w.pillars_height, 0.0..=1.0),
+                );
+                let variation = format!("{:.0} %", w.pillars_variation * 100.0);
+                slider_row(
+                    ui,
+                    p,
+                    (
+                        aurora_i18n::tr!("ui-weather-pillars-variation"),
+                        aurora_i18n::tr!("ui-weather-pillars-variation-tip"),
+                    ),
+                    &variation,
+                    Some((
+                        aurora_i18n::tr!("ui-weather-pillars-alike"),
+                        aurora_i18n::tr!("ui-weather-pillars-varied"),
+                    )),
+                    egui::Slider::new(&mut w.pillars_variation, 0.0..=1.0),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    widgets::glyph(ui, "moon-filled", p.violet_pale, 13.0);
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("ui-weather-pillars-night"))
+                            .size(ENDS_SIZE)
+                            .color(p.muted),
+                    );
+                });
+            });
+        },
+    );
+}
+
 /// The night sky as a strip of horizon, north in its middle: the curtain
 /// of light toward its direction, as high as its foot is seen, as bright as
 /// it is set, in its colours.
@@ -1858,7 +1961,8 @@ mod tests {
                     Card::Wind,
                     Card::Debris,
                     Card::Thunder,
-                    Card::NorthernLights
+                    Card::NorthernLights,
+                    Card::LightPillars
                 ],
                 "{n}"
             );

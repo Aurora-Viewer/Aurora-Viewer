@@ -244,6 +244,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "rt-lamps",
     "rt-indirect",
     "rt-gi-probes",
+    "rt-sky-kept",
     "rt-reflections",
     // Anti-aliasing, graphics card, frames per second, parcels
     "aa",
@@ -306,6 +307,8 @@ pub const OPTION_WORDS: &[&str] = &[
     "indirect-light",
     "indirect-intensity",
     "exposure",
+    "exposure-steady",
+    "local-exposure",
     "glow",
     "bloom",
     "bloom-strength",

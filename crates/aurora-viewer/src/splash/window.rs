@@ -111,14 +111,18 @@ impl Splash {
         if !self.shown {
             // shown once its first image is in it: no white flash
             self.shown = true;
-            window.set_visible(true);
-            // the viewer's own window takes the focus back when it shows
-            #[cfg(windows)]
-            // SAFETY: no pointer; a refusal only leaves the focus where it is.
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-                    windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
-                );
+            if crate::window_show::leaves_front() {
+                crate::window_show::show_behind(&window);
+            } else {
+                window.set_visible(true);
+                // the viewer's own window takes the focus back when it shows
+                #[cfg(windows)]
+                // SAFETY: no pointer; a refusal only leaves the focus where it is.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                        windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                    );
+                }
             }
             // the viewer logs when the splash was on screen; nobody reads it
             // when started by hand
@@ -155,6 +159,8 @@ impl ApplicationHandler<Input> for Splash {
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_visible(false)
+                // (a test's splash leaves the front to the user like it)
+                .with_active(!crate::window_show::leaves_front())
                 .with_inner_size(winit::dpi::LogicalSize::new(SIZE.x, SIZE.y));
             if let Some(at) = centred(event_loop) {
                 attrs = attrs.with_position(at);
