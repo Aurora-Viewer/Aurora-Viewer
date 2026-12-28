@@ -326,7 +326,7 @@ impl PluginProcess {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let child = cmd.spawn().map_err(|e| {
+        let child = aurora_child::spawn(&mut cmd).map_err(|e| {
             if !is_web_page_plugin(plugin_file) {
                 return e;
             }
