@@ -304,7 +304,7 @@ fn start_inner() -> anyhow::Result<()> {
         return Ok(());
     }
     #[cfg(windows)]
-    {
+    if !crate::cli::get().headless {
         let mut child = spawn_helper(&dir, "--crash-watch")?;
         // The child must hold a process handle before a very early crash.
         // A bounded handshake also avoids losing crashes to PID reuse.

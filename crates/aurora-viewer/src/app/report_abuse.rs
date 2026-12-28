@@ -265,6 +265,7 @@ impl App {
             // (nor between an item picture's bare frame and its capture)
             || self.inventory_images.staged
             || self.scene_capture_pending
+            || self.mcp_bridge.mcp_capture_in_flight()
             || renderer.capture_request
             || renderer.capture_scene
         {

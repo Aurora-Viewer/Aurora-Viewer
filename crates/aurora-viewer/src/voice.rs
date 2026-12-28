@@ -688,34 +688,22 @@ impl Voice {
         }
     }
 
-    /// Locally mute or unmute a resident in the active session (and neighbour links).
-    pub fn set_user_mute(&mut self, id: Uuid, mute: bool) {
+    /// Locally mute or unmute a resident in the active session (and neighbour links),
+    /// preserving any active block-list voice mute.
+    pub fn set_user_mute(&mut self, id: Uuid, mute: bool, blocked: bool) {
         if mute {
             self.mcp_muted.insert(id);
         } else {
             self.mcp_muted.remove(&id);
         }
+        let effective = blocked || mute;
         let apply = |link: &mut Link| {
-            link.session.set_user_mute(id, mute);
-            if mute {
+            link.session.set_user_mute(id, effective);
+            if effective {
                 link.muted.insert(id);
             } else {
                 link.muted.remove(&id);
             }
-        };
-        if let Some((_, link)) = &mut self.session {
-            apply(link);
-        }
-        for link in self.neighbours.values_mut() {
-            apply(link);
-        }
-    }
-
-    /// Set a resident's volume (0.0 to 1.0) in the active session (and neighbour links).
-    pub fn set_user_volume(&mut self, id: Uuid, volume: f32) {
-        let apply = |link: &mut Link| {
-            link.session.set_user_volume(id, volume);
-            link.volumes.insert(id, volume);
         };
         if let Some((_, link)) = &mut self.session {
             apply(link);

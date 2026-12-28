@@ -1605,6 +1605,7 @@ impl Imports {
             return false;
         }
         let mut images = HashSet::new();
+        let queued_before = self.queue.len();
         for entry in self
             .entries
             .iter()
@@ -1683,6 +1684,9 @@ impl Imports {
                     permissions: permission_prefs.permissions_for(source.kind()),
                 });
             }
+        }
+        if self.queue.len() == queued_before {
+            return false;
         }
         self.batch = 0;
         for entry in &mut self.entries {

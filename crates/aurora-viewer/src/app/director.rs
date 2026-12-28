@@ -674,7 +674,8 @@ impl App {
             && !renderer.capture_scene
             && !renderer.capture_request
             && !self.scene_capture_pending
-            && self.inventory_images.capturing.is_none();
+            && self.inventory_images.capturing.is_none()
+            && !self.mcp_bridge.mcp_capture_in_flight();
         // (a few frames of the film on their way at a time: read back later,
         // the frame loop does not wait for them)
         let (asked, now) = (&self.director.films.live_asked, Instant::now());

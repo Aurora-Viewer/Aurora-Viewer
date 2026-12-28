@@ -465,6 +465,7 @@ pub struct McpBridge {
     last_rez_poll: Option<Instant>,
     last_voice_poll: Option<Instant>,
     pub(super) last_offscreen_render: Option<Instant>,
+    pub(super) offscreen_render_dt: f32,
     radar_seen_scratch: HashSet<Uuid>,
     last_health: Option<f32>,
     pending_captures: VecDeque<PendingCapture>,
@@ -563,6 +564,11 @@ impl McpBridge {
     #[inline]
     pub(super) fn has_pending_capture(&self) -> bool {
         !self.pending_captures.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn mcp_capture_in_flight(&self) -> bool {
+        self.pending_captures.front().is_some_and(|p| p.dispatched_to_renderer)
     }
 
     pub(super) fn pending_save_uuids(&self) -> impl Iterator<Item = Uuid> + '_ {
@@ -1182,8 +1188,15 @@ impl App {
         }
     }
 
-    /// Intercepts completed GPU frame captures requested by MCP before other consumers.
+    /// Intercepts completed GPU frame captures owned by MCP.
     pub(super) fn mcp_on_captured(&mut self, renderer: &mut Renderer) {
+        if self.scene_capture_pending
+            || self.inventory_images.capturing.is_some()
+            || self.report_abuse.capture_pending
+            || self.inventory_images.auto_capture_pending
+        {
+            return;
+        }
         if let Some(front) = self.mcp_bridge.pending_captures.front()
             && front.dispatched_to_renderer
             && renderer.captured.is_some()
@@ -1243,7 +1256,16 @@ impl App {
     }
 
     fn progress_mcp_captures(&mut self, renderer: &mut Renderer) {
-        if renderer.capture_request || renderer.capture_scene || renderer.captured.is_some() {
+        if renderer.capture_request
+            || renderer.capture_scene
+            || renderer.captured.is_some()
+            || renderer.film_request.is_some()
+            || self.inventory_images.capturing.is_some()
+            || self.inventory_images.staged
+            || self.inventory_images.auto_capture_pending
+            || self.scene_capture_pending
+            || self.report_abuse.capture_pending
+        {
             return;
         }
 
@@ -2217,28 +2239,25 @@ impl App {
                 let resp = self.handle_legacy_viewer_call(&api, &operation, &arguments);
                 let _ = reply_tx.send(resp);
             }
-            ViewerRequest::EventsSubscribe { source } => match self
-                .mcp_bridge
-                .events
-                .as_ref()
-                .map(|e| e.subscribe_session("default", &source))
-            {
-                Some(Ok(active)) => {
-                    let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                        "subscribed": active,
-                        "available_sources": KNOWN_EVENT_SOURCES,
-                    }))));
+            ViewerRequest::EventsSubscribe { source } => {
+                match self.mcp_bridge.events.as_ref().map(|e| e.subscribe_session("default", &source)) {
+                    Some(Ok(active)) => {
+                        let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
+                            "subscribed": active,
+                            "available_sources": KNOWN_EVENT_SOURCES,
+                        }))));
+                    }
+                    Some(Err(e)) => {
+                        let _ = reply_tx.send(Err(e));
+                    }
+                    None => {
+                        let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
+                            "subscribed": Vec::<String>::new(),
+                            "available_sources": KNOWN_EVENT_SOURCES,
+                        }))));
+                    }
                 }
-                Some(Err(e)) => {
-                    let _ = reply_tx.send(Err(e));
-                }
-                None => {
-                    let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                        "subscribed": Vec::<String>::new(),
-                        "available_sources": KNOWN_EVENT_SOURCES,
-                    }))));
-                }
-            },
+            }
             ViewerRequest::EventsUnsubscribe { source } => {
                 let active = self
                     .mcp_bridge
@@ -6016,14 +6035,18 @@ impl App {
                 let local = choice == crate::imports::Choice::Local;
                 self.imports.open(choice);
                 self.imports.open = true;
-                self.imports.load_paths(
+                if !self.imports.load_paths(
                     &self.scene.jobs,
                     &self.egui_ctx,
                     self.settings.imports.texture(),
                     choice,
                     local,
                     path_bufs,
-                );
+                ) {
+                    return Err(McpError::Internal(
+                        "importer is busy with another file load or dialog; retry shortly".into(),
+                    ));
+                }
             }
             "quote" | "calculate_fees" => {
                 if include_textures.is_some() {
@@ -6680,14 +6703,18 @@ impl App {
         let choice = self.imports.choice;
         let local = choice == crate::imports::Choice::Local;
         self.imports.open = true;
-        self.imports.load_paths(
+        if !self.imports.load_paths(
             &self.scene.jobs,
             &self.egui_ctx,
             self.settings.imports.texture(),
             choice,
             local,
             vec![path.clone()],
-        );
+        ) {
+            return Err(McpError::Internal(
+                "importer is busy with another file load or dialog; retry shortly".into(),
+            ));
+        }
         Ok(ViewerResponse::Json(json!({
             "ok": true,
             "dialog_id": dialog_id,
@@ -8763,14 +8790,16 @@ impl App {
 
     fn handle_mcp_voice_set_user_mute(&mut self, avatar_uuid_str: &str, mute: bool) -> Result<ViewerResponse, McpError> {
         let id = Uuid::parse_str(avatar_uuid_str.trim()).map_err(|e| McpError::InvalidParams(format!("invalid avatar UUID: {e}")))?;
+        let blocked = self.world.voice_blocked(&id);
 
-        self.voice.set_user_mute(id, mute);
+        self.voice.set_user_mute(id, mute, blocked);
 
         Ok(ViewerResponse::Json(json!({
             "ok": true,
             "avatar_uuid": id.to_string(),
-            "muted": mute,
-            "status": if mute { "user_muted" } else { "user_unmuted" },
+            "muted": mute || blocked,
+            "voice_blocked": blocked,
+            "status": if mute || blocked { "user_muted" } else { "user_unmuted" },
         })))
     }
 

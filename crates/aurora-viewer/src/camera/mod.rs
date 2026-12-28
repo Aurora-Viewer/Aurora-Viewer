@@ -620,6 +620,8 @@ struct FreeSlot {
     camera: FreeCamera,
     for_agent: bool,
     slot_id: u64,
+    /// Exact unclamped target preserved for agent `camera_set` views (e.g. straight up/down).
+    exact_target: Option<Vec3>,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -1850,6 +1852,7 @@ impl Camera {
             camera: FreeCamera::from_view(self.position, self.target),
             for_agent: false,
             slot_id,
+            exact_target: None,
         });
     }
 
@@ -1873,6 +1876,7 @@ impl Camera {
             camera: FreeCamera::from_view(eye, focus),
             for_agent: true,
             slot_id,
+            exact_target: Some(focus),
         });
         self.position = eye;
         self.target = focus;
@@ -1898,6 +1902,7 @@ impl Camera {
                 camera: user_cam,
                 for_agent: false,
                 slot_id,
+                exact_target: None,
             });
             self.position = user_cam.position;
             self.target = user_cam.position + user_cam.forward();
@@ -2000,6 +2005,12 @@ impl Camera {
         self.smoothing_goal_global += delta.as_dvec3();
         if let Some(slot) = &mut self.free {
             slot.camera.position += delta;
+            if let Some(target) = &mut slot.exact_target {
+                *target += delta;
+            }
+        }
+        if let Some(saved) = &mut self.saved_user_free {
+            saved.position += delta;
         }
         if let Some(flycam) = &mut self.flycam {
             flycam.position += delta;
@@ -3129,7 +3140,7 @@ impl Camera {
             let free = slot.camera;
             // the free camera's own view; the avatar's waits for its return
             self.position = free.position;
-            self.target = free.target();
+            self.target = slot.exact_target.unwrap_or_else(|| free.target());
             self.fov_y = self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect));
             self.anim = None;
             return;
@@ -10505,5 +10516,57 @@ mod tests {
         // Stale slot must also never end a user-owned free camera.
         assert!(!cam.end_agent_free(slot2, &s));
         assert!(cam.free().is_some());
+    }
+
+    #[test]
+    fn agent_free_camera_preserves_vertical_target_and_shifts_saved_user_free() {
+        let mut cam = Camera::default();
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let s = CameraSettings::default();
+
+        // Save a user free camera, then take an agent vertical shot.
+        cam.set_view(Vec3::new(100.0, 100.0, 30.0), Vec3::new(105.0, 100.0, 30.0), &mut w.agent, &s);
+        cam.start_free(&mut w.agent, &s);
+        let user_pos = cam.free().expect("user free camera").position;
+
+        let eye = Vec3::new(100.0, 100.0, 30.0);
+        let straight_up = Vec3::new(100.0, 100.0, 31.0);
+        let slot = cam.set_free_view(eye, straight_up, &mut w.agent, &s);
+        let frame = FrameInput {
+            dt: 1.0 / 60.0,
+            now: Instant::now(),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            eye_midpoint: None,
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 16.0 / 9.0,
+        };
+        cam.update(&mut w, &s, &frame);
+        assert!(
+            cam.target.abs_diff_eq(straight_up, 1e-5),
+            "vertical agent focus should not be pitch-clamped, got {:?}",
+            cam.target
+        );
+
+        // Origin shift across a border crossing moves both the active agent shot and saved user free camera.
+        let delta = Vec3::new(-256.0, 0.0, 0.0);
+        cam.shift(delta);
+        cam.update(&mut w, &s, &frame);
+        assert!(cam.position.abs_diff_eq(eye + delta, 1e-4));
+        assert!(cam.target.abs_diff_eq(straight_up + delta, 1e-4));
+
+        assert!(cam.end_agent_free(slot, &s));
+        let restored = cam.free().expect("saved user free camera restored");
+        assert!(
+            restored.position.abs_diff_eq(user_pos + delta, 1e-4),
+            "saved user free camera should shift with origin, expected {:?}, got {:?}",
+            user_pos + delta,
+            restored.position
+        );
     }
 }

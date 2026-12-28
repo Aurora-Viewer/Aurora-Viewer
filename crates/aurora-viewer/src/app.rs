@@ -13906,6 +13906,7 @@ impl App {
                     .last_offscreen_render
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
             {
+                self.mcp_bridge.offscreen_render_dt += world_dt;
                 self.gfx = Some(gfx);
                 return self.step_headless_world(dt, still, frozen, world_now);
             }
@@ -15427,8 +15428,9 @@ impl App {
         };
         // cloud scroll (LLEnvironment::updateCloudScroll: rate / 100 per
         // second), held still by the photo's light (pauseCloudScroll)
+        let cloud_dt = world_dt + std::mem::take(&mut self.mcp_bridge.offscreen_render_dt);
         if !self.photo_clouds_paused() {
-            self.world.cloud_scroll += sky_frame.cloud_scroll_rate * world_dt / 100.0;
+            self.world.cloud_scroll += sky_frame.cloud_scroll_rate * cloud_dt / 100.0;
         }
         self.world.cloud_scroll = glam::Vec2::new(
             self.world.cloud_scroll.x.rem_euclid(1024.0),
@@ -17158,6 +17160,9 @@ impl App {
                 // Bug report form (disabled, see main.rs):
                 // || self.bug_report.capture_pending
                 || self.report_abuse.capture_pending
+                || self.mcp_bridge.mcp_capture_in_flight()
+                || gfx.renderer.capture_request
+                || gfx.renderer.capture_scene
             {
                 self.inventory_images.capture = Some(request);
             } else if !self.inventory_images.staged {
@@ -17179,6 +17184,9 @@ impl App {
             // Bug report form (disabled, see main.rs):
             // && !self.bug_report.capture_pending
             && !self.report_abuse.capture_pending
+            && !self.mcp_bridge.mcp_capture_in_flight()
+            && !gfx.renderer.capture_request
+            && !gfx.renderer.capture_scene
         {
             self.want_scene_capture = false;
             self.scene_capture_place = None;
@@ -18077,6 +18085,10 @@ impl App {
                 && self.inventory_images.capturing.is_none()
                 && !self.inventory_images.staged
                 && !self.scene_capture_pending
+                && !self.report_abuse.capture_pending
+                && !self.mcp_bridge.mcp_capture_in_flight()
+                && !gfx.renderer.capture_request
+                && !gfx.renderer.capture_scene
                 // (with the MSAA, SSR and order of transparent surfaces
                 // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()

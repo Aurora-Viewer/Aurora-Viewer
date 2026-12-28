@@ -1223,6 +1223,7 @@ impl Imports {
         }
     }
     /// Loads explicit file `paths` on the background job pool without opening a native file dialog.
+    /// Returns `false` if another file load or native picker is already in flight.
     pub(crate) fn load_paths(
         &mut self,
         jobs: &crate::scene::jobs::Jobs,
@@ -1231,8 +1232,8 @@ impl Imports {
         choice: Choice,
         local: bool,
         paths: Vec<PathBuf>,
-    ) {
-        self.load_files(jobs, ctx, options, choice, local, Selection::Paths(paths));
+    ) -> bool {
+        self.load_files(jobs, ctx, options, choice, local, Selection::Paths(paths))
     }
     /// Loads `paths`, or the files chosen in a dialog filtered on `choice`.
     fn load_files(
@@ -1243,9 +1244,9 @@ impl Imports {
         choice: Choice,
         local: bool,
         selection: Selection,
-    ) {
+    ) -> bool {
         if self.pending_files.is_some() {
-            return;
+            return false;
         }
         let request = Uuid::new_v4();
         self.pending_files = Some(request);
@@ -1297,6 +1298,7 @@ impl Imports {
         } else {
             jobs.execute(move || file_picker::complete(request, tx, wake, work));
         }
+        true
     }
 }
 

@@ -5,7 +5,7 @@
 Aurora Viewer includes an optional, native Rust **Model Context Protocol (MCP)** subsystem, consisting of:
 
 1. **[`crates/aurora-mcp`](../crates/aurora-mcp/src/lib.rs):** An asynchronous JSON-RPC 2.0 MCP server supporting both HTTP/SSE (`http://127.0.0.1:3847/mcp`, `/sse`, `/message`, `/health`) and standard I/O via the standalone [`aurora-mcp-stdio`](../crates/aurora-mcp/src/bin/stdio_proxy.rs) proxy binary.
-2. **[`crates/aurora-viewer/src/mcp_bridge.rs`](../crates/aurora-viewer/src/mcp_bridge.rs):** A main-thread bridge integrated into [`App`](../crates/aurora-viewer/src/app.rs) that drains MCP requests within a strict **`1.5ms` per-frame budget** (`MCP_FRAME_BUDGET`) so external tool calls never degrade the viewer's frame rate.
+2. **[`crates/aurora-viewer/src/mcp_bridge.rs`](../crates/aurora-viewer/src/mcp_bridge.rs):** A main-thread bridge integrated into [`App`](../crates/aurora-viewer/src/app.rs) that drains MCP requests using a best-effort cooperative **`1.5ms` per-frame drain target** (`MCP_FRAME_BUDGET`: each tick drains at least one queued request and stops draining additional requests once 1.5ms has elapsed) so external tool calls avoid degrading the viewer's frame rate.
 
 ---
 
@@ -17,7 +17,7 @@ flowchart LR
     Stdio["aurora-mcp-stdio Proxy"]
     Http["aurora-mcp HTTP/SSE Server (127.0.0.1:3847)"]
     Router["McpRouter + LeaseManager"]
-    Bridge["McpBridge (1.5ms/frame budget)"]
+    Bridge["McpBridge (1.5ms cooperative drain target)"]
     World["App / World / Scene / DemoSim"]
 
     Client -- "STDIO" --> Stdio
@@ -114,7 +114,8 @@ flowchart LR
   - Health endpoint: `http://127.0.0.1:3847/health` (no token needed)
   - Every other request needs `Authorization: Bearer <token>` (see below).
 - **Connect via STDIO (for MCP clients that spawn a command):**
-  - Build and point your MCP client at `target/debug/aurora-mcp-stdio` (or `target\debug\aurora-mcp-stdio.exe` on Windows), which forwards stdin/stdout JSON-RPC to `http://127.0.0.1:3847/mcp`. It finds the token by itself and sends a stable `Mcp-Session-Id` per process, so no setup is needed.
+  - Build and point your MCP client at `target/debug/aurora-mcp-stdio` (or `target\debug\aurora-mcp-stdio.exe` on Windows), which forwards stdin/stdout JSON-RPC to `http://127.0.0.1:3847/mcp`. On the default port (`3847`), it finds the token by itself and sends a stable `Mcp-Session-Id` per process, so no setup is needed.
+  - If you launch Aurora Viewer on a custom port (for example `--mcp-port=3900`), set `AURORA_MCP_PORT=3900` in the MCP client's child-process environment so `aurora-mcp-stdio` connects to that same port and reads its matching token file.
 
 ## Security & Autonomy Settings
 
@@ -169,7 +170,9 @@ The defaults let agents work unattended. The limits below are budgets and allowl
 
 - **Workspace Unit & HTTP Integration Tests:**
   ```bash
-  cargo test --workspace mcp
+  cargo test --workspace
+  # Or just the MCP crate tests:
+  cargo test -p aurora-mcp
   ```
 - **Live End-to-End in `DemoSim`:**
   Run with `AURORA_DEMO=1` and `AURORA_DEMO_POSER=1` alongside `--mcp` to exercise all 161 tools offline without connecting to a live grid.

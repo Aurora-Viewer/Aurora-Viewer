@@ -7,13 +7,15 @@
 //! Shown only while there is something to show: an agent working, asking or
 //! waiting, or Hold on. Chat, IMs and everything else keep working beneath it.
 
+use super::fonts;
 use super::widgets::{self, ActionKind, action_button};
 use crate::theme::Palette;
-use aurora_mcp::{ControlView, HumanMode, PendingApprovalView};
+use aurora_mcp::{ApprovalReason, ControlView, HumanMode, PendingApprovalView};
 use egui::{RichText, Vec2};
 
 const WIDTH: f32 = 380.0;
 const BUTTON: Vec2 = Vec2::new(104.0, 28.0);
+const MAX_TEXT_HEIGHT: f32 = 96.0;
 
 pub enum AgentControlAction {
     Allow(String),
@@ -26,6 +28,51 @@ pub enum AgentControlAction {
 
 fn minutes(secs: u64) -> String {
     secs.div_ceil(60).max(1).to_string()
+}
+
+fn heading(ctx: &egui::Context, text: impl Into<String>, size: f32, color: egui::Color32) -> RichText {
+    RichText::new(text)
+        .size(size)
+        .family(fonts::semibold(ctx))
+        .variation(b"wght", 600.0)
+        .color(color)
+}
+
+fn bounded_label(ui: &mut egui::Ui, id_salt: &str, text: impl Into<String>, size: f32, color: egui::Color32) {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(MAX_TEXT_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(size).color(color));
+        });
+}
+
+fn localized_approval_summary(reason: &ApprovalReason) -> String {
+    match reason {
+        ApprovalReason::PayAvatar { amount } => aurora_i18n::tr!("agent-control-reason-pay-avatar", amount = amount.to_string()).into(),
+        ApprovalReason::PayObject { local_id, amount } => aurora_i18n::tr!(
+            "agent-control-reason-pay-object",
+            local_id = local_id.to_string(),
+            amount = amount.to_string()
+        )
+        .into(),
+        ApprovalReason::AssetUpload => aurora_i18n::tr!("agent-control-reason-asset-upload").into(),
+        ApprovalReason::AssetUploadUi => aurora_i18n::tr!("agent-control-reason-asset-upload-ui").into(),
+        ApprovalReason::ViewerLoginMenu => aurora_i18n::tr!("agent-control-reason-viewer-login-menu").into(),
+        ApprovalReason::ScriptPromptGrant => aurora_i18n::tr!("agent-control-reason-script-prompt-grant").into(),
+        ApprovalReason::ParcelEject => aurora_i18n::tr!("agent-control-reason-parcel-eject").into(),
+        ApprovalReason::ParcelAccessListModify => aurora_i18n::tr!("agent-control-reason-parcel-access").into(),
+        ApprovalReason::ParcelSetProperties => aurora_i18n::tr!("agent-control-reason-parcel-properties").into(),
+        ApprovalReason::GiveInventory => aurora_i18n::tr!("agent-control-reason-give-inventory").into(),
+        ApprovalReason::InventoryDelete => aurora_i18n::tr!("agent-control-reason-inventory-delete").into(),
+        ApprovalReason::TaskItemRemove => aurora_i18n::tr!("agent-control-reason-task-item-remove").into(),
+        ApprovalReason::RlvaExecute => aurora_i18n::tr!("agent-control-reason-rlva-execute").into(),
+        ApprovalReason::PrimDelete => aurora_i18n::tr!("agent-control-reason-prim-delete").into(),
+        ApprovalReason::ViewerLogin => aurora_i18n::tr!("agent-control-reason-viewer-login").into(),
+        ApprovalReason::ViewerShutdown => aurora_i18n::tr!("agent-control-reason-viewer-shutdown").into(),
+        ApprovalReason::ObjectDelete => aurora_i18n::tr!("agent-control-reason-object-delete").into(),
+    }
 }
 
 pub fn show(
@@ -51,14 +98,15 @@ pub fn show(
             widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
                 ui.set_width(WIDTH);
                 if let Some(req) = pending_approval {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("agent-control-approval", tool = req.tool.clone()))
-                            .size(13.5)
-                            .strong()
-                            .color(p.ink),
-                    );
-                    if !req.summary.is_empty() {
-                        ui.label(RichText::new(req.summary.clone()).size(12.0).color(p.ink));
+                    ui.label(heading(
+                        ctx,
+                        aurora_i18n::tr!("agent-control-approval", tool = req.tool.clone()),
+                        13.5,
+                        p.ink,
+                    ));
+                    let summary = localized_approval_summary(&req.reason);
+                    if !summary.is_empty() {
+                        bounded_label(ui, "agent_control_approval_summary", summary, 12.0, p.ink);
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -74,18 +122,18 @@ pub fn show(
                     }
                 }
                 if let Some(ask) = &view.asking {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("agent-control-asks", agent = ask.owner.clone()))
-                            .size(14.0)
-                            .strong()
-                            .color(p.ink),
-                    );
+                    ui.label(heading(
+                        ctx,
+                        aurora_i18n::tr!("agent-control-asks", agent = ask.owner.clone()),
+                        14.0,
+                        p.ink,
+                    ));
                     let purpose = if ask.purpose.is_empty() {
                         aurora_i18n::tr!("agent-control-no-purpose").to_owned()
                     } else {
                         ask.purpose.clone()
                     };
-                    ui.label(RichText::new(purpose).size(12.5).color(p.ink));
+                    bounded_label(ui, "agent_control_ask_purpose", purpose, 12.5, p.ink);
                     ui.label(
                         RichText::new(aurora_i18n::tr!("agent-control-minutes", minutes = minutes(ask.ttl_seconds)))
                             .size(11.5)
@@ -101,25 +149,26 @@ pub fn show(
                         }
                     });
                     if let Some(secs) = view.asking_auto_in_secs {
-                        ui.label(
-                            RichText::new(aurora_i18n::tr!("agent-control-auto-in", seconds = secs.to_string()))
-                                .size(11.0)
-                                .color(p.muted_dim),
-                        );
+                        let msg = if view.ask_deny_on_timeout {
+                            aurora_i18n::tr!("agent-control-deny-in", seconds = secs.to_string())
+                        } else {
+                            aurora_i18n::tr!("agent-control-auto-in", seconds = secs.to_string())
+                        };
+                        ui.label(RichText::new(msg).size(11.0).color(p.muted_dim));
                     }
                     widgets::divider(ui, p);
                 } else if let Some(active) = &view.active {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(WIDTH - BUTTON.x - 12.0);
-                            ui.label(
-                                RichText::new(aurora_i18n::tr!("agent-control-working", agent = active.owner.clone()))
-                                    .size(13.5)
-                                    .strong()
-                                    .color(p.ink),
-                            );
+                            ui.label(heading(
+                                ctx,
+                                aurora_i18n::tr!("agent-control-working", agent = active.owner.clone()),
+                                13.5,
+                                p.ink,
+                            ));
                             if !active.purpose.is_empty() {
-                                ui.label(RichText::new(active.purpose.clone()).size(12.0).color(p.ink));
+                                bounded_label(ui, "agent_control_active_purpose", active.purpose.clone(), 12.0, p.ink);
                             }
                             ui.label(
                                 RichText::new(aurora_i18n::tr!("agent-control-left", minutes = minutes(active.remaining_seconds)))
@@ -143,12 +192,7 @@ pub fn show(
                     });
                     widgets::divider(ui, p);
                 } else if view.mode == HumanMode::Hold {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("agent-control-held"))
-                            .size(13.0)
-                            .strong()
-                            .color(p.ink),
-                    );
+                    ui.label(heading(ctx, aurora_i18n::tr!("agent-control-held"), 13.0, p.ink));
                 }
                 let waiting: Vec<&str> = view
                     .queue
@@ -157,10 +201,12 @@ pub fn show(
                     .map(|q| q.owner.as_str())
                     .collect();
                 if !waiting.is_empty() {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("agent-control-waiting", agents = waiting.join(", ")))
-                            .size(11.5)
-                            .color(p.muted),
+                    bounded_label(
+                        ui,
+                        "agent_control_waiting",
+                        aurora_i18n::tr!("agent-control-waiting", agents = waiting.join(", ")),
+                        11.5,
+                        p.muted,
                     );
                 }
                 ui.horizontal(|ui| {

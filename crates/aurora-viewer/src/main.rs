@@ -253,6 +253,9 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     if cli::get().headless {
+        // SAFETY: AttachConsole(ATTACH_PARENT_PROCESS) is a Win32 FFI call taking a
+        // constant sentinel DWORD with no pointers; failure is harmless when launched
+        // without a parent console.
         unsafe {
             windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
         }
@@ -398,13 +401,27 @@ fn run_headless() -> anyhow::Result<()> {
         .num_threads(threads.saturating_sub(1).max(2))
         .thread_name(|i| format!("aurora-worker-{i}"))
         .build_global();
+    // Apply any deferred update cache clear before initializing caches.
+    aurora_updater::clear_deferred_cache();
     cache_location::init();
 
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let r = running.clone();
-    if let Err(e) = ctrlc_handler(r) {
+    let cleanup_done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    if let Err(e) = ctrlc_handler(running.clone(), cleanup_done.clone()) {
         log::warn!("headless ctrl-c handler not installed: {e}");
     }
+
+    struct CleanupSignal(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+    impl Drop for CleanupSignal {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.0;
+            if let Ok(mut done) = lock.lock() {
+                *done = true;
+                cv.notify_all();
+            }
+        }
+    }
+    let _cleanup_signal = CleanupSignal(cleanup_done);
 
     let mut app = app::App::new()?;
     if cli::get().offscreen_gpu {
@@ -431,8 +448,9 @@ fn run_headless() -> anyhow::Result<()> {
     }
     app.shutdown_headless();
     slurl_handoff::release();
-    aurora_render::pipeline_cache::flush(std::time::Duration::from_secs(2));
-    saves::wait(std::time::Duration::from_secs(5));
+    // Keep total shutdown cleanup inside Windows' ~5 s CTRL_CLOSE_EVENT window.
+    aurora_render::pipeline_cache::flush(std::time::Duration::from_millis(1200));
+    saves::wait(std::time::Duration::from_millis(2000));
     drop(app);
     world::tphistory::finish_writes();
     Ok(())
@@ -457,17 +475,35 @@ fn headless_stop_requested() -> bool {
     }
 }
 
-fn ctrlc_handler(running: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+fn ctrlc_handler(
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cleanup_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::sync::atomic::{AtomicPtr, Ordering};
-        static FLAG: AtomicPtr<std::sync::atomic::AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
-        FLAG.store(std::sync::Arc::into_raw(running) as *mut _, Ordering::SeqCst);
-        unsafe extern "system" fn handler(_ctrl_type: u32) -> i32 {
-            let ptr = FLAG.load(Ordering::SeqCst);
+        struct CtrlState {
+            running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            cleanup_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        }
+        static STATE: AtomicPtr<CtrlState> = AtomicPtr::new(std::ptr::null_mut());
+        let boxed = Box::new(CtrlState { running, cleanup_done });
+        STATE.store(Box::into_raw(boxed), Ordering::SeqCst);
+        unsafe extern "system" fn handler(ctrl_type: u32) -> i32 {
+            let ptr = STATE.load(Ordering::SeqCst);
             if !ptr.is_null() {
-                // SAFETY: `FLAG` holds an `Arc::into_raw` pointer leaked for process lifetime, so `*ptr` stays valid.
-                unsafe { (*ptr).store(false, Ordering::SeqCst) };
+                // SAFETY: `STATE` holds a leaked `Box<CtrlState>` valid for the process lifetime.
+                let state = unsafe { &*ptr };
+                state.running.store(false, Ordering::SeqCst);
+                if ctrl_type == windows_sys::Win32::System::Console::CTRL_CLOSE_EVENT {
+                    // Returning TRUE from CTRL_CLOSE_EVENT allows Windows to terminate
+                    // the process immediately; wait within a bounded deadline for the
+                    // main thread to finish logout, cache flush, and pending saves.
+                    let (lock, cv) = &*state.cleanup_done;
+                    if let Ok(guard) = lock.lock() {
+                        let _ = cv.wait_timeout_while(guard, std::time::Duration::from_millis(4500), |done| !*done);
+                    }
+                }
             }
             1
         }
@@ -481,7 +517,7 @@ fn ctrlc_handler(running: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Resu
     }
     #[cfg(unix)]
     {
-        let _ = running;
+        let _ = (running, cleanup_done);
         HEADLESS_STOP.store(false, std::sync::atomic::Ordering::SeqCst);
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: plain sigaction calls on zeroed structs we own; the
@@ -507,7 +543,7 @@ fn ctrlc_handler(running: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Resu
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = running;
+        let _ = (running, cleanup_done);
         Ok(())
     }
 }

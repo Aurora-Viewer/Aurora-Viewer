@@ -132,16 +132,18 @@ pub fn task_agent_mask(item: &aurora_net::build::TaskItem, agent: Uuid) -> u32 {
     }
 }
 
-/// Whether `agent` may change next-owner permissions on a task inventory item
-/// (Second Life rule: must own the item and hold MODIFY rights on it).
+/// Whether `agent` may change next-owner permissions on a task inventory item.
+/// Second Life separates permission edits from Modify rights: requires ownership
+/// and Transfer rights (`LLPanelPermissions::refresh` / `contents_permissions`).
 pub fn can_set_task_next_owner(item: &aurora_net::build::TaskItem, agent: Uuid) -> bool {
-    item.owner_id == agent && (task_agent_mask(item, agent) & MODIFY) != 0
+    owns(item.group_owned, item.owner_id, agent) && (task_agent_mask(item, agent) & TRANSFER) != 0
 }
 
-/// Whether `agent` may change next-owner permissions on a world object
-/// (Second Life rule: must own the object and hold MODIFY rights on it).
+/// Whether `agent` may change next-owner permissions on a world object.
+/// Second Life separates permission edits from Modify rights: requires ownership
+/// and Transfer rights (`LLPanelPermissions::refresh`).
 pub fn can_set_object_next_owner(owner_id: Uuid, owner_mask: u32, agent: Uuid) -> bool {
-    owner_id == agent && (owner_mask & MODIFY) != 0
+    owner_id == agent && (owner_mask & TRANSFER) != 0
 }
 
 /// LLSidepanelItemInfo::updatePermissions (indra/newview/llsidepaneliteminfo.cpp):
@@ -1946,5 +1948,50 @@ mod object_take_transfer_tests {
             assert_eq!(object_take_transfer(true, Some(&props)), Some(true));
             assert_eq!(object_take_transfer(false, Some(&props)), Some(owner_mask & TRANSFER != 0));
         }
+    }
+
+    #[test]
+    fn next_owner_permissions_require_ownership_and_transfer_not_modify() {
+        let me = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+
+        // Transferable no-modify object owned by agent is editable.
+        assert!(can_set_object_next_owner(me, COPY | TRANSFER, me));
+        assert!(can_set_object_next_owner(me, TRANSFER, me));
+        // Non-transferable (even with Modify) or owned by someone else is rejected.
+        assert!(!can_set_object_next_owner(me, COPY | MODIFY, me));
+        assert!(!can_set_object_next_owner(other, FULL, me));
+
+        // Same rule for task inventory items.
+        let mut item = aurora_net::build::TaskItem {
+            item_id: Uuid::from_u128(10),
+            parent_id: Uuid::nil(),
+            creator_id: other,
+            owner_id: me,
+            last_owner_id: other,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: COPY | TRANSFER,
+            owner_mask: COPY | TRANSFER,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: COPY | TRANSFER,
+            asset_id: Uuid::nil(),
+            asset_type: 10,
+            inv_type: 10,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "NoModScript".into(),
+            description: String::new(),
+            creation_date: 0,
+            is_folder: false,
+        };
+        assert!(can_set_task_next_owner(&item, me));
+        item.owner_mask = COPY | MODIFY;
+        assert!(!can_set_task_next_owner(&item, me));
+        item.owner_mask = FULL;
+        item.owner_id = other;
+        assert!(!can_set_task_next_owner(&item, me));
     }
 }

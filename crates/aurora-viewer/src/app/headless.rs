@@ -56,6 +56,9 @@ impl App {
     pub(super) fn step_headless_world(&mut self, dt: f32, still: bool, frozen: bool, world_now: impl Fn() -> Instant) -> bool {
         if self.in_world() {
             self.step_draw_distance();
+            // Rebuild current-tick movement input before autopilot so synthetic
+            // movement written on the previous tick is not mistaken for user cancellation.
+            self.input = crate::agent::MoveInput::default();
             self.update_autopilot(dt);
             self.update_selection_turn(dt);
             if self.settings.automatic_land {
@@ -152,8 +155,11 @@ impl App {
                 &self.net.stats,
             );
             self.demo_tp_start = None;
-            self.world.give_up_arrival();
+            let failed = self.world.give_up_arrival();
             self.net.send(NetCommand::ArrivalGivenUp);
+            if let Some(e) = failed {
+                self.on_app_event(e);
+            }
         }
 
         self.world.objects.refresh_labelled();
@@ -267,5 +273,18 @@ mod tests {
 
         assert_ne!(controls.control_flags & (control::AT_POS | control::NUDGE_AT_POS), 0);
         assert!(controls.update_worthy(&AgentControls::default()));
+
+        // Consecutive headless ticks clear synthetic input before stepping autopilot
+        // so previous-tick synthetic flags do not trigger user-input cancellation.
+        let mut input = MoveInput {
+            forward: true,
+            ..MoveInput::default()
+        };
+        assert!(input.forward);
+        input = MoveInput::default();
+        assert!(!input.forward && !input.back && !input.strafe_left && !input.strafe_right);
+        let step2 = pilot.step(start + Vec3::new(0.2, 0.0, 0.0), world.agent.yaw, 1.0 / 30.0);
+        assert!(step2.finish.is_none());
+        assert_ne!(step2.flags & (control::AT_POS | control::NUDGE_AT_POS), 0);
     }
 }

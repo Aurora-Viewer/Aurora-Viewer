@@ -72,6 +72,7 @@ pub struct Cli {
     pub safe: bool,
     help: bool,
     version: bool,
+    error: Option<String>,
 }
 
 /// The grid named by `--grid` or `--loginuri`.
@@ -107,6 +108,10 @@ pub fn get() -> &'static Cli {
     CLI.get_or_init(|| {
         let cli = parse(std::env::args().skip(1));
         aurora_i18n::select("default", cli.language.as_deref());
+        if let Some(err) = cli.error.as_deref() {
+            eprintln!("aurora-viewer: {err}");
+            std::process::exit(2);
+        }
         if cli.help {
             let languages = aurora_i18n::available_languages()
                 .map(|(code, _)| code)
@@ -167,11 +172,29 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
         } else if a == "--autologin" || a == "-autologin" {
             cli.autologin = true;
         } else if let Some(v) = a.strip_prefix("--mcp-port=") {
-            cli.mcp_port = v.trim().parse::<u16>().ok();
-            cli.mcp = true;
+            match parse_mcp_port(Some(v)) {
+                Ok(port) => {
+                    cli.mcp_port = Some(port);
+                    cli.mcp = true;
+                }
+                Err(err) => {
+                    cli.error.get_or_insert(err);
+                }
+            }
         } else if a == "--mcp-port" {
-            cli.mcp_port = args.next().and_then(|v| v.trim().parse::<u16>().ok());
-            cli.mcp = true;
+            let next = args.peek().filter(|v| !v.starts_with('-')).cloned();
+            if next.is_some() {
+                args.next();
+            }
+            match parse_mcp_port(next.as_deref()) {
+                Ok(port) => {
+                    cli.mcp_port = Some(port);
+                    cli.mcp = true;
+                }
+                Err(err) => {
+                    cli.error.get_or_insert(err);
+                }
+            }
         } else if let Some(v) = a.strip_prefix("--fps-limit=") {
             cli.fps_limit = parse_fps_limit(v);
         } else if a == "--fps-limit" {
@@ -220,6 +243,20 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
     cli.language = cli.language.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     cli.url = cli.url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
     cli
+}
+
+fn parse_mcp_port(value: Option<&str>) -> Result<u16, String> {
+    let raw = value
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .ok_or_else(|| "missing port value for --mcp-port (expected 1..=65535)".to_owned())?;
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| format!("invalid --mcp-port value '{raw}' (expected integer 1..=65535)"))?;
+    if port == 0 {
+        return Err("invalid --mcp-port value '0' (expected integer 1..=65535)".to_owned());
+    }
+    Ok(port)
 }
 
 /// The value after `--login <first> <last>` that the Legacy Viewer reads as
@@ -543,5 +580,31 @@ mod tests {
         for value in ["0", "501", "-1", "nan"] {
             assert_eq!(parse_fps_limit(value), None);
         }
+    }
+
+    #[test]
+    fn mcp_port_validates_values_and_does_not_swallow_following_flags() {
+        let eq_valid = args(&["--mcp-port=3848", "--headless"]);
+        assert_eq!(eq_valid.mcp_port, Some(3848));
+        assert!(eq_valid.mcp && eq_valid.headless);
+        assert!(eq_valid.error.is_none());
+
+        let sp_valid = args(&["--mcp-port", "3849", "--headless"]);
+        assert_eq!(sp_valid.mcp_port, Some(3849));
+        assert!(sp_valid.mcp && sp_valid.headless);
+        assert!(sp_valid.error.is_none());
+
+        let eq_bad = args(&["--mcp-port=wrong", "--headless"]);
+        assert!(eq_bad.error.is_some());
+        assert_eq!(eq_bad.mcp_port, None);
+        assert!(eq_bad.headless);
+
+        let missing_before_flag = args(&["--mcp-port", "--headless"]);
+        assert!(missing_before_flag.error.is_some());
+        assert_eq!(missing_before_flag.mcp_port, None);
+        assert!(missing_before_flag.headless, "--headless must not be consumed as port value");
+
+        let zero = args(&["--mcp-port=0"]);
+        assert!(zero.error.is_some());
     }
 }
