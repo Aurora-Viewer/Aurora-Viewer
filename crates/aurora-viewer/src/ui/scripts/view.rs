@@ -946,26 +946,29 @@ fn bare_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabl
     enabled && resp.clicked()
 }
 
+/// Shared face and ink for controls in the editor's two bars.
+fn bar_control_colors(p: &Palette, enabled: bool, active: bool, hovered: bool) -> (Option<egui::Color32>, egui::Color32) {
+    if active {
+        (Some(p.raised), p.violet_light)
+    } else if !enabled {
+        (None, p.muted_dim)
+    } else if hovered {
+        (Some(p.raised.gamma_multiply(0.45)), p.ink)
+    } else {
+        (None, p.muted)
+    }
+}
+
 /// [`bare_icon_button`] as a response, for a widget anchored on the
 /// button (the console's filter popup).
 fn bare_icon_button_resp(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, pressed: bool, side: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let hot = enabled && resp.hovered();
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    if pressed {
-        ui.painter().rect_filled(rect, radius, p.raised);
-    } else if hot {
-        ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
+    let (fill, col) = bar_control_colors(p, enabled, pressed, hot);
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, radius, fill);
     }
-    let col = if pressed {
-        p.violet_light
-    } else if !enabled {
-        p.muted_dim
-    } else if hot {
-        p.ink
-    } else {
-        p.muted
-    };
     match crate::ui::icons::global(icon) {
         Some(texture) => {
             ui.painter().image(
@@ -1427,21 +1430,13 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 let width = word_room(word_w);
                 let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
                 let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
-                if processed == value || resp.hovered() {
-                    painter.rect_filled(
-                        rect,
-                        0.0,
-                        if processed == value {
-                            p.raised
-                        } else {
-                            p.raised.gamma_multiply(0.45)
-                        },
-                    );
+                let (fill, color) = bar_control_colors(p, true, processed == value, resp.hovered());
+                if let Some(fill) = fill {
+                    painter.rect_filled(rect, 0.0, fill);
                 }
                 if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if processed == value { p.violet_light } else { p.muted };
                 let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), color);
                 let left = rect.center().x - word_w / 2.0;
                 crate::ui::widgets::paint_row_text(&painter, galley, left, cy, color);
@@ -2631,10 +2626,9 @@ pub(super) fn surface_stroke(p: &Palette) -> egui::Stroke {
     egui::Stroke::new(1.0, if p.high_contrast { p.muted_dim } else { p.raised })
 }
 
-/// A hairline between the status bar's fixed slots.
-fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.40));
+/// Space between groups in the status bar.
+fn bar_group_gap(ui: &mut egui::Ui) {
+    ui.add_space(1.0);
 }
 
 /// Consume a key press only when its modifiers are exactly `modifiers`
@@ -2781,7 +2775,7 @@ fn status_bar(
                         settings.single_window = !settings.single_window;
                         actions.push(Action::SettingsChanged);
                     }
-                    bar_separator(ui, p);
+                    bar_group_gap(ui);
                     ui.label(
                         RichText::new(aurora_i18n::tr!(
                             "script-position",
@@ -2795,7 +2789,7 @@ fn status_bar(
                     // the minimap and word-wrap toggles at the far end,
                     // right of whether it runs with its dot, then the
                     // runtime picker to its left, then the zoom unit.
-                    // Hairlines between the groups; one size and one
+                    // Space between the groups; one size and one
                     // colour for everything the bar says.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // The output console's toggle, far right with
@@ -2813,7 +2807,7 @@ fn status_bar(
                             *console_open = !*console_open;
                         }
                         // Whether a running state (or its Retry) is drawn:
-                        // its hairlines against the toggles and the picker.
+                        // its spacing against the toggles and the picker.
                         let has_state = e.running.is_some() || (!e.target.object.is_nil() && e.loaded && e.can_read);
                         if bare_icon_button(
                             ui,
@@ -2839,12 +2833,12 @@ fn status_bar(
                             settings.word_wrap = !settings.word_wrap;
                             actions.push(Action::SettingsChanged);
                         }
-                        // The hairline left of the wrap toggle,
+                        // The space left of the wrap toggle,
                         // always drawn (the state group may be absent).
-                        bar_separator(ui, p);
+                        bar_group_gap(ui);
                         // Whether it runs, right of the runtime picker:
                         // placed before it here (right to left), with a
-                        // hairline between them when either is drawn.
+                        // space between them when either is drawn.
                         let state = match e.running {
                             Some(true) => Some((p.success, aurora_i18n::tr!("script-state-running"))),
                             Some(false) => Some((p.muted, aurora_i18n::tr!("script-state-stopped"))),
@@ -2886,7 +2880,7 @@ fn status_bar(
                             }
                         }
                         if has_state {
-                            bar_separator(ui, p);
+                            bar_group_gap(ui);
                         }
                         ui.add_enabled_ui(
                             e.can_edit && e.loaded && e.saving.is_none() && (e.target.object.is_nil() || e.running.is_some()),
@@ -2896,7 +2890,7 @@ fn status_bar(
                         )
                         .response
                         .on_hover_text(aurora_i18n::tr!("script-target-hint"));
-                        bar_separator(ui, p);
+                        bar_group_gap(ui);
                         zoom_unit(ui, p, settings, actions);
                     });
                 },
