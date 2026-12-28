@@ -6441,8 +6441,16 @@ fn once_oct_decode(e: vec2<f32>) -> vec3<f32> {
 // A smooth normal on 2 x 16 bits (octahedral, signed). Signed, so that the
 // normal of a face along the axes is exact: a flat wall one step off would
 // change side of a grazing light or of its own shadow.
+//
+// The rounding of `pack2x16snorm`, written out: on a Mac (seen on Apple's
+// virtual GPU) that function gave 0 for every pixel of the prepass, so that
+// each face was lit as if it looked straight up, flat and too bright. The
+// same call is right there in a compute pass, and so is `unpack2x16snorm`
+// in the lighting pass.
 fn once_normal_bits(n: vec3<f32>) -> u32 {
-    return pack2x16snorm(oct_encode(n) * 2.0 - vec2<f32>(1.0));
+    let e = clamp(oct_encode(n) * 2.0 - vec2<f32>(1.0), vec2<f32>(-1.0), vec2<f32>(1.0));
+    let i = vec2<i32>(floor(e * 32767.0 + vec2<f32>(0.5)));
+    return (bitcast<u32>(i.x) & 0xffffu) | (bitcast<u32>(i.y) << 16u);
 }
 
 fn once_normal(bits: u32) -> vec3<f32> {
