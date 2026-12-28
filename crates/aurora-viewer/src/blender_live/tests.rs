@@ -1587,9 +1587,9 @@ fn stopping_ends_a_reply_the_addon_does_not_read() {
         std::thread::sleep(Duration::from_millis(5));
     }
     live.stop();
-    // (the reply alone would still wait for the add-on, up to 2 s)
+    // (the reply alone would still wait for the add-on: `REPLY_IDLE`)
     assert!(live.close_for_exit(Duration::from_secs(1)));
-    // (that limit, reached before the stop, would have left its error)
+    // (another end, that limit's included, would have left its error)
     assert!(shared.status.lock().error.is_none(), "ended by the stop");
 }
 

@@ -144,8 +144,9 @@ fn read(stream: &mut TcpStream, mut target: &mut [u8], shared: &Shared, idle: Du
     Ok(())
 }
 
-/// How long a reply waits for an add-on that reads nothing of it.
-const REPLY_IDLE: Duration = Duration::from_secs(2);
+/// How long a reply waits for an add-on that reads nothing of it. (So long in
+/// the tests that only the stop can end one there, however slow the computer.)
+const REPLY_IDLE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 2 });
 
 /// Writes one line, in pieces, and gives up at once when the server stops.
 /// `Shared::close` cannot free a write that waits on Windows: a write under
