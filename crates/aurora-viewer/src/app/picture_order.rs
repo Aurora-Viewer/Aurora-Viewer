@@ -7,6 +7,7 @@
 //! them in that order.
 
 use super::*;
+use crate::world::notifications::{Data, Kind, Notifications};
 
 /// What a frame drew of a photo or a film.
 #[derive(Debug, Default, Clone, Copy)]
@@ -34,6 +35,8 @@ pub(super) struct PictureOrder {
     /// Said for the film, and for the outfit batch, under way.
     film_said: bool,
     batch_said: bool,
+    /// The card that says what the film under way lacks.
+    film_card: Option<u64>,
 }
 
 impl PictureOrder {
@@ -57,6 +60,7 @@ impl PictureOrder {
         self.batch_said &= drew.batch;
         let say = drew.filming && drew.film_frame && drew.standard && !self.film_said;
         self.film_said = drew.filming && (self.film_said || say);
+        self.film_card = self.film_card.filter(|_| drew.filming);
         say
     }
 
@@ -97,8 +101,8 @@ impl Lacks {
         })
     }
 
-    /// The viewfinder's one line, which each text takes from the one before:
-    /// what is said now, with what was `said` of the same film.
+    /// The one line of the viewfinder, or the one card: what is said now,
+    /// with what was `said` of the same film, whose text it takes the place of.
     fn line(self, said: Self, film: bool) -> Option<&'static str> {
         self.text(film)?;
         Self {
@@ -106,6 +110,20 @@ impl Lacks {
             ray_tracing: self.ray_tracing || said.ray_tracing,
         }
         .text(film)
+    }
+
+    /// `line` as a card, in the place of the film's one `before`. Returns its
+    /// number. "Video memory is full" is the title as soon as ray tracing is
+    /// not all that lacks.
+    fn card(self, said: Self, line: &str, before: Option<u64>, notices: &mut Notifications) -> u64 {
+        let title = if self.exact_order || said.exact_order {
+            aurora_i18n::tr!("picture-order-title")
+        } else {
+            aurora_i18n::tr!("ray-tracing-aside-title")
+        };
+        let id = notices.push(Kind::Alert, title, line, Data::None);
+        notices.list.retain(|n| Some(n.id) != before);
+        id
     }
 }
 
@@ -156,9 +174,8 @@ impl App {
     }
 
     /// In the viewfinder on its own line, where a photo that failed is said:
-    /// the notices' cards stay out of its view. Elsewhere a card for each.
+    /// the notices' cards stay out of its view. Elsewhere one card.
     fn say_lacks(&mut self, lacks: Lacks, said: Lacks, film: bool) {
-        use crate::world::notifications::{Data, Kind};
         let Some(line) = lacks.line(said, film) else {
             return;
         };
@@ -173,22 +190,10 @@ impl App {
             self.snapshots.vf.say_lacking(line, now, 5.0);
             return;
         }
-        let order = Lacks {
-            ray_tracing: false,
-            ..lacks
-        };
-        let tracing = Lacks {
-            exact_order: false,
-            ..lacks
-        };
-        let cards = [
-            (aurora_i18n::tr!("picture-order-title"), order),
-            (aurora_i18n::tr!("ray-tracing-aside-title"), tracing),
-        ];
-        for (title, one) in cards {
-            if let Some(body) = one.text(film) {
-                self.world.notifications.push(Kind::Alert, title, body, Data::None);
-            }
+        let before = self.picture_order.film_card.filter(|_| film);
+        let id = lacks.card(said, line, before, &mut self.world.notifications);
+        if film {
+            self.picture_order.film_card = Some(id);
         }
     }
 }
@@ -395,6 +400,61 @@ mod tests {
                 assert!(words.iter().all(|word| text.contains(word)), "{language}: {text}");
             }
         }
+    }
+
+    /// #7166: after a refusal at the start a photo lacks both, and two cards
+    /// said nearly the same. Each alone has its own card.
+    #[test]
+    fn one_card_says_all_that_a_picture_lacks() {
+        let none = Lacks::default();
+        let order = Lacks { exact_order: true, ..none };
+        let tracing = Lacks { ray_tracing: true, ..none };
+        let both = Lacks {
+            exact_order: true,
+            ray_tracing: true,
+        };
+        let full = aurora_i18n::tr!("picture-order-title");
+        let paused = aurora_i18n::tr!("ray-tracing-aside-title");
+        let cards = |n: &Notifications| n.list.iter().map(|n| (n.title.clone(), n.body.clone())).collect::<Vec<_>>();
+        for (lacks, title, body) in [
+            (order, full, aurora_i18n::tr!("picture-order-photo")),
+            (tracing, paused, aurora_i18n::tr!("ray-tracing-aside-photo")),
+            (both, full, aurora_i18n::tr!("picture-order-without-ray-tracing-photo")),
+        ] {
+            let mut notices = Notifications::default();
+            let line = lacks.line(none, false).expect("said");
+            lacks.card(none, line, None, &mut notices);
+            assert_eq!(cards(&notices), [(title.to_owned(), body.to_owned())]);
+            // the next photo has its own
+            lacks.card(none, line, None, &mut notices);
+            assert_eq!(notices.list.len(), 2);
+        }
+        // a film whose second lack is found later: one card for the film, and
+        // another notice stays
+        for (first, second, title) in [(order, tracing, full), (tracing, order, paused)] {
+            let mut notices = Notifications::default();
+            notices.push(Kind::Info, "Another", "notice", Data::None);
+            let line = first.line(none, true).expect("said");
+            let before = first.card(none, line, None, &mut notices);
+            assert_eq!(cards(&notices)[1], (title.to_owned(), line.to_owned()));
+            let line = second.line(first, true).expect("said");
+            second.card(first, line, Some(before), &mut notices);
+            let joined = aurora_i18n::tr!("picture-order-without-ray-tracing-film");
+            assert_eq!(cards(&notices)[1..], [(full.to_owned(), joined.to_owned())]);
+            assert_eq!(notices.list[0].title, "Another");
+        }
+    }
+
+    /// The card of a film is not taken away by the next film's.
+    #[test]
+    fn the_next_film_has_a_card_of_its_own() {
+        let mut o = PictureOrder::default();
+        assert!(o.frame(FILM));
+        o.film_card = Some(7);
+        o.frame(FILM);
+        assert_eq!(o.film_card, Some(7));
+        o.frame(Drew { filming: false, ..FILM });
+        assert_eq!(o.film_card, None);
     }
 
     #[test]

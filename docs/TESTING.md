@@ -8005,9 +8005,10 @@ both open states and the selection count. Capture at frame 620.
   once it is drawn, once for an outfit batch, once for a film, at its start
   or when ray tracing leaves a live recording. In the
   viewfinder (`AURORA_DEMO_SNAPSHOT=viewfinder-shoot`) the line at the top
-  says it instead, for five seconds; a picture that is in the Standard order
-  of transparent surfaces too (`AURORA_GPU_OOM_FIRST_USE`, above) is told by
-  one line that names both. Before, the
+  says it instead, for five seconds. A picture that is in the Standard order
+  of transparent surfaces too (refused at the start, the exact order also
+  waits, for 60 s) is told by one line, or one notification, that names
+  both. Before, the
   window showed the interface alone for as long as the card was full.
 - **`AURORA_GPU_OOM_BLAS=<seconds>[,<after>]`** (demo or grid, with ray
   tracing on, `AURORA_RT_SHADOWS=1`): for that long after the first
