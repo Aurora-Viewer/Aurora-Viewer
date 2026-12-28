@@ -1285,7 +1285,10 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
     // Only what attaches one more object is refused, like Firestorm
     // (LLVOAvatar::canAttachMoreObjects is asked before an attach alone): in
     // a region whose limit is under what is worn, objects still come off.
-    let attaches = || attachments().any(|l| !original_current.iter().any(|worn| !worn.folder && worn.target == l.target));
+    // (an object worn a moment ago may have no link yet)
+    let attaches = || {
+        attachments().any(|l| !worn.contains_key(&l.target) && !original_current.iter().any(|link| !link.folder && link.target == l.target))
+    };
     if sync && attachments().count() > limit && attaches() {
         return Err(aurora_i18n::tr!("world-appearance-outfit-exceeds-attachment-limit", limit = limit));
     }
@@ -2629,6 +2632,17 @@ mod tests {
         assert!(add(44).is_err(), "one more than the limit");
         assert!(add(20).is_err(), "one more while over the limit");
         assert!(add(45).is_ok());
+        // the outfit of what is worn, one object of it not linked yet
+        let outfit = Uuid::from_u128(703);
+        demo_replace(
+            &mut inv,
+            Uuid::from_u128(1),
+            outfit,
+            &objects.iter().map(item_link).collect::<Vec<_>>(),
+        );
+        let on: HashMap<_, _> = objects.iter().map(|it| (it.id, 0)).collect();
+        assert!(plan_limited(&inv, Action::Wear(outfit, false), &on, 20).is_ok());
+        assert!(plan_limited(&inv, Action::Wear(outfit, false), &HashMap::new(), 20).is_err());
     }
 
     #[test]

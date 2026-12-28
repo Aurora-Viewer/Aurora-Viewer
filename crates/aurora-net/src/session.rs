@@ -1863,8 +1863,13 @@ impl Session<'_> {
             }
         }
         let Some(sim) = self.sims.get_mut(&addr) else { return };
-        // World may hold another circuit's: reset if this request fails
+        // World may hold another circuit's: reset now, so that its grid or
+        // its attachment limit does not pass for this one's until the
+        // answer comes, and again if this request fails
         let replaces = sim.owes_features();
+        if replaces {
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
+        }
         sim.cancel_features();
         // owed until the answer is published
         sim.owe_features();
@@ -10912,6 +10917,36 @@ mod event_queue_tests {
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
         assert!(published[0].is_main);
+    }
+
+    /// B, with the capability, becomes main on A's handle: World forgets
+    /// A's features at once, not when B's answer comes.
+    #[tokio::test]
+    async fn a_main_that_asks_its_features_resets_those_of_the_circuit_before() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13155".parse().expect("A"),
+            "127.0.0.1:13156".parse().expect("B"),
+            "127.0.0.1:13157".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        received.try_iter().for_each(drop);
+
+        promote(&mut session, b);
+
+        assert!(session.sims[&b].features_task.is_some(), "B asks its own");
+        let resets = |events: &crossbeam_channel::Receiver<_>| {
+            events
+                .try_iter()
+                .filter(|(_, event): &(_, NetEvent)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count()
+        };
+        assert_eq!(resets(&received), 1);
+        // C, alone on its handle, has nothing of another circuit to forget
+        promote(&mut session, c);
+        assert_eq!(resets(&received), 0);
     }
 
     /// A second, larger answer to a neighbour's seed brings the

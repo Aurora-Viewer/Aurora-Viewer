@@ -516,9 +516,12 @@ const MAX_REGION_FIGURE: f32 = 65536.0;
 
 /// MaxAgentAttachments at the top of SimulatorFeatures (not in
 /// OpenSimExtras): None when absent or not a positive count, a negative one
-/// included, and the ordinary 38 is then an OpenSim region's limit.
+/// or one no count can be included, and the ordinary 38 is then an OpenSim
+/// region's limit.
 pub fn max_agent_attachments(v: &aurora_llsd::Llsd) -> Option<u32> {
-    u32::try_from(v["MaxAgentAttachments"].as_i32()).ok().filter(|n| *n > 0)
+    // (as_i32 would wrap a text such as "4294967297" to 1)
+    let n = v["MaxAgentAttachments"].as_f64();
+    (1.0..=f64::from(i32::MAX)).contains(&n).then_some(n as u32)
 }
 
 impl OpenSimExtras {
@@ -3063,5 +3066,13 @@ mod opensim_extras_tests {
         assert_eq!(super::max_agent_attachments(&zero), None);
         let negative = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(-1))].into_iter().collect());
         assert_eq!(super::max_agent_attachments(&negative), None);
+        for (text, count) in [("50", Some(50)), ("4294967297", None), ("-4294967295", None), ("many", None)] {
+            let given = Llsd::Map(
+                [("MaxAgentAttachments".to_owned(), Llsd::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            );
+            assert_eq!(super::max_agent_attachments(&given), count, "{text}");
+        }
     }
 }
