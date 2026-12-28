@@ -3121,6 +3121,10 @@ pub(crate) struct ReflectTargets {
     /// history takes its light from it.
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
+    /// What the view shows beside each mirror hit, at half resolution
+    /// (rt_reflect.wgsl `beside_packed`): its search and its smoothing write
+    /// them in turn, the second last.
+    beside: [wgpu::TextureView; 2],
 }
 
 /// The traced point lights' share (two: one read while the other is
@@ -4473,6 +4477,11 @@ struct Reflect {
     layout: wgpu::BindGroupLayout,
     gloss_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
+    smooth_layout: wgpu::BindGroupLayout,
+    /// What the view shows beside the mirror hits, then its smoothing, the
+    /// widest pass first (rt_reflect.wgsl `cs_beside`).
+    beside: wgpu::ComputePipeline,
+    smooth: [wgpu::ComputePipeline; 3],
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
     /// `pipeline` and `gloss` with the lying snow, once it shows.
@@ -5776,6 +5785,7 @@ impl Targets {
                 cover: pair("rt reflections cover", REFLECT_COVER_FORMAT),
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
+                beside: pair("rt reflections beside", MID_FORMAT),
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
@@ -6843,6 +6853,8 @@ impl Reflect {
                 texture_entry(26, unfiltered),
                 texture_entry(27, unfiltered),
                 texture_entry(28, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6870,6 +6882,14 @@ impl Reflect {
                 texture_entry(25, unfiltered),
                 texture_entry(27, unfiltered),
                 texture_entry(28, unfiltered),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
+            ],
+        });
+        let smooth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt reflections beside smoothing"),
+            entries: &[
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6903,6 +6923,13 @@ impl Reflect {
         // (group 3: the traced probes' sight of the sky at the hits, or
         // `empty_gi` without them)
         let gi_layout = crate::gi::sample_layout(device);
+        let beside = pipeline(
+            "rt reflections beside",
+            &[Some(&layout), Some(scene_layout), Some(textures)],
+            "cs_beside",
+        );
+        let smooth = ["cs_beside_far", "cs_beside_mid", "cs_beside_near"]
+            .map(|entry| pipeline("rt reflections beside smoothing", &[Some(&smooth_layout)], entry));
         let trace = pipeline(
             "rt reflections",
             &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
@@ -6944,6 +6971,9 @@ impl Reflect {
             layout,
             gloss_layout,
             filter_layout,
+            smooth_layout,
+            beside,
+            smooth,
             pipeline: trace,
             gloss,
             snow,
@@ -9552,6 +9582,8 @@ impl RtShadows {
                 view(26, &rt.sharp[read]),
                 view(27, shown_light.unwrap_or(black)),
                 view(28, ao.unwrap_or(black)),
+                view(29, &rt.beside[0]),
+                view(30, &rt.beside[1]),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9580,16 +9612,45 @@ impl RtShadows {
                 view(25, light.snow_memory),
                 view(27, shown_light.unwrap_or(black)),
                 view(28, ao.unwrap_or(black)),
+                view(30, &rt.beside[1]),
             ],
         });
         let timer = r.timer.as_ref();
         let snowing = crate::rt_hit_light::snowing(&light.snow);
+        let searched = ao.is_some() || shown_light.is_some();
+        if searched {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt reflections beside"),
+                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                    query_set: &timer.queries,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+            });
+            let (across, down) = (rt.half.0.div_ceil(8), rt.half.1.div_ceil(8));
+            pass.set_pipeline(&r.beside);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(across, down, 1);
+            for (step, pipeline) in r.smooth.iter().enumerate() {
+                let (from, to) = (step % 2, 1 - step % 2);
+                let smooth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt reflections beside smoothing"),
+                    layout: &r.smooth_layout,
+                    entries: &[view(29, &rt.beside[to]), view(30, &rt.beside[from])],
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &smooth_group, &[]);
+                pass.dispatch_workgroups(across, down, 1);
+            }
+        }
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt reflections"),
-                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                timestamp_writes: timer.filter(|_| !searched).map(|timer| wgpu::ComputePassTimestampWrites {
                     query_set: &timer.queries,
                     beginning_of_pass_write_index: Some(0),
                     end_of_pass_write_index: None,
@@ -11599,7 +11660,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         for line in [
             "@group(0) @binding(27) var shown_light: texture_2d<f32>;",
             "@group(0) @binding(28) var shown_ao: texture_2d<f32>;",
-            "let shown = beside(hit, s.normal);",
+            "shown_there = beside_at(pixel, hit, s.normal);",
+            "shown_there = beside(hit, s.normal, noise, BESIDE_GLOSS_TAPS);",
             "bounce = mix(bounce, shown.light.rgb, lit_there);",
             "sky = mix(sky, shown.light.a, lit_there);",
             "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",

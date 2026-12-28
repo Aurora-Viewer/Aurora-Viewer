@@ -132,6 +132,11 @@ struct Params {
 // occlusion in r (`ao_tex`)
 @group(0) @binding(27) var shown_light: texture_2d<f32>;
 @group(0) @binding(28) var shown_ao: texture_2d<f32>;
+// What the view shows beside each mirror hit, at half resolution
+// (`beside_packed`): what `cs_beside` and each pass of its smoothing write,
+// and what the next one, then the mirror rays, read.
+@group(0) @binding(29) var out_beside: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(30) var beside_tex: texture_2d<u32>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -251,18 +256,6 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
     return vec3<f32>(select(1.0, packed.x, params.gloss.z > 0.5), packed.yz);
 }
 
-// A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the
-// others rt_light.wgsl's diffuse and what they mirror. A PBR face, by its
-// packed map (`pbr_orm`): less a metal's diffuse, which has none, and the
-// Fresnel share of common.wgsl `shade_pbr`, a mirror's as far as ssr.wgsl
-// `traced_share` makes it one, the rest of it the
-// probes' reflection there; the material's occlusion dims its ambient and
-// what it mirrors, as `shade_pbr`'s `mat_ao`. The ambient is the probes'
-// too (rt_probes.wgsl), as the shading's: inside a room neither is the open
-// sky's. A legacy material, by its factors without its maps: object.wgsl
-// `legacy_light`'s glossy environment and its environment (applyGlossEnv,
-// applyLegacyEnv), which dims the face as it covers it; a face with neither
-// mirrors nothing, as it is drawn.
 // What the view shows of a hit's own face right beside it: its indirect
 // light and its occlusion there, as the screen's pixels take them, and how
 // near it is (`sure`, 0 where the view shows none of that face).
@@ -272,25 +265,37 @@ struct Beside {
     sure: f32,
 }
 
-// The directions and the rings of the search, the first ring's radius as a
-// share of the screen's height and each ring's over the one before it.
-const BESIDE_WAYS: u32 = 12u;
-const BESIDE_RINGS: u32 = 9u;
-const BESIDE_FIRST: f32 = 0.004;
-const BESIDE_STEP: f32 = 1.75;
+// The pixels the search takes for a mirror's hit and for a glossy ray's, and
+// the radii they are spread between, as shares of the screen's height.
+const BESIDE_TAPS: u32 = 48u;
+const BESIDE_GLOSS_TAPS: u32 = 16u;
+const BESIDE_NEAR: f32 = 0.004;
+const BESIDE_FAR: f32 = 0.35;
+
+fn beside_none() -> Beside {
+    return Beside(vec4<f32>(0.0), 1.0, 0.0);
+}
+
+// (interleaved gradient noise: next pixels far apart, so that the smoothing
+// of a few of them evens it out)
+fn beside_noise(at: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
+}
 
 // A mirror shows what stands between the camera and a wall, and the wall
 // behind it, which the camera does not see: lit by the volume alone, with no
 // occlusion, that part was paler in the corners and dimmer elsewhere than the
 // wall around it, in the outline of what hides it. That light changes slowly
-// along a face, and the part of it in view has it already: rings of pixels
+// along a face, and the part of it in view has it already: a spiral of pixels
 // around the hit's place on the screen, those that show the same plane,
 // weighed by how near they are, so that the two agree at the outline. Far
-// from any of them the volume's own takes over.
-fn beside(p: vec3<f32>, n: vec3<f32>) -> Beside {
+// from any of them the volume's own takes over. `noise` turns the spiral and
+// slides it along its radii: the same pixels for every hit would cross an
+// outline together, a step across the face at each.
+fn beside(p: vec3<f32>, n: vec3<f32>, noise: vec2<f32>, taps: u32) -> Beside {
     let clip = params.clip_from_world * vec4<f32>(p, 1.0);
     if (clip.w <= 0.0) {
-        return Beside(vec4<f32>(0.0), 1.0, 0.0);
+        return beside_none();
     }
     let centre = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy;
     let to_light = vec2<f32>(textureDimensions(shown_light)) * params.screen.zw;
@@ -298,38 +303,103 @@ fn beside(p: vec3<f32>, n: vec3<f32>) -> Beside {
     var light = vec4<f32>(0.0);
     var open = 0.0;
     var sum = 0.0;
-    var radius = BESIDE_FIRST * params.screen.y;
-    for (var ring = 0u; ring < BESIDE_RINGS; ring++) {
-        for (var way = 0u; way < BESIDE_WAYS; way++) {
-            // (every other ring turned half a step)
-            let turn = (f32(way) + 0.5 * f32(ring & 1u)) * (2.0 * PI / f32(BESIDE_WAYS));
-            let at = centre + vec2<f32>(cos(turn), sin(turn)) * radius;
-            if (any(at < vec2<f32>(0.0)) || any(at >= params.screen.xy)) {
-                continue;
-            }
-            let px = vec2<i32>(at);
-            let d = textureLoad(depth_tex, px, 0);
-            if (d <= 0.0) {
-                continue;
-            }
-            let shown = unproject(px, d);
-            let off = shown - p;
-            if (abs(dot(off, n)) > 0.02 + 0.002 * distance(shown, params.camera.xyz)
-                || dot(oct_decode(textureLoad(gbuf_tex, px, 0).xy), n) < 0.9) {
-                continue;
-            }
-            let w = 1.0 / (dot(off, off) + 0.02);
-            light += textureLoad(shown_light, vec2<i32>(at * to_light), 0) * w;
-            open += textureLoad(shown_ao, vec2<i32>(at * to_ao), 0).r * w;
-            sum += w;
+    for (var i = 0u; i < taps; i++) {
+        let along = (f32(i) + noise.y) / f32(taps);
+        let radius = BESIDE_NEAR * pow(BESIDE_FAR / BESIDE_NEAR, along) * params.screen.y;
+        // (the golden angle)
+        let turn = f32(i) * 2.3999632 + noise.x * 2.0 * PI;
+        let at = centre + vec2<f32>(cos(turn), sin(turn)) * radius;
+        if (any(at < vec2<f32>(0.0)) || any(at >= params.screen.xy)) {
+            continue;
         }
-        radius *= BESIDE_STEP;
+        let px = vec2<i32>(at);
+        let d = textureLoad(depth_tex, px, 0);
+        if (d <= 0.0) {
+            continue;
+        }
+        let shown = unproject(px, d);
+        let off = shown - p;
+        if (abs(dot(off, n)) > 0.02 + 0.002 * distance(shown, params.camera.xyz)
+            || dot(oct_decode(textureLoad(gbuf_tex, px, 0).xy), n) < 0.9) {
+            continue;
+        }
+        let w = 1.0 / (dot(off, off) + 0.02);
+        light += textureLoad(shown_light, vec2<i32>(at * to_light), 0) * w;
+        open += textureLoad(shown_ao, vec2<i32>(at * to_ao), 0).r * w;
+        sum += w;
     }
     if (sum <= 0.0) {
-        return Beside(vec4<f32>(0.0), 1.0, 0.0);
+        return beside_none();
     }
-    // (half at a pixel 2 m away)
-    return Beside(light / sum, open / sum, sum / (sum + 0.25));
+    // (half where the spiral's pixels come to one in a hundred 2 m away)
+    let found = sum * 100.0 / f32(taps);
+    return Beside(light / sum, open / sum, found / (found + 0.25));
+}
+
+// `beside` of a mirror's hits, at half resolution (`cs_beside`), and the
+// plane each hit lies on, by which the smoothing (`beside_smoothed`) and the
+// mirror's own pixels (`beside_at`) tell one face from the next: its normal
+// and its distance from the eye.
+struct BesideAt {
+    at: Beside,
+    normal: vec3<f32>,
+    plane: f32,
+    hit: bool,
+}
+
+// (object.wgsl's, `oct_decode`'s way back)
+fn oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    let folded = (vec2<f32>(1.0) - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return select(folded, p, n.z >= 0.0) * 0.5 + vec2<f32>(0.5);
+}
+
+fn beside_packed(b: BesideAt) -> vec4<u32> {
+    let plane = pack2x16float(vec2<f32>(b.plane, 0.0)) & 0xffffu;
+    let normal = pack4x8unorm(vec4<f32>(oct_encode(b.normal), 0.0, 0.0)) & 0xffffu;
+    return vec4<u32>(pack2x16float(b.at.light.rg), pack2x16float(b.at.light.ba),
+                     pack2x16unorm(vec2<f32>(b.at.open, b.at.sure)), select(0u, plane | (normal << 16u), b.hit));
+}
+
+fn beside_unpacked(v: vec4<u32>) -> BesideAt {
+    let light = vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
+    let k = unpack2x16unorm(v.z);
+    return BesideAt(Beside(light, k.x, k.y), oct_decode(unpack4x8unorm(v.w >> 16u).xy), unpack2x16float(v.w & 0xffffu).x, v.w != 0u);
+}
+
+fn beside_same(b: BesideAt, n: vec3<f32>, plane: f32) -> bool {
+    return b.hit && dot(b.normal, n) > 0.95 && abs(b.plane - plane) < 0.02 + 0.004 * abs(plane);
+}
+
+// The smoothed image at `pixel`, a mirror's, whose hit is `p`: its four
+// pixels there, those of the same face.
+fn beside_at(pixel: vec2<i32>, p: vec3<f32>, n: vec3<f32>) -> Beside {
+    let plane = dot(p - params.camera.xyz, n);
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    // (a half pixel is the first of its 2x2: `cs_beside`)
+    let corner = pixel / 2;
+    let f = vec2<f32>(pixel - corner * 2) * 0.5;
+    var light = vec4<f32>(0.0);
+    var open = 0.0;
+    var sure = 0.0;
+    var sum = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let b = beside_unpacked(textureLoad(beside_tex, min(corner + o, last), 0));
+        if (!beside_same(b, n, plane)) {
+            continue;
+        }
+        // (a pixel of the face counts, however far: an outline has few)
+        let w = max(mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y)), 0.01);
+        light += b.at.light * (w * b.at.sure);
+        open += b.at.open * (w * b.at.sure);
+        sure += w * b.at.sure;
+        sum += w;
+    }
+    if (sure <= 1e-5) {
+        return beside_none();
+    }
+    return Beside(light / sure, open / sure, sure / sum);
 }
 
 // The diffuse colour a hit sends back, lit as the view's pixels are
@@ -350,13 +420,12 @@ fn beside(p: vec3<f32>, n: vec3<f32>) -> Beside {
 // and its occlusion there stand for the volume's (`beside`). `material`: the
 // material's occlusion, on its ambient (`shade_pbr`'s `mat_ao`).
 // `ray`: from where the reflected ray left to the hit.
-fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
+fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps, shown: Beside) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     var sky = gi_sky_share(r);
     var bounce = gi_bounced(r) * params.indirect.x;
     var occlusion = material;
-    if (params.indirect.z + params.indirect.w > 0.0) {
-        let shown = beside(hit, s.normal);
+    if (shown.sure > 0.0) {
         let lit_there = shown.sure * params.indirect.w;
         sky = mix(sky, shown.light.a, lit_there);
         bounce = mix(bounce, shown.light.rgb, lit_there);
@@ -374,12 +443,24 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
                        ambient.rgb * open, open, around);
 }
 
+// A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the
+// others rt_light.wgsl's diffuse and what they mirror. A PBR face, by its
+// packed map (`pbr_orm`): less a metal's diffuse, which has none, and the
+// Fresnel share of common.wgsl `shade_pbr`, a mirror's as far as ssr.wgsl
+// `traced_share` makes it one, the rest of it the
+// probes' reflection there; the material's occlusion dims its ambient and
+// what it mirrors, as `shade_pbr`'s `mat_ao`. The ambient is the probes'
+// too (rt_probes.wgsl), as the shading's: inside a room neither is the open
+// sky's. A legacy material, by its factors without its maps: object.wgsl
+// `legacy_light`'s glossy environment and its environment (applyGlossEnv,
+// applyLegacyEnv), which dims the face as it covers it; a face with neither
+// mirrors nothing, as it is drawn.
 // `t`: how far the ray went from where it left to the hit.
 // The snow lying on the hit (rt_snow.wgsl) is drawn over it as the view
 // draws it over its pixels: its colour, no mirror, no metal, no glow, and
 // lit where the surface is fullbright.
 // `snow`: how much of it the snow covers (rt_snow.wgsl `snow_on_hit`).
-fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset: f32, snow: f32) -> Sent {
+fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset: f32, snow: f32, shown_there: Beside) -> Sent {
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let bare = base_color(s.record, s.uv, lod).rgb;
     let base = mix(bare, snow_hit_albedo(params.lit), snow);
@@ -388,7 +469,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         var shown = (bare + glow) * (1.0 - snow);
         if (snow > 0.0) {
-            shown += snow * hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps);
+            shown += snow * hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
         }
         return Sent(shown, vec3<f32>(0.0));
     }
@@ -404,7 +485,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         // (a metal has no diffuse: no light to find for it)
         var diffuse = vec3<f32>(0.0);
         if (metallic < 0.999) {
-            diffuse = hit_color(s, base, metallic, true, occlusion, hit, dir * t, offset, lamps);
+            diffuse = hit_color(s, base, metallic, true, occlusion, hit, dir * t, offset, lamps, shown_there);
         }
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
@@ -412,7 +493,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
         return Sent(diffuse + blurred + glow_lit, fresnel * sharp);
     }
-    var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps);
+    var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
     var mirror = vec3<f32>(0.0);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, lit);
@@ -556,7 +637,7 @@ fn base_under(world: vec3<f32>, v: vec3<f32>, dist: f32, metallic: f32) -> vec4<
 // hits in all: a chrome ball behind the camera shows the room in a mirror,
 // where it showed the sky's hemisphere. A ray that meets nothing after a
 // mirror shows the sky as the view's mirrors do (rt_light.wgsl `sky_along`).
-fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<f32> {
+fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, pixel: vec2<i32>, noise: vec2<f32>) -> vec4<f32> {
     var origin = start;
     var dir = toward;
     var along = 0.0;
@@ -592,7 +673,15 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
         along += t;
         // a coarser mip further along the ray, where a texel covers more
         let offset = 0.01 + 0.002 * (dist + along);
-        let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset, snow);
+        var shown_there = beside_none();
+        if (bounce == 0u && params.indirect.z + params.indirect.w > 0.0) {
+            if (pixel.x >= 0) {
+                shown_there = beside_at(pixel, hit, s.normal);
+            } else {
+                shown_there = beside(hit, s.normal, noise, BESIDE_GLOSS_TAPS);
+            }
+        }
+        let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset, snow, shown_there);
         worth *= 1.0 - on_screen.a;
         // behind the haze between the eye and the hit, as the scene copy's
         // colour is: what the hit sends and what it mirrors (an opaque
@@ -738,6 +827,101 @@ fn mirror_kept(back: Back) -> vec4<f32> {
     return vec4<f32>(sum.rgb / sum.a, 1.0);
 }
 
+// What the view shows beside each mirror hit (`beside`), a pixel in four: the
+// first of each 2x2, as `cs_gloss`. A mirror's image is filtered by nothing
+// that would take the grain of a few pixels' search out of it, so the search
+// has a pass of its own, smoothed along each face before the mirror reads it.
+@compute @workgroup_size(8, 8)
+fn cs_beside(@builtin(global_invocation_id) id: vec3<u32>) {
+    let hp = vec2<i32>(id.xy);
+    if (any(hp >= vec2<i32>(params.half.xy))) {
+        return;
+    }
+    let pixel = hp * 2;
+    let depth = textureLoad(depth_tex, pixel, 0);
+    let g = textureLoad(gbuf_tex, pixel, 0);
+    var found = BesideAt(beside_none(), vec3<f32>(0.0, 0.0, 1.0), 0.0, false);
+    if (depth > 0.0 && g.z < TRACED_ROUGH_MAX) {
+        let ray = mirror_ray(pixel, depth, g);
+        let near = nearest(ray.origin, ray.dir, 0.0, params.mode.x);
+        if (near.t >= 0.0) {
+            let hit = ray.origin + ray.dir * near.t;
+            let n = surface_at(near.record, near.primitive, near.bary, ray.dir).normal;
+            let noise = vec2<f32>(beside_noise(vec2<f32>(hp)), beside_noise(vec2<f32>(hp.yx) + vec2<f32>(47.0, 17.0)));
+            found = BesideAt(beside(hit, n, noise, BESIDE_TAPS), n, dot(hit - params.camera.xyz, n), true);
+        }
+    }
+    textureStore(out_beside, hp, beside_packed(found));
+}
+
+// One à-trous pass over `cs_beside`'s image, `apart` pixels between its taps, among the
+// pixels whose hits lie on the same face.
+fn beside_smoothed(hp: vec2<i32>, apart: i32) {
+    let size = vec2<i32>(textureDimensions(beside_tex));
+    if (any(hp >= size)) {
+        return;
+    }
+    let own = beside_unpacked(textureLoad(beside_tex, hp, 0));
+    var out = own;
+    if (own.hit) {
+        let taps = array<f32, 3>(0.375, 0.25, 0.0625);
+        var light = vec4<f32>(0.0);
+        var open = 0.0;
+        var sure = 0.0;
+        var sum = 0.0;
+        for (var y = -2; y <= 2; y++) {
+            for (var x = -2; x <= 2; x++) {
+                let q = hp + vec2<i32>(x, y) * apart;
+                if (any(q < vec2<i32>(0)) || any(q >= size)) {
+                    continue;
+                }
+                let b = beside_unpacked(textureLoad(beside_tex, q, 0));
+                if (!beside_same(b, own.normal, own.plane)) {
+                    continue;
+                }
+                let w = taps[abs(x)] * taps[abs(y)];
+                light += b.at.light * (w * b.at.sure);
+                open += b.at.open * (w * b.at.sure);
+                sure += w * b.at.sure;
+                sum += w;
+            }
+        }
+        if (sure > 1e-5) {
+            out.at = Beside(light / sure, open / sure, sure / sum);
+        }
+    }
+    textureStore(out_beside, hp, beside_packed(out));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_beside_near(@builtin(global_invocation_id) id: vec3<u32>) {
+    beside_smoothed(vec2<i32>(id.xy), 1);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_beside_mid(@builtin(global_invocation_id) id: vec3<u32>) {
+    beside_smoothed(vec2<i32>(id.xy), 2);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_beside_far(@builtin(global_invocation_id) id: vec3<u32>) {
+    beside_smoothed(vec2<i32>(id.xy), 4);
+}
+
+struct MirrorRay {
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+}
+
+fn mirror_ray(pixel: vec2<i32>, depth: f32, g: vec4<f32>) -> MirrorRay {
+    let world = unproject(pixel, depth);
+    let n = oct_decode(g.xy);
+    let v = normalize(params.camera.xyz - world);
+    let dist = distance(world, params.camera.xyz);
+    let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
+    return MirrorRay(world + n * (0.01 + 0.002 * dist), kept_above(pixel, depth, reflect(-v, facing)));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
@@ -762,9 +946,9 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
         return;
     }
-    let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
-    let r = kept_above(pixel, depth, reflect(-v, facing));
-    var now = traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES);
+    let ray = mirror_ray(pixel, depth, g);
+    let r = ray.dir;
+    var now = traced(ray.origin, r, dist, BOUNCES, pixel, vec2<f32>(0.0));
     let turn = select(mirror_turn(pixel, depth, n), 0.0, params.ab.y > 0.5);
     if (turn > MIRROR_TURN_FROM) {
         let back = back_from(pixel, prev_pixel_through(params.still_clip_from_clip, pixel, depth), world, dist);
@@ -933,7 +1117,9 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         let facet = ggx_facet(n, v, alpha, disc_point(id.xy, frame + i));
         let dir = mirrored_above(reflect(-v, facet), face);
         // one hit: what it mirrors is the probes' or the sky's, blurred as this is
-        let back = traced(origin, dir, dist, 1u);
+        let back = traced(origin, dir, dist, 1u, vec2<i32>(-1),
+                          vec2<f32>(beside_noise(vec2<f32>(id.xy) + 5.588238 * f32((frame + i) % 64u)),
+                                    beside_noise(vec2<f32>(id.yx) + 5.588238 * f32((frame + i + 32u) % 64u))));
         let light = gloss_capped(back.rgb);
         sum += light;
         met += back.a;
