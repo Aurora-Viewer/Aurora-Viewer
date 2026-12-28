@@ -545,7 +545,11 @@ impl Recovery {
             .ok_or_else(|| anyhow::anyhow!("missing recovery input"))?
             .take_egui_input(&window);
         let context = self.context.clone();
-        let output = context.run_ui(raw, |ui| self.content(ui, event_loop));
+        let mut output = context.run_ui(raw, |ui| self.content(ui, event_loop));
+        // the report's links go to the browser as the viewer's do (open_path.rs)
+        for url in crate::open_path::take_open_urls(&mut output.platform_output.commands) {
+            crate::open_path::open_url(&url);
+        }
         self.input
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("missing recovery input"))?
