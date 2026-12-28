@@ -24,6 +24,7 @@ use aurora_net::RegionHandle;
 use aurora_net::build::TransformUpdate;
 use aurora_net::objects::{ObjectUpdate, ParticleUpdate, TerseUpdate, TextureAnim};
 use aurora_prim::{ExtraParams, TextureEntry, VolumeParams};
+use aurora_render::tex_anim::{TexAnimParams, TexXform, clock_counter, frame_from_counter};
 use glam::{Quat, Vec3, Vec4};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -134,6 +135,40 @@ impl TexAnimClock {
             },
         }
     }
+}
+
+/// Parameters of a texture animation, without its face.
+pub fn tex_anim_params(a: &TextureAnim) -> TexAnimParams {
+    TexAnimParams {
+        mode: a.mode,
+        size_x: a.size_x,
+        size_y: a.size_y,
+        start: a.start,
+        length: a.length,
+        rate: a.rate,
+    }
+    .sanitized()
+}
+
+/// Whether the animation shows one still frame (on, at rate 0): it is part
+/// of the texture entry ([`Object::bake_still_frame`]), not drawn as an
+/// animation.
+pub fn is_still_frame(a: &TextureAnim) -> bool {
+    let p = tex_anim_params(a);
+    p.is_on() && p.rate == 0.0
+}
+
+/// Whether two still frames are the same one. A grid of 0 is read as sent
+/// from a compressed update and as 1 from a full one
+/// (`TextureAnim::parse_message`): that alone does not make a new frame.
+fn same_still_frame(a: &TextureAnim, b: &TextureAnim) -> bool {
+    let grid = |a: &TextureAnim| {
+        let mut p = tex_anim_params(a);
+        p.size_x = p.size_x.max(1);
+        p.size_y = p.size_y.max(1);
+        p
+    };
+    is_still_frame(a) && is_still_frame(b) && a.face == b.face && grid(a) == grid(b)
 }
 
 /// A root an avatar sits on: the pose drawn at the last frame, and whether
@@ -343,7 +378,7 @@ impl Object {
     }
 
     pub fn from_update(region: RegionHandle, u: ObjectUpdate) -> Object {
-        Object {
+        let mut object = Object {
             key: ObjKey {
                 region,
                 local_id: u.local_id,
@@ -401,7 +436,9 @@ impl Object {
             sound_update: true,
             sound_asked: Some(Instant::now()),
             media_url: u.media_url,
-        }
+        };
+        object.bake_still_frame();
+        object
     }
 
     /// Apply a full update; flags what changed.
@@ -505,13 +542,65 @@ impl Object {
         }
         self.text = u.text;
         self.text_color = u.text_color;
+        let old_anim = self.tex_anim;
         if self.set_tex_anim(u.texture_anim, Instant::now()) {
             self.material_dirty = true;
+        }
+        // only a new still frame goes over the texture entry just received:
+        // sent again unchanged, it leaves the script's own offsets alone
+        // (LLViewerTextureAnim::animateTextures, mLastFrame)
+        if let Some(new) = &self.tex_anim
+            && !old_anim.is_some_and(|old| same_still_frame(&old, new))
+        {
+            self.bake_still_frame();
         }
         self.update_flags = u.update_flags;
         self.owner_id = u.owner_id;
         self.tree_species = u.tree_species;
         self.render.needs_records = true;
+    }
+
+    /// Write the frame of a rate-0 texture animation into the texture entry,
+    /// as LLVOVolume::animateTextures does once (setTEOffset, setTEScale,
+    /// setTERotation; the Second Life viewer and Firestorm alike,
+    /// indra/newview/llvovolume.cpp). The next texture entry the simulator
+    /// sends replaces it: a script that moves the texture itself, over an
+    /// animation left on at rate 0, shows its own offsets (#6157, #3405).
+    ///
+    /// One difference: those viewers compare the frame number alone, and skip
+    /// a new still frame that has the number of the last one shown. Here any
+    /// change of the animation shows its frame.
+    fn bake_still_frame(&mut self) {
+        let Some(a) = self.tex_anim.filter(is_still_frame) else { return };
+        let Some(te) = &mut self.te else { return };
+        let p = tex_anim_params(&a);
+        let counter = clock_counter(&p, 0, 0.0, self.tex_anim_clock.phase);
+        // -1 (ALL_SIDES): every face; a face the object lacks: none
+        let only = usize::try_from(a.face).ok();
+        for (fi, face) in Arc::make_mut(te).faces.iter_mut().enumerate() {
+            if only.is_some_and(|f| f != fi) {
+                continue;
+            }
+            let x = frame_from_counter(
+                &p,
+                counter,
+                &TexXform {
+                    rot: face.rotation,
+                    scale: [face.scale_s, face.scale_t],
+                    offset: [face.offset_s, face.offset_t],
+                },
+            );
+            face.rotation = x.rot;
+            [face.scale_s, face.scale_t] = x.scale;
+            [face.offset_s, face.offset_t] = x.offset;
+        }
+        self.material_dirty = true;
+    }
+
+    /// The texture animation a client-side copy of the object takes: not a
+    /// still frame, which would go over the copied texture entry again.
+    pub fn copied_tex_anim(&self) -> Option<TextureAnim> {
+        self.tex_anim.filter(|a| !is_still_frame(a))
     }
 
     /// Texture animation of a full update (None: the block is absent, the
@@ -3125,6 +3214,156 @@ mod tests {
         s.remove(&ObjKey { region: 1, local_id: 13 });
         let again = s.upsert(1, update(14, PRIM, ""));
         assert!(again == gone && s.is_arrival(again));
+    }
+
+    /// The animation as a full update carries it, and its texture entry.
+    fn still_update(a: TextureAnim, te: &Arc<TextureEntry>) -> ObjectUpdate {
+        let mut u = update(1, PRIM, "");
+        u.texture_anim = Some(a);
+        u.texture_entry = Some(te.clone());
+        u
+    }
+
+    /// Every face showing one cell of a 4 x 4 sheet.
+    fn cell(offset: [f32; 2]) -> Arc<TextureEntry> {
+        let mut te = TextureEntry::default();
+        for f in &mut te.faces {
+            (f.scale_s, f.scale_t) = (0.25, 0.25);
+            [f.offset_s, f.offset_t] = offset;
+        }
+        Arc::new(te)
+    }
+
+    fn face_xform(o: &Object, face: usize) -> ([f32; 2], [f32; 2], f32) {
+        let f = o.te.as_ref().expect("texture entry").face(face);
+        ([f.scale_s, f.scale_t], [f.offset_s, f.offset_t], f.rotation)
+    }
+
+    fn terse_te(o: &Object, te: Arc<TextureEntry>) -> TerseUpdate {
+        TerseUpdate {
+            local_id: 1,
+            state: o.state,
+            is_avatar: false,
+            foot_plane: None,
+            position: o.position,
+            velocity: Vec3::ZERO,
+            acceleration: Vec3::ZERO,
+            rotation: o.rotation,
+            angular_velocity: Vec3::ZERO,
+            texture_entry: Some(te),
+        }
+    }
+
+    /// A sprite avatar (#6157): the script leaves
+    /// llSetTextureAnim(ANIM_ON | LOOP, ALL_SIDES, 0, 0, 0, 0.0, 0.0) on and
+    /// moves the texture itself.
+    #[test]
+    fn a_script_moves_its_texture_over_an_animation_left_on_at_rate_0() {
+        // the grid of 0 as a full update reads it, then a compressed one
+        for grid in [1, 0] {
+            let still = TextureAnim {
+                size_x: grid,
+                size_y: grid,
+                length: 0.0,
+                ..anim(TextureAnim::ON | TextureAnim::LOOP, 0.0)
+            };
+            let first = cell([-0.375, 0.375]);
+            let mut o = Object::from_update(1, still_update(still, &first));
+            // the frame shows once, until the script's next change
+            let whole = if grid == 1 { [1.0, 1.0] } else { [0.25, 0.25] };
+            assert_eq!(face_xform(&o, 0), (whole, [0.0, 0.0], 0.0));
+            // the received entry is shared (cache): never written to
+            assert_eq!(first.face(0).offset_s, -0.375);
+
+            for offset in [[-0.125, 0.375], [-0.375, 0.375], [0.125, -0.125]] {
+                o.material_dirty = false;
+                o.apply_terse(&terse_te(&o, cell(offset)));
+                assert!(o.material_dirty);
+                assert_eq!(face_xform(&o, 5), ([0.25, 0.25], offset, 0.0));
+            }
+            // a full update sends the same animation again (hover text, worn
+            // again…), its grid read either way
+            for (again, offset) in [(1, [0.375, 0.125]), (0, [0.125, 0.125])] {
+                let same = TextureAnim {
+                    size_x: again,
+                    size_y: again,
+                    ..still
+                };
+                o.apply_full(still_update(same, &cell(offset)));
+                assert_eq!(face_xform(&o, 0), ([0.25, 0.25], offset, 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_still_frame_shows_until_the_next_texture_entry() {
+        // llSetTextureAnim(ANIM_ON, 2, 4, 4, 5, 1, 0): frame 5 on face 2
+        let frame = |n: f32| TextureAnim {
+            face: 2,
+            size_x: 4,
+            size_y: 4,
+            start: n,
+            ..anim(TextureAnim::ON, 0.0)
+        };
+        let te = Arc::new(TextureEntry::default());
+        let plain = ([1.0, 1.0], [0.0, 0.0], 0.0);
+        let mut o = Object::from_update(1, still_update(frame(5.0), &te));
+        assert_eq!(face_xform(&o, 2), ([0.25, 0.25], [-0.125, 0.125], 0.0));
+        assert_eq!(face_xform(&o, 1), plain, "the other faces stay");
+        // a motion report without a texture entry keeps it
+        let mut moved = terse_te(&o, te.clone());
+        moved.texture_entry = None;
+        o.apply_terse(&moved);
+        assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        // another frame, with the same texture entry
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2).1, [0.125, 0.125]);
+        // a copy keeps what is shown, and does not draw the frame again
+        assert_eq!(o.copied_tex_anim(), None);
+        // the same one again: the texture entry, as the reference viewers
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2), plain);
+        // off, then on again: the frame is new
+        o.apply_full(still_update(TextureAnim { mode: 0, ..frame(6.0) }, &te));
+        assert_eq!(face_xform(&o, 2), plain);
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2).1, [0.125, 0.125]);
+    }
+
+    #[test]
+    fn a_still_rotation_keeps_the_offsets_and_gives_way_to_the_script() {
+        // a leftover ROTATE at rate 0 no longer pins the texture (#3405)
+        let turned = TextureAnim {
+            start: 0.5,
+            ..anim(TextureAnim::ON | TextureAnim::SMOOTH | TextureAnim::ROTATE, 0.0)
+        };
+        let mut o = Object::from_update(1, still_update(turned, &cell([0.125, 0.125])));
+        assert_eq!(face_xform(&o, 0), ([0.25, 0.25], [0.125, 0.125], 0.5));
+        let mut te = TextureEntry::default();
+        te.faces[0].rotation = 1.25;
+        o.apply_terse(&terse_te(&o, Arc::new(te)));
+        assert_eq!(face_xform(&o, 0).2, 1.25);
+    }
+
+    #[test]
+    fn a_moving_animation_never_touches_the_texture_entry() {
+        let te = cell([0.125, 0.125]);
+        for a in [anim(SMOOTH_ON, 0.25), anim(TextureAnim::ON, -1.0), anim(TextureAnim::LOOP, 0.0)] {
+            let mut o = Object::from_update(1, still_update(a, &te));
+            o.apply_full(still_update(TextureAnim { start: 3.0, ..a }, &te));
+            assert_eq!(o.te.as_ref(), Some(&te));
+            assert!(o.copied_tex_anim().is_some());
+        }
+        // a smooth animation stopped at rate 0 stays where it was
+        let mut o = Object::from_update(1, still_update(anim(SMOOTH_ON, 0.25), &te));
+        o.tex_anim_clock.phase = 0.4;
+        let stopped = TextureAnim {
+            size_x: 0,
+            size_y: 0,
+            ..anim(SMOOTH_ON, 0.0)
+        };
+        o.apply_full(still_update(stopped, &te));
+        assert!((face_xform(&o, 0).1[0] - 0.4).abs() < 0.05);
     }
 
     #[test]

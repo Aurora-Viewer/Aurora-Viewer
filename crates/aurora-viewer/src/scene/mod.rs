@@ -2097,28 +2097,17 @@ fn tex_anim_record(
     o: &Object,
     fi: usize,
     tf: &TextureFace,
-    pbr: bool,
     clock: aurora_render::tex_anim::AnimClock,
 ) -> Option<aurora_render::tex_anim::RecordAnim> {
-    use aurora_render::tex_anim::{TexAnimParams, TexXform, record_anim};
+    use aurora_render::tex_anim::{TexXform, record_anim};
     let ta = o.tex_anim?;
-    if !tex_anim_targets(ta.face, fi) {
+    // At rate 0 the frame is in the texture entry already
+    // (`Object::bake_still_frame`), which PBR faces ignore: they show no
+    // animation.
+    if !tex_anim_targets(ta.face, fi) || crate::world::objects::is_still_frame(&ta) {
         return None;
     }
-    // At rate 0 Firestorm bakes the first frame into the texture entry
-    // (LLVOVolume::animateTextures setTEOffset / setTEScale / setTERotation),
-    // which PBR faces ignore: they show no animation.
-    if pbr && ta.rate == 0.0 {
-        return None;
-    }
-    let params = TexAnimParams {
-        mode: ta.mode,
-        size_x: ta.size_x,
-        size_y: ta.size_y,
-        start: ta.start,
-        length: ta.length,
-        rate: ta.rate,
-    };
+    let params = crate::world::objects::tex_anim_params(&ta);
     let te = TexXform {
         rot: tf.rotation,
         scale: [tf.scale_s, tf.scale_t],
@@ -6036,9 +6025,8 @@ impl Scene {
                 rec.flags[2] = binds;
             }
             // texture animation: written once, evaluated by the vertex shaders
-            let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
-                && let Some(a) = tex_anim_record(o, fi, &tf, pbr, renderer.anim_clock())
+                && let Some(a) = tex_anim_record(o, fi, &tf, renderer.anim_clock())
             {
                 rec.flags[0] |= flags::TEX_ANIM;
                 rec.flags[3] = a.packed;

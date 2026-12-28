@@ -55,7 +55,7 @@ pub(super) fn copy_of(object: &objects::Object, full_id: Uuid, local_id: u32, pa
         text_color: [0; 4],
         media_url: String::new(),
         tree_species: object.tree_species,
-        texture_anim: object.tex_anim,
+        texture_anim: object.copied_tex_anim(),
         foot_plane: None,
         particles: aurora_net::objects::ParticleUpdate::Keep,
         sound: Default::default(),

@@ -18326,6 +18326,12 @@ impl App {
         if let Some(demo) = &mut self.texture_missing_demo {
             demo.tick(self.frame_count, &mut self.world, &mut self.scene.textures);
         }
+        // AURORA_DEMO_TEXANIM: a script's own frames
+        if self.demo
+            && let Some(event) = crate::demo::sprite::tick(self.frame_count, &self.world)
+        {
+            self.world.apply(event);
+        }
         // AURORA_DEMO_SLIDESHOW: a scripted slideshow
         if let Some(demo) = &mut self.slideshow_demo {
             demo.tick(

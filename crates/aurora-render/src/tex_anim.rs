@@ -35,6 +35,10 @@
 //! scale, offset). Legacy normal / specular maps follow the diffuse map
 //! (LLFace::getGeometryVolume `tex_anim`); PBR faces apply it before each
 //! map's KHR transform (textureUtilV.glsl texture_transform).
+//!
+//! At rate 0 those viewers write the frame into the texture entry once: the
+//! viewer does the same (`Object::bake_still_frame`, aurora-viewer's
+//! `world/objects.rs`), and gives such an animation no draw record.
 
 use std::time::Instant;
 
