@@ -5625,6 +5625,11 @@ What passes from one thread to the other:
   frames queued meanwhile drain over several frames instead of in one
   long wait.
   `pace`, `input` of the profile; `AURORA_FRAME_PACING=0`.
+- **GPU times of the frames** (`gpu_times.rs`): they come back a frame or
+  more later, none for one frame and two for the next. The pacing and the
+  windows read the newest frame's (`RenderStats::gpu_ms`, the same until a
+  newer one comes); the averages read `RenderStats::gpu_new`, where each
+  frame measured is counted once and those without a time are told apart.
 - **GPU time outside the passes** (`gpu_outside.rs`, `AURORA_PROFILE`): the
   frame's timestamps cover its passes only. While profiling, two more,
   first and last of each frame's commands, time the streamed copies before

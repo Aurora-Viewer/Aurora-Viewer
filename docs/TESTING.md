@@ -21177,9 +21177,10 @@ What the inventory must show with these scenarios:
   ("Limit when unfocused") is ignored: a window without focus is still
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
-  one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame), and on a card with timestamps between passes one
-  `gpu outside` line per frame measured (see Profiling). A frame that
+  one `gpu profile` line per frame measured (renderer steps and GPU time per
+  element of each frame; the GPU's come back a frame or more later, so
+  the two lines are not of the same frame), and on a card with timestamps
+  between passes one `gpu outside` line per frame measured (see Profiling). A frame that
   captured a reflection probe face ends its `gpu profile` line with
   `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
   `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
@@ -21563,7 +21564,13 @@ parts, against the scene without weather. `--scenes` picks some,
     frame, and `ui_vertices_max`, the largest number of vertices of a frame
     of the second: a peak of `r_tessellate` without a peak of vertices is
     not extra work;
-  - the GPU time per element (`g_*`). On a Mac, Apple GPUs time only the
+  - the GPU time: `gpu`, the average over the frames whose times came back
+    in that second, each counted once; `gpu_frames`, how many they are (they
+    come back a frame or more after they were drawn, so a second can
+    hold a few more or fewer than its frames); `gpu_missed`, the frames
+    drawn that gave no time (every readback still waiting for the GPU, or
+    timestamps that made no sense), which are in no average;
+  - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the
     `Aurora-Viewer/wgpu` fork's Metal backend), and those inside a pass go

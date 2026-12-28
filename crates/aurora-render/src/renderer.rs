@@ -2094,10 +2094,8 @@ struct GpuTimer {
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
     period_ns: f32,
-    last_ms: Option<f32>,
-    /// The world pixels of the frame `last_ms` measures (a photo frame's are
-    /// the photo's): the cost of a pixel, which plans the photo's tiles.
-    last_pixels: u64,
+    /// The frames' times read back (gpu_times.rs).
+    readings: crate::gpu_times::Readings,
     /// The photo or capture frame last measured, and its `slot_sent`.
     last_snapshot: Option<(u64, crate::SnapshotTime)>,
     /// The order of each readback slot's frame among those timed (the slots
@@ -2109,17 +2107,17 @@ struct GpuTimer {
     slot_snapshot: [std::cell::Cell<Option<(u32, (u32, u32))>>; 3],
     /// The world pixels of each readback slot's frame.
     slot_pixels: [std::cell::Cell<u64>; 3],
-    /// What a photo of `last_pixels` is planned by: `last_ms` and the
-    /// rounds its traced passes run that the view's frame does not
-    /// (rt_shadows.rs `STILL_ROUNDS`).
-    last_photo_ms: Option<f32>,
-    /// Those rounds, for each readback slot's frame (0: a frame that
-    /// traces nothing over frames, or a photo's own).
+    /// The rounds a photo's traced passes run that the view's frame does not
+    /// (rt_shadows.rs `STILL_ROUNDS`), for each readback slot's frame (0: a
+    /// frame that traces nothing over frames, or a photo's own).
     slot_rounds: [std::cell::Cell<u32>; 3],
     /// Whether each readback slot's frame traced (`rt_now`): its readback
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
+    /// Whether each readback slot's frame drew the volumetric clouds, then
+    /// the far terrain: their marks are written every frame.
+    slot_sky: [std::cell::Cell<(bool, bool)>; 3],
     /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
     /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
@@ -2131,37 +2129,6 @@ struct GpuTimer {
     pass_marks: bool,
     /// The marks each slot's frame wrote (bit per timestamp).
     slot_written: [std::cell::Cell<u64>; 3],
-    /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
-    last_elements: Option<[f32; GpuElement::ALL.len()]>,
-    /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
-    /// [`GPU_SHADOW_PARTS`] order.
-    last_shadow_parts: Option<[f32; 5]>,
-    /// Last times of the depth prepasses (ms), in [`GPU_DEPTH`] order.
-    last_depth: Option<[f32; 2]>,
-    /// Last time of the ambient occlusion (ms).
-    last_ssao: Option<f32>,
-    /// Last time of the contact shadows (ms).
-    last_contact: Option<f32>,
-    /// Last time of the ray-traced passes (ms): their depth layer, the
-    /// levels' builds, the traced shadows and lights and the indirect light;
-    /// None for a frame that traced nothing. The traced reflections come
-    /// later, in `MARK_COPY_END`'s range.
-    last_traced: Option<f32>,
-    /// Last time of the volumetric clouds' compute (ms).
-    last_clouds: Option<f32>,
-    /// Last time of the far terrain's draws (ms).
-    last_far: Option<f32>,
-    /// Last time of the soft sun shadows (ms).
-    last_soft: Option<f32>,
-    /// Last time of the bloom levels (ms).
-    last_bloom: Option<f32>,
-    /// The automatic exposure's dispatch, then the local exposure's (ms).
-    last_exposure: Option<[f32; 2]>,
-    /// Last times of the rest of the effects (ms), in [`GPU_EFFECT_PARTS`]
-    /// order.
-    last_effects: Option<[f32; 4]>,
-    /// Last times of the weather (ms), in [`GPU_WEATHER_PARTS`] order.
-    last_weather: Option<[f32; 7]>,
     /// AURORA_MSAA_PREPASS=alt: the variant each readback slot's frame was
     /// drawn with, and the frames measured since the variant last changed.
     slot_prepass: [std::cell::Cell<bool>; 3],
@@ -2169,8 +2136,6 @@ struct GpuTimer {
     /// logged every 120 (with `AURORA_PROFILE=1`).
     st_sum: [f32; 4],
     st_n: u32,
-    /// The last frame's stochastic pass times (`AURORA_PROFILE_FRAMES`).
-    last_st: Option<[f32; 4]>,
     /// Whether each readback slot's frame drew the stochastic transparency:
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
@@ -2178,8 +2143,6 @@ struct GpuTimer {
     /// Whether each readback slot's frame drew its probe captures one pass
     /// a frame (`ProbeFrame::split`), and the probe face it captured.
     slot_probe: [std::cell::Cell<(bool, Option<ProbeFaceTag>)>; 3],
-    /// The last measured frame's probe face and its times.
-    last_probe: Option<ProbeFaceTimes>,
     /// The probe captures' times, logged by variant of
     /// `AURORA_PROBE_SPLIT`.
     probe_faces: crate::probes::FaceProfile,
@@ -2194,8 +2157,6 @@ struct GpuTimer {
     fg_resolve: wgpu::Buffer,
     /// Whether each readback slot's frame wrote them
     slot_fg: [std::cell::Cell<bool>; 3],
-    /// Last time of frame generation's work (ms; None in a frame without it)
-    last_fg: Option<f32>,
     /// AURORA_PROFILE: two timestamps around each frame's whole submit,
     /// for the GPU time outside its passes (gpu_outside.rs); with the
     /// marks, off Metal (its timestamps are read per slot, later).
@@ -2624,167 +2585,167 @@ impl GpuTimer {
             readback,
             next: 0,
             period_ns: queue.get_timestamp_period(),
-            last_ms: None,
-            last_pixels: 0,
+            readings: Default::default(),
             last_snapshot: None,
             slot_sent: [0; 3],
             sent: 0,
             slot_snapshot: Default::default(),
             slot_pixels: Default::default(),
-            last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
+            slot_sky: Default::default(),
             marks,
             pass_marks,
             slot_written: Default::default(),
             slot_sets,
             awaiting: Vec::new(),
             resolved: Vec::new(),
-            last_elements: None,
-            last_shadow_parts: None,
-            last_depth: None,
-            last_ssao: None,
-            last_contact: None,
-            last_traced: None,
-            last_clouds: None,
-            last_far: None,
-            last_soft: None,
-            last_bloom: None,
-            last_exposure: None,
             st_sum: [0.0; 4],
             st_n: 0,
-            last_st: None,
             slot_st: Default::default(),
             slot_probe: Default::default(),
-            last_probe: None,
             probe_faces: Default::default(),
-            last_effects: None,
-            last_weather: None,
             slot_prepass: Default::default(),
             compare: PrepassCompare::default(),
             fg_query,
             fg_resolve,
             slot_fg: Default::default(),
-            last_fg: None,
             span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
     /// Collect finished readbacks.
     fn harvest(&mut self) {
-        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
-            if *pending && ready.load(Ordering::Acquire) {
-                if let Ok(view) = buf.get_mapped_range(..) {
-                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
-                    if self.marks && !self.pass_marks {
-                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
-                    }
+        // in the order the frames were sent, whatever their slots
+        let mut slots = [0, 1, 2];
+        slots.sort_unstable_by_key(|&slot| self.slot_sent[slot]);
+        for slot in slots {
+            let (buf, ready, pending) = &mut self.readback[slot];
+            if !*pending || !ready.load(Ordering::Acquire) {
+                continue;
+            }
+            let mut times = None;
+            if let Ok(view) = buf.get_mapped_range(..) {
+                let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                if self.marks && !self.pass_marks {
+                    fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                }
+                if ts[1] > ts[0] {
                     if let Some(span) = &mut self.span
                         && let Some(frame) = span.slot_frame[slot].get()
-                        && ts[1] > ts[0]
                     {
                         let at = SPAN_AT as usize;
                         span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
                     }
-
-                    let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
-                    self.last_fg = self.slot_fg[slot].get().then(|| {
-                        let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
-                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
-                    });
-                    if ts[1] > ts[0] {
-                        let all = ms(0, 1);
-                        self.last_ms = Some(all);
-                        self.last_pixels = self.slot_pixels[slot].get();
-                        if let Some((id, size)) = self.slot_snapshot[slot].get() {
-                            let time = crate::SnapshotTime { id, size, ms: all };
-                            self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
-                        }
-                        // the traced passes are in the contact shadows'
-                        // range, with the levels' builds, which a photo
-                        // does once: counted with them, the estimate errs
-                        // slow; the whole frame without the marks
-                        let round = if self.marks { ms(MARK_SSAO_END, MARK_CONTACT_END) } else { all };
-                        self.last_photo_ms = Some(crate::rt_shadows::still_gpu_ms(all, round, self.slot_rounds[slot].get()));
-                        if self.marks {
-                            let mut e = [0.0; GpuElement::ALL.len()];
-                            for (t, ranges) in e.iter_mut().zip(GPU_ELEMENTS) {
-                                *t = ranges.iter().map(|&(a, b)| ms(a, b)).sum();
-                            }
-                            self.last_elements = Some(e);
-                            let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
-                            self.last_shadow_parts = Some(GPU_SHADOW_PARTS.map(sum));
-                            let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
-                            self.last_depth = Some(d);
-                            self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
-                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
-                            self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
-                            self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
-                            self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
-                            self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
-                            self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
-                            self.last_exposure = Some([
-                                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
-                                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
-                            ]);
-                            self.last_st = None;
-                            if self.slot_st[slot].get() {
-                                let parts = [
-                                    ms(MARK_ST_BEGIN, MARK_ST_ALPHA_END),
-                                    ms(MARK_ST_ALPHA_END, MARK_ST_DEPTH_END),
-                                    ms(MARK_ST_DEPTH_END, MARK_ST_ACCUM_END),
-                                    ms(MARK_ST_ACCUM_END, MARK_ST_COMPOSITE_END),
-                                ];
-                                self.last_st = Some(parts);
-                                for (sum, p) in self.st_sum.iter_mut().zip(parts) {
-                                    *sum += p;
-                                }
-                                self.st_n += 1;
-                                if self.st_n >= 120 {
-                                    let n = self.st_n as f32;
-                                    let p = self.st_sum.map(|v| v / n);
-                                    log::info!(
-                                        "oit stochastic gpu ms: alpha={:.3} depth={:.3} accum={:.3} resolve_composite={:.3} total={:.3}",
-                                        p[0],
-                                        p[1],
-                                        p[2],
-                                        p[3],
-                                        p.iter().sum::<f32>()
-                                    );
-                                    self.st_sum = [0.0; 4];
-                                    self.st_n = 0;
-                                }
-                            }
-                            self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
-                            let (split, tag) = self.slot_probe[slot].get();
-                            self.last_probe = tag.map(|tag| ProbeFaceTimes {
-                                tag,
-                                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
-                            });
-                            // (the timer runs without AURORA_PROFILE too, for the
-                            // performance window)
-                            if profile() {
-                                self.probe_faces.add_frame(split, self.last_probe);
-                            }
-                            self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
-                            if msaa_prepass() == MsaaPrepass::Alternate {
-                                let mut times = [0.0; COMPARE_KEYS.len()];
-                                times[0] = ms(0, 1);
-                                times[1..1 + e.len()].copy_from_slice(&e);
-                                times[1 + e.len()..].copy_from_slice(&d);
-                                self.compare.add(self.slot_prepass[slot].get(), times);
-                            }
-                        }
-                    }
+                    times = Some((ts, crate::readback::u64_array::<2>(&view[at..at + 16])));
                 }
-                buf.unmap();
-                *pending = false;
-                ready.store(false, Ordering::Release);
+            }
+            buf.unmap();
+            *pending = false;
+            ready.store(false, Ordering::Release);
+            match times {
+                Some((ts, fg)) => self.measured(slot, &ts, &fg),
+                None => self.readings.miss(),
             }
         }
         if let Some(span) = &mut self.span {
             span.finish_harvest(self.period_ns, profile_frames());
+        }
+    }
+
+    /// The timestamps of `slot`'s frame, then those of its frame generation.
+    fn measured(&mut self, slot: usize, ts: &[u64; GPU_TIMESTAMPS as usize], fg: &[u64; 2]) {
+        let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(ts, a, b, self.period_ns);
+        let all = ms(0, 1);
+        if let Some((id, size)) = self.slot_snapshot[slot].get() {
+            let time = crate::SnapshotTime { id, size, ms: all };
+            self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
+        }
+        // the traced passes are in the contact shadows' range, with the
+        // levels' builds, which a photo does once: counted with them, the
+        // estimate errs slow; the whole frame without the marks
+        let round = if self.marks { ms(MARK_SSAO_END, MARK_CONTACT_END) } else { all };
+        let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
+        let (split, tag) = self.slot_probe[slot].get();
+        let (clouds, far) = self.slot_sky[slot].get();
+        let passes = self.marks.then(|| crate::gpu_times::PassTimes {
+            elements: GPU_ELEMENTS.map(sum),
+            shadow: GPU_SHADOW_PARTS.map(sum),
+            depth: GPU_DEPTH.map(|(a, b)| ms(a, b)),
+            ssao: ms(MARK_DEPTH_END, MARK_SSAO_END),
+            contact: ms(MARK_SSAO_END, MARK_TRACE_BEGIN),
+            traced: self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END)),
+            clouds: clouds.then(|| ms(MARK_AURORA_END, MARK_CLOUDS_END)),
+            far: far.then(|| ms(MARK_FAR_BEGIN, MARK_SCENE_A_END)),
+            soft: ms(MARK_CONTACT_END, MARK_SOFT_END),
+            bloom: ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END),
+            exposure: [
+                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
+                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
+            ],
+            effects: GPU_EFFECT_PARTS.map(sum),
+            weather: GPU_WEATHER_PARTS.map(sum),
+            probe: tag.map(|tag| ProbeFaceTimes {
+                tag,
+                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
+            }),
+            stochastic: self.slot_st[slot].get().then(|| {
+                [
+                    ms(MARK_ST_BEGIN, MARK_ST_ALPHA_END),
+                    ms(MARK_ST_ALPHA_END, MARK_ST_DEPTH_END),
+                    ms(MARK_ST_DEPTH_END, MARK_ST_ACCUM_END),
+                    ms(MARK_ST_ACCUM_END, MARK_ST_COMPOSITE_END),
+                ]
+            }),
+        });
+        let times = crate::gpu_times::GpuTimes {
+            ms: all,
+            pixels: self.slot_pixels[slot].get(),
+            photo_ms: crate::rt_shadows::still_gpu_ms(all, round, self.slot_rounds[slot].get()),
+            passes,
+            fg: self.slot_fg[slot]
+                .get()
+                .then(|| crate::readback::elapsed_gpu_ms(fg, 0, 1, self.period_ns)),
+        };
+        self.readings.read(self.slot_sent[slot], times);
+        let Some(p) = passes else {
+            return;
+        };
+        if let Some(parts) = p.stochastic {
+            for (sum, p) in self.st_sum.iter_mut().zip(parts) {
+                *sum += p;
+            }
+            self.st_n += 1;
+            if self.st_n >= 120 {
+                let n = self.st_n as f32;
+                let p = self.st_sum.map(|v| v / n);
+                log::info!(
+                    "oit stochastic gpu ms: alpha={:.3} depth={:.3} accum={:.3} resolve_composite={:.3} total={:.3}",
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p.iter().sum::<f32>()
+                );
+                self.st_sum = [0.0; 4];
+                self.st_n = 0;
+            }
+        }
+        // (the timer runs without AURORA_PROFILE too, for the performance
+        // window)
+        if profile() {
+            self.probe_faces.add_frame(split, p.probe);
+        }
+        if msaa_prepass() == MsaaPrepass::Alternate {
+            let mut compared = [0.0; COMPARE_KEYS.len()];
+            compared[0] = all;
+            compared[1..1 + p.elements.len()].copy_from_slice(&p.elements);
+            compared[1 + p.elements.len()..].copy_from_slice(&p.depth);
+            self.compare.add(self.slot_prepass[slot].get(), compared);
+        }
+        if profile_frames() {
+            log::info!("gpu profile: {}", frame_times_text(all, &p));
         }
     }
 
@@ -2802,8 +2763,43 @@ impl GpuTimer {
                 return Some(idx);
             }
         }
+        self.readings.miss();
         None
     }
+}
+
+/// One frame's `gpu profile` line (AURORA_PROFILE_FRAMES).
+fn frame_times_text(all: f32, p: &crate::gpu_times::PassTimes) -> String {
+    let mut out = format!("gpu={all:.3} ");
+    for (el, ms) in GpuElement::ALL.iter().zip(p.elements) {
+        out.push_str(&format!("{}={ms:.3} ", el.key()));
+    }
+    // the stochastic transparency's passes (oit_stochastic.rs)
+    if let Some(st) = p.stochastic {
+        out.push_str(&format!(
+            "st={:.3} st_alpha={:.3} st_depth={:.3} st_accum={:.3} st_resolve={:.3}",
+            st.iter().sum::<f32>(),
+            st[0],
+            st[1],
+            st[2],
+            st[3]
+        ));
+    }
+    // the probe face the frame captured: its slot and face, and what was
+    // drawn of it (`CapturePass`)
+    if let Some(p) = &p.probe {
+        out.push_str(&format!(
+            " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
+            p.tag.slot,
+            p.tag.face,
+            p.tag.pass.name(),
+            p.ms[0],
+            p.ms[1],
+            p.ms[2],
+            p.ms[3]
+        ));
+    }
+    out
 }
 
 /// The photo frame to tell of, `read` coming after `last`, each with the order
@@ -23948,6 +23944,7 @@ impl Backend {
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_written[slot].set(marks_written.get());
+            t.slot_sky[slot].set((self.clouds_now, self.far_terrain.is_some()));
             // Metal: read later, once the GPU has finished this frame
             if t.slot_sets.is_empty() {
                 encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
@@ -24545,10 +24542,13 @@ impl Backend {
             log::info!("render profile: {out}");
         }
 
-        stats.gpu_ms = self.timer.as_ref().and_then(|t| t.last_ms);
-        stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
+        let timed = self.timer.as_ref().and_then(|t| t.readings.last()).copied();
+        let passes = timed.and_then(|t| t.passes);
+        stats.gpu_new = self.timer.as_mut().map_or_else(Default::default, |t| t.readings.take());
+        stats.gpu_ms = timed.map(|t| t.ms);
+        stats.gpu_pixels = timed.map_or(0, |t| t.pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
-        stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
+        stats.gpu_photo_ms = timed.map(|t| t.photo_ms);
         stats.target_memory = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
@@ -24571,56 +24571,24 @@ impl Backend {
                 }
             });
         stats.target_bytes_per_pixel = stats.target_memory.map(|m| (m.world + m.taa) as f32 / m.world_pixels as f32);
-        stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_elements = passes.map(|p| p.elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
-        stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
-        stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
-        stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
-        stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
-        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
-        stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
-        stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
+        stats.shadow.gpu_ms = passes.map(|p| p.shadow);
+        stats.gpu_depth = passes.map(|p| p.depth);
+        stats.gpu_ssao = passes.map(|p| p.ssao);
+        stats.gpu_contact = passes.map(|p| p.contact);
+        stats.gpu_traced = passes.and_then(|p| p.traced);
+        stats.gpu_clouds = passes.and_then(|p| p.clouds).filter(|_| self.clouds_now);
+        stats.gpu_far = passes.and_then(|p| p.far).filter(|_| self.far_terrain.is_some());
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
-        stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
-        stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
-        stats.gpu_exposure = self.timer.as_ref().and_then(|t| t.last_exposure);
-        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        stats.gpu_soft = passes.map(|p| p.soft);
+        stats.gpu_bloom = passes.map(|p| p.bloom);
+        stats.gpu_exposure = passes.map(|p| p.exposure);
+        stats.gpu_fg = timed.and_then(|t| t.fg);
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
-        stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
-        stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
-        stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
-        if profile_frames && let Some(e) = stats.gpu_elements {
-            let mut out = format!("gpu={:.3} ", stats.gpu_ms.unwrap_or(0.0));
-            for (el, ms) in GpuElement::ALL.iter().zip(e) {
-                out.push_str(&format!("{}={ms:.3} ", el.key()));
-            }
-            // the stochastic transparency's passes (oit_stochastic.rs)
-            if let Some(st) = self.timer.as_ref().and_then(|t| t.last_st) {
-                out.push_str(&format!(
-                    "st={:.3} st_alpha={:.3} st_depth={:.3} st_accum={:.3} st_resolve={:.3}",
-                    st.iter().sum::<f32>(),
-                    st[0],
-                    st[1],
-                    st[2],
-                    st[3]
-                ));
-            }
-            // the probe face of the frame measured: its slot and face, and
-            // what was drawn of it (`CapturePass`)
-            if let Some(p) = stats.gpu_probe {
-                out.push_str(&format!(
-                    " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
-                    p.tag.slot,
-                    p.tag.face,
-                    p.tag.pass.name(),
-                    p.ms[0],
-                    p.ms[1],
-                    p.ms[2],
-                    p.ms[3]
-                ));
-            }
-            log::info!("gpu profile: {out}");
-        }
+        stats.gpu_effects = passes.map(|p| p.effects);
+        stats.gpu_probe = passes.and_then(|p| p.probe);
+        stats.gpu_weather = passes.map(|p| p.weather);
         stats.cpu_encode_ms = encode_ms;
         stats.water_reflection = do_water_refl;
         stats.mirror = mirror.is_some();

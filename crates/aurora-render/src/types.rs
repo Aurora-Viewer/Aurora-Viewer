@@ -3363,7 +3363,13 @@ pub struct RenderStats {
     pub geometry_bytes: u64,
     pub geometry_used: u64,
     pub records: u32,
+    /// The GPU time of the newest frame measured, the same until a newer
+    /// one comes, as for the other `gpu_*` times: an average takes
+    /// `gpu_new`.
     pub gpu_ms: Option<f32>,
+    /// The frames measured since the last result, each counted once
+    /// (gpu_times.rs).
+    pub gpu_new: crate::gpu_times::GpuSums,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
     /// the photo's).
     pub gpu_pixels: u64,
