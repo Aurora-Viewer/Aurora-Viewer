@@ -3,6 +3,7 @@
 
 mod entries;
 pub(crate) mod rank;
+pub(crate) mod usage;
 
 use super::bars::{self, BarAction, StatusInfo};
 use super::menu::long_list::{Entry, LongList, Version};
