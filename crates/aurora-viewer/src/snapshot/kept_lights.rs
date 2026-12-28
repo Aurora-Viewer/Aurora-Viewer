@@ -10,8 +10,9 @@
 //! waits for it in the file (`KeptFile::waiting`).
 //!
 //! A spot's texture is kept as its item of the inventory, never as an asset
-//! id: the right to copy it is looked up again at every frame. An image of
-//! this PC is not kept, as in a camera preset.
+//! id: the right to copy it is looked up again at every frame. A gobo of the
+//! viewer is kept by its name, and an image of this PC is not kept, as in a
+//! camera preset.
 
 use super::placed_lights::{LightTexture, PlacedLight, PlacedLights, Stays, mend_kept};
 use serde::{Deserialize, Serialize};
@@ -69,17 +70,19 @@ pub struct KeptFile {
 /// The lights in a file's bytes, and whether all of it was understood. One
 /// that stays with something this build does not know (a later version's, a
 /// damaged value) is left out: its place is measured from there, and read as
-/// the world's it would be lost at the corner of the map.
+/// the world's it would be lost at the corner of the map. One with an unknown
+/// texture (a later version's gobo) stays, with its round beam.
 fn read(bytes: &[u8]) -> (Vec<PlacedLight>, bool) {
     let Ok(mut file) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return (Vec::new(), false);
     };
     let known = |light: &serde_json::Value| light.get("stays").is_none_or(|stays| Stays::deserialize(stays).is_ok());
+    let texture = |light: &serde_json::Value| light.get("texture").is_none_or(|t| Option::<LightTexture>::deserialize(t).is_ok());
     let mut whole = true;
     if let Some(lights) = file.get_mut("lights").and_then(serde_json::Value::as_array_mut) {
         let count = lights.len();
         lights.retain(known);
-        whole = lights.len() == count;
+        whole = lights.len() == count && lights.iter().all(texture);
     }
     let Some(file) = crate::tolerant::from_value::<File>(file, "studio lights") else {
         return (Vec::new(), false);
@@ -270,6 +273,7 @@ impl KeptFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::gobos::Gobo;
     use crate::snapshot::placed_lights::{Kind, MAX_KEPT, MOST_READ};
     use uuid::Uuid;
 
@@ -384,6 +388,28 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         file.save(&mut now);
         assert!(written(&path) && !path.exists());
+    }
+
+    /// A gobo is kept by its name. One of a later version costs the light its
+    /// picture here, and the file is copied aside before it is saved without.
+    #[test]
+    fn a_gobo_is_kept_by_its_name_and_a_later_one_is_copied_aside() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let spot = PlacedLight {
+            texture: Some(LightTexture::Gobo(Gobo::Window)),
+            ..light(0, true)
+        };
+        let (mut file, _) = login(&path);
+        file.save(&mut lights([spot]));
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights, [spot]);
+        let aside = crate::tolerant::backup_path(&path);
+        assert!(!aside.exists(), "all of it was understood");
+        let newer = std::fs::read_to_string(&path).unwrap().replace(r#""Window""#, r#""Lighthouse""#);
+        std::fs::write(&path, &newer).unwrap();
+        assert_eq!(login(&path).1.lights, [PlacedLight { texture: None, ..spot }]);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), newer);
     }
 
     /// One bad value costs that value; what could not be read is copied aside

@@ -13,6 +13,7 @@
 
 use super::App;
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
+use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
@@ -27,11 +28,13 @@ use uuid::Uuid;
 
 /// What a spot's texture stands for now, with the rights of now: a texture of
 /// the inventory by the shared rule (`actions::light_texture`), an image of
-/// this PC while it is on the list. None: the round beam.
+/// this PC while it is on the list, a gobo of the viewer always. None: the
+/// round beam.
 fn texture_now(world: &World, texture: LightTexture) -> Option<Uuid> {
     match texture {
         LightTexture::Item(item) => actions::light_texture(&world.inventory, item),
         LightTexture::Local(id) => world.local_assets.get(&id).is_some_and(|(_, material)| !material).then_some(id),
+        LightTexture::Gobo(gobo) => Some(gobo.asset()),
     }
 }
 
@@ -251,6 +254,7 @@ impl App {
         let name = match texture {
             LightTexture::Item(item) => self.world.inventory.items.get(&item).map(|i| i.name.clone()),
             LightTexture::Local(id) => self.world.local_assets.get(&id).map(|(name, _)| name.clone()),
+            LightTexture::Gobo(gobo) => Some(gobo.name().to_owned()),
         };
         Some(ShownTexture {
             asset,
@@ -441,7 +445,9 @@ impl App {
     /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
     /// softbox far from it over a wide floor (`softbox-far`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
-    /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
+    /// `texture-blurred`: as blurred as it gets) or a gobo of the viewer
+    /// (`gobo`: the window, `gobo-<name>`: another, `gobo-dappled-leaves`),
+    /// four lights (`four`: two
     /// spots and two bulbs, `spots`: spots alone), eight spots, the most
     /// lights there can be (`eight`), or as many softboxes (`softboxes`), or no
     /// light (`none`); `panel` opens
@@ -523,6 +529,15 @@ impl App {
             texture: Some(LightTexture::Item(crate::demo::light_texture::WINDOW_ITEM)),
             ..spot
         };
+        let gobo = scenario.strip_prefix("gobo").and_then(|name| {
+            let name = if name.is_empty() {
+                "window".to_owned()
+            } else {
+                name.replace('-', "")
+            };
+            let mut all = gobos::SETS.iter().flat_map(|set| set.gobos);
+            all.find(|gobo| format!("{gobo:?}").eq_ignore_ascii_case(&name)).copied()
+        });
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "none" => Vec::new(),
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
@@ -546,6 +561,14 @@ impl App {
                 [40.0, 25.0, 3.0],
             )],
             "texture" => vec![(textured, [25.0, 10.0, 3.0])],
+            _ if let Some(gobo) = gobo => vec![(
+                PlacedLight {
+                    beam: 45.0,
+                    texture: Some(LightTexture::Gobo(gobo)),
+                    ..textured
+                },
+                [25.0, 10.0, 3.0],
+            )],
             "texture-turned" => vec![(
                 PlacedLight {
                     roll: 30.0,
@@ -596,7 +619,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots, eight or softboxes, then :panel, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }

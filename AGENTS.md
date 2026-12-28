@@ -674,6 +674,13 @@ Before each significant commit, and always before the PR:
   new tests again for this before the PR, and those of a PR you review.
   `AURORA_SYSTEM_LANGUAGE=fr` runs the tests in French on any PC
   ([docs/TESTING.md](docs/TESTING.md)).
+- **A test that needs a desktop goes in a module named `desktop_tests`**,
+  outside `ui::`: one that shows a real window, or reads which window is in
+  front or active. The team's Windows runner is a service, where Windows
+  shows no window: the queue's French pass, which may run there, leaves
+  these modules out, and its "rest" part runs them on GitHub's runner. They
+  hold no text. Never make such a test end early where there is no desktop:
+  it would count as passed.
 - **A helper generic over a closure is a thin shell.** Every closure is a
   type of its own, and the compiler copies a generic function, with the
   generic code it calls, once per closure it is given: in December 2026,

@@ -336,6 +336,7 @@ impl App {
             photo: job.size,
             cube: None,
             id: 0,
+            preview: false,
         });
         Some(PhotoFrame {
             aspect: width as f32 / height.max(1) as f32,
