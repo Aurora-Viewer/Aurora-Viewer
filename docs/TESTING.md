@@ -1780,14 +1780,21 @@ when unfocused") is ignored during a screenshot.
   circle without the shake, the last keyframe selected. `anim` keeps the four keyframes: the first
   starts the first animation of the inventory and the third stops it
   (`director demo: the first keyframe starts <name>, the third stops it`;
-  with an empty inventory, `director demo: no animation in the inventory`),
+  without an animation in the inventory, it is a dance of the demo's own),
   and the second, selected, has a lens and a time of its own (f/2, focused
   at 3 m, 18:30, in its "Lens and time of day" rows; the other keyframes'
   rows say "Track’s value" and "Live"). Play it: our avatar plays the animation from
   the first keyframe to the third and stops, the sun sinks toward the
   evening around the second keyframe and comes back, the depth of field
   narrows there, and the user's own sky and the track's lens are back once
-  the playback ends.
+  the playback ends. Rendered (the Output tab, Render), the film shows the
+  same: the avatar plays the animation from the first keyframe to the third
+  (`director: animation of item <id> started`, then `… stopped`, once each).
+  The first picture waits for the animation to be loaded (`director: the
+  first frame waited … ms for its animations`, ten seconds at the most), and
+  each starts at the same picture whatever a picture takes. In a render it
+  plays on this PC alone, on the grid too; in a playback it is asked of the
+  simulator, whose answer the demo does not have.
   `titles` adds fades of a second in and out and two titles (`director
   demo: fades of 1 s and two titles`), "Aurora Viewer / Director" in the
   centre at the start and "A lower third" (amber, lower left) from 1 s to
