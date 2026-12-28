@@ -479,6 +479,19 @@ mod tests {
     }
 
     #[test]
+    fn enter_logs_out_when_asked_by_log_out_and_quits_the_next_time() {
+        let none = egui::Modifiers::NONE;
+        let mut f = Fixture::new(true);
+        f.prompt.enter_logs_out();
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Logout));
+        f.prompt.confirm(Action::Cancel, Instant::now());
+        f.prompt.request();
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Quit));
+    }
+
+    #[test]
     fn tab_then_enter_activates_the_focused_button() {
         let mut f = Fixture::new(false);
         f.ctx.memory_mut(|m| m.stop_text_input());

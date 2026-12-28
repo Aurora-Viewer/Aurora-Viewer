@@ -1059,6 +1059,14 @@ mod tests {
     }
 
     #[test]
+    fn a_press_left_to_a_field_closes_nothing_and_the_next_one_closes() {
+        for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT] {
+            let closed = closed_behind_the_palette(modifiers, false, &[&[true], &[], &[false], &[], &[true, false]]);
+            assert_eq!(closed, [2, 4], "{modifiers:?}");
+        }
+    }
+
+    #[test]
     fn two_presses_left_to_a_field_in_one_frame_close_nothing() {
         // as egui-winit reports them: Control on a Mac is not Command yet
         let mac_control = egui::Modifiers::CTRL;
