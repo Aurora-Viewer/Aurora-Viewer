@@ -375,9 +375,10 @@ impl Theme {
         v.popup_shadow = v.window_shadow;
         v.selection.bg_fill = p.violet;
         v.selection.stroke = Stroke::new(1.0, p.on_accent);
-        // The text cursor takes the text's colour, as in Firestorm's default
-        // skin (TextCursorColor and TextDefaultColor, colors.xml): egui's own
-        // is a pale blue made for dark grounds, lost on a light field (#7491).
+        // The text cursor takes the text's colour, as in LLLineEditor::draw
+        // (indra/llui/lllineeditor.cpp); the multi-line editors take the skin's
+        // TextCursorColor (colors.xml), black for near-black text. egui's own is
+        // a pale blue made for dark grounds, lost on a light field (#7491).
         v.text_cursor.stroke.color = p.ink;
         // LLLineEditor::draw (indra/llui/lllineeditor.cpp) and
         // LLTextEditor::drawPreeditMarker (indra/llui/lltexteditor.cpp)
