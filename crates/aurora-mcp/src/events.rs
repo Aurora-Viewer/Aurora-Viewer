@@ -155,6 +155,7 @@ struct BusState {
     buffer: VecDeque<Arc<McpEvent>>,
     sessions: HashMap<String, SessionSub>,
     active_sse: HashMap<String, usize>,
+    terminated_sessions: HashMap<String, Instant>,
 }
 
 /// RAII guard keeping an open SSE session protected from idle pruning.
@@ -198,6 +199,7 @@ impl EventBus {
                 buffer: VecDeque::with_capacity(MAX_EVENTS_BUFFER),
                 sessions: HashMap::new(),
                 active_sse: HashMap::new(),
+                terminated_sessions: HashMap::new(),
             }),
             tx,
         }
@@ -358,13 +360,17 @@ impl EventBus {
         after: Option<u64>,
         sources_override: Option<&[String]>,
         limit: usize,
-    ) -> (Vec<Arc<McpEvent>>, u64, u64, Vec<String>) {
+    ) -> Result<(Vec<Arc<McpEvent>>, u64, u64, Vec<String>), McpError> {
         let limit = limit.clamp(1, 200);
         let now = Instant::now();
         let mut st = self.state.lock();
         let last_seq = st.next_seq;
-        let used_after = after.unwrap_or_else(|| st.sessions.get(session_id).map_or(0, |s| s.cursor));
-        let session_sources: HashSet<String> = st.sessions.get(session_id).map(|s| s.sources.clone()).unwrap_or_default();
+        // Create session state before advancing the read cursor so fresh
+        // sessions persist their cursor across consecutive cursor-less reads.
+        let (used_after, session_sources) = {
+            let sub = Self::ensure_session_mut(&mut st, session_id, now, 0)?;
+            (after.unwrap_or(sub.cursor), sub.sources.clone())
+        };
         let override_norm: Option<Vec<String>> = sources_override
             .filter(|s| !s.is_empty())
             .map(|list| list.iter().map(|x| normalize_source(x)).collect());
@@ -390,7 +396,7 @@ impl EventBus {
             sub.last_seen = now;
         }
         let active_sources = sorted_sources(&session_sources);
-        (events, used_after, last_seq, active_sources)
+        Ok((events, used_after, last_seq, active_sources))
     }
 
     /// Reads the newest `limit` buffered events matching the session's active
@@ -415,6 +421,13 @@ impl EventBus {
 
     pub fn subscribe_broadcast(&self) -> broadcast::Receiver<Arc<McpEvent>> {
         self.tx.subscribe()
+    }
+
+    /// Subscribes to the live broadcast channel and captures the current
+    /// `next_seq` atomically under the same state lock used by `publish()`.
+    pub fn subscribe_with_last_seq(&self) -> (broadcast::Receiver<Arc<McpEvent>>, u64) {
+        let st = self.state.lock();
+        (self.tx.subscribe(), st.next_seq)
     }
 
     /// Evaluates both session event subscription and affected subscribed resources under one lock.
@@ -469,6 +482,36 @@ impl EventBus {
 
     pub fn remove_session(&self, session_id: &str) -> bool {
         self.state.lock().sessions.remove(session_id).is_some()
+    }
+
+    /// Terminates `session_id` persistently so subsequent HTTP requests carrying
+    /// the same `Mcp-Session-Id` are rejected instead of recreating session state.
+    pub fn terminate_session(&self, session_id: &str) -> bool {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+        let removed = st.sessions.remove(session_id).is_some();
+        if session_id != "default" {
+            st.terminated_sessions.retain(|_, at| now.duration_since(*at) < SESSION_IDLE_TTL);
+            if st.terminated_sessions.len() >= MAX_SESSIONS * 4
+                && let Some(oldest) = st.terminated_sessions.iter().min_by_key(|(_, at)| *at).map(|(k, _)| k.clone())
+            {
+                st.terminated_sessions.remove(&oldest);
+            }
+            st.terminated_sessions.insert(session_id.to_owned(), now);
+        }
+        removed
+    }
+
+    /// Returns `true` if `session_id` was explicitly terminated via `DELETE /mcp`.
+    pub fn is_session_terminated(&self, session_id: &str) -> bool {
+        if session_id == "default" {
+            return false;
+        }
+        let now = Instant::now();
+        let st = self.state.lock();
+        st.terminated_sessions
+            .get(session_id)
+            .is_some_and(|at| now.duration_since(*at) < SESSION_IDLE_TTL)
     }
 
     /// Replays buffered events with `seq > after_seq` (for Streamable HTTP `Last-Event-ID`).
@@ -553,12 +596,12 @@ mod tests {
         assert_eq!((s1, s2), (1, 2));
 
         // sess-a subscribed only to chat; sess-b receives both.
-        let (ev_a, _, _, _) = bus.read_for_session("sess-a", None, None, 50);
+        let (ev_a, _, _, _) = bus.read_for_session("sess-a", None, None, 50).unwrap();
         assert_eq!(ev_a.len(), 1);
         assert_eq!(ev_a[0].source, "chat");
         assert_eq!(bus.session_cursor("sess-a"), Some(1));
 
-        let (ev_b, _, _, _) = bus.read_for_session("sess-b", None, None, 50);
+        let (ev_b, _, _, _) = bus.read_for_session("sess-b", None, None, 50).unwrap();
         assert_eq!(ev_b.len(), 2);
         assert_eq!(bus.session_cursor("sess-b"), Some(2));
 
@@ -567,9 +610,9 @@ mod tests {
         assert_eq!(bus.session_sources("sess-b"), vec!["*"]);
 
         let _s3 = bus.publish("nav", "WalkFinished", json!({ "outcome": "arrived" }));
-        let (ev_a2, _, _, _) = bus.read_for_session("sess-a", None, None, 50);
+        let (ev_a2, _, _, _) = bus.read_for_session("sess-a", None, None, 50).unwrap();
         assert!(ev_a2.is_empty());
-        let (ev_b2, _, _, _) = bus.read_for_session("sess-b", None, None, 50);
+        let (ev_b2, _, _, _) = bus.read_for_session("sess-b", None, None, 50).unwrap();
         assert_eq!(ev_b2.len(), 1);
         assert_eq!(ev_b2[0].event_type, "WalkFinished");
     }
@@ -745,5 +788,26 @@ mod tests {
         assert_eq!(notif["params"]["logger"], "chat");
         assert_eq!(notif["params"]["data"]["seq"], 7);
         assert_eq!(notif["params"]["data"]["type"], "ChatFromSimulator");
+    }
+
+    #[test]
+    fn read_for_session_creates_fresh_session_and_persists_cursor() {
+        let bus = EventBus::new();
+        bus.publish("chat", "ChatFromSimulator", json!({ "message": "hello" }));
+        let (ev1, used1, last1, _) = bus
+            .read_for_session("fresh-session", Some(0), Some(&["chat".into()]), 50)
+            .expect("create session on read");
+        assert_eq!(ev1.len(), 1);
+        assert_eq!(used1, 0);
+        assert_eq!(last1, 1);
+        assert_eq!(bus.session_cursor("fresh-session"), Some(1));
+
+        // A second read without explicit since_seq does not replay seq 1.
+        let (ev2, used2, last2, _) = bus
+            .read_for_session("fresh-session", None, Some(&["chat".into()]), 50)
+            .expect("second read");
+        assert!(ev2.is_empty());
+        assert_eq!(used2, 1);
+        assert_eq!(last2, 1);
     }
 }

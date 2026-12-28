@@ -408,14 +408,21 @@ mod windows_perms {
     }
 }
 
-fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut Option<std::io::BufWriter<std::fs::File>>, line: &str) {
+const MAX_PENDING_AUDIT_LINES: usize = 1024;
+
+fn write_audit_line(
+    path: &std::path::Path,
+    dir_created: &mut bool,
+    writer: &mut Option<std::io::BufWriter<std::fs::File>>,
+    line: &str,
+) -> bool {
     if !*dir_created {
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
             && let Err(e) = create_user_only_dir(dir)
         {
             log::warn!("mcp audit: could not create audit directory {}: {e}", dir.display());
-            return;
+            return false;
         }
         *dir_created = true;
     }
@@ -424,13 +431,48 @@ fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut
             Ok(f) => *writer = Some(std::io::BufWriter::new(f)),
             Err(e) => {
                 log::warn!("mcp audit: refusing to open {}: {e}", path.display());
-                return;
+                return false;
             }
         }
     }
+    if let Some(w) = writer.as_mut() {
+        if let Err(e) = writeln!(w, "{line}") {
+            log::warn!("mcp audit: write failed for {}: {e}", path.display());
+            *writer = None;
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+fn flush_audit_batch(
+    path: &std::path::Path,
+    dir_created: &mut bool,
+    writer: &mut Option<std::io::BufWriter<std::fs::File>>,
+    pending: &mut Vec<String>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let batch = std::mem::take(pending);
+    let mut iter = batch.into_iter();
+    while let Some(line) = iter.next() {
+        if !write_audit_line(path, dir_created, writer, &line) {
+            pending.push(line);
+            pending.extend(iter);
+            if pending.len() > MAX_PENDING_AUDIT_LINES {
+                let excess = pending.len() - MAX_PENDING_AUDIT_LINES;
+                pending.drain(0..excess);
+                log::warn!("mcp audit: dropped {excess} oldest buffered lines after persistent write failure");
+            }
+            return;
+        }
+    }
     if let Some(w) = writer.as_mut()
-        && writeln!(w, "{line}").is_err()
+        && let Err(e) = w.flush()
     {
+        log::warn!("mcp audit: flush failed for {}: {e}", path.display());
         *writer = None;
     }
 }
@@ -438,17 +480,19 @@ fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut
 fn audit_writer_loop(path: PathBuf, rx: std::sync::mpsc::Receiver<String>) {
     let mut dir_created = false;
     let mut writer: Option<std::io::BufWriter<std::fs::File>> = None;
+    let mut pending = Vec::new();
     while let Ok(line) = rx.recv() {
-        write_audit_line(&path, &mut dir_created, &mut writer, &line);
+        pending.push(line);
         while let Ok(next_line) = rx.try_recv() {
-            write_audit_line(&path, &mut dir_created, &mut writer, &next_line);
+            pending.push(next_line);
         }
-        if let Some(w) = writer.as_mut() {
-            let _ = w.flush();
-        }
+        flush_audit_batch(&path, &mut dir_created, &mut writer, &mut pending);
     }
-    if let Some(w) = writer.as_mut() {
-        let _ = w.flush();
+    flush_audit_batch(&path, &mut dir_created, &mut writer, &mut pending);
+    if let Some(w) = writer.as_mut()
+        && let Err(e) = w.flush()
+    {
+        log::warn!("mcp audit: shutdown flush failed for {}: {e}", path.display());
     }
 }
 

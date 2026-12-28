@@ -246,7 +246,9 @@ fn inspect_gltf_json(json_bytes: &[u8], path: &Path, sha256: &str, format: &str)
                 {
                     let vcount = acc.get("count").and_then(Value::as_u64).unwrap_or(0);
                     prim_verts = vcount;
-                    mesh_verts += vcount;
+                    mesh_verts = mesh_verts
+                        .checked_add(vcount)
+                        .ok_or_else(|| McpError::InvalidParams(format!("mesh '{name}' vertex total overflows u64")))?;
                     if vcount > 65_536 {
                         warnings.push(format!("mesh '{name}' primitive exceeds 65,536 vertices ({vcount})"));
                     }
@@ -273,16 +275,28 @@ fn inspect_gltf_json(json_bytes: &[u8], path: &Path, sha256: &str, format: &str)
                     .unwrap_or(prim_verts);
                 let mode = prim.get("mode").and_then(Value::as_u64).unwrap_or(4);
                 match mode {
-                    4 => mesh_tris += elem_count / 3,
-                    5 | 6 => mesh_tris += elem_count.saturating_sub(2),
+                    4 => {
+                        mesh_tris = mesh_tris
+                            .checked_add(elem_count / 3)
+                            .ok_or_else(|| McpError::InvalidParams(format!("mesh '{name}' triangle total overflows u64")))?;
+                    }
+                    5 | 6 => {
+                        mesh_tris = mesh_tris
+                            .checked_add(elem_count.saturating_sub(2))
+                            .ok_or_else(|| McpError::InvalidParams(format!("mesh '{name}' triangle total overflows u64")))?;
+                    }
                     0..=3 => warnings.push(format!(
                         "mesh '{name}' uses non-triangle glTF primitive mode {mode} (not supported for Second Life mesh faces)"
                     )),
                     other => warnings.push(format!("mesh '{name}' uses unsupported glTF primitive mode {other}")),
                 }
             }
-            total_vertices += mesh_verts;
-            total_triangles += mesh_tris;
+            total_vertices = total_vertices
+                .checked_add(mesh_verts)
+                .ok_or_else(|| McpError::InvalidParams("asset total_vertices overflows u64".into()))?;
+            total_triangles = total_triangles
+                .checked_add(mesh_tris)
+                .ok_or_else(|| McpError::InvalidParams("asset total_triangles overflows u64".into()))?;
             mesh_summaries.push(json!({
                 "name": name,
                 "primitive_faces": primitives.len(),
@@ -344,21 +358,31 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
                         "triangles" => {
                             faces += 1;
                             let count = child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
-                            tris += count;
+                            tris = tris
+                                .checked_add(count)
+                                .ok_or_else(|| McpError::InvalidParams("COLLADA triangle total overflows u64".into()))?;
                         }
                         "polylist" => {
                             faces += 1;
                             if let Some(vcount_node) = child.children().find(|n| n.tag_name().name() == "vcount")
                                 && let Some(text) = vcount_node.text()
                             {
-                                let poly_tris: u64 = text
-                                    .split_whitespace()
-                                    .filter_map(|t| t.parse::<u64>().ok())
-                                    .map(|v| v.saturating_sub(2))
-                                    .sum();
-                                tris += poly_tris;
+                                let mut poly_tris = 0u64;
+                                for token in text.split_whitespace() {
+                                    if let Ok(v) = token.parse::<u64>() {
+                                        poly_tris = poly_tris.checked_add(v.saturating_sub(2)).ok_or_else(|| {
+                                            McpError::InvalidParams("COLLADA polylist triangle total overflows u64".into())
+                                        })?;
+                                    }
+                                }
+                                tris = tris
+                                    .checked_add(poly_tris)
+                                    .ok_or_else(|| McpError::InvalidParams("COLLADA triangle total overflows u64".into()))?;
                             } else {
-                                tris += child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                                let count = child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                                tris = tris
+                                    .checked_add(count)
+                                    .ok_or_else(|| McpError::InvalidParams("COLLADA triangle total overflows u64".into()))?;
                             }
                         }
                         "polygons" => {
@@ -384,13 +408,20 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
                                 saw_p = true;
                                 if let Some(text) = p_node.text() {
                                     let verts = text.split_whitespace().count() as u64 / stride;
-                                    poly_tris += verts.saturating_sub(2);
+                                    poly_tris = poly_tris
+                                        .checked_add(verts.saturating_sub(2))
+                                        .ok_or_else(|| McpError::InvalidParams("COLLADA polygons triangle total overflows u64".into()))?;
                                 }
                             }
                             if saw_p {
-                                tris += poly_tris;
+                                tris = tris
+                                    .checked_add(poly_tris)
+                                    .ok_or_else(|| McpError::InvalidParams("COLLADA triangle total overflows u64".into()))?;
                             } else {
-                                tris += child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                                let count = child.attribute("count").and_then(|c| c.parse::<u64>().ok()).unwrap_or(0);
+                                tris = tris
+                                    .checked_add(count)
+                                    .ok_or_else(|| McpError::InvalidParams("COLLADA triangle total overflows u64".into()))?;
                             }
                         }
                         _ => {}
@@ -401,7 +432,9 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
                         "COLLADA geometry '{geom_name}' has {faces} material faces (Second Life max is 8)"
                     ));
                 }
-                total_triangles += tris;
+                total_triangles = total_triangles
+                    .checked_add(tris)
+                    .ok_or_else(|| McpError::InvalidParams("COLLADA total triangle count overflow".into()))?;
                 geometries.push(json!({
                     "name": geom_name,
                     "material_faces": faces,

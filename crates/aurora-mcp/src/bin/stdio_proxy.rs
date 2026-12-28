@@ -86,13 +86,18 @@ fn main() {
     let push_enabled = std::env::var("AURORA_MCP_STDIO_PUSH")
         .ok()
         .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"));
-    if push_enabled {
+    let push_handle = if push_enabled {
         let push_stdout = Arc::clone(&stdout);
         let push_session = Arc::clone(&session_id);
         let push_tokens = Arc::clone(&tokens);
         let push_stop = Arc::clone(&stop_push);
-        std::thread::spawn(move || run_sse_listener(addr, push_stdout, push_session, push_tokens, push_stop));
-    }
+        std::thread::Builder::new()
+            .name("aurora-stdio-sse".into())
+            .spawn(move || run_sse_listener(addr, push_stdout, push_session, push_tokens, push_stop))
+            .ok()
+    } else {
+        None
+    };
 
     let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(WORK_QUEUE_CAP);
     let shared_rx = Arc::new(Mutex::new(work_rx));
@@ -180,6 +185,29 @@ fn main() {
         let _ = h.join();
     }
     stop_push.store(true, Ordering::Relaxed);
+    if let Some(h) = push_handle {
+        let _ = h.join();
+    }
+    terminate_http_session(addr, &session_id, &tokens);
+}
+
+/// Sends a best-effort authenticated `DELETE /mcp` for this proxy's session ID
+/// on exit so `EventBus` does not leak subscriptions across short-lived runs.
+fn terminate_http_session(addr: SocketAddr, session_id: &str, tokens: &TokenCache) {
+    // proxy-guard: loopback-only MCP stdio proxy connecting to 127.0.0.1
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let auth_line = tokens.get().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let req = format!(
+        "DELETE /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth_line}Mcp-Session-Id: {session_id}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_ok() && stream.flush().is_ok() {
+        let mut sink = [0u8; 256];
+        let _ = stream.read(&mut sink);
+    }
 }
 
 fn sleep_interruptible(stop_push: &AtomicBool, total: Duration) {

@@ -225,6 +225,7 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
     hasher.update(&png_bytes);
     let sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
+    const MAX_CAPTURE_LABEL_LEN: usize = 48;
     let safe_label: String = label
         .chars()
         .map(|c| {
@@ -234,6 +235,7 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
                 '_'
             }
         })
+        .take(MAX_CAPTURE_LABEL_LEN)
         .collect();
     let unique = format!(
         "{}-{}",
@@ -544,5 +546,32 @@ mod tests {
             "unexpected error: {err:?}"
         );
         let _ = std::fs::remove_file(&big_path);
+    }
+
+    #[test]
+    fn encode_captured_frame_bounds_long_filename_labels() {
+        let raw = RawCapturedFrame {
+            width: 8,
+            height: 8,
+            buffer_type: CaptureBufferType::ColorRgb,
+            rgba_bytes: vec![128u8; 8 * 8 * 4],
+            near_clip: 0.1,
+            far_clip: 256.0,
+            camera_position: [0.0; 3],
+            camera_focus: [1.0, 0.0, 0.0],
+            in_demo_mode: true,
+        };
+        let huge_label = "a".repeat(250);
+        let enc = encode_captured_frame(raw, (8, 8), &huge_label).expect("encode with long label");
+        let fname = std::path::Path::new(&enc.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("filename");
+        assert!(
+            fname.len() < 120,
+            "bounded label should keep filename short, got len {}: {fname}",
+            fname.len()
+        );
+        let _ = std::fs::remove_file(&enc.path);
     }
 }

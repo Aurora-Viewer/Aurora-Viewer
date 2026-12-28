@@ -100,8 +100,21 @@ pub async fn handle_jsonrpc_message(router: &McpRouter, msg: Value) -> Option<Va
 /// Handle a single JSON-RPC 2.0 message (`Value`) against `McpRouter`, scoped to `session_id`.
 /// Returns `None` for JSON-RPC notifications (which have no `id` and expect no reply).
 pub async fn handle_jsonrpc_message_in_session(router: &McpRouter, msg: Value, session_id: &str) -> Option<Value> {
+    if !msg.is_object() {
+        return Some(jsonrpc_error(
+            Value::Null,
+            -32600,
+            "invalid JSON-RPC request: expected a JSON object",
+        ));
+    }
     let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let Some(method) = msg.get("method").and_then(Value::as_str).filter(|m| !m.is_empty()) else {
+        return Some(jsonrpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "invalid JSON-RPC request: missing non-empty string 'method'",
+        ));
+    };
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     // Notifications (no id) do not produce a JSON-RPC response.
@@ -490,7 +503,7 @@ async fn handle_http_connection(
 
         if method == "DELETE" && path.starts_with("/mcp") {
             if let Some(sid) = header_session_id.as_deref() {
-                router.events.remove_session(sid);
+                router.events.terminate_session(sid);
             }
             let conn = if client_keep_alive { "keep-alive" } else { "close" };
             let resp = format!("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: {conn}\r\n\r\n");
@@ -503,6 +516,26 @@ async fn handle_http_connection(
         }
 
         if method == "GET" && (path.starts_with("/sse") || (path.starts_with("/mcp") && wants_sse)) {
+            let (query_session, explicit_sources) = parse_sse_query(&path);
+            let is_legacy_sse = path.starts_with("/sse");
+            let eff_session = query_session.or(header_session_id).unwrap_or_else(|| {
+                if is_legacy_sse {
+                    Uuid::new_v4().to_string()
+                } else {
+                    "default".to_owned()
+                }
+            });
+            if router.events.is_session_terminated(&eff_session) {
+                write_http_response(
+                    reader.get_mut(),
+                    "404 Not Found",
+                    "application/json",
+                    b"{\"error\":\"session terminated\"}",
+                    false,
+                )
+                .await?;
+                return Ok(());
+            }
             let Ok(_permit) = sse_slots.try_acquire_owned() else {
                 write_http_response(
                     reader.get_mut(),
@@ -514,15 +547,6 @@ async fn handle_http_connection(
                 .await?;
                 return Ok(());
             };
-            let (query_session, explicit_sources) = parse_sse_query(&path);
-            let is_legacy_sse = path.starts_with("/sse");
-            let eff_session = query_session.or(header_session_id).unwrap_or_else(|| {
-                if is_legacy_sse {
-                    Uuid::new_v4().to_string()
-                } else {
-                    "default".to_owned()
-                }
-            });
 
             let (_legacy_guard, mut legacy_rx) = if is_legacy_sse {
                 let (tx, rx) = mpsc::unbounded_channel::<String>();
@@ -606,9 +630,10 @@ async fn handle_http_connection(
                 true
             }
 
-            // Subscribe before replaying so events emitted concurrently are never lost.
-            let mut rx = router.events.subscribe_broadcast();
-            let mut min_live_seq = last_event_id.unwrap_or_else(|| router.events.last_seq());
+            // Subscribe and capture the boundary sequence atomically under the
+            // EventBus state lock so concurrent publications cannot be lost.
+            let (mut rx, live_seq) = router.events.subscribe_with_last_seq();
+            let mut min_live_seq = last_event_id.unwrap_or(live_seq);
             if let Some(after_seq) = last_event_id {
                 for ev in router.events.replay_after(after_seq, crate::events::MAX_EVENTS_BUFFER) {
                     min_live_seq = min_live_seq.max(ev.seq);
@@ -745,6 +770,20 @@ async fn handle_http_connection(
                     "default".to_owned()
                 }
             });
+            if router.events.is_session_terminated(&session_id) {
+                write_http_response(
+                    reader.get_mut(),
+                    "404 Not Found",
+                    "application/json",
+                    b"{\"error\":\"session terminated\"}",
+                    client_keep_alive,
+                )
+                .await?;
+                if !client_keep_alive {
+                    return Ok(());
+                }
+                continue;
+            }
 
             let legacy_tx = if is_legacy_message {
                 let found = legacy_streams.lock().get(&session_id).cloned();
@@ -1561,5 +1600,68 @@ mod tests {
         }
         assert!(replay_text.contains("\"i\":201"));
         assert!(replay_text.contains("\"i\":205"));
+    }
+
+    #[tokio::test]
+    async fn invalid_jsonrpc_shape_and_terminated_sessions_are_rejected() {
+        let (tx, _rx) = create_bridge_channels();
+        let handle = spawn_server(&tokio::runtime::Handle::current(), tx, Some(0)).expect("spawn server");
+        let addr = handle.bind_addr;
+        let token = handle.auth_token.clone();
+        let auth = token
+            .as_deref()
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+
+        // 1. JSON `null` and object without non-empty string `method` must return -32600 (not 202 notification).
+        for payload in [b"null".as_slice(), br#"{"jsonrpc":"2.0"}"#.as_slice()] {
+            let (status, body) = post_raw(addr, token.as_deref(), "application/json", payload).await;
+            assert!(
+                status.contains("200") || status.contains("400"),
+                "unexpected status {status}: {body}"
+            );
+            assert!(
+                !status.contains("202"),
+                "malformed request must not be accepted as notification: {status}"
+            );
+            let v: Value = serde_json::from_str(&body).expect("json error body");
+            assert_eq!(v["error"]["code"], -32600, "body: {body}");
+        }
+
+        // 2. DELETE /mcp terminates a session persistently; subsequent POST and GET return 404.
+        let sid = "terminated-session-test-1";
+        let mut del = TcpStream::connect(addr).await.expect("connect del");
+        let del_req = format!("DELETE /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth}Mcp-Session-Id: {sid}\r\nConnection: close\r\n\r\n");
+        del.write_all(del_req.as_bytes()).await.unwrap();
+        let mut del_resp = Vec::new();
+        del.read_to_end(&mut del_resp).await.unwrap();
+        let del_str = String::from_utf8_lossy(&del_resp);
+        assert!(
+            del_str.starts_with("HTTP/1.1 200") || del_str.starts_with("HTTP/1.1 204"),
+            "{del_str}"
+        );
+
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let mut post = TcpStream::connect(addr).await.expect("connect post");
+        let post_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            ping.len()
+        );
+        post.write_all(post_req.as_bytes()).await.unwrap();
+        post.write_all(ping).await.unwrap();
+        let mut post_resp = Vec::new();
+        post.read_to_end(&mut post_resp).await.unwrap();
+        let post_str = String::from_utf8_lossy(&post_resp);
+        assert!(post_str.starts_with("HTTP/1.1 404"), "terminated session POST must 404: {post_str}");
+
+        let mut get = TcpStream::connect(addr).await.expect("connect get");
+        let get_req = format!(
+            "GET /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth}Accept: text/event-stream\r\nMcp-Session-Id: {sid}\r\nConnection: close\r\n\r\n"
+        );
+        get.write_all(get_req.as_bytes()).await.unwrap();
+        let mut get_resp = Vec::new();
+        get.read_to_end(&mut get_resp).await.unwrap();
+        let get_str = String::from_utf8_lossy(&get_resp);
+        assert!(get_str.starts_with("HTTP/1.1 404"), "terminated session GET must 404: {get_str}");
     }
 }

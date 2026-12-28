@@ -419,6 +419,10 @@ impl LeaseManager {
                 .is_some_and(|active| active.holder_match(owner, existing_lease_id, now) != HolderMatch::No)
             {
                 let (snap, rb) = self.acquire_with_guard(&mut guard, owner, purpose, ttl_secs, existing_lease_id, now)?;
+                sh.queue.retain(|w| w.owner != owner);
+                if sh.asking.as_ref().is_some_and(|(o, _)| o == owner) {
+                    sh.asking = None;
+                }
                 return Ok(AcquireOutcome::Granted(snap, rb));
             }
         }
@@ -1168,6 +1172,33 @@ mod tests {
         assert_eq!(
             waiting(mgr.acquire_turn("alpha", "pending", 300, None, true)).reason,
             "awaiting_approval"
+        );
+    }
+
+    #[test]
+    fn idle_resume_removes_resumed_owner_from_wait_queue() {
+        let mgr = manager(HumanMode::Ask);
+        // Alpha waits in queue while Hold/Ask is active.
+        assert_eq!(
+            waiting(mgr.acquire_turn("alpha", "work", 300, None, true)).reason,
+            "awaiting_approval"
+        );
+        mgr.human_allow("alpha");
+        let first = granted(mgr.acquire_turn("alpha", "work", 300, None, true));
+        assert_eq!(first.owner, "alpha");
+        // Put alpha back in queue via Hold, then resume in Ask while idle/approved.
+        mgr.release(Some(&first.lease_id)).expect("release");
+        mgr.set_mode(HumanMode::Hold);
+        assert_eq!(waiting(mgr.acquire_turn("alpha", "work", 300, None, true)).reason, "held_by_human");
+        assert_eq!(mgr.view().queue.len(), 1);
+        // Switch back to Auto so alpha is granted immediately via the idle-resume/auto path.
+        mgr.set_mode(HumanMode::Auto);
+        let resumed = granted(mgr.acquire_turn("alpha", "work", 300, None, true));
+        assert_eq!(resumed.owner, "alpha");
+        assert!(
+            mgr.view().queue.is_empty(),
+            "resumed owner must be removed from wait queue: {:?}",
+            mgr.view().queue
         );
     }
 }

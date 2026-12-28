@@ -690,7 +690,8 @@ impl McpRouter {
                     .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect());
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as usize;
                 let (events, used_after, last_seq, subscribed) =
-                    self.events.read_for_session(eff_session, after, sources_override.as_deref(), limit);
+                    self.events
+                        .read_for_session(eff_session, after, sources_override.as_deref(), limit)?;
                 let events_json: Vec<Value> = events.iter().map(|e| e.to_json()).collect();
                 Ok(text_block(json!({
                     "session_id": eff_session,
@@ -855,6 +856,13 @@ impl McpRouter {
                         5000,
                     )
                     .await?;
+                if let Some(target) = target_uuid {
+                    self.events.publish(
+                        "im",
+                        "outgoing_im",
+                        json!({ "target_uuid": target.to_string(), "channel": channel }),
+                    );
+                }
                 Ok(text_block(into_json(resp)))
             }
 
@@ -3114,6 +3122,7 @@ impl McpRouter {
                         "leaving a session requires 'session_id' or 'group_id'".into(),
                     ));
                 }
+                let is_send = action != "leave";
                 let resp = self
                     .send_to_viewer(
                         lease_id,
@@ -3128,6 +3137,17 @@ impl McpRouter {
                         5_000,
                     )
                     .await?;
+                if is_send {
+                    self.events.publish(
+                        "im",
+                        "outgoing_im",
+                        json!({
+                            "session_id": session_id.map(|u| u.to_string()),
+                            "group_id": group_id.map(|u| u.to_string()),
+                            "target_uuid": target_uuid.map(|u| u.to_string()),
+                        }),
+                    );
+                }
                 Ok(text_block(into_json(resp)))
             }
 
@@ -3433,7 +3453,7 @@ impl McpRouter {
 
             "prim_set_media" => {
                 let local_id = parse_req_u32(args, "local_id")?;
-                let face = args.get("face").and_then(Value::as_u64).unwrap_or(0) as u8;
+                let face = parse_opt_face_u8(args.get("face"), "face")?.unwrap_or(0);
                 let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
                 let resp = self
                     .send_to_viewer(
@@ -4173,11 +4193,35 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                 return Err(McpError::InvalidParams("build_transaction supports at most 128 ops".into()));
             }
             for (idx, op) in ops.iter().enumerate() {
-                if let Some(v) = op.get("local_id").filter(|v| !v.is_null()) {
-                    parse_u32_value(v, &format!("ops[{idx}].local_id"))?;
+                if !op.is_object() {
+                    return Err(McpError::InvalidParams(format!("ops[{idx}] must be an object")));
                 }
+                let kind = op
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| McpError::InvalidParams(format!("ops[{idx}] missing string 'op'")))?;
+                if !matches!(
+                    kind,
+                    "transform" | "shape" | "material" | "gltf_material" | "metadata" | "physics" | "prim_media"
+                ) {
+                    return Err(McpError::InvalidParams(format!("ops[{idx}] unknown op '{kind}'")));
+                }
+                let raw_lid = op
+                    .get("local_id")
+                    .filter(|v| !v.is_null())
+                    .ok_or_else(|| McpError::InvalidParams(format!("ops[{idx}] missing 'local_id'")))?;
+                parse_u32_value(raw_lid, &format!("ops[{idx}].local_id"))?;
                 if let Some(v) = op.get("root_local_id").filter(|v| !v.is_null()) {
                     parse_u32_value(v, &format!("ops[{idx}].root_local_id"))?;
+                }
+                match kind {
+                    "material" | "gltf_material" => {
+                        parse_opt_face_i32(op.get("face"), &format!("ops[{idx}].face"))?;
+                    }
+                    "prim_media" => {
+                        parse_opt_face_u8(op.get("face"), &format!("ops[{idx}].face"))?;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -4631,6 +4675,33 @@ fn parse_opt_i32(args: &Value, key: &str) -> Result<Option<i32>, McpError> {
     i32::try_from(n)
         .map(Some)
         .map_err(|_| McpError::InvalidParams(format!("'{key}' ({n}) is outside i32 range")))
+}
+
+fn parse_opt_face_u8(v: Option<&Value>, key: &str) -> Result<Option<u8>, McpError> {
+    let Some(val) = v.filter(|x| !x.is_null()) else {
+        return Ok(None);
+    };
+    let n = val
+        .as_i64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer 0..=255")))?;
+    u8::try_from(n)
+        .map(Some)
+        .map_err(|_| McpError::InvalidParams(format!("'{key}' out of range (expected 0..=255, got {n})")))
+}
+
+fn parse_opt_face_i32(v: Option<&Value>, key: &str) -> Result<Option<i32>, McpError> {
+    let Some(val) = v.filter(|x| !x.is_null()) else {
+        return Ok(None);
+    };
+    let n = val
+        .as_i64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer (-1 for all faces or 0..=255)")))?;
+    if !(-1..=255).contains(&n) {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' out of range (expected -1 or 0..=255, got {n})"
+        )));
+    }
+    Ok(Some(n as i32))
 }
 
 fn parse_req_positive_i32_any(args: &Value, keys: &[&str]) -> Result<i32, McpError> {
@@ -8459,7 +8530,7 @@ mod tests {
         let lease_id = acq_json["lease"]["lease_id"].as_str().unwrap().to_owned();
 
         // Check lease event never leaks lease_id.
-        let (evs, _, _, _) = router.events.read_for_session("s1", Some(0), Some(&["lease".into()]), 10);
+        let (evs, _, _, _) = router.events.read_for_session("s1", Some(0), Some(&["lease".into()]), 10).unwrap();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].event_type, "LeaseAcquired");
         assert!(!evs[0].to_json().to_string().contains(&lease_id));

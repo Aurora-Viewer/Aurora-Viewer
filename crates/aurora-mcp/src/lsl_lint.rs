@@ -783,11 +783,20 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
             TokKind::Punct('<') => {
                 pending_call = None;
                 if let Some(frame) = paren_stack.last_mut() {
-                    let starts_vec = i == 0
-                        || matches!(
-                            tokens[i - 1].kind,
-                            TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '*' | '/' | '%' | '<' | '!' | '&' | '|' | '^' | ':' | '?')
-                        );
+                    let prev_is_adj_lt = i > 0
+                        && matches!(tokens[i - 1].kind, TokKind::Punct('<'))
+                        && tokens[i - 1].line == tok.line
+                        && tokens[i - 1].col + 1 == tok.col;
+                    let next_is_adj_lt = tokens
+                        .get(i + 1)
+                        .is_some_and(|next| matches!(next.kind, TokKind::Punct('<')) && next.line == tok.line && tok.col + 1 == next.col);
+                    let starts_vec = !prev_is_adj_lt
+                        && !next_is_adj_lt
+                        && (i == 0
+                            || matches!(
+                                tokens[i - 1].kind,
+                                TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '*' | '/' | '%' | '!' | '&' | '|' | '^' | ':' | '?')
+                            ));
                     if starts_vec {
                         frame.has_any = true;
                         frame.ang += 1;
@@ -856,8 +865,11 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
                     ));
                 }
 
-                // LSL library call arity check (`ll*(`) at expression depth >= 2 in O(n) single pass.
-                if depth >= 2
+                // LSL library call arity check (`ll*(`) inside event bodies
+                // (depth >= 2) and top-level user function bodies (depth == 1
+                // outside any state block) in O(n) single pass.
+                let in_code_body = depth >= 2 || (depth == 1 && current_state.is_none());
+                if in_code_body
                     && ident.starts_with("ll")
                     && ident.len() > 2
                     && ident.as_bytes()[2].is_ascii_uppercase()
@@ -1150,5 +1162,21 @@ default
             "luau",
         );
         assert!(backtick.ok, "{:?}", backtick.diagnostics);
+    }
+
+    #[test]
+    fn left_shift_is_not_vector_and_top_level_functions_check_builtins() {
+        let shift_ok = lint_script(
+            "default { state_entry() { integer flags = 1 << 2; llSay(0, (string)(flags << 1)); } }",
+            "mono",
+        );
+        assert!(shift_ok.ok && shift_ok.warning_count == 0, "{:?}", shift_ok.diagnostics);
+
+        let top_fn_bad = lint_script("helper() { llSay(0); }\ndefault { state_entry() { helper(); } }", "mono");
+        assert!(
+            top_fn_bad.warning_count >= 1,
+            "built-in call inside top-level user function must be checked: {:?}",
+            top_fn_bad.diagnostics
+        );
     }
 }

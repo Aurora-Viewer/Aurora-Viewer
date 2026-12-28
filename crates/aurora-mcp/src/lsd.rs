@@ -209,7 +209,7 @@ impl LinksetDataStore {
                 continue;
             }
             let is_protected = entry.pass_hash.is_some();
-            if is_protected && !include_protected && pass_hash.is_none() {
+            if is_protected && !include_protected && entry.pass_hash != pass_hash {
                 continue;
             }
             matched_total += 1;
@@ -493,5 +493,26 @@ mod tests {
             store.inspect(Some("a{1000}{1000}"), false, None, 10),
             Err(McpError::InvalidParams(_))
         ));
+    }
+
+    #[test]
+    fn inspect_applies_protected_filter_per_entry() {
+        let mut store = LinksetDataStore::new();
+        assert_eq!(store.write("pub_key", "visible", None), LINKSETDATA_OK);
+        assert_eq!(store.write("sec_match", "open", Some("good-pass")), LINKSETDATA_OK);
+        assert_eq!(store.write("sec_other", "hidden", Some("other-pass")), LINKSETDATA_OK);
+
+        // With pass = "good-pass" and include_protected = false:
+        // public + matching protected entry are returned, mismatched protected entry is omitted.
+        let view = store.inspect(None, false, Some("good-pass"), 50).expect("inspect");
+        let keys: Vec<&str> = view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["key"].as_str())
+            .collect();
+        assert!(keys.contains(&"pub_key"), "keys: {keys:?}");
+        assert!(keys.contains(&"sec_match"), "keys: {keys:?}");
+        assert!(!keys.contains(&"sec_other"), "mismatched protected key must be filtered: {keys:?}");
     }
 }
