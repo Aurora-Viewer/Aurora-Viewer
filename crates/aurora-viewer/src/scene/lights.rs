@@ -27,8 +27,14 @@
 //! then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
 //! lights in front of it went out as it turned (#1032).
+//!
+//! The photo mode's studio lights (`snapshot::placed_lights`, Aurora's own)
+//! come before them all and outside the user's maximum: the photographer
+//! put them there. Those with a beam take the first shadow maps. With "Only
+//! studio lights" on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
+use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
@@ -42,10 +48,17 @@ pub(crate) const MAX_LIGHTS: usize = 64;
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
+/// The same for a studio spot's: the photo is looked at closely, and there
+/// are few of them (`placed_lights::MAX`).
+const PLACED_PIXELS: f32 = 1024.0;
 /// Retain a shadow map until a challenger covers 20% more screen area.
 const SHADOW_AREA_RETENTION: f32 = 1.2;
 /// A fast camera still leaves at least a quarter-second for each fade.
 const MAX_SHADOW_FADE_SPEED: f32 = 4.0;
+/// What a studio light with a beam (a spot or a softbox) weighs for the
+/// shadow maps: more than any projector of the world (`spot_priority` is an
+/// angle, under a quarter turn).
+const PLACED_PRIORITY: f32 = 100.0;
 
 /// The camera of a frame, for its lights.
 #[derive(Clone, Copy)]
@@ -62,6 +75,12 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
+    /// The studio's spots and softboxes cast shadows (the photo's shadows on,
+    /// whatever the projectors' setting).
+    pub placed_shadows: bool,
+    /// The world's lights, prims' and worn, light the scene. False: the
+    /// studio lights alone do ("Only studio lights", `App::placed_only`).
+    pub world_lights: bool,
     /// Keep lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
@@ -92,7 +111,7 @@ fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
 /// under 0.001, renderDeferredLighting a colour (times intensity) whose
 /// squared length is under 0.001 and a reach of 1 mm or less.
-fn gives_light(color: [f32; 4], radius: f32) -> bool {
+pub(super) fn gives_light(color: [f32; 4], radius: f32) -> bool {
     let linear = Vec3::new(color[0], color[1], color[2]) * color[3];
     color[3] >= 0.001 && linear.length_squared() >= 0.001 && radius * 1.5 > 0.001
 }
@@ -108,6 +127,29 @@ fn select(lights: &mut Vec<Candidate>, max: usize) {
     // (unstable: a stable sort allocates a buffer as long as the list)
     lights.sort_unstable_by(|a, b| b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist)).then(a.idx.cmp(&b.idx)));
     lights.truncate(max.min(MAX_LIGHTS));
+}
+
+/// Whether a candidate's `idx` is a studio light's
+/// (`select_with_placed`): they count down from the top, objects up from 0.
+fn placed_idx(idx: usize) -> bool {
+    idx > usize::MAX / 2
+}
+
+/// The studio lights put before the `lights` kept, over the user's maximum
+/// (`max`) and within the shaders' list: the last lights of the world make
+/// room for them. Their `idx` is no object's: it follows them from a frame to
+/// the next (`PointLight::source_id`).
+fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight]) {
+    let placed = &placed[..placed.len().min(MAX_LIGHTS)];
+    select(lights, max.min(MAX_LIGHTS - placed.len()));
+    let first = placed.iter().map(|p| Candidate {
+        in_view: true,
+        dist: 0.0,
+        idx: usize::MAX - p.light.source_id as usize,
+        light: p.light,
+        texture: p.texture,
+    });
+    lights.splice(0..0, first);
 }
 
 /// The light list's working buffers, kept between frames for their room.
@@ -185,6 +227,26 @@ impl SpotShadowSlots {
     fn clear(&mut self) {
         *self = SpotShadowSlots::default();
     }
+
+    /// The projectors' shadows are off, with a studio spot or softbox lit:
+    /// the world's give their maps back at once, as `clear` does without one.
+    /// Kept to fade out, they would shadow for a second more, and could hold
+    /// the map the studio light waits for.
+    fn clear_world(&mut self) {
+        for (light, fade) in self.lights.iter_mut().zip(&mut self.fade) {
+            if light.is_some_and(|idx| !placed_idx(idx)) {
+                (*light, *fade) = (None, 0.0);
+            }
+        }
+    }
+}
+
+/// What the world's projectors hold, set aside while the Avatar Studio is on
+/// screen (`Scene::light_stage`).
+#[derive(Debug, Default)]
+pub struct WorldLights {
+    pub(super) textures: std::collections::HashMap<usize, (Uuid, u32)>,
+    shadows: SpotShadowSlots,
 }
 
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
@@ -200,11 +262,24 @@ fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView)
     (radius * 3f32.sqrt() / dist.max(1e-4)).atan()
 }
 
+/// What a light of the list weighs for a shadow map; None for one that casts
+/// none: a light all round, a projector of the world with their shadows off
+/// or behind the half-space in front of the camera. A studio spot or softbox
+/// weighs wherever it is: a front light stands behind the camera.
+fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
+    let projector = light.projector?;
+    if is_placed(light) {
+        return view.placed_shadows.then_some(PLACED_PRIORITY);
+    }
+    let ahead = view.forward.dot(light.position - view.eye) > -light.radius;
+    (view.projector_shadows && ahead).then(|| spot_priority(light.position, projector.direction, light.radius / 1.5, view))
+}
+
 /// The avatar that wears the light, if any: a parent up its link is one
 /// (the attachment's root, or the prim itself; LLViewerObject::isAttachment).
 /// A seat's linkset and animesh are not worn: their avatars are children of
 /// the prims, not parents.
-fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
+pub(super) fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
     let mut current = o;
     for _ in 0..4 {
         let parent = world.objects.parent_of(current).and_then(|i| world.objects.get(i))?;
@@ -226,13 +301,38 @@ fn light_visible(wearer: Option<Uuid>, agent: Uuid, photo_attached: bool, others
 }
 
 impl Scene {
+    /// The Avatar Studio opened (`studio`) or closed. Its stage has a light
+    /// list of its own: the world's projectors keep their textures and their
+    /// shadow maps meanwhile, and shine again as they did. Let go, their
+    /// shadows took a second to fade in again, their light going through the
+    /// walls until then.
+    pub fn light_stage(&mut self, studio: bool) {
+        match (studio, self.world_lights.take()) {
+            (true, None) => {
+                self.world_lights = Some(WorldLights {
+                    textures: std::mem::take(&mut self.light_textures),
+                    shadows: std::mem::take(&mut self.spot_shadows),
+                });
+            }
+            (false, Some(world)) => {
+                for (id, _) in std::mem::replace(&mut self.light_textures, world.textures).into_values() {
+                    self.textures.release(&id);
+                }
+                self.spot_shadows = world.shadows;
+            }
+            (_, kept) => self.world_lights = kept,
+        }
+    }
+
     /// The lights that reach the view, nearest first, then the other
-    /// nearest ones (`select`), and those of them that cast shadows.
+    /// nearest ones (`select`), after the studio lights `placed`, and those
+    /// of them that cast shadows.
     pub fn local_lights(
         &mut self,
         world: &World,
         renderer: &mut Renderer,
         view: &LightView,
+        placed: &[FrameLight],
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let eye = view.eye;
         let now = Instant::now();
@@ -248,6 +348,96 @@ impl Scene {
         if view.max_lights > 0 {
             objects.extend(self.light_objects.iter().copied());
         }
+        self.light_candidates(world, view, now, &mut objects, &mut lights);
+        select_with_placed(&mut lights, view.max_lights, placed);
+        for c in &mut lights {
+            if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                let slot = self.projected_texture(renderer, c.idx, id);
+                // (a studio spot keeps its round beam until its texture is
+                // there, and when it never comes: no grey square meanwhile)
+                if !placed_idx(c.idx) || self.textures.is_settled(&id) && !self.textures.is_unavailable(&id) {
+                    p.texture = slot;
+                } else {
+                    sharpen(p);
+                }
+                projecting.push(c.idx);
+            }
+        }
+        // textures of the projectors that left the list
+        let textures = &mut self.textures;
+        self.light_textures.retain(|idx, (id, _)| {
+            let kept = projecting.contains(idx);
+            if !kept {
+                textures.release(id);
+            }
+            kept
+        });
+        // the projectors of the list that weigh most on screen, among
+        // those that reach into the half-space in front of the camera
+        // (`shadow_weight`)
+        let placed_spot = view.placed_shadows && placed.iter().any(|p| p.light.projector.is_some());
+        if view.projector_shadows || placed_spot {
+            let mut ranked: Vec<(f32, usize)> = lights
+                .iter()
+                .filter_map(|c| Some((shadow_weight(&c.light, view)?, c.idx)))
+                .collect();
+            let limit = usize::from(view.projector_shadow_limit).min(MAX_PROJECTOR_SHADOWS);
+            // (without the world's lights, their maps go to the studio's at
+            // once, not after a fade no one sees)
+            if !view.projector_shadows || !view.world_lights {
+                self.spot_shadows.clear_world();
+            }
+            let targets = self.spot_shadows.targets(&mut ranked, limit);
+            self.spot_shadows.update(&targets[..limit], eye, view.dt);
+            if std::env::var_os("AURORA_PROJECTOR_TRACE").is_some() {
+                log::info!(
+                    "projector trace: eye={eye:?} targets={targets:?} slots={:?} fade={:?} ranked={ranked:?}",
+                    self.spot_shadows.lights,
+                    self.spot_shadows.fade
+                );
+            }
+        } else {
+            self.spot_shadows.clear();
+        }
+        let slots = &self.spot_shadows;
+        let shadows = std::array::from_fn(|k| {
+            let idx = slots.lights.get(k).copied().flatten()?;
+            let light = lights.iter().position(|c| c.idx == idx && c.light.projector.is_some())?;
+            Some(SpotShadow {
+                light: light as u32,
+                fade: slots.fade[k],
+            })
+        });
+        let active = shadows.iter().flatten().count();
+        if active != shadow_map_count {
+            log::info!("projector shadow maps active: {active}, limit {}", view.projector_shadow_limit);
+        }
+        let list = lights.iter().map(|c| c.light).collect();
+        lights.clear();
+        projecting.clear();
+        self.light_scratch = Scratch {
+            lights,
+            projecting,
+            objects,
+            shadow_map_count: active,
+        };
+        (list, shadows)
+    }
+
+    /// The lights of `objects` that may enter the frame's list, appended to
+    /// `lights` (`objects` is left empty). An object that is not loaded
+    /// (Advanced › Rendering types) gives no light: its drawing was taken
+    /// away, and with it the centre the light would be placed at. Nor does
+    /// one loaded again until the sync that draws it lists it
+    /// (`ObjGpu::is_light`) and places it, which can come frames after the
+    /// option is turned back on. None at all without the world's lights
+    /// (`LightView::world_lights`).
+    fn light_candidates(&self, world: &World, view: &LightView, now: Instant, objects: &mut Vec<usize>, lights: &mut Vec<Candidate>) {
+        if !view.world_lights {
+            objects.clear();
+            return;
+        }
+        let eye = view.eye;
         for idx in objects.drain(..) {
             if !world.parcel_object_visible(idx) {
                 continue;
@@ -258,10 +448,10 @@ impl Scene {
             let Some(l) = o.extra.light else {
                 continue;
             };
-            let Some((center, hud)) = self.gpu.get(idx).map(|g| (g.center, g.hud)) else {
+            let Some((center, hud, listed)) = self.gpu.get(idx).map(|g| (g.center, g.hud, g.is_light)) else {
                 continue;
             };
-            if hud || !gives_light(l.color, l.radius) {
+            if hud || !listed || !gives_light(l.color, l.radius) || self.hidden_types.unloads_object(world, idx) {
                 continue;
             }
             // the wearer is looked up only while a switch drops worn lights
@@ -313,85 +503,25 @@ impl Scene {
                 texture,
             });
         }
-        select(&mut lights, view.max_lights);
-        for c in &mut lights {
-            if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
-                p.texture = self.projected_texture(renderer, c.idx, id);
-                projecting.push(c.idx);
-            }
-        }
-        // textures of the projectors that left the list
-        let textures = &mut self.textures;
-        self.light_textures.retain(|idx, (id, _)| {
-            let kept = projecting.contains(idx);
-            if !kept {
-                textures.release(id);
-            }
-            kept
-        });
-        // the projectors of the list that weigh most on screen, among
-        // those that reach into the half-space in front of the camera
-        if view.projector_shadows {
-            let mut ranked: Vec<(f32, usize)> = lights
-                .iter()
-                .filter_map(|Candidate { idx, light: l, .. }| {
-                    let p = l.projector?;
-                    let ahead = view.forward.dot(l.position - eye) > -l.radius;
-                    ahead.then(|| (spot_priority(l.position, p.direction, l.radius / 1.5, view), *idx))
-                })
-                .collect();
-            let limit = usize::from(view.projector_shadow_limit).min(MAX_PROJECTOR_SHADOWS);
-            let targets = self.spot_shadows.targets(&mut ranked, limit);
-            self.spot_shadows.update(&targets[..limit], eye, view.dt);
-            if std::env::var_os("AURORA_PROJECTOR_TRACE").is_some() {
-                log::info!(
-                    "projector trace: eye={eye:?} targets={targets:?} slots={:?} fade={:?} ranked={ranked:?}",
-                    self.spot_shadows.lights,
-                    self.spot_shadows.fade
-                );
-            }
-        } else {
-            self.spot_shadows.clear();
-        }
-        let slots = &self.spot_shadows;
-        let shadows = std::array::from_fn(|k| {
-            let idx = slots.lights.get(k).copied().flatten()?;
-            let light = lights.iter().position(|c| c.idx == idx && c.light.projector.is_some())?;
-            Some(SpotShadow {
-                light: light as u32,
-                fade: slots.fade[k],
-            })
-        });
-        let active = shadows.iter().flatten().count();
-        if active != shadow_map_count {
-            log::info!("projector shadow maps active: {active}, limit {}", view.projector_shadow_limit);
-        }
-        let list = lights.iter().map(|c| c.light).collect();
-        lights.clear();
-        projecting.clear();
-        self.light_scratch = Scratch {
-            lights,
-            projecting,
-            objects,
-            shadow_map_count: active,
-        };
-        (list, shadows)
     }
 
     /// Texture table slot of the texture object `idx` projects, held while
     /// the object stays in the light list.
     fn projected_texture(&mut self, renderer: &mut Renderer, idx: usize, id: Uuid) -> u32 {
-        let slot = match self.light_textures.get(&idx) {
-            Some((held, slot)) if *held == id => *slot,
-            _ => {
-                let slot = self.textures.acquire(renderer, id, super::textures::TexSource::Asset);
-                if let Some((old, _)) = self.light_textures.insert(idx, (id, slot)) {
-                    self.textures.release(&old);
-                }
-                slot
-            }
+        let held = self.light_textures.get(&idx).is_some_and(|(held, _)| *held == id);
+        // (asked again each frame: a texture met with the table full gets its
+        // slot later, a local image may change it)
+        let slot = match self.textures.drawn_slot(&id).filter(|_| held) {
+            Some(slot) => slot,
+            None => self.textures.acquire(renderer, id, super::textures::TexSource::Asset),
         };
-        self.textures.note_usage(&id, PROJECTED_PIXELS);
+        if let Some((old, _)) = self.light_textures.insert(idx, (id, slot))
+            && old != id
+        {
+            self.textures.release(&old);
+        }
+        let pixels = if placed_idx(idx) { PLACED_PIXELS } else { PROJECTED_PIXELS };
+        self.textures.note_usage(&id, pixels);
         slot
     }
 }
@@ -571,9 +701,144 @@ mod tests {
             dt: 0.016,
             projector_shadows: true,
             projector_shadow_limit: 2,
+            placed_shadows: true,
+            world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
         }
+    }
+
+    /// The studio lights of a photographer at `view`'s camera, `spots` of
+    /// them spots, as the app gives them to the frame.
+    fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
+        use crate::snapshot::placed_lights::{Kind, PlacedLights, Space};
+        let eye = view.eye.as_dvec3().to_array();
+        let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
+        let mut lights = PlacedLights::default();
+        for _ in 0..count {
+            lights.add(eye, subject).expect("room");
+        }
+        for l in &mut lights.lights[..spots] {
+            l.kind = Kind::Spot;
+        }
+        let world = Space::World { origin: (0, 0) };
+        lights.lights.iter().filter_map(|l| l.frame_light(&world, 0, None)).collect()
+    }
+
+    /// The studio lights are in the list whatever the user's maximum, before
+    /// the world's, which keep theirs as far as the shaders' list allows.
+    #[test]
+    fn the_studio_lights_come_first_and_over_the_maximum() {
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let mut mine = placed(&view, 8, 2);
+        let texture = Uuid::from_u128(5);
+        mine[0].texture = Some(texture);
+        for (max, world) in [(0, 0), (8, 8), (62, 56), (MAX_LIGHTS, 56)] {
+            let mut lights: Vec<Candidate> = (0..80)
+                .map(|i| candidate(&view, i, view.eye + Vec3::X * (1.0 + i as f32), 1.0))
+                .collect();
+            select_with_placed(&mut lights, max, &mine);
+            assert_eq!(lights.len(), 8 + world, "at a maximum of {max}");
+            assert!(lights[..8].iter().all(|c| is_placed(&c.light)));
+            assert_eq!(lights[0].texture, Some(texture), "a slot is asked for it");
+            assert!(lights[1..8].iter().all(|c| c.texture.is_none()));
+            assert!(lights[8..].iter().enumerate().all(|(i, c)| c.idx == i), "the nearest kept");
+            // (each followed on its own from a frame to the next)
+            let ids: std::collections::HashSet<usize> = lights.iter().map(|c| c.idx).collect();
+            assert_eq!(ids.len(), lights.len());
+        }
+        // with none, the list is as it was
+        let world = |view: &LightView| vec![candidate(view, 1, view.eye + Vec3::X, 1.0), candidate(view, 0, view.eye, 1.0)];
+        let (mut with, mut without) = (world(&view), world(&view));
+        select_with_placed(&mut with, 1, &[]);
+        select(&mut without, 1);
+        assert_eq!(
+            with.iter().map(|c| c.idx).collect::<Vec<_>>(),
+            without.iter().map(|c| c.idx).collect::<Vec<_>>()
+        );
+    }
+
+    /// The projectors' shadows turned off while a studio light has its own:
+    /// the world's go at once, the studio light's stays as it is.
+    #[test]
+    fn the_worlds_projectors_give_their_maps_back_at_once() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let spot = usize::MAX - placed(&view, 1, 1)[0].light.source_id as usize;
+        assert!(placed_idx(spot) && !placed_idx(0) && !placed_idx(1 << 24));
+        let mut slots = SpotShadowSlots {
+            lights: vec![Some(3), Some(spot), None, Some(9)],
+            fade: vec![1.0, 0.6, 0.0, 0.3],
+            ..Default::default()
+        };
+        slots.clear_world();
+        assert_eq!(slots.lights, [None, Some(spot), None, None]);
+        assert_eq!(slots.fade, [0.0, 0.6, 0.0, 0.0]);
+    }
+
+    /// As many studio lights with a beam as there can be (spots here): each
+    /// has a shadow map of its own.
+    #[test]
+    fn every_studio_spot_has_a_shadow_map() {
+        use std::collections::HashSet;
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let mut lights = Vec::new();
+        select_with_placed(&mut lights, MAX_LIGHTS, &placed(&view, 8, 8));
+        let mut ranked: Vec<(f32, usize)> = lights
+            .iter()
+            .filter_map(|c| Some((shadow_weight(&c.light, &view)?, c.idx)))
+            .collect();
+        let mut slots = SpotShadowSlots::default();
+        let targets = slots.targets(&mut ranked, 8);
+        slots.update(&targets[..8], view.eye, view.dt);
+        let held: HashSet<usize> = slots.lights.iter().copied().flatten().collect();
+        assert_eq!(held.len(), 8);
+        assert_eq!(held, lights.iter().map(|c| c.idx).collect::<HashSet<_>>());
+    }
+
+    /// A studio light with a beam (a spot here) takes a shadow map before the
+    /// world's projectors, from behind the camera too, and with their shadows
+    /// off it is alone.
+    #[test]
+    fn a_studio_spot_takes_a_shadow_map_first() {
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let mut prim = candidate(&view, 3, view.eye + Vec3::X * 4.0, 10.0);
+        prim.light.projector = Some(Projector::new(
+            prim.light.position,
+            glam::Quat::IDENTITY,
+            Vec3::ONE,
+            15.0,
+            Vec3::new(1.5, 0.0, 0.0),
+            0,
+        ));
+        let mut mine = placed(&view, 2, 1);
+        mine[0].light.position = view.eye - Vec3::X * 40.0;
+        let ranked = |view: &LightView| {
+            let mut lights = vec![prim];
+            select_with_placed(&mut lights, MAX_LIGHTS, &mine);
+            let mut ranked: Vec<(f32, usize)> = lights
+                .iter()
+                .filter_map(|c| Some((shadow_weight(&c.light, view)?, c.idx)))
+                .collect();
+            let slots = SpotShadowSlots {
+                // (the prim's projector holds a map already: 20 % more for it)
+                lights: vec![Some(3)],
+                fade: vec![1.0],
+                ..Default::default()
+            };
+            slots.targets(&mut ranked, 2)[..2].to_vec()
+        };
+        let spot = Some(usize::MAX - mine[0].light.source_id as usize);
+        assert_eq!(ranked(&view), [spot, Some(3)], "the bulb asks for none");
+        let off = LightView {
+            projector_shadows: false,
+            ..view
+        };
+        assert_eq!(ranked(&off), [spot, None], "the world's projectors stay without shadows");
+        let unlit = LightView {
+            placed_shadows: false,
+            ..off
+        };
+        assert_eq!(ranked(&unlit), [None, None], "the photo's shadows off");
     }
 
     fn candidate(view: &LightView, idx: usize, position: Vec3, radius: f32) -> Candidate {
@@ -684,5 +949,164 @@ mod tests {
         let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, &view);
         let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, &view);
         assert!(near > far && near > small, "{near} {far} {small}");
+    }
+
+    /// Advanced › Rendering types › "Load objects" off: an object that is
+    /// not loaded gives no light. Its drawing was taken away, and with it
+    /// the centre its light is placed at: the light went to the corner of
+    /// the region. Loaded again, it gives its light where it is.
+    #[test]
+    fn an_object_that_is_not_loaded_gives_no_light() {
+        use crate::scene::render_types::Hidden;
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        // (as the sync leaves an object it draws: listed, and placed)
+        let draw = |scene: &mut Scene, center| {
+            scene.light_objects.insert(prim);
+            (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        };
+        let center = world.objects.get(prim).unwrap().position;
+        draw(&mut scene, center);
+        // near the corner of the region, where the light of an object not
+        // loaded was placed
+        let view = camera(Vec3::new(1.0, 1.0, 2.0), Vec3::X);
+        let lit = |scene: &Scene| {
+            let (mut objects, mut lights) = (scene.light_objects.iter().copied().collect(), Vec::new());
+            scene.light_candidates(&world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| (c.idx, c.light.position)).collect::<Vec<_>>()
+        };
+
+        assert_eq!(lit(&scene), [(prim, center)], "loaded");
+        scene.hidden_types = Hidden {
+            unloaded: true,
+            ..Default::default()
+        };
+        // turned off, before the sync takes its drawing away: still listed
+        // and placed, so only the option leaves it out
+        let listed = lit(&scene);
+        assert!(listed.is_empty(), "not loaded, still listed, yet lit at {listed:?}");
+        // (as `stop_drawing` leaves it)
+        scene.gpu[prim] = Default::default();
+        let off = lit(&scene);
+        assert!(off.is_empty(), "not loaded, yet lit at {off:?}");
+        // loaded again, before the full sync reaches it (frames later in a
+        // busy region): its centre is still zero
+        scene.hidden_types = Hidden::default();
+        let waiting = lit(&scene);
+        assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
+        draw(&mut scene, center);
+        assert_eq!(lit(&scene), [(prim, center)], "loaded again");
+    }
+
+    /// "Only studio lights": no lamp of the world is in the frame, and it is
+    /// back once the switch is off.
+    #[test]
+    fn the_worlds_lights_can_be_left_out() {
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        let center = world.objects.get(prim).unwrap().position;
+        scene.light_objects.insert(prim);
+        (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        let lit = |world_lights: bool| {
+            let view = LightView {
+                world_lights,
+                ..camera(center - Vec3::X * 3.0, Vec3::X)
+            };
+            let (mut objects, mut lights) = (vec![prim], Vec::new());
+            scene.light_candidates(&world, &view, Instant::now(), &mut objects, &mut lights);
+            assert!(objects.is_empty(), "the list is used again at the next frame");
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(true), [prim]);
+        assert!(lit(false).is_empty());
+        assert_eq!(lit(true), [prim], "back");
+    }
+
+    /// The world's projectors come back from the Avatar Studio with the shadow
+    /// maps and the textures they had, whatever the stage's did meanwhile.
+    #[test]
+    fn the_worlds_projectors_wait_out_the_avatar_studio() {
+        let (_, mut scene, prim, other) = crate::scene::picking::tests::scene_with_two_objects();
+        let held = |scene: &Scene| {
+            (
+                scene.spot_shadows.lights.clone(),
+                scene.spot_shadows.fade.clone(),
+                scene.light_textures.clone(),
+            )
+        };
+        scene.spot_shadows.lights = vec![Some(prim), Some(other)];
+        scene.spot_shadows.fade = vec![1.0, 0.4];
+        scene.light_textures.insert(prim, (Uuid::from_u128(5), 7));
+        let world = held(&scene);
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world, "not in the Studio: nothing to give back");
+        scene.light_stage(true);
+        assert_eq!(held(&scene), Default::default(), "the stage starts with none");
+        scene.spot_shadows.lights = vec![Some(usize::MAX - 1)];
+        scene.spot_shadows.fade = vec![0.5];
+        scene.light_textures.insert(usize::MAX - 1, (Uuid::from_u128(6), 8));
+        let stage = held(&scene);
+        scene.light_stage(true);
+        assert_eq!(held(&scene), stage, "still open");
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world);
+        assert!(scene.world_lights.is_none());
+    }
+
+    /// A linked light that comes before its root has no place yet: listed,
+    /// it lit the corner of the region until the root came.
+    #[test]
+    fn a_linked_light_gives_no_light_before_its_root_comes() {
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let region = world.objects.get(prim).unwrap().key.region;
+        let add = |world: &mut World, local_id: u32, parent_id: u32, position: Vec3| {
+            let mut u = crate::demo::action_avatar(false);
+            u.local_id = local_id;
+            u.full_id = Uuid::from_u128(local_id.into());
+            u.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            u.name_values = String::new();
+            u.state = 0;
+            u.parent_id = parent_id;
+            u.position = position;
+            u.rotation = glam::Quat::IDENTITY;
+            world.objects.upsert(region, u)
+        };
+        let lamp = add(&mut world, 9_501, 9_500, Vec3::X);
+        world.objects.get_mut_untracked(lamp).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        scene.gpu.resize_with(world.objects.slots.len(), Default::default);
+        // (as `sync_object`: placed only where it has a transform)
+        let sync = |scene: &mut Scene, world: &World| {
+            if let Some((pos, _, _)) = scene.sync_transform(world, lamp, Instant::now(), None) {
+                scene.gpu[lamp].center = pos;
+            }
+        };
+        let view = camera(Vec3::new(1.0, 1.0, 2.0), Vec3::X);
+        let lit = |scene: &Scene, world: &World| {
+            let (mut objects, mut lights) = (scene.light_objects.iter().copied().collect(), Vec::new());
+            scene.light_candidates(world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| (c.idx, c.light.position)).collect::<Vec<_>>()
+        };
+
+        sync(&mut scene, &world);
+        let waiting = lit(&scene, &world);
+        assert!(waiting.is_empty(), "its root is not known, yet lit at {waiting:?}");
+        add(&mut world, 9_500, 0, Vec3::new(3.0, 0.0, 50.0));
+        sync(&mut scene, &world);
+        assert_eq!(lit(&scene, &world), [(lamp, Vec3::new(4.0, 0.0, 50.0))], "its root came");
     }
 }

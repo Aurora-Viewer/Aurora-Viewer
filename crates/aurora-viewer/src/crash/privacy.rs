@@ -181,6 +181,63 @@ mod tests {
         );
     }
 
+    /// #6989 with a window outside: both windows' images time out for ten
+    /// minutes (one line each 10 s, aurora-render outside.rs `NoImages`),
+    /// the window outside holds the render thread every 2 s and the network
+    /// times out now and then. The viewer's own window has its line among the
+    /// last ones, told apart by its module.
+    #[test]
+    fn the_viewers_own_window_timing_out_is_not_pushed_out_by_the_others() {
+        let mut log = String::new();
+        for s in 0..600 {
+            let mut line = |module: &str, text: &str| {
+                log.push_str(&format!("[2026-12-21T10:{:02}:{:02}.000Z WARN  {module}] {text}\n", s / 60, s % 60));
+            };
+            if s % 2 == 0 {
+                line(
+                    "aurora_render::outside",
+                    "window outside 1: its draw held the render thread 1001 ms, left alone for 1s",
+                );
+            }
+            if s % 10 == 3 {
+                line(
+                    "aurora_render::outside",
+                    "window outside 1: its surface gave no image 5 more times in 10 s (timed out 5), 31 since it opened",
+                );
+            }
+            if s % 10 == 7 {
+                line(
+                    "aurora_render::present",
+                    "the viewer's window: its surface gave no image 5 more times in 10 s (timed out 5), 31 since it opened",
+                );
+            }
+            if s % 30 == 9 {
+                line("aurora_net::udp", "request timed out");
+            }
+        }
+        let output = excerpt(&log);
+        assert_eq!(output.lines().count(), MAX_LINES);
+        // the last one a second before the last line of all, then one each 10 s
+        assert!(output.contains("-1 s | WARN | aurora_render::present | timeout"), "{output}");
+        assert!(output.matches("aurora_render::present | timeout").count() >= 3, "{output}");
+    }
+
+    /// Alone, ten minutes of it are one entry of the last ones.
+    #[test]
+    fn ten_minutes_of_images_timing_out_take_one_line() {
+        let log: String = (0..60)
+            .map(|i| {
+                format!(
+                    "[2026-12-21T10:{:02}:{:02}.000Z WARN  aurora_render::present] the viewer's window: its surface gave no image 9 more times in 10 s (timed out 9), {} since it opened\n",
+                    i / 6,
+                    i % 6 * 10,
+                    i * 9 + 1
+                )
+            })
+            .collect();
+        assert_eq!(excerpt(&log), "-0 s | WARN | aurora_render::present | timeout (x60)");
+    }
+
     #[test]
     fn bounded_recent_warnings_only() {
         let log: String = (0..100)

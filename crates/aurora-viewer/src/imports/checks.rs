@@ -132,7 +132,7 @@ pub fn detect(entry: &Entry, sound_limit: u32, prices: &Prices) -> Vec<Check> {
                 add(Kind::BadCollision, prepared.degenerate_triangles as f32);
             }
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let size = import_texture::dimensions(image.width, image.height, entry.options);
             let capped = import_texture::Options {
                 max_width: 1024,
@@ -237,7 +237,7 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
             }
             undo
         }
-        (Some(Source::Texture(_)), Kind::LargeTexture) => {
+        (Some(Source::Texture(_) | Source::Stored(..)), Kind::LargeTexture) => {
             let undo = Undo::SizeLimit(entry.image_size_limit);
             entry.image_size_limit = ImageSizeLimit::Size1024;
             entry.sync_image_size(limit_texture_size);
@@ -327,7 +327,7 @@ pub fn undo(entry: &mut Entry, kind: Kind, limit_texture_size: bool, actions: &m
                 entry.invalidate_preview();
             }
         }
-        (Some(Source::Texture(_)), Undo::SizeLimit(limit)) => {
+        (Some(Source::Texture(_) | Source::Stored(..)), Undo::SizeLimit(limit)) => {
             entry.image_size_limit = limit;
             entry.sync_image_size(limit_texture_size);
         }
@@ -393,7 +393,7 @@ pub fn chips(entry: &Entry) -> Vec<String> {
                 chips.push(aurora_i18n::tr!("import-set-level-files", count = files));
             }
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (width, height) = import_texture::dimensions(image.width, image.height, entry.options);
             if (width, height) != (image.width, image.height) {
                 chips.push(aurora_i18n::tr!("import-set-resized", width = width, height = height));

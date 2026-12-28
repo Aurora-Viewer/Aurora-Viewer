@@ -300,6 +300,7 @@ impl ToolbarUi {
     /// A catalogue tile's right click, for a button placed nowhere: its
     /// settings, as a placed button's (human request, 2026-11-26).
     pub fn appearance_context(&mut self, response: &egui::Response, p: &Palette, button: &ToolButton, locked: bool) {
+        let p = &p.window();
         if super::structure::is_separator(&button.command)
             || super::structure::is_divider(&button.command)
             || super::structure::is_block(&button.command)

@@ -333,8 +333,9 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
 // (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
 // now (x, y, z, 1), how far that point came since last frame as its level
 // was placed (m), then how far its pose moves its points a frame, lately
-// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
-const MOTION_WORDS: u32 = 13u;
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`), then the
+// body it is part of (`caster_body`).
+const MOTION_WORDS: u32 = 14u;
 
 // How far the point `at` of the posed top level's instance `custom` moved
 // since last frame (m): 0 for one that stands (a pose that holds, a face
@@ -347,6 +348,14 @@ fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
     let p = vec4<f32>(at, 1.0);
     let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
     return length(came) + bitcast<f32>(posed_records[base + 12u]);
+}
+
+// The body the posed top level's instance `custom` is part of
+// (rt_shadows.rs `body_of`): an avatar's or an animated object's skeleton,
+// one with a rigged face traced, with all it wears, rigged or not; or an
+// object that moves, alone. 0 for a placed face, part of none.
+fn caster_body(custom: u32) -> u32 {
+    return posed_records[custom - 1u];
 }
 
 fn motion_row(w: u32) -> vec4<f32> {
@@ -433,6 +442,14 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     let sn = sin(rot);
     let v = vec2<f32>(uv.x, 1.0 - uv.y) * so.xy;
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
+}
+
+// Scene::rebuild_faces marks a glTF object drawn with just its base
+// colour by a negative legacy.w. Keep FLAG_PBR for its texture transform,
+// linear tint and shadow alpha, but light it as a plain diffuse surface.
+// Terrain sets the same marker on the parent record.
+fn hit_uses_pbr(record: u32, flags: u32) -> bool {
+    return (flags & FLAG_PBR) != 0u && record_vecf(record, RECORD_LEGACY).w >= 0.0;
 }
 
 // A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`

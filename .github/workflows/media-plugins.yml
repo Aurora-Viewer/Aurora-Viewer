@@ -4,8 +4,9 @@ name: Media plugins
 # a pinned commit of the Legacy Viewer sources (the Linden Lab binaries, LGPL
 # 2.1) and the prebuilt packages that commit names in its autobuild.xml, the
 # ones the Legacy Viewer ships:
-# - Windows: SLPlugin.exe, media_plugin_cef.dll (web through CEF / Dullahan),
-#   media_plugin_libvlc.dll (video and audio through LibVLC);
+# - Windows: media_plugin_cef.exe and media_plugin_cef.dll (web through CEF /
+#   Dullahan), SLPlugin.exe and media_plugin_libvlc.dll (video and audio
+#   through LibVLC);
 # - Linux: SLPlugin, libmedia_plugin_cef.so, libmedia_plugin_gstreamer.so.
 #   That commit builds no LibVLC plugin for Linux and there is no Linux VLC
 #   package: video goes through the system's GStreamer, as in the Legacy
@@ -14,6 +15,8 @@ name: Media plugins
 #   SLPlugin.app with media_plugin_cef.dylib, media_plugin_libvlc.dylib, CEF's
 #   framework, the Dullahan helpers and LibVLC in its Contents/Frameworks,
 #   signed ad hoc.
+# On Windows and Linux, Dullahan is built from its source with the patches of
+# packaging/media-plugins (web pages run in Chromium's sandbox).
 # Run by hand: the packs only change with these pins. With "publish", both
 # packs go to the release media-plugins-<PACK_VERSION>, whose size and SHA-256
 # the viewer then pins per system (aurora-updater media_pack.rs). Publish
@@ -33,7 +36,7 @@ permissions:
   contents: write
 
 env:
-  PACK_VERSION: '3'
+  PACK_VERSION: '4'
   FIRESTORM_SHA: c33bfee253160cceefdb7c98d864fbb736e8ed9a
   BUILD_VARIABLES_SHA: c17312d38377c003977cf5b6dcc83c6042eba194
   AUTOBUILD_VSVER: '170'
@@ -68,6 +71,10 @@ jobs:
           gh release view "media-plugins-$env:PACK_VERSION" --repo "${{ github.repository }}" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "media-plugins-$env:PACK_VERSION is already published: raise PACK_VERSION" }
           $global:LASTEXITCODE = 0
+      # --index: the source archive below holds the patched files too
+      - name: Launcher of the web pages
+        run: git -C fs apply --index "$env:GITHUB_WORKSPACE/packaging/media-plugins/firestorm-windows.patch"
+        shell: pwsh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
@@ -78,6 +85,9 @@ jobs:
         shell: bash
         working-directory: fs
         run: autobuild configure -c ReleaseFS_open -A 64
+      - name: Dullahan
+        shell: pwsh
+        run: ./scripts/media-plugins-dullahan.ps1 -Work dullahan-build -Packages fs/build-vc170-64/packages
       - name: Build the launcher and the two plugins
         shell: pwsh
         working-directory: fs
@@ -93,7 +103,8 @@ jobs:
           "{0}: {1} bytes, sha256 {2}" -f "$dir.zip", (Get-Item "$dir.zip").Length, $hash
           # the corresponding source of the LGPL binaries, published with them
           $src = "Aurora-Media-Plugins-$env:PACK_VERSION-source.tar.gz"
-          git -C fs archive --format=tar.gz --prefix="phoenix-firestorm-$env:FIRESTORM_SHA/" -o "../$src" HEAD
+          $tree = git -C fs write-tree
+          git -C fs archive --format=tar.gz --prefix="phoenix-firestorm-$env:FIRESTORM_SHA/" -o "../$src" $tree
           if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
           "PACK=$dir.zip" >> $env:GITHUB_ENV
           "SOURCE=$src" >> $env:GITHUB_ENV
@@ -153,6 +164,11 @@ jobs:
       - name: Configure
         working-directory: fs
         run: autobuild configure -c ReleaseFS_open -A 64
+      # in place of the prebuilt package's
+      - name: Dullahan
+        run: |
+          ./scripts/media-plugins-dullahan.sh fetch dullahan-work
+          ./scripts/media-plugins-dullahan.sh build dullahan-work fs/build-linux-x86_64/packages
       - name: Build the launcher and the two plugins
         working-directory: fs
         run: cmake --build build-linux-x86_64 --parallel "$(nproc)" --target SLPlugin media_plugin_cef media_plugin_gstreamer10
@@ -264,10 +280,11 @@ jobs:
           $notes = @(
               "Media plugins of Aurora Viewer, pack $env:PACK_VERSION (Windows x64, Linux x64 and macOS universal). The viewer downloads the archive of its system by itself when media need it; it checks its size and SHA-256 and installs it in the user's data folder."
               ''
-              "- Windows: SLPlugin.exe, media_plugin_cef.dll and media_plugin_libvlc.dll; Linux: SLPlugin, libmedia_plugin_cef.so and libmedia_plugin_gstreamer.so; macOS: SLPlugin.app with media_plugin_cef.dylib and media_plugin_libvlc.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1); that source is attached ($source)."
+              "- Windows: media_plugin_cef.exe (CEF's bootstrap.exe, renamed), media_plugin_cef.dll, SLPlugin.exe and media_plugin_libvlc.dll; Linux: SLPlugin, libmedia_plugin_cef.so and libmedia_plugin_gstreamer.so; macOS: SLPlugin.app with media_plugin_cef.dylib and media_plugin_libvlc.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1), on Windows with packaging/media-plugins/firestorm-windows.patch; that source is attached ($source)."
               "- CEF / Dullahan $($manifest.packages.dullahan): Linden Lab's prebuilt packages (BSD-3-Clause for CEF, see LICENSES in the archives)."
               "- VLC $($manifest.packages.'vlc-bin') (Windows and macOS): Linden Lab's prebuilt package (LGPL 2.1+ for libvlc, see LICENSES/vlc.txt); source at https://download.videolan.org/pub/videolan/vlc/"
               '- Video on Linux plays through the GStreamer 1.0 of the system (gst-plugins-base, -good, -bad, -ugly and gst-libav for the usual codecs), as in the Legacy Viewer.'
+              '- Dullahan on Windows and Linux is built from its source at that version (MIT) with the patches of packaging/media-plugins.'
               ''
               'This is not a viewer release: the viewer is in the releases tagged vX.Y.Z.'
           )

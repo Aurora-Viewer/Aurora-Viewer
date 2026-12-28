@@ -14,7 +14,7 @@
 //! around the viewer instead of around the region's corner.
 
 use crate::water_effects::OPEN_DEPTH;
-use crate::water_fft::{OCEAN_TILES, Ocean, OceanMaps, Spectrum};
+use crate::water_fft::{OCEAN_TILES, Ocean, OceanMaps, OceanThreads, Spectrum};
 use glam::{DVec2, Vec2};
 use std::sync::Arc;
 
@@ -492,8 +492,11 @@ impl Sea {
         let cap = 0.28 * d.max(0.0);
         // (a wave a few centimetres high laps; it does not break white, however
         // shallow the water: without this a lake's ripples ringed it with surf)
-        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / self.depth_cap(d).max(1e-3)) * dry * smoothstep(0.03, 0.15, grown);
-        let wall = crash * (1.0 - smoothstep(0.5, 6.0, d));
+        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / self.depth_cap(d).max(1e-3))
+            * dry
+            * smoothstep(0.03, 0.15, grown)
+            * (1.0 - at.far);
+        let wall = crash * (1.0 - smoothstep(0.5, 6.0, d)) * (1.0 - at.far);
         // shelter (piers, walls) holds the swell back; the wind still
         // ruffles a harbour, so its chop keeps more of itself. Under a deck
         // or a floor the clearance caps all of it.
@@ -894,6 +897,9 @@ pub struct SeaPoint {
     /// How much of the swash reaches here (0..1): as far up the land as it
     /// runs, never up a wall nor over a ridge (`WaterGround::runup`).
     pub runup: f32,
+    /// How far past the sea grid it is (0..1): there, on the far sea's
+    /// cells, the waves end at the shore without breaking (`WaterSeaAt`).
+    pub far: f32,
 }
 
 impl SeaPoint {
@@ -908,6 +914,7 @@ impl SeaPoint {
             ocean: None,
             bed: depth,
             runup: 1.0,
+            far: 0.0,
         }
     }
 }
@@ -989,9 +996,10 @@ struct OceanTask {
 }
 
 impl OceanTask {
-    fn run(mut self) -> (Box<Ocean>, Arc<OceanMaps>) {
+    fn run(mut self, threads: &OceanThreads) -> (Box<Ocean>, Arc<OceanMaps>) {
         self.ocean.foam_from = self.foam_from;
-        let maps = self.ocean.update(
+        let maps = self.ocean.update_on(
+            threads,
             self.time,
             self.heading,
             self.speed,
@@ -1005,9 +1013,9 @@ impl OceanTask {
     }
 }
 
-/// The spectrum's FFTs, on a thread of their own for as long as the
-/// spectrum is drawn (a thread started every frame cost each frame that
-/// start); it ends when this is dropped.
+/// The spectrum's FFTs, on a thread of their own and its helpers
+/// (`OceanThreads`) for as long as the spectrum is drawn (a thread started
+/// every frame cost each frame that start); they end when this is dropped.
 #[derive(Debug)]
 struct OceanWorker {
     tasks: std::sync::mpsc::Sender<OceanTask>,
@@ -1021,8 +1029,11 @@ impl OceanWorker {
         let (tasks, inbox) = std::sync::mpsc::channel::<OceanTask>();
         let (outbox, done) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("sea spectrum".into()).spawn(move || {
+            let threads = OceanThreads::start();
             for task in inbox {
-                if outbox.send(task.run()).is_err() {
+                // (the next frame waits for it: frame_priority.rs)
+                crate::frame_priority::apply();
+                if outbox.send(task.run(&threads)).is_err() {
                     break;
                 }
             }
@@ -1353,7 +1364,7 @@ impl SeaDriver {
                         // here, and a new thread tried next time)
                         Err(task) => {
                             self.worker = None;
-                            let (ocean, maps) = task.run();
+                            let (ocean, maps) = task.run(&OceanThreads::start());
                             OceanJob::Ready(ocean, maps)
                         }
                     }
@@ -2088,6 +2099,9 @@ mod tests {
         let shallow = sea.local(&at(3.0, 0.05), 1.0, 1.0);
         assert!(shallow.main <= 0.28 * 3.0 + 1e-5 && shallow.breaking > 0.0, "{shallow:?}");
         assert!(sea.local(&at(0.6, 0.1), 1.0, 1.0).breaking > 0.5, "breaking near the shore");
+        // (on a distant shore they only end there)
+        let distant = sea.local(&SeaPoint { far: 1.0, ..at(0.6, 0.1) }, 1.0, 1.0);
+        assert!(distant.breaking == 0.0 && distant.lean == 0.0 && distant.main > 0.0, "{distant:?}");
         assert!(sea.local(&at(-0.5, 0.1), 1.0, 1.0).swash > 0.5, "the swash runs up the beach");
         assert_eq!(sea.local(&at(-SWASH_REACH - 0.3, 0.1), 1.0, 1.0).swash, 0.0, "dry, past the swash");
         assert_eq!(sea.local(&at(0.01, 0.1), 1.0, 1.0).main, 0.0);

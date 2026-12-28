@@ -1187,6 +1187,40 @@ fn navigation(c: &mut Catalog, inv: &Inventory, id: Uuid, single: bool) {
     );
 }
 
+/// Asset types of what an avatar wears.
+const CLOTHING: i32 = 5;
+const OBJECT: i32 = 6;
+const BODY_PART: i32 = 13;
+
+/// What "Take off / Detach" takes off a worn selection of these asset
+/// types: the clothing and the objects, the body parts left out (they are
+/// only replaced), as the Worn list does (`appearance::items::remove_item`).
+/// None when something else is chosen, nothing can come off, or RLVa holds
+/// one of them.
+fn take_off_items(worn: &[(Uuid, i32)], can_remove: impl Fn(Uuid) -> bool) -> Option<Vec<Uuid>> {
+    if worn.iter().any(|(_, kind)| !matches!(*kind, CLOTHING | OBJECT | BODY_PART)) {
+        return None;
+    }
+
+    let items: Vec<Uuid> = worn.iter().filter(|(_, kind)| *kind != BODY_PART).map(|(id, _)| *id).collect();
+    if items.is_empty() || !items.iter().all(|id| can_remove(*id)) {
+        return None;
+    }
+
+    Some(items)
+}
+
+/// The entry's name: Detach for objects alone, both names for a mix (#6286).
+fn take_off_label(worn: &[(Uuid, i32)]) -> &'static str {
+    let has = |wanted: i32| worn.iter().any(|(_, kind)| *kind == wanted);
+
+    match (has(OBJECT), has(CLOTHING)) {
+        (true, true) => aurora_i18n::tr!("inventory-menu-editor-detach"),
+        (true, false) => aurora_i18n::tr!("ui-inventory-context-detach-from-yourself"),
+        _ => aurora_i18n::tr!("common-remove"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_attachments(
     c: &mut Catalog,
@@ -1308,26 +1342,26 @@ fn item_attachments(
         }
     }
     if selected.iter().any(|id| facts.worn.contains(id)) || c.editing {
+        let worn: Vec<(Uuid, i32)> = selected
+            .iter()
+            .filter(|id| facts.worn.contains(id))
+            .filter_map(|id| inv.items.get(id).map(|it| (*id, it.asset_type)))
+            .collect();
+        // every entry chosen is worn, or nothing comes off
+        let whole = selected.len() == ids.len() && worn.len() == selected.len();
+        let items = whole.then(|| take_off_items(&worn, |id| facts.rlva.can_remove(id))).flatten();
+
         c.invoke(
             "detach",
             &zone,
             "circle-x-filled",
             if c.editing {
                 aurora_i18n::tr!("inventory-menu-editor-detach")
-            } else if kind == 6 {
-                aurora_i18n::tr!("ui-inventory-context-detach-from-yourself")
             } else {
-                aurora_i18n::tr!("common-remove")
+                take_off_label(&worn)
             },
-            ready
-                && !facts.appearance_busy
-                && selected.len() == ids.len()
-                && selected.iter().all(|id| {
-                    facts.worn.contains(id)
-                        && inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 5 | 6))
-                        && facts.rlva.can_remove(*id)
-                }),
-            InvAction::Appearance(Wear::RemoveItems(selected.to_vec())),
+            ready && !facts.appearance_busy && items.is_some(),
+            InvAction::Appearance(Wear::RemoveItems(items.unwrap_or_default())),
         );
     }
 }
@@ -1515,6 +1549,35 @@ pub(super) fn execute(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    /// #6286: clothing and objects chosen together come off together, and
+    /// a body part in the selection no longer greys the entry.
+    #[test]
+    fn a_mixed_worn_selection_takes_off_together() {
+        let [shirt, ring, skin, note] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let free = |_| true;
+
+        let mixed = [(shirt, CLOTHING), (ring, OBJECT)];
+        assert_eq!(take_off_items(&mixed, free), Some(vec![shirt, ring]));
+        assert_eq!(take_off_label(&mixed), aurora_i18n::tr!("inventory-menu-editor-detach"));
+
+        // a body part is only replaced: it stays on, the rest comes off
+        let with_skin = [(shirt, CLOTHING), (skin, BODY_PART), (ring, OBJECT)];
+        assert_eq!(take_off_items(&with_skin, free), Some(vec![shirt, ring]));
+        assert_eq!(take_off_items(&[(skin, BODY_PART)], free), None);
+
+        // anything else in the selection, or an RLVa lock, refuses it all
+        assert_eq!(take_off_items(&[(shirt, CLOTHING), (note, 7)], free), None);
+        assert_eq!(take_off_items(&mixed, |id| id != ring), None);
+        assert_eq!(take_off_items(&[], free), None);
+
+        let objects = [(ring, OBJECT)];
+        assert_eq!(
+            take_off_label(&objects),
+            aurora_i18n::tr!("ui-inventory-context-detach-from-yourself")
+        );
+        assert_eq!(take_off_label(&[(shirt, CLOTHING)]), aurora_i18n::tr!("common-remove"));
+    }
+
     pub(super) fn facts() -> Facts {
         Facts {
             agent: Uuid::nil(),

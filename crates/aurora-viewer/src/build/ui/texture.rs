@@ -46,6 +46,7 @@ use super::{Confirm, Env, FaceClip, PickTarget};
 use crate::build::materials::{GltfUpdate, MF_HAS_MEDIA};
 use crate::build::planar_align::{PlanarFace, Xform, aligned};
 use crate::build::{BuildSettings, BuildTool, Tool, texture_copy};
+use crate::media::entry::MediaEntry;
 use crate::scene::legacy_mat::{LegacyMaterial, alpha_mode};
 use crate::theme::Palette;
 use crate::ui::widgets::tabs;
@@ -2101,6 +2102,15 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
                 maps,
                 normal_kept,
                 specular_kept,
+                media: if x.te.media_flags & MF_HAS_MEDIA == 0 {
+                    Some(None)
+                } else {
+                    // (not known, or older than the object's: asked for,
+                    // and Paste says to copy again)
+                    tool.ask_media(world, env, x.idx);
+                    tool.media_known(env.media, world, x.idx)
+                        .then(|| tool.face_media(env.media, world, x.idx, x.face))
+                },
             }
         })
         .collect()
@@ -2112,7 +2122,7 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
 /// item (else nothing is pasted), which goes into the target's contents
 /// when it cannot be transferred; a material whose override maps are not
 /// all free stays off the face, the target keeps its own.
-fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) {
+fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     use crate::world::notice_topics::Topic;
     let Some(clip) = tool.ui.face_clipboard.clone() else { return };
     if clip.is_empty() {
@@ -2149,6 +2159,25 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-wait-contents"), Topic::Items);
         return;
     }
+    // the media too, before anything changes: `set_media` sends nothing while
+    // those of one of the objects are not known
+    let gives_media = |i: usize, x: &Sel| {
+        let media = pick(i).media.as_ref();
+        media.is_some_and(|media| media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0)
+    };
+    let unknown: std::collections::BTreeSet<usize> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| gives_media(*i, x) && !tool.media_known(env.media, world, x.idx))
+        .map(|(_, x)| x.idx)
+        .collect();
+    if !unknown.is_empty() {
+        for idx in unknown {
+            tool.ask_media(world, env, idx);
+        }
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+        return;
+    }
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.full)) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-limited"), Topic::Items);
     }
@@ -2183,7 +2212,10 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         let c = pick(i).face;
         // the material id is the simulator's: the legacy material is put below
         let (mat, texture) = (f.material_id, f.texture);
+        // (the media goes with its settings, below)
+        let media = f.media_flags & MF_HAS_MEDIA;
         *f = c;
+        f.media_flags = c.media_flags & !MF_HAS_MEDIA | media;
         f.material_id = mat;
         if !image_ok.get(i).copied().unwrap_or(false) {
             f.texture = texture;
@@ -2220,33 +2252,27 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
     if !gltf.is_empty() {
         tool.gltf_update(world, gltf);
     }
+    // (FSPanelFace::onPasteTexture: syncMediaData, then sendMediaDataUpdate)
+    let media = sel.iter().enumerate().filter_map(|(i, x)| {
+        let media = pick(i).media.clone()?;
+        (media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0).then_some((x.idx, x.face, media))
+    });
+    tool.set_media(world, env, media.collect());
+    if (0..sel.len()).any(|i| pick(i).media.is_none()) {
+        // copied before its media were known: the faces keep their own, and
+        // the copy never learns them
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-copy-again").into();
+    }
 }
 
 // --------------------------------------------------------------- media
 
 fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
-    // ask for the media data of the selected objects once
+    // ask for the media data of the selected objects
     for idx in sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>() {
-        if let Some(o) = world.objects.get(idx)
-            && o.te
-                .as_ref()
-                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0))
-            && tool.object_media(env.media, &o.full_id).is_none()
-            && !tool.ui.media_asked.contains(&o.full_id)
-        {
-            tool.ui.media_asked.insert(o.full_id);
-            if !env.demo {
-                tool.media_get(world, idx);
-            }
-        }
+        tool.ask_media(world, env, idx);
     }
-    let entries: Vec<Option<crate::media::entry::MediaEntry>> = sel
-        .iter()
-        .map(|x| {
-            let id = world.objects.get(x.idx)?.full_id;
-            tool.object_media(env.media, &id)?.faces.get(x.face as usize)?.clone()
-        })
-        .collect();
+    let entries: Vec<Option<MediaEntry>> = sel.iter().map(|x| tool.face_media(env.media, world, x.idx, x.face)).collect();
     let (url, mixed) = same(entries.iter().map(|e| e.as_ref().map(|e| e.home_url.as_str())));
     let text = if mixed {
         aurora_i18n::tr!("build-ui-texture-multiple-media").to_owned()
@@ -2275,8 +2301,8 @@ fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World
             .button(RichText::new(aurora_i18n::tr!("build-ui-texture-choose-2")).size(12.0))
             .clicked()
         {
-            let first = entries.iter().flatten().next().cloned();
-            tool.ui.media_settings = Some(super::MediaSettingsState::new(first));
+            // (filled from the selected faces as it opens)
+            tool.ui.media_settings = Some(super::MediaSettingsState::default());
         }
         if ui
             .add_enabled(
@@ -2323,39 +2349,124 @@ fn media_autofix(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[
 }
 
 impl BuildTool {
-    /// Apply the media settings to the selected faces (LLSelectMgr::
-    /// selectionSetMedia): media flag on each face, ObjectImage, then the
-    /// ObjectMedia UPDATE of each object with every face's entry.
-    pub fn apply_media(&mut self, world: &mut World, env: &mut Env, entry: Option<crate::media::entry::MediaEntry>) {
-        let sel = selected(self, world);
-        let on = entry.is_some();
-        self.edit_faces(world, |f, _, _| {
-            f.media_flags = if on {
-                f.media_flags | MF_HAS_MEDIA
-            } else {
-                f.media_flags & !MF_HAS_MEDIA
-            };
-        });
-        let mut by_object: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
-        for x in &sel {
-            by_object.entry(x.idx).or_default().push(x.face);
+    /// The media of one face, when known; none once the face lost its flag
+    /// (deleted by a script or another resident).
+    pub(super) fn face_media(&self, media: &crate::media::MediaManager, world: &World, idx: usize, face: u8) -> Option<MediaEntry> {
+        let o = world.objects.get(idx)?;
+        if o.te.as_ref()?.face(face as usize).media_flags & MF_HAS_MEDIA == 0 {
+            return None;
         }
+        self.object_media(media, &o.full_id)?.faces.get(face as usize)?.clone()
+    }
+
+    /// Whether the media of an object's faces are known, at the version the
+    /// object announces (its media URL): an older answer may miss what a
+    /// script or another resident changed since. An object without media has
+    /// nothing to know, unless the media manager still holds some: it is
+    /// checking whether they are gone (`flags_lost_since`).
+    pub(super) fn media_known(&self, media: &crate::media::MediaManager, world: &World, idx: usize) -> bool {
+        let Some(o) = world.objects.get(idx) else { return true };
+        let has_media =
+            o.te.as_ref()
+                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0));
+        if !has_media {
+            return media
+                .object_media(&o.full_id)
+                .is_none_or(|data| data.faces.iter().all(Option::is_none));
+        }
+        self.object_media(media, &o.full_id)
+            .is_some_and(|data| data.version >= crate::media::entry::media_version(&o.media_url).unwrap_or(0))
+    }
+
+    /// Ask for the media of an object when they are not known: at once
+    /// without any, and after `MEDIA_ASK_AGAIN` when they are out of date
+    /// (the media manager reads each new version itself) or when the answer
+    /// did not come.
+    pub(super) fn ask_media(&mut self, world: &World, env: &Env, idx: usize) {
+        const MEDIA_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+        let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+            return;
+        };
+        if self.media_known(env.media, world, idx) {
+            self.ui.media_asked.remove(&id);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let ask = match self.ui.media_asked.get(&id) {
+            Some(at) if now.duration_since(*at) < MEDIA_ASK_AGAIN => return,
+            Some(_) => true,
+            None => self.object_media(env.media, &id).is_none(),
+        };
+        self.ui.media_asked.insert(id, now);
+        if ask && !env.demo {
+            self.media_get(world, idx);
+        }
+    }
+
+    /// Give media to faces, or take it away (LLSelectMgr::selectionSetMedia):
+    /// the media flag of each face, ObjectImage, then the ObjectMedia UPDATE
+    /// of each object with every face's entry. The UPDATE replaces them all,
+    /// so nothing is sent while those of one of the objects are not known:
+    /// its other faces would lose theirs. Returns whether it was sent.
+    pub(super) fn set_media(&mut self, world: &mut World, env: &mut Env, faces: Vec<(usize, u8, Option<MediaEntry>)>) -> bool {
+        let mut by_object: std::collections::BTreeMap<usize, Vec<(u8, Option<MediaEntry>)>> = Default::default();
+        for (idx, face, entry) in faces {
+            by_object.entry(idx).or_default().push((face, entry));
+        }
+        let unknown: Vec<usize> = by_object
+            .keys()
+            .copied()
+            .filter(|idx| !self.media_known(env.media, world, *idx))
+            .collect();
+        if !unknown.is_empty() {
+            for idx in unknown {
+                self.ask_media(world, env, idx);
+            }
+            self.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+            return false;
+        }
+        self.edit_faces(world, |f, idx, face| {
+            let of = by_object.get(&idx).and_then(|faces| faces.iter().find(|(own, _)| *own == face));
+            if let Some((_, entry)) = of {
+                f.media_flags = if entry.is_some() {
+                    f.media_flags | MF_HAS_MEDIA
+                } else {
+                    f.media_flags & !MF_HAS_MEDIA
+                };
+            }
+        });
         for (idx, faces) in by_object {
             let Some(o) = world.objects.get(idx) else { continue };
             let id = o.full_id;
-            let n = self.num_faces(world, idx);
+            let announced = crate::media::entry::media_version(&o.media_url).unwrap_or(0);
+            let te = o.te.clone();
             let mut data = self.object_media(env.media, &id).cloned().unwrap_or_default();
+            // (never fewer: a mesh not loaded in full counts less faces)
+            let n = self.num_faces(world, idx).max(data.faces.len());
             data.faces.resize(n, None);
-            for f in faces {
-                if let Some(slot) = data.faces.get_mut(f as usize) {
-                    *slot = entry.clone();
+            // media the other faces lost since does not come back
+            for (face, slot) in data.faces.iter_mut().enumerate() {
+                if te.as_ref().is_none_or(|te| te.face(face).media_flags & MF_HAS_MEDIA == 0) {
+                    *slot = None;
                 }
             }
-            data.version += 1;
-            self.media_update(world, idx, &data.faces);
+            for (face, entry) in faces {
+                if let Some(slot) = data.faces.get_mut(face as usize) {
+                    *slot = entry;
+                }
+            }
+            data.version = data.version.max(announced).saturating_add(1);
+            self.media_update(world, idx, &data);
             self.ui.media_data.insert(id, data.clone());
             env.media.set_object_media(id, data, env.demo);
         }
+        true
+    }
+
+    /// Delete of the Media tab: the selected faces without media.
+    pub(super) fn delete_media(&mut self, world: &mut World, env: &mut Env) {
+        let faces = selected(self, world).iter().map(|x| (x.idx, x.face, None)).collect();
+        self.set_media(world, env, faces);
     }
 
     /// "Align planar faces": the selected planar-mapped faces continue the

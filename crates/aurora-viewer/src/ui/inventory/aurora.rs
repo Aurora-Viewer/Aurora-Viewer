@@ -406,7 +406,7 @@ pub(super) fn contents(
     // In the split view each pane is an explorer, without the column below
     // the medium width (Dolphin's split view keeps its places panel aside).
     let width = Layout::for_width(ui.available_width());
-    let narrow = st.other_pane.is_some() && width == Layout::Compact;
+    let narrow = st.split && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
     st.aurora = Some(Frame {
         layout,
@@ -1668,6 +1668,61 @@ mod tests {
         assert_eq!(h.prefs.pinned, vec![b, a]);
     }
 
+    /// Issue #7027: the pins' reordering took any cargo let go on a pin, so
+    /// an item or a folder dropped there moved nowhere.
+    #[test]
+    fn an_item_a_folder_or_a_selection_dropped_on_a_pin_goes_into_it() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        // a folder that holds none of the rows shown
+        let pin = Uuid::from_u128(7027);
+        let explorer = || {
+            let mut h = explorer();
+            let root = h.inv.root;
+            h.inv.folders.insert(
+                pin,
+                crate::world::inventory::Folder {
+                    info: aurora_net::inventory::InvFolder {
+                        id: pin,
+                        parent: root,
+                        name: "pinned".into(),
+                        type_default: -1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    items: vec![],
+                    state: crate::world::inventory::FetchState::Fetched,
+                    library: false,
+                },
+            );
+            h.inv.generation += 1;
+            h.prefs.pinned = vec![Uuid::from_u128(8000), pin];
+            h.frames(4);
+            h
+        };
+        let place = |h: &Harness| {
+            h.ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::unique(("aurora_pin", pin))))
+                .expect("pin drawn")
+                .center()
+        };
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+
+        for id in [note, subfolder] {
+            let mut h = explorer();
+            let (from, to) = (name(h.row(id.as_u128())), place(&h));
+            assert!(press_and_move(&mut h, from, to), "the row is carried");
+            assert_eq!(moved(&h), vec![(id, pin)]);
+            assert_eq!(h.prefs.pinned, vec![Uuid::from_u128(8000), pin], "the pins stay in their order");
+        }
+
+        let mut h = explorer();
+        h.click(name(h.row(8103)), Default::default());
+        h.click(name(h.row(8100)), egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        let (from, to) = (name(h.row(8103)), place(&h));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, pin), (note, pin)]);
+    }
+
     #[test]
     fn letters_typed_after_a_click_find_a_row() {
         let mut h = Harness::new(WIDE_SIZE);
@@ -2871,6 +2926,28 @@ mod tests {
         } else {
             h.st.flat.position(COPIED)
         }
+    }
+
+    /// In the split view a pane searches the folder it shows: a word found
+    /// only elsewhere lists nothing, and the pane stays in its folder.
+    #[test]
+    fn a_split_pane_searches_the_folder_it_shows() {
+        let (parent, folder, note) = (Uuid::from_u128(8000), Uuid::from_u128(8001), Uuid::from_u128(8103));
+        let results = |split: bool, browse: Uuid| {
+            let mut h = Harness::new(800.0);
+            assert_eq!(h.inv.items[&note].parent, parent, "the note is beside the folder, not in it");
+            h.st.split = split;
+            h.st.browse = browse;
+            h.frames(4);
+            h.st.search = h.inv.items[&note].name.to_string();
+            h.frames(6);
+            assert_eq!(h.st.browse, browse, "the pane stays in its folder");
+            h.st.view.results.clone()
+        };
+
+        assert!(results(false, folder).contains(&note), "one window searches the whole inventory");
+        assert!(results(true, parent).contains(&note), "found in the folder shown");
+        assert!(!results(true, folder).contains(&note), "not found from a folder it is not in");
     }
 
     #[test]
