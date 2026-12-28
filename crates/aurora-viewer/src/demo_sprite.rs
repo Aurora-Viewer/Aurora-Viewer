@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 /// Past the ids of the crowd and of the hall (demo_hall.rs).
 const LOCAL_ID: u32 = 2_400_000;
+
 /// Whether `AURORA_DEMO_TEXANIM` is on.
 pub fn active() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

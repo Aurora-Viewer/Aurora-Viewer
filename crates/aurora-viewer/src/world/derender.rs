@@ -48,7 +48,7 @@
 //! back at once instead of at the next teleport, unless a real derender
 //! entry also hides them.
 
-use super::objects::ObjKey;
+use super::objects::{ObjKey, StillFrame, is_still_frame, same_still_frame};
 use aurora_llsd::Llsd;
 use aurora_net::RegionHandle;
 use aurora_net::objects::ObjectUpdate;
@@ -121,6 +121,31 @@ impl RowId {
 struct Hidden {
     by: Uuid,
     update: Option<ObjectUpdate>,
+    /// Its texture animation at rate 0, taken out of `update` when the
+    /// texture entry there is the one to show as it is.
+    still: Option<StillFrame>,
+}
+
+impl Hidden {
+    /// The next full update of an object already hidden (`before`): one that
+    /// changes the texture over the same still frame is its script's.
+    fn next(by: Uuid, mut update: ObjectUpdate, before: Option<&Hidden>) -> Hidden {
+        let replaced = update.texture_anim.filter(|anim| {
+            before.is_some_and(|h| match (&h.still, &h.update) {
+                (Some(s), _) => same_still_frame(&s.anim, anim) && (s.over.is_none() || s.over != update.texture_entry),
+                (None, Some(u)) => u.texture_anim.is_some_and(|a| same_still_frame(&a, anim)) && u.texture_entry != update.texture_entry,
+                (None, None) => false,
+            })
+        });
+        if replaced.is_some() {
+            update.texture_anim = None;
+        }
+        Hidden {
+            by,
+            update: Some(update),
+            still: replaced.map(StillFrame::replaced),
+        }
+    }
 }
 
 /// An object update dropped: the key it hides, the entry that hides it,
@@ -138,6 +163,7 @@ pub struct Dropped {
 #[derive(Default, Debug)]
 pub struct Restore {
     pub updates: Vec<(RegionHandle, ObjectUpdate)>,
+    pub stills: Vec<(ObjKey, StillFrame)>,
     pub requests: HashMap<RegionHandle, Vec<u32>>,
 }
 
@@ -576,18 +602,19 @@ impl Derender {
         if u.is_avatar() && by == u.full_id {
             self.kept.insert(by);
         }
-        let update = Some(u.clone());
-        let newly = self.hidden.insert(key, Hidden { by, update }).is_none();
+        let hidden = Hidden::next(by, u.clone(), self.hidden.get(&key));
+        let newly = self.hidden.insert(key, hidden).is_none();
         Some(Dropped { key, by, newly })
     }
 
     /// Objects taken out of the world by `by`, with what they looked like.
-    pub fn hide(&mut self, by: Uuid, objects: Vec<(ObjKey, ObjectUpdate)>) {
-        for (key, update) in objects {
+    pub fn hide(&mut self, by: Uuid, objects: Vec<(ObjKey, ObjectUpdate, Option<StillFrame>)>) {
+        for (key, update, still) in objects {
             if update.is_avatar() && update.full_id == by {
                 self.kept.insert(by);
             }
-            self.hidden.insert(key, Hidden { by, update: Some(update) });
+            let update = Some(update);
+            self.hidden.insert(key, Hidden { by, update, still });
         }
     }
 
@@ -630,7 +657,10 @@ impl Derender {
     /// A terse update of an object kept out of the world: its snapshot
     /// follows, so it comes back where it is now.
     pub fn apply_terse(&mut self, key: &ObjKey, t: &aurora_net::objects::TerseUpdate) {
-        let Some(Hidden { update: Some(u), .. }) = self.hidden.get_mut(key) else {
+        let Some(Hidden {
+            update: Some(u), still, ..
+        }) = self.hidden.get_mut(key)
+        else {
             return;
         };
         u.state = t.state;
@@ -644,6 +674,12 @@ impl Derender {
         }
         if t.texture_entry.is_some() {
             u.texture_entry = t.texture_entry.clone();
+            // it replaces a still frame, as in the world
+            if let Some(anim) = u.texture_anim.take_if(|a| is_still_frame(a)) {
+                *still = Some(StillFrame::replaced(anim));
+            } else if let Some(still) = still {
+                still.over = None;
+            }
         }
     }
 
@@ -809,6 +845,7 @@ impl Derender {
             if let Some(u) = h.update {
                 restore.updates.push((key.region, u));
             }
+            restore.stills.extend(h.still.map(|still| (key, still)));
             restore.requests.entry(key.region).or_default().push(key.local_id);
         }
         for (region, ids) in &mut restore.requests {
@@ -918,10 +955,10 @@ impl super::World {
             if let Some(o) = self.objects.get(i) {
                 self.scripted_camera.clear(o.full_id);
                 let mut u = crate::build::replace::demo_update(o);
-                // (its still frame is in the texture entry kept; back in the
-                // world, the simulator's answer brings the animation anew)
+                // (its still frame, if any, is in the texture entry kept, or
+                // its script has replaced it: not to be written again)
                 u.texture_anim = o.copied_tex_anim();
-                kept.push((o.key, u));
+                kept.push((o.key, u, o.still_frame()));
             }
         }
         log::info!("derender {by}: {} objects out of the world", kept.len());
@@ -942,6 +979,9 @@ impl super::World {
             if self.regions.contains_key(&handle) {
                 let _ = self.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
             }
+        }
+        for (key, still) in restore.stills {
+            self.objects.restore_still_frame(&key, still);
         }
     }
 }
@@ -1397,13 +1437,16 @@ mod tests {
         send(&mut world, &sent);
         let frame = [-0.125, 0.125];
         assert_eq!(offset(&world), frame);
+        let answer = |w: &mut super::super::World, u: &ObjectUpdate| {
+            for (region, ids) in w.derender.take_requests() {
+                w.objects.asked_again(region, &ids);
+            }
+            send(w, u);
+        };
         world.derender(id, entry(Kind::Object, false));
         world.underender(&[id]);
         assert_eq!(offset(&world), frame);
-        for (region, ids) in world.derender.take_requests() {
-            world.objects.asked_again(region, &ids);
-        }
-        send(&mut world, &sent);
+        answer(&mut world, &sent);
         assert_eq!(offset(&world), frame, "after the region's answer");
 
         // a script has moved the texture since: its place comes back
@@ -1418,6 +1461,37 @@ mod tests {
         world.derender(id, entry(Kind::Object, false));
         world.underender(&[id]);
         assert_eq!(offset(&world), [0.375, -0.375]);
+        answer(&mut world, &moved);
+        assert_eq!(offset(&world), [0.375, -0.375], "after the region's answer");
+
+        // moved while it is hidden, by a terse update or by a full one
+        for terse in [true, false] {
+            world.objects.remove_idx(world.objects.index_of(&key).expect("prim"));
+            send(&mut world, &sent);
+            world.derender(id, entry(Kind::Object, false));
+            send(&mut world, &sent);
+            if terse {
+                let t = aurora_net::objects::TerseUpdate {
+                    local_id: key.local_id,
+                    state: sent.state,
+                    is_avatar: false,
+                    foot_plane: None,
+                    position: sent.position,
+                    velocity: sent.velocity,
+                    acceleration: sent.acceleration,
+                    rotation: sent.rotation,
+                    angular_velocity: sent.angular_velocity,
+                    texture_entry: moved.texture_entry.clone(),
+                };
+                let _ = world.apply(NetEvent::TerseUpdates { handle, updates: vec![t] });
+            } else {
+                send(&mut world, &moved);
+            }
+            world.underender(&[id]);
+            assert_eq!(offset(&world), [0.375, -0.375], "terse {terse}");
+            answer(&mut world, &moved);
+            assert_eq!(offset(&world), [0.375, -0.375], "terse {terse}, answered");
+        }
 
         // from the object cache, then confirmed by the region
         world.objects.remove_idx(world.objects.index_of(&key).expect("prim"));
@@ -1538,8 +1612,8 @@ mod tests {
         let (temporary, permanent) = (Uuid::from_u128(5), Uuid::from_u128(6));
         list.add(temporary, entry(Kind::Object, false));
         list.add(permanent, entry(Kind::Object, true));
-        list.hide(temporary, vec![(ObjKey { region: 1, local_id: 50 }, update(50, 5, 0))]);
-        list.hide(permanent, vec![(ObjKey { region: 1, local_id: 60 }, update(60, 6, 0))]);
+        list.hide(temporary, vec![(ObjKey { region: 1, local_id: 50 }, update(50, 5, 0), None)]);
+        list.hide(permanent, vec![(ObjKey { region: 1, local_id: 60 }, update(60, 6, 0), None)]);
         let restore = list.clear_temporary();
         assert_eq!(restore.requests.get(&1), Some(&vec![50]));
         assert!(!list.contains(&temporary));

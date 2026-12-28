@@ -158,17 +158,41 @@ pub fn is_still_frame(a: &TextureAnim) -> bool {
     p.is_on() && p.rate == 0.0
 }
 
-/// Whether two still frames are the same one. A grid of 0 is read as sent
-/// from a compressed update and as 1 from a full one
-/// (`TextureAnim::parse_message`): that alone does not make a new frame.
-fn same_still_frame(a: &TextureAnim, b: &TextureAnim) -> bool {
+/// Whether two still frames are the same one. Unless the animation is
+/// smooth, a grid of 0 is read as sent from a compressed update and as 1 from
+/// a full one (`TextureAnim::parse_message`): that alone does not make a new
+/// frame.
+pub fn same_still_frame(a: &TextureAnim, b: &TextureAnim) -> bool {
     let grid = |a: &TextureAnim| {
         let mut p = tex_anim_params(a);
-        p.size_x = p.size_x.max(1);
-        p.size_y = p.size_y.max(1);
+        if a.mode & TextureAnim::SMOOTH == 0 {
+            p.size_x = p.size_x.max(1);
+            p.size_y = p.size_y.max(1);
+        }
         p
     };
     is_still_frame(a) && is_still_frame(b) && a.face == b.face && grid(a) == grid(b)
+}
+
+/// The still frame of an object kept out of the world (derender.rs), whose
+/// texture entry is kept as it was drawn.
+#[derive(Debug, Clone)]
+pub struct StillFrame {
+    pub anim: TextureAnim,
+    clock: TexAnimClock,
+    /// `Object::still_over`.
+    pub over: Option<Arc<TextureEntry>>,
+}
+
+impl StillFrame {
+    /// One a later texture entry has replaced.
+    pub fn replaced(anim: TextureAnim) -> StillFrame {
+        StillFrame {
+            anim,
+            clock: TexAnimClock::after_update(None, &anim, Instant::now()),
+            over: None,
+        }
+    }
 }
 
 /// A root an avatar sits on: the pose drawn at the last frame, and whether
@@ -230,12 +254,14 @@ pub struct Object {
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
     pub tex_anim_clock: TexAnimClock,
-    /// `te` holds the still frame of `tex_anim` (`bake_still_frame`): no
-    /// texture entry has come from the simulator since.
-    still_frame: bool,
-    /// We asked the region for this object again (`ObjectStore::asked_again`):
-    /// its next full update answers us and says nothing new by itself.
-    asked_again: bool,
+    /// The texture entry as received, when `te` holds the still frame of
+    /// `tex_anim` over it (`bake_still_frame`). None once another one has
+    /// come from the simulator.
+    still_over: Option<Arc<TextureEntry>>,
+    /// When we asked the region for this object again
+    /// (`ObjectStore::asked_again`): its next full update answers us and says
+    /// nothing new by itself.
+    asked_again: Option<Instant>,
     pub update_flags: u32,
     pub owner_id: Uuid,
     pub tree_species: Option<u8>,
@@ -421,8 +447,8 @@ impl Object {
                 start: Instant::now(),
                 phase: 0.0,
             },
-            still_frame: false,
-            asked_again: false,
+            still_over: None,
+            asked_again: None,
             update_flags: u.update_flags,
             owner_id: u.owner_id,
             tree_species: u.tree_species,
@@ -492,9 +518,10 @@ impl Object {
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
         // the region's answer to our own question (an object of the cache
-        // confirmed, one asked for again) puts back a still frame it shows
-        let answer = std::mem::take(&mut self.saved) | std::mem::take(&mut self.asked_again);
-        let keep_still = answer && self.still_frame;
+        // confirmed, one asked for again) puts back a still frame it shows,
+        // unless the texture was changed meanwhile (its script, an edit)
+        let answer = std::mem::take(&mut self.saved) | self.asked_again.take().is_some();
+        let keep_still = answer && self.still_over.is_some() && self.still_over == u.texture_entry;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -543,7 +570,7 @@ impl Object {
         self.volume = u.volume;
         if u.texture_entry.is_some() {
             self.te = u.texture_entry;
-            self.still_frame = false;
+            self.still_over = None;
         }
         self.extra = u.extra;
         // Follow LLViewerObject::processUpdateMessage:
@@ -590,6 +617,7 @@ impl Object {
     fn bake_still_frame(&mut self) {
         let Some(a) = self.tex_anim.filter(is_still_frame) else { return };
         let Some(te) = &mut self.te else { return };
+        self.still_over = Some(te.clone());
         let p = tex_anim_params(&a);
         let counter = clock_counter(&p, 0, 0.0, self.tex_anim_clock.phase);
         // -1 (ALL_SIDES): every face; a face the object lacks: none
@@ -611,7 +639,6 @@ impl Object {
             [face.scale_s, face.scale_t] = x.scale;
             [face.offset_s, face.offset_t] = x.offset;
         }
-        self.still_frame = true;
         self.material_dirty = true;
     }
 
@@ -619,6 +646,16 @@ impl Object {
     /// still frame, which would go over the copied texture entry again.
     pub fn copied_tex_anim(&self) -> Option<TextureAnim> {
         self.tex_anim.filter(|a| !is_still_frame(a))
+    }
+
+    /// The other animations: the still frame, for an object that comes back
+    /// (`ObjectStore::restore_still_frame`).
+    pub fn still_frame(&self) -> Option<StillFrame> {
+        self.tex_anim.filter(is_still_frame).map(|anim| StillFrame {
+            anim,
+            clock: self.tex_anim_clock,
+            over: self.still_over.clone(),
+        })
     }
 
     /// Texture animation of a full update (None: the block is absent, the
@@ -649,7 +686,9 @@ impl Object {
         if let Some(plane) = t.foot_plane {
             self.foot_plane = Some(plane);
         }
-        self.still_frame &= t.texture_entry.is_none();
+        if t.texture_entry.is_some() {
+            self.still_over = None;
+        }
         if let Some(te) = &t.texture_entry
             && self.te.as_ref() != Some(te)
         {
@@ -1747,7 +1786,10 @@ impl ObjectStore {
         } else {
             Quat::IDENTITY
         };
+        // (one received before we asked is not the answer)
+        let asked = o.asked_again.take_if(|at| received.is_some_and(|r| r < *at));
         o.apply_full(u);
+        o.asked_again = asked;
         o.angular_rotation = angular_rotation;
         o.parent_region = region;
         if let Some(sent) = sent {
@@ -2335,14 +2377,26 @@ impl ObjectStore {
         false
     }
 
+    /// An object is back with the texture entry it was drawn with: its still
+    /// frame is in it, or was replaced, and is not written over it again.
+    pub fn restore_still_frame(&mut self, key: &ObjKey, still: StillFrame) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.tex_anim = Some(still.anim);
+            o.tex_anim_clock = still.clock;
+            o.still_over = still.over;
+            o.material_dirty = true;
+        }
+    }
+
     /// We ask the region for these objects again (RequestMultipleObjects).
     pub fn asked_again(&mut self, region: RegionHandle, local_ids: &[u32]) {
+        let now = Instant::now();
         for &local_id in local_ids {
             if let Some(o) = self
                 .index_of(&ObjKey { region, local_id })
                 .and_then(|idx| self.get_mut_untracked(idx))
             {
-                o.asked_again = true;
+                o.asked_again = Some(now);
             }
         }
     }
@@ -3357,7 +3411,17 @@ mod tests {
         // but not when we asked for it, or knew it from the cache
         o.apply_full(still_update(frame(5.0), &te));
         for from_cache in [false, true] {
-            (o.saved, o.asked_again) = (from_cache, !from_cache);
+            (o.saved, o.asked_again) = (from_cache, (!from_cache).then(Instant::now));
+            o.apply_full(still_update(frame(5.0), &te));
+            assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        }
+        // (what its script or an edit changed meanwhile shows)
+        for from_cache in [false, true] {
+            let changed = cell([0.375, -0.375]);
+            (o.saved, o.asked_again) = (from_cache, (!from_cache).then(Instant::now));
+            o.apply_full(still_update(frame(5.0), &changed));
+            assert_eq!(face_xform(&o, 2).1, [0.375, -0.375]);
+            o.apply_full(still_update(frame(6.0), &te));
             o.apply_full(still_update(frame(5.0), &te));
             assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
         }
@@ -3369,6 +3433,43 @@ mod tests {
         assert_eq!(face_xform(&o, 2), plain);
         o.apply_full(still_update(frame(6.0), &te));
         assert_eq!(face_xform(&o, 2).1, [0.125, 0.125]);
+    }
+
+    #[test]
+    fn an_update_received_before_the_request_is_not_its_answer() {
+        let still = TextureAnim {
+            size_x: 4,
+            size_y: 4,
+            start: 5.0,
+            ..anim(TextureAnim::ON, 0.0)
+        };
+        let te = Arc::new(TextureEntry::default());
+        let mut store = ObjectStore::default();
+        let now = Instant::now();
+        let idx = store.upsert_at(1, still_update(still, &te), Some(now), now);
+        store.asked_again(1, &[1]);
+        // queued before the request, with another frame; then the answer
+        let next = TextureAnim { start: 6.0, ..still };
+        store.upsert_at(1, still_update(next, &te), Some(now), Instant::now());
+        let later = Instant::now() + std::time::Duration::from_millis(1);
+        for (offset, what) in [([0.125, 0.125], "the answer"), ([0.0, 0.0], "the region's own")] {
+            store.upsert_at(1, still_update(next, &te), Some(later), later);
+            assert_eq!(face_xform(store.get(idx).unwrap(), 0).1, offset, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_smooth_still_frame_with_a_grid_of_1_is_not_one_without_a_grid() {
+        let smooth = |grid| TextureAnim {
+            size_x: grid,
+            size_y: grid,
+            ..anim(SMOOTH_ON, 0.0)
+        };
+        let te = cell([0.125, 0.125]);
+        let mut o = Object::from_update(1, still_update(smooth(0), &te));
+        assert_eq!(face_xform(&o, 0).0, [0.25, 0.25]);
+        o.apply_full(still_update(smooth(1), &te));
+        assert_eq!(face_xform(&o, 0).0, [1.0, 1.0]);
     }
 
     #[test]
@@ -3386,7 +3487,7 @@ mod tests {
         o.apply_terse(&terse_te(&o, te.clone()));
         assert_eq!(face_xform(&o, 0).2, 1.25);
         // the script's own stays when we ask for the object again
-        o.asked_again = true;
+        o.asked_again = Some(Instant::now());
         o.apply_full(still_update(turned, &te));
         assert_eq!(face_xform(&o, 0).2, 1.25);
     }
