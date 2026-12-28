@@ -546,8 +546,8 @@ fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     let mut w = Window::new("aurora");
     let requests = w.st.aurora_requests(&w.settings);
     apply(&mut world, requests.into_iter().map(SearchAction::Find).collect());
-    let places_head = aurora_i18n::text("common-places").to_uppercase();
-    let people_head = aurora_i18n::text("common-people").to_uppercase();
+    let places_head = aurora_i18n::upper(aurora_i18n::text("common-places"));
+    let people_head = aurora_i18n::upper(aurora_i18n::text("common-people"));
     let texts = w.settle(&mut world);
     assert!(head_y(&texts, &people_head) < head_y(&texts, &places_head), "the default order");
     let at = |texts: &Texts, label: &str| texts.iter().find(|(_, t)| t == label).map(|(pos, _)| *pos).expect("chip");
@@ -621,7 +621,7 @@ fn the_demo_order_is_shown_for_the_launch_and_never_saved() {
         actions.extend(a);
         texts = t;
     }
-    let y_of = |label: &'static str| head_y(&texts, &aurora_i18n::text(label).to_uppercase());
+    let y_of = |label: &'static str| head_y(&texts, &aurora_i18n::upper(aurora_i18n::text(label)));
     assert!(y_of("common-groups") < y_of("common-places"), "All's sections");
     let x_of = |label: &str| texts.iter().find(|(_, t)| t == label).map(|(pos, _)| pos.x).expect("chip");
     let chips = ["common-groups", "common-places", "common-people", "search-tab-events"].map(|k| x_of(aurora_i18n::text(k)));
