@@ -215,6 +215,9 @@ pub struct TexturePicker {
     original: Uuid,
     live_value: Uuid,
     cancelled: bool,
+    /// Cancel asked from outside the window (`ask_cancel`): the next `show`
+    /// closes it as its button does.
+    cancel_asked: bool,
     /// The targets hold different values and the highlighted inventory row
     /// has not been reported yet: the preview says "Multiple" and OK waits
     /// (LLUICtrl::setTentative on LLTextureCtrl and its floater,
@@ -384,6 +387,8 @@ impl TexturePicker {
         self.original = current;
         self.live_value = current;
         self.cancelled = false;
+        // (asked of the texture picked before)
+        self.cancel_asked = false;
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;
@@ -480,6 +485,18 @@ impl TexturePicker {
         }
         self.live_value = value;
         Some(value)
+    }
+
+    /// Escape is the picker's own: open, with no eyedropper in hand, which
+    /// takes it itself. (So does a question over it, once it shows: the
+    /// caller looks for a dialog on top.)
+    pub(crate) fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open && !pipette::armed(ctx)
+    }
+
+    /// What its Cancel button does, at the next `show`.
+    pub(crate) fn ask_cancel(&mut self) {
+        self.cancel_asked = true;
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -639,6 +656,12 @@ impl TexturePicker {
             return Some(asset);
         }
         self.pipette_input(ctx, &world.inventory, world.agent_id);
+        if std::mem::take(&mut self.cancel_asked) && self.open {
+            self.open = false;
+            self.cancelled = true;
+            self.stop_pipette(ctx);
+            self.live_preview_warning = None;
+        }
         if !self.open {
             return None;
         }
@@ -2294,6 +2317,18 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// The live preview's question waits for a double click: Escape is still
+    /// the picker's meanwhile.
+    #[test]
+    fn a_question_not_shown_yet_leaves_escape_to_the_picker() {
+        let ctx = egui::Context::default();
+        let mut picker = TexturePicker::default();
+        assert!(!picker.takes_escape(&ctx), "closed");
+        picker.open("Texture", Uuid::nil());
+        picker.live_preview_warning = Some(1e9);
+        assert!(picker.takes_escape(&ctx));
+    }
 
     #[test]
     fn pipette_is_shared_by_plain_build_and_material_pickers_and_restores_on_cancel() {
