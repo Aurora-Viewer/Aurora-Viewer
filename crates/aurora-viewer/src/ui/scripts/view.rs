@@ -796,7 +796,7 @@ pub(super) fn body(
     if console.open {
         ui.spacing_mut().item_spacing.y = 0.0;
     }
-    source(ui, p, e, id, settings, height, &prefs.search);
+    source(ui, p, e, id, settings, height, &prefs.search, !tabs.is_empty());
     // The source frame paints after the tabs. Erase only its top stroke
     // inside the visible selected tab, leaving both tab side strokes intact.
     if !tabs.is_empty()
@@ -1270,7 +1270,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let word_room = |width: f32| width + 16.0;
     let source_word_w = measure(ui, source_word);
     let processed_word_w = measure(ui, processed_word);
-    let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
+    let both_w = word_room(source_word_w) + word_room(processed_word_w);
     let current_word_w = if processed { processed_word_w } else { source_word_w };
     let caret_w = 16.0;
     let dropdown_w = word_room(current_word_w) + caret_w;
@@ -1457,7 +1457,10 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 if resp.clicked() {
                     view_pick = Some(value);
                 }
-                sx += width + gap_x;
+                sx += width;
+            }
+            if lock_applies {
+                sx += gap_x;
             }
         } else {
             let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
@@ -3288,7 +3291,8 @@ fn format_menu(
     }
 }
 
-fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, height: f32, search: &Search) {
+#[allow(clippy::too_many_arguments)]
+fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, height: f32, search: &Search, tabbed: bool) {
     crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family, settings.tab_width() as f32);
     if std::mem::take(&mut e.tools.reset_history) {
         egui::text_edit::TextEditState::default().store(ui.ctx(), id);
@@ -3309,10 +3313,14 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
         .sync(if e.tools.processed { &e.tools.processed_source } else { &e.source }, None);
     e.folding.reveal(editing::cursor(ui.ctx(), id).primary);
     // The same sink as the Build Contents list, without an inner inset.
+    let mut source_radius = ui.visuals().window_corner_radius;
+    if tabbed {
+        source_radius.nw = 0;
+    }
     let framed = egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
         .stroke(surface_stroke(p))
-        .corner_radius(ui.visuals().window_corner_radius)
+        .corner_radius(source_radius)
         .show(ui, |ui| {
             ui.scope(|ui| {
                 ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
@@ -3931,7 +3939,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         painter.rect_filled(
                                             clip,
                                             egui::CornerRadius {
-                                                nw: radius.nw,
+                                                nw: if tabbed { 0 } else { radius.nw },
                                                 sw: radius.sw,
                                                 ..Default::default()
                                             },
@@ -6131,7 +6139,7 @@ mod tests {
                             focused: true,
                             ..Default::default()
                         },
-                        |ui| source(ui, &p, e, id, &settings, 800.0, &Search::default()),
+                        |ui| source(ui, &p, e, id, &settings, 800.0, &Search::default(), false),
                     )
                 };
                 for _ in 0..2 {
@@ -6341,7 +6349,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| source(ui, &p, e, id, &settings, 200.0, &Search::default()),
+                |ui| source(ui, &p, e, id, &settings, 200.0, &Search::default(), false),
             )
             .textures_delta
             .clear();
