@@ -2170,15 +2170,19 @@ when unfocused") is ignored during a screenshot.
   a 900 pixel picture); only the edge of the left forearm's band shows at
   the default field of view. The body, the chest's red box and the head's never show.
   `ml-arms-glance` looks down and back up, the avatar's look-at target left
-  low: the hand and the blaster are where `ml-arms` has them at 960.
+  low (add `AURORA_DEMO_LOOKAT=own`: without a look-at target of ours there is
+  none to leave): the hand and the blaster are where `ml-arms` has them at 960.
   `ml-arms-turn` turns left from 700 to 899 and `ml-arms-walk` walks from 700
   to 900, for the sway: at 890 the weapon is to the right of its place in the
   turn, and nearer, bobbing, in the walk; at 1000 both are back at rest.
+  With "Reduce animations" on there is no sway to see.
   `ml-arms,<height>,<distance>` moves the arms by so many cm, past the ends
   of their sliders too: no shoulder shows at `ml-arms,8,15`, the highest and
   farthest the sliders go, and both show at `ml-arms,15,15`. With `-off`
   after `ml-arms`, `ml-arms-up` or `ml-arms-down` the option is off and the
-  avatar shown as it is posed, to compare.
+  avatar shown as it is posed, to compare. Without a height and a distance they
+  are the settings': `ml-arms,0,0` (or `ml-arms-up,0,0`…) is the place the
+  scenarios above describe, whatever they hold.
   The view stays in first person, to look around by hand.
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the

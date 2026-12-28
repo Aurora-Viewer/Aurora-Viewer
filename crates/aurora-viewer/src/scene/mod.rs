@@ -653,8 +653,9 @@ pub struct ObjGpu {
     /// Avatar wearing this object (attachments), for the avatar limit.
     pub owner_avatar: Option<usize>,
     pub first_person_hidden: bool,
-    /// Hangs from an arm, or could be skinned to an avatar's: what the
-    /// first-person arms can show (view_arms.rs, `ObjGpu::view_arm`).
+    /// Placed from a point of an arm (`Scene::arm_anchor`), or could be
+    /// skinned to an avatar's: what the first-person arms can show
+    /// (view_arms.rs, `ObjGpu::view_arm`).
     pub on_arm: bool,
     pub avatar_skin: bool,
     /// Out of the rain's shelter map (`Scene::moves_for_shelter`): physical
@@ -5064,6 +5065,7 @@ impl Scene {
         g.wide = g.wide.filter(|_| posed.is_some());
         g.hud = m.xf.2;
         g.owner_avatar = m.owner_avatar;
+        g.on_arm = Self::arm_anchor(&self.avatar_lib, m.anchor);
         if m.mirror != g.mirror {
             g.mirror = m.mirror;
             if m.mirror {
@@ -5434,7 +5436,6 @@ impl Scene {
             meshes::HighView::default()
         };
         let first_person_hidden = Self::attachment_first_person_hidden(world, idx);
-        let on_arm = !hud && Self::hangs_from_an_arm(world, idx);
         let avatar_skin = Self::skeleton_owner(world, idx).is_some_and(|(_, i)| world.objects.get(i).is_some_and(|o| o.is_avatar()));
         // Only a new or pending mesh needs a frustum test for its queue
         // position. Keep the much more frequent resident path free of it.
@@ -5456,7 +5457,6 @@ impl Scene {
         g.hud = hud;
         g.owner_avatar = owner_avatar;
         g.first_person_hidden = first_person_hidden;
-        g.on_arm = on_arm;
         g.avatar_skin = avatar_skin;
         g.physical = moving;
         // reflection probe with the box and mirror flags (LLReflectionProbeParams)
@@ -5635,6 +5635,7 @@ impl Scene {
             }
         }
         self.anchors.placed(world, idx, anchor);
+        self.gpu[idx].on_arm = Self::arm_anchor(&self.avatar_lib, anchor);
         if anchor.is_some() {
             self.sets.lod.forget(idx);
         }

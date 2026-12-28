@@ -16,8 +16,9 @@
 mod sway;
 
 use super::Scene;
-use super::anchors::skeleton_model;
+use super::anchors::{AnchorRef, MOVER, skeleton_model};
 use super::anim::{ANCHOR_BASE, PALETTE_JOINTS, Rig};
+use super::avatar::AvatarLibrary;
 use crate::world::World;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::ops::Range;
@@ -144,6 +145,21 @@ impl Scene {
         self.view_arms.carried.filter(|_| self.first_person.is_some())
     }
 
+    /// Whether an object placed from `anchor` follows a point of an arm: the
+    /// main view can move it with the first-person arms. Not what moves by
+    /// itself (a part that spins) nor a flexible prim, whose place does not
+    /// come from the avatar's palette: they would stay at the real hand.
+    pub(super) fn arm_anchor(lib: &AvatarLibrary, anchor: Option<AnchorRef>) -> bool {
+        let point = anchor
+            .filter(|a| a.slot != MOVER)
+            .and_then(|a| a.slot.checked_sub(1))
+            .and_then(|i| lib.anchor_points.get(i as usize));
+        point
+            .and_then(|id| lib.attach_points.get(id))
+            .and_then(|p| p.joint)
+            .is_some_and(|joint| is_arm(&lib.rig, joint))
+    }
+
     /// Whether object `idx` hangs from an arm of an avatar.
     pub(super) fn hangs_from_an_arm(world: &World, mut idx: usize) -> bool {
         for _ in 0..64 {
@@ -262,7 +278,6 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::avatar::AvatarLibrary;
 
     fn rest(rig: &Rig) -> Vec<Mat4> {
         rig.default_world_inv.iter().map(Mat4::inverse).collect()
@@ -395,6 +410,27 @@ mod tests {
         (0..world.objects.slots.len())
             .find(|&i| world.objects.get(i).is_some_and(|o| o.key.local_id == local))
             .expect("in the demo")
+    }
+
+    #[test]
+    fn only_what_a_point_of_an_arm_places_shows_with_the_arms() {
+        let lib = AvatarLibrary::load();
+        let at = |slot| {
+            Scene::arm_anchor(
+                &lib,
+                Some(AnchorRef {
+                    wearer: 0,
+                    slot,
+                    matrix: 0,
+                }),
+            )
+        };
+        let point = |id| super::super::anchors::anchor_slot(&lib, id).expect("a point of the body");
+        // 5 and 6 the hands, 20 and 21 the left upper arm and forearm; 1 the chest, 2 the skull
+        assert!([5, 6, 20, 21].iter().all(|&id| at(point(id))));
+        assert!(![1, 2].iter().any(|&id| at(point(id))));
+        assert!(!at(0) && !at(MOVER), "the skeleton, a part that spins");
+        assert!(!Scene::arm_anchor(&lib, None), "a flexible prim");
     }
 
     #[test]

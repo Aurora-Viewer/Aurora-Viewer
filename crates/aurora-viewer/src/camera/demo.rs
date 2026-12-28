@@ -687,12 +687,11 @@ pub struct ViewArms {
 /// None: another scenario, all as the settings have it.
 /// `ml-arms,<height>,<distance>` moves the arms, past the sliders' ends too.
 pub fn view_arms(spec: &str) -> Option<ViewArms> {
-    let mut cm = spec
-        .split(',')
-        .skip(1)
-        .map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
-    spec.starts_with("ml-arms").then(|| ViewArms {
-        on: !spec.ends_with("-off"),
+    let mut fields = spec.split(',').map(str::trim);
+    let name = fields.next().unwrap_or_default();
+    let mut cm = fields.map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()));
+    name.starts_with("ml-arms").then(|| ViewArms {
+        on: !name.ends_with("-off"),
         moved: cm.next().flatten().zip(cm.next().flatten()),
     })
 }
@@ -706,6 +705,7 @@ mod tests {
         let (on, moved) = (true, None);
         assert_eq!(view_arms("ml-arms-up"), Some(ViewArms { on, moved }));
         assert_eq!(view_arms("ml-arms-up-off"), Some(ViewArms { on: false, moved }));
+        assert!(view_arms("ml-arms-up-off,8,-5").is_some_and(|arms| !arms.on));
         assert_eq!(
             view_arms("ml-arms,8,-5"),
             Some(ViewArms {
