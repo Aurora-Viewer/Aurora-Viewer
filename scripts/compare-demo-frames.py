@@ -87,7 +87,8 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     one, other = cells(sys.argv[1]), cells(sys.argv[2])
-    share = sum(abs(a - b) > STEPS for a, b in zip(one, other)) / len(one)
+    # (rounded: the means of two plain greys 20 steps apart differ by a hair more)
+    share = sum(round(abs(a - b), 6) > STEPS for a, b in zip(one, other)) / len(one)
     print(f"{share:.1%} of the cells differ by more than {STEPS} steps ({ALLOWED:.0%} allowed)")
     sys.exit(1 if share > ALLOWED else 0)
 
