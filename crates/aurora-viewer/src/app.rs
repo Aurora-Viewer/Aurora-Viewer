@@ -17642,10 +17642,10 @@ impl App {
             if self.frame_count == crate::demo::conv_options::SHOW_AT {
                 if scene.paging {
                     crate::demo::conv_options::paging_lines(&mut self.world);
-                    self.panels.chat = true;
+                    ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
                 }
                 if let Some(id) = scene.show {
-                    self.panels.chat = true;
+                    ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
                     self.chat_ui.open(id);
                 }
             }
