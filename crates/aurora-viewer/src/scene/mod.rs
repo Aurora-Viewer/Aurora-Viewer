@@ -3623,10 +3623,15 @@ impl Scene {
         for t in &fade.old_tex {
             self.textures.release(t);
         }
-        if restore && let Some(g) = self.gpu.get(idx) {
+        if restore && let Some(g) = self.gpu.get_mut(idx) {
             for (fi, f) in g.faces.iter().enumerate() {
                 renderer.records.set_lod_fade(f.record, 0);
                 renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            }
+            if self.rez.value_of(idx).is_none() && self.iso_fades.holds_visible(idx) {
+                self.iso_fades.rebuild_hiding_faces(idx, renderer, &mut g.faces, true);
+                g.special = is_special(&g.faces);
+                self.list_index.set(idx, g);
             }
         }
     }
@@ -4392,7 +4397,7 @@ impl Scene {
                 isolate::Mode::Excluded => iso
                     .listed()
                     .iter()
-                    .filter(|id| **id != world.agent_id)
+                    .filter(|id| iso.pickable(id))
                     .filter_map(|id| world.objects.index_of_uuid(id))
                     .collect(),
                 _ => Vec::new(),
@@ -4405,9 +4410,7 @@ impl Scene {
                 }
             }
             if iso.mode.uses_list()
-                && let Some(hover) = iso
-                    .hover
-                    .filter(|id| (iso.mode != isolate::Mode::Excluded || *id != world.agent_id) && !iso.is_chosen(id))
+                && let Some(hover) = iso.hover.filter(|id| iso.pickable(id) && !iso.is_chosen(id))
                 && let Some(root) = world.objects.index_of_uuid(&hover)
             {
                 let mut hover_stack = vec![root];
@@ -5073,6 +5076,36 @@ impl Scene {
                     // verdict (a reused slot's new texture may not be leaves)
                     let leafy = leafy_slot(foliage, alpha, slot);
                     let foliage_changed = renderer.records.get(f.record).is_some_and(|r| r.foliage() != leafy);
+                    let old_pass = f.pass;
+                    f.pass = pass;
+                    let new_mode = f.record_flags();
+                    let hiding_promoted = self.iso_fades.sync_saved_pass(
+                        idx,
+                        f.record,
+                        pass,
+                        (new_mode & flags::ALPHA_BLEND) != 0,
+                        (new_mode & flags::ALPHA_MASK) != 0,
+                    );
+                    if hiding_promoted {
+                        // Keep the face promoted to Blend while the hiding fade runs;
+                        // finish_isolate_fade restores the updated classification when it ends.
+                        let rank = face_layer_rank(f, neither_rigged_nor_hud);
+                        f.pass = old_pass;
+                        let pool_changed = pool != f.glow_pool;
+                        any |= pool_changed;
+                        f.glow_pool = pool;
+                        if (rank.is_some() || foliage_changed)
+                            && let Some(mut r) = renderer.records.get(f.record).copied()
+                        {
+                            if let Some(rank) = rank {
+                                r.set_layer_rank(rank);
+                            }
+                            r.set_foliage(leafy);
+                            renderer.records.set(f.record, r);
+                        }
+                        continue;
+                    }
+                    f.pass = old_pass;
                     if pass == f.pass && pool == f.glow_pool && !foliage_changed {
                         continue;
                     }

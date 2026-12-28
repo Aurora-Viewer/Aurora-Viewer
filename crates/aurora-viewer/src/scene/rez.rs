@@ -598,6 +598,7 @@ struct SavedFacePass {
     record: u32,
     pass: super::Pass,
     alpha_blend: bool,
+    alpha_mask: Option<bool>,
 }
 
 struct IsolateFade {
@@ -619,6 +620,29 @@ pub(super) struct IsolateFades {
 impl IsolateFades {
     pub(super) fn holds_visible(&self, idx: usize) -> bool {
         self.held_visible.contains(&idx)
+    }
+
+    pub(super) fn owns(&self, idx: usize) -> bool {
+        self.held_visible.contains(&idx) || self.values.contains_key(&idx) || self.active.iter().any(|f| f.members.contains(&idx))
+    }
+
+    /// Keep a hiding fade's saved classification in step when `reclassify_slots`
+    /// updates a face after texture pixels arrive mid-fade.
+    pub(super) fn sync_saved_pass(&mut self, idx: usize, record: u32, pass: super::Pass, alpha_blend: bool, alpha_mask: bool) -> bool {
+        for fade in &mut self.active {
+            if !fade.hiding {
+                continue;
+            }
+            if let Some((_, saved)) = fade.saved_passes.iter_mut().find(|(m, _)| *m == idx)
+                && let Some(entry) = saved.iter_mut().find(|s| s.record == record)
+            {
+                entry.pass = pass;
+                entry.alpha_blend = alpha_blend;
+                entry.alpha_mask = Some(alpha_mask);
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn value_of(&self, idx: usize) -> Option<([u32; 4], bool)> {
@@ -673,6 +697,7 @@ fn promote_derez_faces(renderer: &mut Renderer, idx: usize, faces: &mut [super::
             record: f.record,
             pass: orig_pass,
             alpha_blend: orig_alpha_blend,
+            alpha_mask: None,
         });
     }
     (saved, changed)
@@ -688,6 +713,7 @@ impl Scene {
                 continue;
             };
             let mut changed = false;
+            let mut reclassified = false;
             for (fi, f) in g.faces.iter_mut().enumerate() {
                 if let Some(orig) = saved.iter().find(|s| s.record == f.record) {
                     f.pass = orig.pass;
@@ -696,6 +722,14 @@ impl Scene {
                             r.flags[0] |= aurora_render::flags::ALPHA_BLEND;
                         } else {
                             r.flags[0] &= !aurora_render::flags::ALPHA_BLEND;
+                        }
+                        if let Some(mask) = orig.alpha_mask {
+                            if mask {
+                                r.flags[0] |= aurora_render::flags::ALPHA_MASK;
+                            } else {
+                                r.flags[0] &= !aurora_render::flags::ALPHA_MASK;
+                            }
+                            reclassified = true;
                         }
                         renderer.records.set(f.record, r);
                     }
@@ -706,6 +740,9 @@ impl Scene {
             if changed {
                 g.special = super::is_special(&g.faces);
                 self.list_index.set(*m, g);
+                if reclassified {
+                    self.pick.changed(*m);
+                }
             }
         }
         let clear: Vec<usize> = fade
@@ -1863,7 +1900,7 @@ impl Scene {
             .iter()
             .enumerate()
             .filter_map(|(k, &(idx, _, _))| {
-                if rez.units.contains_key(&idx) || rez.member_of.contains_key(&idx) {
+                if rez.units.contains_key(&idx) || rez.member_of.contains_key(&idx) || self.iso_fades.owns(idx) {
                     return None;
                 }
                 let g = self.gpu.get(idx)?;

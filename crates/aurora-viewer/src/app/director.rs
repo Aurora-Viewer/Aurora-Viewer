@@ -580,6 +580,11 @@ impl App {
         } else {
             Recording::start(sink, size, fps, out.clone())
         };
+        if self.world.photo_isolation.picking {
+            self.world.photo_isolation.set_picking(false);
+            self.world.photo_isolation.hover = None;
+            self.snapshots.isolate_hover = None;
+        }
         self.director.recording = Some((film, with_track));
         self.director.films.live_begins = true;
         if let Some((encoder, ffmpeg)) = sound {

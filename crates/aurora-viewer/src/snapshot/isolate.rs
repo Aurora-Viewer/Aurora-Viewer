@@ -9,21 +9,28 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Photo isolation (issue #977; an Aurora addition, the Legacy Viewer has
-//! none): the photo shows our own avatar alone, or the avatars and objects
-//! the photographer chose, everything else left out. A choice is a whole
+//! Photo Show / Hide (issue #977; an Aurora addition, the Legacy Viewer has
+//! none): the photo shows our own avatar alone ([`Mode::Own`]), only the
+//! avatars and objects the photographer chose ([`Mode::Chosen`]), or the whole
+//! scene minus specific excluded avatars and objects ([`Mode::Excluded`], with
+//! an optional `hide_own` toggle for our own avatar). A choice is a whole
 //! avatar with what it wears, or a whole linkset: what is clicked is
-//! followed up to its root. With the transparent background (the default)
-//! the sky, the terrain, the water and the clouds are not drawn either,
-//! and the photo keeps its alpha: a PNG with nothing around the subject.
+//! followed up to its root. With the transparent background (the default for
+//! [`Mode::Own`] and [`Mode::Chosen`]) the sky, the terrain, the water and the
+//! clouds are not drawn either, and the photo keeps its alpha: a PNG with
+//! nothing around the subject.
 //!
-//! The scene flags what is left out for the GPU lists ([`object_view`]): a
-//! linkset left out is only unseen (`object_flags::UNSEEN`: it still
-//! casts its shadow and lights the reflections, so the subject keeps the
-//! scene's light, #2316), an avatar left out is gone with what it wears
-//! (`object_flags::HIDDEN`); the particles, name plates and water effects
-//! read [`object_visible`]. While choosing in the scene everything
-//! is drawn, the chosen ones outlined, so that anything can be clicked.
+//! The scene flags what is left out for the GPU lists ([`object_view`]): in
+//! [`Mode::Own`] and [`Mode::Chosen`], a linkset left out is only unseen
+//! (`object_flags::UNSEEN`: it still casts its shadow and lights the
+//! reflections, so the subject keeps the scene's light, #2316), while an
+//! avatar left out is gone with what it wears (`object_flags::HIDDEN`). In
+//! [`Mode::Excluded`], both excluded linksets and excluded avatars use
+//! [`View::Gone`] (`object_flags::HIDDEN`) intentionally so hidden items do
+//! not leave disembodied shadows or reflections behind in the scene. Particles,
+//! name plates and water effects read [`object_visible`]. While choosing in
+//! the scene everything is drawn, the listed ones outlined, so that anything
+//! can be clicked.
 
 use uuid::Uuid;
 
@@ -162,11 +169,17 @@ impl Isolation {
         }
     }
 
+    /// Whether `id` can be hovered or toggled in the current mode.
+    /// In `Mode::Excluded`, the user's own avatar is controlled by `hide_own`.
+    pub fn pickable(&self, id: &Uuid) -> bool {
+        !(self.mode == Mode::Excluded && *id == self.own)
+    }
+
     /// A click on `root` while choosing: added, or removed when it was
     /// already listed. True when added. In `Mode::Excluded`, our own avatar
     /// is controlled by `hide_own` instead of scene clicks.
     pub fn toggle(&mut self, root: Uuid) -> bool {
-        if self.mode == Mode::Excluded && root == self.own {
+        if !self.pickable(&root) {
             return false;
         }
         let list = if self.mode == Mode::Excluded {

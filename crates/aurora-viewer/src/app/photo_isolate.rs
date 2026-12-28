@@ -82,17 +82,15 @@ impl App {
                 .map(|(_, id)| id);
             match pick {
                 Pick::Hover => {
-                    let skip_own = self.world.photo_isolation.picking
-                        && self.world.photo_isolation.mode == isolate::Mode::Excluded
-                        && root == Some(self.world.agent_id);
-                    self.snapshots.isolate_hover = if skip_own { None } else { root };
+                    let blocked = self.world.photo_isolation.picking && root.is_some_and(|id| !self.world.photo_isolation.pickable(&id));
+                    self.snapshots.isolate_hover = if blocked { None } else { root };
                 }
                 Pick::Toggle => {
                     if let Some(id) = root {
-                        let excluded = self.world.photo_isolation.mode == isolate::Mode::Excluded;
-                        if excluded && id == self.world.agent_id {
+                        if !self.world.photo_isolation.pickable(&id) {
                             continue;
                         }
+                        let excluded = self.world.photo_isolation.mode == isolate::Mode::Excluded;
                         let added = self.world.photo_isolation.toggle(id);
                         let verb = match (excluded, added) {
                             (true, true) => "excluded",
@@ -124,12 +122,13 @@ impl App {
             }
             picks.push((renderer.request_drawn(x, y, DrawnMode::Visible), pick));
         }
-        self.world.photo_isolation.hover = if self.world.photo_isolation.picking && self.world.photo_isolation.mode.uses_list() {
-            let skip_own = self.world.photo_isolation.mode == isolate::Mode::Excluded;
-            self.snapshots.isolate_hover.filter(|id| !skip_own || *id != self.world.agent_id)
-        } else {
-            None
-        };
+        self.world.photo_isolation.hover =
+            if !self.director_filming() && self.world.photo_isolation.picking && self.world.photo_isolation.mode.uses_list() {
+                let iso = &self.world.photo_isolation;
+                self.snapshots.isolate_hover.filter(|id| iso.pickable(id))
+            } else {
+                None
+            };
         // the names of the objects listed or under the pointer
         let wanted: Vec<Uuid> = self
             .world
