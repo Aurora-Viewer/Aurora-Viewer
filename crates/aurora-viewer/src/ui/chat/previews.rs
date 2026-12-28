@@ -433,15 +433,18 @@ impl Previews {
         self.settings.adult_previews = adult_enabled;
     }
 
+    /// The player page and its own mute state, including when it is not drawn.
+    fn web_pages(&mut self) -> impl Iterator<Item = (&mut WebView, bool)> {
+        self.playing.iter_mut().map(|player| (&mut player.web, player.muted))
+    }
+
     /// A native minimize event can arrive while no player UI is being drawn.
     pub fn set_volume(&mut self, volume: f32) {
         if let Some(web) = &mut self.web {
             web.volume = volume;
         }
-        if let Some(player) = &mut self.playing
-            && let Some(plugin) = player.web.plugin_mut()
-        {
-            plugin.set_volume_immediate(if player.muted { 0.0 } else { volume });
+        for (page, muted) in self.web_pages() {
+            page.set_volume(if muted { 0.0 } else { volume });
         }
     }
 
