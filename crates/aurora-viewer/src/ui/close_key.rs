@@ -142,8 +142,11 @@ pub fn leave_press(ctx: &egui::Context, queued: &[egui::Event]) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<usize>>(typed_id()).push(nth));
 }
 
+/// Control counts beside Command: on macOS a Control key becomes Command as
+/// well only as the frame starts ([`crate::keybinds::adopt_mac_control_keys`]),
+/// after [`leave_press`] and before [`begin`], which count the same presses.
 fn is_close_press(event: &egui::Event) -> bool {
-    matches!(event, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.command)
+    matches!(event, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl)
 }
 
 /// [`pressed_alone`] for W, without the presses left to a text field.
@@ -1013,6 +1016,59 @@ mod tests {
             &mut closed,
         );
         assert!(closed);
+    }
+
+    /// The presses of `frames` in Command Search's field (`true`) or not,
+    /// each with its release, as the system sends them; the frames that
+    /// closed the window behind.
+    fn closed_behind_the_palette(modifiers: egui::Modifiers, mac: bool, frames: &[&[bool]]) -> Vec<usize> {
+        let behind = Id::unique("behind");
+        let mut drawn = Frames::new();
+        let mut closed = Vec::new();
+        // two frames for the window to be there first
+        for (n, presses) in [&[][..], &[][..]].iter().chain(frames).enumerate() {
+            let mut events = Vec::new();
+            for in_field in *presses {
+                if *in_field {
+                    leave_press(&drawn.ctx, &events);
+                }
+                events.push(key(egui::Key::W, modifiers));
+                events.push(egui::Event::Key {
+                    key: egui::Key::W,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                });
+            }
+            crate::keybinds::adopt_mac_control_keys(&mut events, mac);
+            let left = !presses.is_empty() && presses.iter().all(|in_field| *in_field);
+            drawn.run(events, |ui| {
+                begin(ui.ctx());
+                if left {
+                    assert!(w_left(ui.ctx()), "the field reads the key");
+                }
+                egui::Window::new("behind").id(behind).show(ui.ctx(), |ui| ui.label("behind"));
+                shown(ui.ctx(), behind);
+                if take(ui.ctx(), behind) {
+                    closed.push(n - 2);
+                }
+            });
+        }
+        closed
+    }
+
+    #[test]
+    fn two_presses_left_to_a_field_in_one_frame_close_nothing() {
+        // as egui-winit reports them: Control on a Mac is not Command yet
+        let mac_control = egui::Modifiers::CTRL;
+        let control = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for (modifiers, mac) in [(mac_control, true), (egui::Modifiers::COMMAND, true), (control, false)] {
+            for modifiers in [modifiers, modifiers | egui::Modifiers::SHIFT] {
+                let closed = closed_behind_the_palette(modifiers, mac, &[&[true, true], &[]]);
+                assert!(closed.is_empty(), "{modifiers:?}, mac={mac}: {closed:?}");
+            }
+        }
     }
 
     #[test]
