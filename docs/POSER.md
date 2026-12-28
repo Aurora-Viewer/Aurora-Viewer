@@ -51,8 +51,8 @@ this one; Reset acts on all of them, as in the full window.
   is edited) and its values (X · Y · Z). Opened, it shows Fine-tune:
   Handles Show / Hide, an X, Y and Z slider, the full window's, and for
   Scale Values Total / Change.
-- **Last row**, three groups of one kind each: picking (markers Always or
-  On hover, Ctrl + click body parts, Ctrl + click avatars), going back
+- **Last row**, three groups of one kind each: picking (the eye, Ctrl +
+  click body parts, Ctrl + click avatars), going back
   (undo, redo, reset) and files (Save, Load, Upload). The reset greys out
   when it would change nothing; its tip names the joint; with Shift it
   resets the whole pose. Save is a small form: the name, BVH, pelvis,
@@ -62,9 +62,9 @@ this one; Reset acts on all of them, as in the full window.
 - **Start / Stop**, alone across the window under the last row.
 - **Options** (the title bar's gear): only the settings the window does not
   show itself: stop posing when the window closes (and the question before
-  losing the pose, shown while it is on), natural rotation, and the
-  question before replacing a pose. The full window's settings hold them
-  all.
+  losing the pose, shown while it is on), joint markers only when the cursor
+  is over the avatar, natural rotation, and the question before replacing a
+  pose. The full window's settings hold them all.
 
 Posing in the compact window goes through the markers and gizmos in the
 world, and the Fine-tune sliders; the joint list and the trackball are in
@@ -102,10 +102,17 @@ the name over the account name, and the distance at the right in Near
 you's colours. A nearby avatar's square button reads Ask, Asked (a click
 cancels), Accepted (a click poses them), Declined or No answer.
 
-**Markers on hover** (Settings › Handling, and the compact window's eye /
-hand button): the joints and shafts fade in while the pointer is over the
-avatar being posed, and out when it leaves; the selected joint's gizmo
-stays, and a drag keeps them.
+**Hiding the armature**: the eye (the full window's title bar, the compact
+window's last row) hides the bones, the joint markers and the handles in one
+click, to judge the pose or a photo's framing without them; the next click
+brings them back with the same joint selected. While they are hidden the
+pose stays, the sliders, undo and reset work, a click on the avatar in the
+photo mode sets the focus, and the two Ctrl + click choices wait, greyed.
+
+**Markers on hover** (Settings › Handling, and the compact window's gear):
+the joints and shafts fade in while the pointer is over the avatar being
+posed, and out when it leaves; the selected joint's gizmo stays, and a drag
+keeps them.
 
 **Clicks in the world**, in both windows (Aurora's own: the Legacy Viewer
 changes joint from its list only): a click that no joint, shaft or gizmo
@@ -369,8 +376,9 @@ while posing), Handling (markers, natural
 alignment, trackball sensitivity) and Files (overwrite confirmation, BVH,
 pelvis unlock, priority), with the note on the formats' limits.
 
-The eye next to the gear hides or shows the joint markers and gizmos in one
-click, the same setting as Handling's switch: an open eye while they are
+The eye (next to the full window's gear, in the compact window's last row)
+hides or shows the joint markers and gizmos in one click, the same setting
+as Handling's switch: an open eye while they are
 shown, a struck-through one once hidden. It follows the Legacy Viewer's
 visual manipulators button (`FSFloaterPoser::onToggleVisualManipulators`);
 Aurora keeps the choice at the next opening.

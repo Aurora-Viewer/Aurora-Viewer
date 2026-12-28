@@ -184,25 +184,17 @@ struct Playing {
     chrome: Vec2,
 }
 
-/// What the player needs of the app: the media plugins, the browser's
-/// settings and the media volume.
+/// What the player needs of the app: the media plugins and the browser's
+/// settings.
 pub struct WebEnv {
     pub paths: Option<aurora_media::PluginPaths>,
     pub browser: aurora_media::BrowserSettings,
-    /// Master × media channel volume (0 when muted), as for the media on
-    /// faces.
-    pub volume: f32,
 }
 
 impl WebEnv {
-    /// Draw the player. The plugin's browser starts muted
-    /// (MediaPluginCEF::mCurVolume), so it gets the volume every frame: the
-    /// plugin sends it only when it changes.
+    /// Draw the player.
     fn show(&self, web: &mut WebView, ui: &mut egui::Ui, p: &Palette, size: Vec2) {
         web.show(ui, p, self.paths.as_ref(), &self.browser, None, size);
-        if let Some(plugin) = web.plugin_mut() {
-            plugin.set_volume(self.volume);
-        }
     }
 }
 
@@ -329,16 +321,9 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl Previews {
-    /// A native minimize event can arrive while no player UI is being drawn.
-    pub fn set_volume(&mut self, volume: f32) {
-        if let Some(web) = &mut self.web {
-            web.volume = volume;
-        }
-        if let Some(player) = &mut self.playing
-            && let Some(plugin) = player.web.plugin_mut()
-        {
-            plugin.set_volume_immediate(volume);
-        }
+    /// The page of the video playing, for its volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        self.playing.iter_mut().map(|player| &mut player.web)
     }
 
     pub fn enlarged(&self) -> bool {

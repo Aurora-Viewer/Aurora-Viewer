@@ -137,12 +137,12 @@ impl HudScales {
                 Some(read) => {
                     if read.repaired() {
                         // rewritten without the sizes this build cannot read
-                        crate::tolerant::backup(&path);
+                        crate::tolerant::backup_bytes(&path, bytes);
                     }
                     read.value
                 }
                 None => {
-                    crate::tolerant::backup(&path);
+                    crate::tolerant::backup_bytes(&path, bytes);
                     Vec::new()
                 }
             },

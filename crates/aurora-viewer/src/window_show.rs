@@ -26,6 +26,12 @@
 //! start keeps it, and the taskbar button flashes instead. winit's flags
 //! are set after, visible first, so they never hide it again.
 //!
+//! A launch nobody waits for leaves the front and the keyboard to the user
+//! ([`leaves_front`]): on Windows its windows open behind every other one,
+//! not maximized, and neither rise nor move the cursor by themselves
+//! ([`stays_behind`]). Once the user has brought one in front, they are
+//! windows like any other ([`came_in_front`]).
+//!
 //! On macOS a window off the screen gets nothing to draw into: Metal gives
 //! an image to a window AppKit counts as visible alone. The window is on
 //! the screen from its creation there, but wholly transparent, which
@@ -33,14 +39,129 @@
 //! once it is shown. Where AppKit does not count it so, it is seen before
 //! its first frame rather than never ([`still_unseen`]).
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use winit::window::{Fullscreen, Window};
+use winit::error::{ExternalError, OsError};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Fullscreen, Window, WindowAttributes};
+
+/// `AURORA_NO_FOCUS=1|0`: this launch leaves the front to the user, or takes
+/// it whatever it is.
+pub const NO_FOCUS: &str = "AURORA_NO_FOCUS";
+
+/// Whether a launch leaves the front to the user, by its variable
+/// [`NO_FOCUS`], whether it is a capture and whether its title is that of an
+/// automated test.
+fn left_by(variable: Option<&str>, capture: bool, automated: bool) -> bool {
+    match variable.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => capture || automated,
+    }
+}
+
+/// Whether a launch that `leaves` the front to the user still does, one of its
+/// windows having come there (`came`) or not.
+fn still_left(leaves: bool, came: bool) -> bool {
+    leaves && !came
+}
+
+/// One of this launch's windows has had the focus.
+static CAME_IN_FRONT: AtomicBool = AtomicBool::new(false);
+
+/// One of this launch's windows has the focus: the user brought it in front,
+/// and its windows are from now on like any other.
+pub fn came_in_front() {
+    CAME_IN_FRONT.store(true, Ordering::Relaxed);
+}
+
+/// Whether this launch [`leaves_front`] and none of its windows has been in
+/// front since it started.
+pub fn left_behind() -> bool {
+    still_left(leaves_front(), CAME_IN_FRONT.load(Ordering::Relaxed))
+}
+
+/// Whether this launch leaves the front and the keyboard to the user: an
+/// automated capture, a title with the automation tag, or [`NO_FOCUS`].
+/// Windows only: elsewhere the window manager places the windows, and a
+/// covered window of a Mac gets nothing to draw into.
+pub fn leaves_front() -> bool {
+    static LEAVES: OnceLock<bool> = OnceLock::new();
+    *LEAVES.get_or_init(|| {
+        cfg!(windows)
+            && left_by(
+                std::env::var(NO_FOCUS).ok().as_deref(),
+                std::env::var_os("AURORA_CAPTURE").is_some(),
+                crate::cli::get().title.as_deref().is_some_and(crate::cli::automation_title),
+            )
+    })
+}
+
+/// Whether a window that opens or rises now stays behind the others: this
+/// launch is [`left_behind`], with no dialog of its own in front either.
+pub fn stays_behind() -> bool {
+    #[cfg(windows)]
+    {
+        left_behind() && !imp::ours_in_front()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// Shows a window opened hidden and `with_active(false)` behind every other
+/// one, without the keyboard.
+pub fn show_behind(window: &Window) {
+    #[cfg(windows)]
+    imp::put_behind(window);
+    window.set_visible(true);
+    // (winit shows it again for its own state, which may bring it back up)
+    #[cfg(windows)]
+    imp::put_behind(window);
+}
+
+/// Opens a window that shows at once: behind when it [`stays_behind`].
+pub fn create(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Window, OsError> {
+    if !stays_behind() {
+        return event_loop.create_window(attributes);
+    }
+    let window = event_loop.create_window(attributes.with_visible(false).with_active(false))?;
+    show_behind(&window);
+    Ok(window)
+}
+
+/// Brings a window in front, back from the taskbar; one that
+/// [`stays_behind`] only comes back from it.
+pub fn raise(window: &Window) {
+    #[cfg(windows)]
+    if stays_behind() {
+        imp::put_behind(window);
+        return;
+    }
+    window.set_minimized(false);
+    window.focus_window();
+}
+
+/// Moves the cursor within `window`; not while it [`stays_behind`], where the
+/// cursor is the user's, in another program.
+pub fn move_cursor(window: &Window, to: impl Into<winit::dpi::Position>) -> Result<(), ExternalError> {
+    if stays_behind() {
+        return Ok(());
+    }
+    window.set_cursor_position(to)
+}
 
 /// Whether the full screen waits for [`show`].
 pub const FULLSCREEN_ON_SHOW: bool = cfg!(target_os = "macos");
 
-/// Show the startup window, maximized when `maximized`, in that full screen.
+/// Show the startup window, maximized when `maximized`, in that full screen;
+/// behind the others and neither of those when it [`stays_behind`].
 pub fn show(window: &Window, maximized: bool, fullscreen: Option<Fullscreen>) {
+    if stays_behind() {
+        log::info!("startup window opened behind the others: this launch leaves the front to the user ({NO_FOCUS}=0 takes it)");
+        show_behind(window);
+        return;
+    }
     #[cfg(windows)]
     imp::show_native(window, maximized);
     #[cfg(target_os = "macos")]
@@ -158,7 +279,10 @@ mod imp {
         Foundation::HWND,
         UI::{
             Input::KeyboardAndMouse::SetFocus,
-            WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindow},
+            WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId, HWND_BOTTOM, IsIconic, SHOW_WINDOW_CMD, SW_SHOW, SW_SHOWMAXIMIZED,
+                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+            },
         },
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -169,14 +293,17 @@ mod imp {
         if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW }
     }
 
+    fn hwnd(window: &winit::window::Window) -> Option<HWND> {
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+            _ => None,
+        }
+    }
+
     pub fn show_native(window: &winit::window::Window, maximized: bool) {
-        let Ok(handle) = window.window_handle() else {
+        let Some(hwnd) = hwnd(window) else {
             return;
         };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = handle.hwnd.get() as HWND;
         // SAFETY: plain window manager calls on the window this thread
         // created; a refused foreground request returns false and nothing
         // else happens.
@@ -186,11 +313,193 @@ mod imp {
             SetFocus(hwnd);
         }
     }
+
+    /// Whether the window in front is one of this process.
+    pub fn ours_in_front() -> bool {
+        let mut process = 0;
+        // SAFETY: two read-only queries, with a valid out pointer; with no
+        // window in front the process stays 0, which is not ours.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+        process == std::process::id()
+    }
+
+    pub fn put_behind(window: &winit::window::Window) {
+        if let Some(hwnd) = hwnd(window) {
+            show_hwnd_behind(hwnd);
+        }
+    }
+
+    /// Shows a window, or brings it back from the taskbar, behind every
+    /// other one and without the keyboard.
+    pub fn show_hwnd_behind(hwnd: HWND) {
+        // SAFETY: plain window manager calls on a window of this thread;
+        // neither activates it.
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::{left_by, still_left};
+
+    #[test]
+    fn a_launch_brought_in_front_once_is_one_like_any_other() {
+        assert!(still_left(true, false), "nobody has looked at it");
+        assert!(!still_left(true, true), "the user brought it in front");
+        assert!(!still_left(false, false), "a launch for the user");
+    }
+
+    #[test]
+    fn captures_and_automated_tests_leave_the_front_to_the_user() {
+        assert!(left_by(None, true, false), "AURORA_CAPTURE");
+        assert!(left_by(None, false, true), "a title with the automation tag");
+        assert!(!left_by(None, false, false), "a launch for the user");
+    }
+
+    #[test]
+    fn the_variable_decides_over_the_kind_of_launch() {
+        assert!(left_by(Some("1"), false, false));
+        assert!(left_by(Some(" 1 "), false, false));
+        assert!(!left_by(Some("0"), true, true));
+        // anything else says nothing
+        assert!(left_by(Some(""), true, false));
+        assert!(!left_by(Some(""), false, false));
+    }
 }
 
 #[cfg(all(test, windows))]
 mod tests {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWMAXIMIZED};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, IsIconic, IsWindowVisible, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+        SW_SHOWNA, ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    /// A hidden window of this thread, off every screen.
+    fn window() -> HWND {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a system class, NUL-terminated names that outlive the
+        // call, no parent, menu or parameter.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                -32000,
+                -32000,
+                8,
+                8,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        hwnd
+    }
+
+    /// Whether `below` comes after `above` from front to back.
+    fn is_below(below: HWND, above: HWND) -> bool {
+        let mut at = above;
+        while !at.is_null() {
+            // SAFETY: a read-only query on a window handle; a window gone
+            // meanwhile gives none, which ends the walk.
+            at = unsafe { GetWindow(at, GW_HWNDNEXT) };
+            if at == below {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether Windows shows windows here at all: whether `plain`, just shown
+    /// by Windows' own call and none of our functions, is visible. In the
+    /// session of a service (a CI runner) it stays hidden, so the tests below
+    /// have nothing to look at.
+    fn shows_windows(plain: HWND) -> bool {
+        // SAFETY: a read-only query on a window of this thread.
+        let shows = unsafe { IsWindowVisible(plain) != 0 };
+        if !shows {
+            eprintln!("skipped: Windows shows no window in this session");
+        }
+        shows
+    }
+
+    #[test]
+    fn a_window_shown_behind_is_under_the_others_and_not_active() {
+        let other = window();
+        // SAFETY: shown where it is, without the focus.
+        unsafe { ShowWindow(other, SW_SHOWNA) };
+        if !shows_windows(other) {
+            // SAFETY: a window this thread created.
+            unsafe { DestroyWindow(other) };
+            return;
+        }
+        // (made after: in front of the other until it is put behind)
+        let shown = window();
+        assert!(is_below(other, shown));
+        super::imp::show_hwnd_behind(shown);
+        // SAFETY: read-only queries on windows of this thread.
+        let (visible, active) = unsafe { (IsWindowVisible(shown) != 0, GetActiveWindow()) };
+        let below = is_below(shown, other);
+        // SAFETY: windows this thread created.
+        unsafe {
+            DestroyWindow(shown);
+            DestroyWindow(other);
+        }
+        assert!(visible, "shown");
+        assert!(active != shown, "it took the keyboard");
+        assert!(below, "it came in front");
+    }
+
+    #[test]
+    fn a_window_back_from_the_taskbar_is_under_the_others_and_not_active() {
+        let (other, back) = (window(), window());
+        // SAFETY: shown where they are, one of them minimized, without the
+        // focus.
+        unsafe {
+            ShowWindow(other, SW_SHOWNA);
+            ShowWindow(back, SW_SHOWMINNOACTIVE);
+        }
+        if !shows_windows(other) {
+            // SAFETY: windows this thread created.
+            unsafe {
+                DestroyWindow(back);
+                DestroyWindow(other);
+            }
+            return;
+        }
+        // SAFETY: a read-only query on a window of this thread.
+        let was_minimized = unsafe { IsIconic(back) != 0 };
+        super::imp::show_hwnd_behind(back);
+        // SAFETY: read-only queries on windows of this thread.
+        let (minimized, active) = unsafe { (IsIconic(back) != 0, GetActiveWindow()) };
+        let below = is_below(back, other);
+        // SAFETY: windows this thread created.
+        unsafe {
+            DestroyWindow(back);
+            DestroyWindow(other);
+        }
+        assert!(was_minimized && !minimized, "back on the screen");
+        assert!(active != back, "it took the keyboard");
+        assert!(below, "it came in front");
+    }
 
     #[test]
     fn the_startup_window_is_shown_maximized_in_one_step() {

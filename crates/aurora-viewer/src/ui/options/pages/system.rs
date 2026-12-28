@@ -19,6 +19,7 @@ use super::super::COMBO_W;
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{Folder, FolderChoice};
 use crate::language_file::{Failure, Shown};
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 
 fn language_choices() -> &'static [(&'static str, String)] {
@@ -46,28 +47,33 @@ pub fn page(cx: &mut Cx) {
         let languages: Vec<_> = choices.iter().map(|(_, label)| label.as_str()).collect();
         cx.keywords(&languages.join(" "))
             .row(tr!("language-choice"), tr!("language-help"), &field!(language), |ui, s| {
-                let selected = if s.language == "default" || s.language.is_empty() {
-                    tr!("language-system")
+                let codes: Vec<_> = choices.iter().map(|(code, _)| *code).collect();
+                // the entry in use: the setting may hold another name of it
+                // ("uk-UA", from Debug Settings)
+                let current = if s.language == "default" || s.language.is_empty() {
+                    "default"
                 } else {
-                    let codes: Vec<_> = choices.iter().map(|(code, _)| *code).collect();
-                    let code = aurora_i18n::resolve_language(&s.language, "", &codes);
-                    choices
-                        .iter()
-                        .find(|(key, _)| *key == code)
-                        .map_or_else(|| aurora_i18n::text_in("en", "language-name"), |(_, label)| label.as_str())
+                    aurora_i18n::resolve_language(&s.language, "", &codes)
                 };
+                let entries = || {
+                    std::iter::once(("default", tr!("language-system"))).chain(choices.iter().map(|(code, label)| (*code, label.as_str())))
+                };
+                let selected = entries()
+                    .find(|(code, _)| *code == current)
+                    .map_or_else(|| aurora_i18n::text_in("en", "language-name"), |(_, label)| label);
                 let mut changed = false;
                 // greyed while the language file is used instead
                 ui.add_enabled_ui(!s.custom_language, |ui| {
                     egui::ComboBox::from_id_salt(ui.scope_id().with("ui-language"))
                         .width(COMBO_W)
                         .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            changed |= ui
-                                .selectable_value(&mut s.language, "default".to_owned(), tr!("language-system"))
-                                .changed();
-                            for (code, label) in choices {
-                                changed |= ui.selectable_value(&mut s.language, (*code).to_owned(), label).changed();
+                        .show_choices(ui, |ui| {
+                            for (code, label) in entries() {
+                                let chosen = crate::ui::widgets::choice_label(ui, code == current, label).clicked();
+                                if chosen && s.language != code {
+                                    code.clone_into(&mut s.language);
+                                    changed = true;
+                                }
                             }
                         })
                 })
@@ -275,7 +281,7 @@ pub fn page(cx: &mut Cx) {
         use crate::ui::widgets::{ActionKind, action_button};
         cx.link_as("system.remove_aurora").row_with(
             tr!("ui-options-remove-aurora"),
-            tr!("ui-options-remove-aurora-help"),
+            tr!("ui-options-remove-aurora-effect"),
             &Nothing,
             |ui, _, _, r| {
                 if action_button(

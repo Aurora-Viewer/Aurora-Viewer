@@ -182,7 +182,7 @@ fn cache(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
 fn hits(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
     let names = [
         tr!("monitor-hits-j2k"),
-        tr!("monitor-hits-bc7"),
+        tr!("monitor-hits-record"),
         tr!("monitor-row-meshes"),
         tr!("monitor-folder-objects"),
     ];
