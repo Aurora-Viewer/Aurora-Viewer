@@ -251,9 +251,8 @@ impl App {
             let dlss = self.options_ui.dlss_mode_shown(&self.settings);
             let (hint, first) = RoomSetting::hint(&self.settings, dlss, held);
             let body = aurora_i18n::tr!("ray-tracing-aside-hint", hint = hint);
-            let data = first.map_or(Data::None, Data::GraphicsRoom);
             let title = aurora_i18n::tr!("ray-tracing-aside-title");
-            self.say_ray_tracing(Kind::Alert, title, body, data);
+            self.say_ray_tracing(Kind::Alert, title, body, Data::GraphicsRoom(first));
         }
         let filming = self.director_filming();
         let hidden =
@@ -295,7 +294,7 @@ impl App {
     /// setting it names. False for another notice.
     pub(super) fn open_room_setting(&mut self, id: u64) -> bool {
         let setting = self.world.notifications.list.iter().find_map(|n| match n.data {
-            crate::world::notifications::Data::GraphicsRoom(setting) if n.id == id => Some(setting),
+            crate::world::notifications::Data::GraphicsRoom(setting) if n.id == id => setting,
             _ => None,
         });
         if let Some(setting) = setting {

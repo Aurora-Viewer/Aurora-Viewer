@@ -362,8 +362,9 @@ pub enum Data {
         blocked: bool,
     },
     /// Ray tracing is paused for want of video memory (app/busy_pause.rs):
-    /// its button opens Preferences on the first setting its text names.
-    GraphicsRoom(crate::room_setting::RoomSetting),
+    /// its button opens Preferences on the first setting its text names; no
+    /// button with none.
+    GraphicsRoom(Option<crate::room_setting::RoomSetting>),
     /// Our avatar complexity, and how many people around may not see us
     /// fully (AgentComplexity / AgentComplexityWithVisibility, notifytips
     /// with no log): a toast only, for ShowMyComplexityChanges seconds
