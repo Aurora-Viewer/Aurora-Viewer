@@ -48,13 +48,18 @@ impl RoomSetting {
         !s.texture_budget_auto && s.texture_budget_mb > TEXTURES_LEAST_MB && held > u64::from(TEXTURES_LEAST_MB) << 20
     }
 
-    /// What the notice says to lower, and the first setting it names, which
-    /// its button opens. None when there is nothing to lower.
-    pub fn hint(s: &Settings, dlss: bool, held: u64) -> Option<(String, Self)> {
+    /// What the notice says makes room: other programs closed first (a game
+    /// beside the viewer is often what fills the card), then what can be
+    /// lowered. With the first setting it names, which its button opens; none
+    /// when there is nothing to lower.
+    pub fn hint(s: &Settings, dlss: bool, held: u64) -> (String, Option<Self>) {
         let textures = RoomSetting::TextureMemory;
         let other = Self::textures(s, held).then(|| textures.name());
         let Some(first) = Self::world_size(s, dlss) else {
-            return other.map(|name| (tr!("ray-tracing-aside-lower", setting = name), textures));
+            return match other {
+                Some(name) => (tr!("ray-tracing-aside-lower", setting = name), Some(textures)),
+                None => (tr!("ray-tracing-aside-close").to_owned(), None),
+            };
         };
         let name = first.name();
         let text = match (first, other) {
@@ -67,7 +72,7 @@ impl RoomSetting {
                 tr!("ray-tracing-aside-mode-or", mode = name, other = other)
             }
         };
-        Some((text, first))
+        (text, Some(first))
     }
 }
 
@@ -77,7 +82,7 @@ mod tests {
 
     const HELD: u64 = 2 << 30;
 
-    fn hint(s: &Settings, dlss: bool, held: u64) -> Option<(String, RoomSetting)> {
+    fn hint(s: &Settings, dlss: bool, held: u64) -> (String, Option<RoomSetting>) {
         RoomSetting::hint(s, dlss, held)
     }
 
@@ -96,7 +101,7 @@ mod tests {
     #[test]
     fn the_notice_names_only_what_can_be_lowered_now() {
         use RoomSetting::*;
-        let first = |s: &Settings, dlss| hint(s, dlss, HELD).map(|(_, first)| first);
+        let first = |s: &Settings, dlss| hint(s, dlss, HELD).1;
         for textures in [false, true] {
             let rest = textures.then_some(TextureMemory);
             let mut s = settings(1, textures);
@@ -117,13 +122,20 @@ mod tests {
 
     #[test]
     fn the_textures_are_named_only_where_their_slider_frees_some() {
-        let named = |s: &Settings, held| hint(s, false, held).is_some_and(|(text, _)| text.contains(RoomSetting::TextureMemory.name()));
+        let named = |s: &Settings, held| hint(s, false, held).0.contains(RoomSetting::TextureMemory.name());
         let mut s = settings(1, true);
         assert!(named(&s, HELD));
         assert!(!named(&s, 200 << 20), "they hold less than its least");
         s.texture_budget_mb = TEXTURES_LEAST_MB;
         assert!(!named(&s, HELD), "at its lowest");
         assert!(!named(&settings(1, false), HELD), "automatic: no slider");
+    }
+
+    #[test]
+    fn other_programs_are_named_also_when_nothing_can_be_lowered() {
+        let mut s = settings(1, false);
+        s.render_scale_auto = true;
+        assert_eq!(hint(&s, false, HELD), (tr!("ray-tracing-aside-close").to_owned(), None));
     }
 
     #[test]
@@ -135,8 +147,13 @@ mod tests {
             let either = tr_in!(language, "ray-tracing-aside-lower-either", setting = "AAA", other = "BBB");
             let mode = tr_in!(language, "ray-tracing-aside-mode", mode = "AAA");
             let or = tr_in!(language, "ray-tracing-aside-mode-or", mode = "AAA", other = "BBB");
+            let close = tr_in!(language, "ray-tracing-aside-close").to_owned();
+            // (each says to close other programs first, in the same words)
+            let programs: String = close.chars().take(close.chars().count() * 3 / 4).collect();
             for text in [&lower, &either, &mode, &or] {
-                assert!(text.contains("AAA"), "{language}: {text}");
+                assert!(text.contains("AAA") && text.starts_with(&programs), "{language}: {text}");
+            }
+            for text in [&close, &lower, &either, &mode, &or] {
                 assert!(
                     tr_in!(language, "ray-tracing-aside-hint", hint = text.as_str()).contains(text.as_str()),
                     "{language}"

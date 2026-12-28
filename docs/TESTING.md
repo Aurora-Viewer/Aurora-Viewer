@@ -7997,8 +7997,9 @@ both open states and the selection count. Capture at frame 620.
   and it comes back at the next reading with room.
   While 3D drawing is paused behind another window
   (`AURORA_DEMO_BUSY_PAUSE`) it is not tried.
-  The notification names the settings that can be lowered now, and its
-  button opens Preferences › Graphics on the first of them. A photo, a
+  The notification says to close other programs that use the graphics card
+  or to lower the settings that can be lowered now, and its button opens
+  Preferences › Graphics on the first of them (no button with none). A photo, a
   360° picture or a film of the Director started meanwhile is taken at once,
   and a notification says it was taken without ray tracing: at each picture
   once it is drawn, once for an outfit batch, once for a film, at its start

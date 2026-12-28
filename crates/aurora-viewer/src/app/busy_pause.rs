@@ -249,10 +249,9 @@ impl App {
         if self.ray_tracing_aside.update(aside, self.settings.ray_tracing, now) {
             use crate::world::notifications::{Data, Kind};
             let dlss = self.options_ui.dlss_mode_shown(&self.settings);
-            let (body, data) = match RoomSetting::hint(&self.settings, dlss, held) {
-                Some((hint, first)) => (aurora_i18n::tr!("ray-tracing-aside-hint", hint = hint), Data::GraphicsRoom(first)),
-                None => (aurora_i18n::tr!("ray-tracing-aside").to_owned(), Data::None),
-            };
+            let (hint, first) = RoomSetting::hint(&self.settings, dlss, held);
+            let body = aurora_i18n::tr!("ray-tracing-aside-hint", hint = hint);
+            let data = first.map_or(Data::None, Data::GraphicsRoom);
             let title = aurora_i18n::tr!("ray-tracing-aside-title");
             self.say_ray_tracing(Kind::Alert, title, body, data);
         }
