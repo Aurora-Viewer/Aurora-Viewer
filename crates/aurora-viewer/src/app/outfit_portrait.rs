@@ -257,7 +257,7 @@ impl App {
         s.shot = None;
         s.hd_confirm = None;
         s.shot_wanted = false;
-        self.camera = s.camera.clone();
+        self.camera.restore_snapshot(s.camera.clone());
         self.world.agent.yaw = s.yaw;
         self.world.agent.pitch = s.pitch;
         // (bumped past what it is now: the scene flags every object again)

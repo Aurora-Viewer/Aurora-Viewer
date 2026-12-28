@@ -172,6 +172,45 @@ pub(super) struct PendingContents {
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
 }
 
+impl McpBridge {
+    pub(crate) fn record_contents_copy_created(&mut self, request_id: Uuid, folder: Uuid) {
+        let mut matched = false;
+        for p in &mut self.pending_contents {
+            if let Stage::Copied {
+                request_id: id,
+                resolved_folder,
+                last_checked_gen,
+                ..
+            } = &mut p.stage
+                && *id == request_id
+            {
+                *resolved_folder = Some(folder);
+                *last_checked_gen = None;
+                matched = true;
+            }
+        }
+        let owned = self.mcp_owned_copy_requests.remove(&request_id);
+        if !matched && owned {
+            self.early_copied_folders.insert(request_id, Ok(folder));
+        }
+    }
+
+    pub(crate) fn record_contents_copy_failed(&mut self, request_id: Uuid, reason: String) {
+        for p in &mut self.pending_contents {
+            if let Stage::Copied { request_id: id, error, .. } = &mut p.stage
+                && *id == request_id
+            {
+                self.mcp_owned_copy_requests.remove(&request_id);
+                *error = Some(reason);
+                return;
+            }
+        }
+        if self.mcp_owned_copy_requests.remove(&request_id) {
+            self.early_copied_folders.insert(request_id, Err(reason));
+        }
+    }
+}
+
 fn masks(m: u32) -> Value {
     json!({
         "copy": (m & perm::COPY) != 0,
@@ -293,36 +332,11 @@ impl App {
     }
 
     pub(crate) fn mcp_on_contents_copy_created(&mut self, request_id: Uuid, folder: Uuid) {
-        let mut matched = false;
-        for p in &mut self.mcp_bridge.pending_contents {
-            if let Stage::Copied {
-                request_id: id,
-                resolved_folder,
-                last_checked_gen,
-                ..
-            } = &mut p.stage
-                && *id == request_id
-            {
-                *resolved_folder = Some(folder);
-                *last_checked_gen = None;
-                matched = true;
-            }
-        }
-        if !matched {
-            self.mcp_bridge.early_copied_folders.insert(request_id, Ok(folder));
-        }
+        self.mcp_bridge.record_contents_copy_created(request_id, folder);
     }
 
     pub(crate) fn mcp_on_contents_copy_failed(&mut self, request_id: Uuid, reason: String) {
-        for p in &mut self.mcp_bridge.pending_contents {
-            if let Stage::Copied { request_id: id, error, .. } = &mut p.stage
-                && *id == request_id
-            {
-                *error = Some(reason);
-                return;
-            }
-        }
-        self.mcp_bridge.early_copied_folders.insert(request_id, Err(reason));
+        self.mcp_bridge.record_contents_copy_failed(request_id, reason);
     }
 
     /// Correlates a `NetEvent::InventoryContentSaved` reply for a task notecard
@@ -359,6 +373,10 @@ impl App {
                 DEADLINE
             };
             if now.duration_since(p.started) > deadline {
+                if let Stage::Copied { request_id, .. } = &p.stage {
+                    self.mcp_bridge.mcp_owned_copy_requests.remove(request_id);
+                    self.mcp_bridge.early_copied_folders.remove(request_id);
+                }
                 let what = match &p.stage {
                     Stage::Fetch { .. } => "the object's contents never arrived",
                     Stage::Copied { .. } => "the folder was made but not every item arrived in it",

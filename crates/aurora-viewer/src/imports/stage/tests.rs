@@ -430,3 +430,33 @@ fn a_staged_local_preview_comes_back_when_its_row_leaves() {
     let back = imports.entries.iter().find(|entry| entry.id == id).expect("local preview");
     assert!(back.twin_of.is_none() && !back.staged);
 }
+
+#[test]
+fn set_local_mesh_auto_reload_updates_staged_watch_owner_and_skips_hidden_twin() {
+    let world = world();
+    let mut mesh = local(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture())));
+    mesh.local_live = true;
+    mesh.watch = Some(crate::imports::local::Watch::stamped(vec![mesh.path.clone()]));
+    let local_id = mesh.id;
+    let mut imports = Imports {
+        entries: vec![mesh],
+        ..Default::default()
+    };
+    assert_eq!(
+        imports.stage_local_entry(local_id, &world, &Default::default(), &Preferences::default()),
+        1
+    );
+    let row = imports.active.expect("staged row");
+
+    assert_eq!(imports.set_local_mesh_auto_reload(false), 1);
+    let copy = imports.entries.iter().find(|e| e.id == row).expect("staged row");
+    let twin = imports.entries.iter().find(|e| e.id == local_id).expect("hidden twin");
+    assert!(!copy.local_live, "staged watch owner should turn off");
+    assert!(!twin.local_live, "hidden twin should remain off");
+
+    assert_eq!(imports.set_local_mesh_auto_reload(true), 1);
+    let copy = imports.entries.iter().find(|e| e.id == row).expect("staged row");
+    let twin = imports.entries.iter().find(|e| e.id == local_id).expect("hidden twin");
+    assert!(copy.local_live, "staged watch owner should turn back on");
+    assert!(!twin.local_live, "hidden twin must stay off while staged");
+}

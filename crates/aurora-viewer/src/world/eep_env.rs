@@ -266,6 +266,16 @@ struct Outside {
     pending: VecDeque<Pending>,
 }
 
+/// Snapshot of the user's local environment choice (applied local state, active
+/// preset index, and any in-flight asset loads) so temporary overrides such as
+/// MCP lease rollbacks restore pending user choices verbatim.
+#[derive(Debug, Clone, Default)]
+pub struct LocalEnvSnapshot {
+    local: Option<LocalEnv>,
+    preset: u8,
+    pending: VecDeque<Pending>,
+}
+
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 
@@ -979,35 +989,41 @@ impl EnvSelector {
         self.drop_preset();
     }
 
-    /// Snapshots the current local environment (sky, water, day cycle, origin)
-    /// so temporary overrides (such as MCP lease rollbacks) can restore it verbatim.
-    pub fn snapshot_local(&self) -> Option<LocalEnv> {
-        self.local.clone()
+    /// Snapshots the current local environment (sky, water, day cycle, preset,
+    /// and any in-flight pending loads) so temporary overrides (such as MCP
+    /// lease rollbacks) can restore the user's choice verbatim.
+    pub fn snapshot_local(&self) -> LocalEnvSnapshot {
+        LocalEnvSnapshot {
+            local: self.local.clone(),
+            preset: self.local_preset,
+            pending: self.pending.clone(),
+        }
     }
 
-    /// Restores a previously snapshotted local environment verbatim (clearing
-    /// any pending local loads). Returns `false` if RLVa currently locks the
-    /// environment and restoration was refused.
-    pub fn restore_local_snapshot(&mut self, prev: Option<LocalEnv>) -> bool {
+    /// Restores a previously snapshotted local environment verbatim (including
+    /// any pending user asset loads and active preset). Returns `false` if RLVa
+    /// currently locks the environment and restoration was refused.
+    pub fn restore_local_snapshot(&mut self, prev: LocalEnvSnapshot) -> bool {
         if self.rlva_locked {
             return false;
         }
-        self.pending.clear();
-        let restored_preset = prev.as_ref().and_then(|l| l.sky.as_ref()).and_then(|(orig, _)| match orig {
-            LocalOrigin::Preset(p) => Some(*p),
-            _ => None,
+        self.generation += 1;
+        self.local = prev.local.map(|mut l| {
+            l.generation = self.generation;
+            l
         });
-        self.local = prev;
+        self.pending = prev.pending;
         self.note_local_choice();
-        if let Some(p) = restored_preset {
-            if self.local_preset != p {
-                self.local_preset = p;
+        if prev.preset != 0 {
+            if self.local_preset != prev.preset {
+                self.local_preset = prev.preset;
                 self.preset_moved = true;
             }
             self.preset_dropped = false;
         } else {
             self.drop_preset();
         }
+        self.drain_pending();
         true
     }
 
@@ -3415,5 +3431,32 @@ pub(super) mod tests {
         sel.sync_time_of_day(&mut tod);
         assert_eq!(tod, 1);
         assert!(!sel.local_loading(), "restoring preset 1 must not queue a redundant asset load");
+    }
+
+    #[test]
+    fn restore_local_snapshot_preserves_pending_user_environment_choice() {
+        let mut sel = region_selector();
+        // User picks preset 2 (Midday), whose asset has not finished loading yet.
+        sel.set_time_of_day(2);
+        let asset = crate::world::env::time_of_day_sky(2).expect("preset 2 has library sky");
+        assert!(sel.local_loading(), "preset 2 should be pending before asset arrives");
+        assert_eq!(sel.local_preset, 2);
+
+        let snap = sel.snapshot_local();
+        // Temporary MCP override replaces the environment with shared/sunset.
+        sel.clear_local();
+        assert!(!sel.local_loading());
+        assert_eq!(sel.local_preset, 0);
+
+        // Rollback restores the user's pending load and preset.
+        assert!(sel.restore_local_snapshot(snap));
+        assert!(sel.local_loading(), "user's pending load must be preserved");
+        assert_eq!(sel.local_preset, 2);
+
+        // When the asset finally arrives, the user's preset applies cleanly.
+        sel.on_settings(asset, Some(sky_asset(1.6)));
+        sel.frame(&input(1.0));
+        assert!(sel.has_local());
+        assert!(!sel.local_loading());
     }
 }

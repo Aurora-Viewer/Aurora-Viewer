@@ -14381,7 +14381,7 @@ impl App {
             self.last_tap = None;
             self.vr_focused = false;
             self.joystick.active = false;
-            self.camera = camera;
+            self.camera.restore_snapshot(camera);
             self.release_cursor(false);
             gfx.renderer.cut_motion_history();
         }
@@ -24969,7 +24969,7 @@ impl App {
                     && !self.wearable_ui.open
                     && let Some(camera) = self.shape_camera.take()
                 {
-                    self.camera = camera;
+                    self.camera.restore_snapshot(camera);
                 }
                 timed!("physics_window", self.physics_window(&ctx, &p));
                 timed!("wearable_window", self.wearable_window(&ctx, &p));
@@ -31126,7 +31126,9 @@ impl ApplicationHandler for App {
                 w.request_redraw();
             }
             if self.gfx.is_none() || self.last_frame.elapsed() >= Duration::from_millis(50) {
-                self.update_mcp_bridge(None);
+                let mut gfx = self.gfx.take();
+                self.update_mcp_bridge(gfx.as_mut().map(|g| &mut g.renderer));
+                self.gfx = gfx;
             }
         }
         self.between.turn("loop_calls");

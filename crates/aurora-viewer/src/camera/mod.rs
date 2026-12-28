@@ -2032,6 +2032,42 @@ impl Camera {
         true
     }
 
+    /// Restores a previously cloned camera snapshot (e.g. when leaving the
+    /// shape editor, outfit portrait, or VR) without reviving an agent-owned
+    /// free camera slot that was released or superseded in the meantime.
+    pub fn restore_snapshot(&mut self, mut snapshot: Camera) {
+        let live_free = self.free;
+        let live_saved_user_free = self.saved_user_free;
+        let max_slot_id = self.next_free_slot_id.max(snapshot.next_free_slot_id);
+        if let Some(snap_slot) = snapshot.free
+            && snap_slot.for_agent
+        {
+            let still_same_agent = live_free.is_some_and(|cur| cur.for_agent && cur.slot_id == snap_slot.slot_id);
+            if !still_same_agent {
+                if live_free.is_some() {
+                    snapshot.free = live_free;
+                    snapshot.saved_user_free = live_saved_user_free;
+                } else if let Some(user_cam) = snapshot.saved_user_free.take() {
+                    let next_id = max_slot_id.wrapping_add(1).max(1);
+                    snapshot.next_free_slot_id = next_id;
+                    snapshot.free = Some(FreeSlot {
+                        camera: user_cam,
+                        for_agent: false,
+                        slot_id: next_id,
+                        exact_target: None,
+                    });
+                    snapshot.position = user_cam.position;
+                    snapshot.target = user_cam.position + user_cam.forward();
+                } else {
+                    snapshot.free = None;
+                }
+            }
+        }
+        let preserved_next = max_slot_id.max(snapshot.next_free_slot_id);
+        *self = snapshot;
+        self.next_free_slot_id = preserved_next;
+    }
+
     pub fn end_free(&mut self, s: &CameraSettings) {
         self.saved_user_free = None;
         if self.free.take().is_some() {
@@ -11394,6 +11430,45 @@ mod tests {
             aimed_dir.dot((aimed - eye).normalize()) > 0.999,
             "aim_at() should persist across update(), got target {:?}",
             cam.target
+        );
+    }
+
+    #[test]
+    fn restore_snapshot_does_not_revive_released_agent_camera() {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let s = CameraSettings::default();
+        let mut cam = Camera::default();
+        let user_pos = Vec3::new(100.0, 100.0, 30.0);
+        cam.start_free(&mut w.agent, &s);
+        cam.free_mut().expect("user free camera").position = user_pos;
+        let slot = cam.set_free_view(Vec3::new(128.0, 128.0, 25.0), Vec3::new(128.0, 138.0, 25.0), &mut w.agent, &s);
+        assert!(cam.free_for_agent());
+
+        // Editor snapshots camera while the agent free camera is active.
+        let snapshot = cam.clone();
+        // Agent releases its free camera while the editor is open (restoring user free cam),
+        // then user exits free camera too.
+        assert!(cam.end_agent_free(slot, &s));
+        assert!(!cam.free_for_agent());
+        cam.end_free(&s);
+        assert!(cam.free().is_none());
+
+        // Restoring the editor snapshot must NOT revive the released agent free slot;
+        // it falls back to the saved user free camera from the snapshot.
+        cam.restore_snapshot(snapshot);
+        assert!(!cam.free_for_agent(), "released agent camera must not be revived");
+        let restored = cam.free().expect("saved user free camera preserved");
+        assert!(restored.position.abs_diff_eq(user_pos, 1e-4));
+
+        // Without a saved user free camera, restoring leaves free camera cleared.
+        let mut cam2 = Camera::default();
+        let slot2 = cam2.set_free_view(Vec3::new(128.0, 128.0, 25.0), Vec3::new(128.0, 138.0, 25.0), &mut w.agent, &s);
+        let snap2 = cam2.clone();
+        assert!(cam2.end_agent_free(slot2, &s));
+        cam2.restore_snapshot(snap2);
+        assert!(
+            cam2.free().is_none(),
+            "released agent camera with no user free cam must stay cleared"
         );
     }
 }

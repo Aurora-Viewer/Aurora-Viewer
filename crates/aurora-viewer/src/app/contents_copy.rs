@@ -417,12 +417,26 @@ impl App {
             wear: None,
         };
         let request = refresh_copy(request, &self.build, &self.world)?;
-        self.create_contents_folder(request)
-            .ok_or_else(|| "the folder could not be made".to_owned())
+        let id = Uuid::new_v4();
+        self.mcp_bridge.mcp_owned_copy_requests.insert(id);
+        match self.create_contents_folder_with_id(id, request) {
+            Some(created) => Ok(created),
+            None => {
+                self.mcp_bridge.mcp_owned_copy_requests.remove(&id);
+                let reason = match self.mcp_bridge.early_copied_folders.remove(&id) {
+                    Some(Err(reason)) => reason,
+                    _ => "the folder could not be made".to_owned(),
+                };
+                Err(reason)
+            }
+        }
     }
 
     fn create_contents_folder(&mut self, request: CopyRequest) -> Option<Uuid> {
-        let id = Uuid::new_v4();
+        self.create_contents_folder_with_id(Uuid::new_v4(), request)
+    }
+
+    fn create_contents_folder_with_id(&mut self, id: Uuid, request: CopyRequest) -> Option<Uuid> {
         let name = crate::build::task_inventory::contents_folder_name(&request.name);
         self.inventory_ui
             .begin_contents_copy(id, aurora_i18n::tr!("contents-copy-requested", folder = name.as_str()));

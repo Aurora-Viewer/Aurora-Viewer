@@ -494,7 +494,8 @@ pub struct McpBridge {
     pending_script_inspects: VecDeque<PendingScriptInspect>,
     pending_script_creations: VecDeque<PendingScriptCreation>,
     pending_contents: VecDeque<contents::PendingContents>,
-    early_copied_folders: HashMap<Uuid, Result<Uuid, String>>,
+    pub(crate) mcp_owned_copy_requests: HashSet<Uuid>,
+    pub(crate) early_copied_folders: HashMap<Uuid, Result<Uuid, String>>,
     pending_takes: VecDeque<PendingTake>,
     claimed_take_item_ids: HashSet<Uuid>,
     pending_saves: VecDeque<PendingSaveToContents>,
@@ -512,7 +513,7 @@ pub struct McpBridge {
     claimed_duplicate_ids: HashSet<u32>,
     pending_media_edits: VecDeque<building::PendingMediaEdit>,
     rez_probed_uuids: HashSet<Uuid>,
-    pre_lease_local_env: Option<Option<crate::world::eep_env::LocalEnv>>,
+    pre_lease_local_env: Option<crate::world::eep_env::LocalEnvSnapshot>,
     pending_folder_creates: VecDeque<inv_tools::PendingFolderCreate>,
     pending_inv_moves: VecDeque<inv_tools::PendingInvMove>,
     pending_inv_renames: VecDeque<inv_tools::PendingInvRename>,
@@ -2388,18 +2389,25 @@ impl App {
                 }))));
             }
             ViewerRequest::EventsRead { after } => {
-                let (events, last_seq) = match &self.mcp_bridge.events {
-                    Some(bus) => {
-                        let (evs, _, last, _) = bus.read_for_session("default", Some(after), None, 200);
-                        (evs.into_iter().map(|e| e.to_json()).collect::<Vec<Value>>(), last)
-                    }
-                    None => (Vec::new(), 0),
+                let resp = match &self.mcp_bridge.events {
+                    Some(bus) => match bus.read_for_session("default", Some(after), None, 200) {
+                        Ok((evs, _, last, _)) => {
+                            let events: Vec<Value> = evs.into_iter().map(|e| e.to_json()).collect();
+                            Ok(ViewerResponse::Json(json!({
+                                "count": events.len(),
+                                "last_seq": last,
+                                "events": events,
+                            })))
+                        }
+                        Err(e) => Err(e),
+                    },
+                    None => Ok(ViewerResponse::Json(json!({
+                        "count": 0,
+                        "last_seq": 0,
+                        "events": [],
+                    }))),
                 };
-                let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                    "count": events.len(),
-                    "last_seq": last_seq,
-                    "events": events,
-                }))));
+                let _ = reply_tx.send(resp);
             }
             ViewerRequest::RadarScanAvatars { max_radius_m, limit } => {
                 self.world.objects.refresh_labelled();
@@ -9113,7 +9121,7 @@ impl App {
                 .or_else(|| self.world.social.avatar_names.complete(&p.agent_id))
                 .unwrap_or_else(|| p.agent_id.to_string());
 
-            let user_volume = self.voice.user_volume(&p.agent_id);
+            let user_volume = self.world.calls.volume(&p.agent_id);
             let user_muted = self.voice.is_muted(&p.agent_id);
 
             list.push(json!({
@@ -9441,7 +9449,7 @@ mod tests {
             ..Default::default()
         };
         bridge.push_event("region", "RegionRestart", serde_json::json!({ "seconds": 120 }));
-        let (evs, _, last_seq, _) = bus.read_for_session("agent-1", None, None, 10);
+        let (evs, _, last_seq, _) = bus.read_for_session("agent-1", None, None, 10).unwrap();
         assert_eq!(last_seq, 1);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].source, "region");
@@ -10088,5 +10096,25 @@ mod tests {
         assert!(second.is_some());
         assert_eq!(second.unwrap().0.as_deref(), Some("B"));
         assert!(mgr.claimed_local_ids.is_empty(), "claims clear once pending_rez drains");
+    }
+
+    #[test]
+    fn contents_copy_callbacks_only_buffer_mcp_owned_requests() {
+        let mut bridge = super::McpBridge::default();
+        let ui_req = Uuid::new_v4();
+        let ui_folder = Uuid::new_v4();
+        bridge.record_contents_copy_created(ui_req, ui_folder);
+        bridge.record_contents_copy_failed(Uuid::new_v4(), "ui err".into());
+        assert!(
+            bridge.early_copied_folders.is_empty(),
+            "ordinary UI copy callbacks must not leak into early_copied_folders"
+        );
+
+        let mcp_req = Uuid::new_v4();
+        let mcp_folder = Uuid::new_v4();
+        bridge.mcp_owned_copy_requests.insert(mcp_req);
+        bridge.record_contents_copy_created(mcp_req, mcp_folder);
+        assert_eq!(bridge.early_copied_folders.remove(&mcp_req), Some(Ok(mcp_folder)));
+        assert!(!bridge.mcp_owned_copy_requests.contains(&mcp_req));
     }
 }

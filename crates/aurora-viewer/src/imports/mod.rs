@@ -1725,12 +1725,23 @@ impl Imports {
     }
 
     /// Applies `local_mesh_auto_reload` to importer load preferences and all
-    /// currently loaded local mesh preview entries, returning how many entries updated.
+    /// currently loaded local mesh preview watch owners (including staged upload
+    /// rows whose hidden local twin delegated its watch), returning how many
+    /// entries updated.
     pub(crate) fn set_local_mesh_auto_reload(&mut self, enabled: bool) -> usize {
         self.load_preferences.local_mesh_auto_reload = enabled;
+        let staged_owners: HashSet<Uuid> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.staged)
+            .filter_map(|entry| entry.twin_of)
+            .collect();
         let mut updated = 0usize;
         for entry in &mut self.entries {
-            if entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
+            if matches!(entry.source, Some(Source::Mesh(_)))
+                && entry.twin_of.is_none()
+                && (entry.local || staged_owners.contains(&entry.id))
+            {
                 entry.local_live = enabled;
                 updated += 1;
             }

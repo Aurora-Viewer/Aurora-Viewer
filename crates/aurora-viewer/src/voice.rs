@@ -717,11 +717,6 @@ impl Voice {
     pub fn is_muted(&self, id: &Uuid) -> bool {
         self.mcp_muted.contains(id) || self.links().any(|link| link.muted.contains(id))
     }
-
-    /// Get a resident's current volume setting.
-    pub fn user_volume(&self, id: &Uuid) -> f32 {
-        self.links().find_map(|link| link.volumes.get(id).copied()).unwrap_or(0.5)
-    }
 }
 
 /// `MAX_AUDIO_DIST` (indra/newview/llvoicewebrtc.cpp): how far voice is heard.

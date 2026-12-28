@@ -9,17 +9,28 @@ use super::{App, FOV_SEND_EPSILON, Screen};
 use aurora_net::NetCommand;
 use std::time::{Duration, Instant};
 
-pub(super) fn headless_frame_input(dt: f32, aspect: f32, now: Instant, draw_distance: f32, region_width: f32) -> crate::camera::FrameInput {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn headless_frame_input(
+    dt: f32,
+    aspect: f32,
+    now: Instant,
+    draw_distance: f32,
+    region_width: f32,
+    eye_offset: Option<glam::Vec3>,
+    eye_midpoint: Option<glam::Vec3>,
+    follow_joint_offset: Option<glam::Vec3>,
+    head_offset: Option<glam::Vec3>,
+) -> crate::camera::FrameInput {
     crate::camera::FrameInput {
         dt,
         now,
         steering: false,
         build_mode: false,
         edit_tracking: None,
-        eye_offset: None,
-        eye_midpoint: None,
-        follow_joint_offset: None,
-        head_offset: None,
+        eye_offset,
+        eye_midpoint,
+        follow_joint_offset,
+        head_offset,
         draw_distance,
         region_width,
         aspect,
@@ -102,7 +113,25 @@ impl App {
             self.follow_awaited_zoom();
 
             let region_width = self.world.main().map_or(256.0, |r| r.heightmap.size_x as f32);
-            let frame = headless_frame_input(dt, self.camera_aspect(), world_now(), self.settings.draw_distance, region_width);
+            let eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
+            let eye_midpoint = self.scene.eyes_midpoint_offset(&self.world, &self.world.agent_id);
+            let follow_joint_offset = self
+                .settings
+                .camera
+                .third_person_follow_joint
+                .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
+            let head_offset = self.scene.head_offset(&self.world, &self.world.agent_id);
+            let frame = headless_frame_input(
+                dt,
+                self.camera_aspect(),
+                world_now(),
+                self.settings.draw_distance,
+                region_width,
+                eye_offset,
+                eye_midpoint,
+                follow_joint_offset,
+                head_offset,
+            );
             self.camera.update(&mut self.world, &self.settings.camera, &frame);
             if !frozen {
                 self.world.agent.body_turn = self.world.update_bodies(
@@ -209,7 +238,7 @@ mod tests {
         let mut camera = Camera::default();
         camera.on_teleport_arrival(&settings, false);
 
-        let frame = headless_frame_input(1.0 / 30.0, 1.0, Instant::now(), 192.0, 256.0);
+        let frame = headless_frame_input(1.0 / 30.0, 1.0, Instant::now(), 192.0, 256.0, None, None, None, None);
         camera.update(&mut world, &settings, &frame);
         let controls = world.agent.controls(&MoveInput::default(), &camera, 192.0);
 
@@ -235,7 +264,7 @@ mod tests {
         settings.fov = new_fov;
         camera.fov_y = new_fov;
 
-        let frame = headless_frame_input(1.0 / 30.0, 16.0 / 9.0, Instant::now(), 128.0, 256.0);
+        let frame = headless_frame_input(1.0 / 30.0, 16.0 / 9.0, Instant::now(), 128.0, 256.0, None, None, None, None);
         camera.update(&mut world, &settings, &frame);
         let controls = world.agent.controls(&MoveInput::default(), &camera, 128.0);
 
@@ -287,5 +316,28 @@ mod tests {
         let step2 = pilot.step(start + Vec3::new(0.2, 0.0, 0.0), world.agent.yaw, 1.0 / 30.0);
         assert!(step2.finish.is_none());
         assert_ne!(step2.flags & (control::AT_POS | control::NUDGE_AT_POS), 0);
+    }
+
+    #[test]
+    fn headless_frame_input_preserves_posed_eye_offsets() {
+        let eye = Vec3::new(0.1, 0.0, 0.72);
+        let mid = Vec3::new(0.08, 0.0, 0.70);
+        let follow = Vec3::new(0.0, 0.0, 0.55);
+        let head = Vec3::new(0.02, 0.0, 0.68);
+        let frame = headless_frame_input(
+            1.0 / 30.0,
+            16.0 / 9.0,
+            Instant::now(),
+            128.0,
+            256.0,
+            Some(eye),
+            Some(mid),
+            Some(follow),
+            Some(head),
+        );
+        assert_eq!(frame.eye_offset, Some(eye));
+        assert_eq!(frame.eye_midpoint, Some(mid));
+        assert_eq!(frame.follow_joint_offset, Some(follow));
+        assert_eq!(frame.head_offset, Some(head));
     }
 }
