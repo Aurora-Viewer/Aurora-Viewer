@@ -2714,7 +2714,7 @@ fn contact_visibility(frag: vec2<f32>) -> f32 {
 // map a fifth dark is in the shade, where it went by behind it (`.a`) a map
 // over half dark; and where the map is lit there is no shadow, as beside a
 // thin thing.
-fn contact_light(light: f32, frag: vec2<f32>) -> f32 {
+fn contact_light(light: f32, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     if (!SHADOW_PATH || !SCREEN_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
         return light;
     }
@@ -2727,7 +2727,7 @@ fn contact_light(light: f32, frag: vec2<f32>) -> f32 {
     let dark = 1.0 - light;
     let guess = max(mask.b * smoothstep(0.02, 0.2, dark), mask.a * smoothstep(0.05, 0.6, dark));
     let shade = max(mask.r, guess);
-    return min(light, 1.0 - shade * contact_share * contact_facing());
+    return min(light, 1.0 - shade * contact_share * contact_facing(n));
 }
 
 // How much of the contact shadow a surface takes where the light grazes it:
@@ -2742,13 +2742,17 @@ fn contact_light(light: f32, frag: vec2<f32>) -> f32 {
 // (grid report of 2026-12-27). By the smooth normal it is gone before the
 // first face turns. A flat surface (the ground under a low sun) has no such
 // faces and keeps all of it.
+//
+// `n` is the shading's normal: the smooth one is the mesh's as it is stored,
+// away from the eye on the inside of a double-sided cape or skirt, whose
+// light goes by the side seen (object.wgsl `eval_material_base`).
 const CONTACT_GRAZE: f32 = 0.25;
 
-fn contact_facing() -> f32 {
+fn contact_facing(n: vec3<f32>) -> f32 {
     if (dot(shadow_smooth, shadow_smooth) < 0.5) {
         return 1.0;
     }
-    let height = dot(shadow_smooth, frame.sun_dir.xyz);
+    let height = dot(shadow_smooth * sign(dot(shadow_smooth, n)), frame.sun_dir.xyz);
     return mix(smoothstep(0.0, CONTACT_GRAZE, height), 1.0, shadow_flat);
 }
 
@@ -2938,7 +2942,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         return s;
     }
     if (contact_share > 0.0) {
-        s = contact_light(s, frag);
+        s = contact_light(s, n, frag);
     }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide
     // under N.L: `classic_shadowed` and `ll_classic_pbr` lift it there)

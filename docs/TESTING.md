@@ -6859,7 +6859,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
-| `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, or an arm beside a hip, close up or from 40 cm (contact shadows) |
+| `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round`, `cape` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, the inside of a double-sided sheet, or an arm beside a hip, close up or from 40 cm (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
@@ -7580,7 +7580,7 @@ both open states and the selection count. Capture at frame 620.
   (frame 780 at 60 fps), the ground under the hovering shoe takes its
   contact shadow; with `AURORA_CONTACT_SHADOWS=shell` it stays lit, a
   thin dark line along the sole's edge.
-- **`AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|arm[:near]`** (`demo_contact_shadows.rs`):
+- **`AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|cape|arm[:near]`** (`demo_contact_shadows.rs`):
   what the sun's contact shadows have to get right, close up on a pale level
   plate at (100, 100). A capture holds the view, which looks east:
   `AURORA_DEMO_SUN=10,65` puts the sun ahead of it, `170,65` behind.
@@ -7603,6 +7603,8 @@ both open states and the selection count. Capture at frame 620.
   - `round`, under `60,50` and `100,25`: the shadows of the belt and of the cap
     fade out where the ball turns from the light, with no steps along its
     faces.
+  - `cape`, under `160,35`: the rod and the balls cast on the inside of the
+    sheet, from right behind them.
   - `arm`, under `80,60` and `110,30`: the arm's shadow on the hip is the
     shadow map's (as with `AURORA_CONTACT_SHADOWS=0`), with no dark patch cut
     out of it. The same on the demo's avatar, whose arms sway: with

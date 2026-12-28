@@ -1,6 +1,6 @@
-//! AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|arm[:near]: what the sun's contact
-//! shadows have to get right, close up (aurora-render `contact_shadows.rs`),
-//! on a pale level plate at (100, 100), away from the plaza.
+//! AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|cape|arm[:near]: what the
+//! sun's contact shadows have to get right, close up (aurora-render
+//! `contact_shadows.rs`), on a pale level plate at (100, 100), away from the plaza.
 //!
 //! - `paws` (or `1`): two paws on the ground, their toes and claws 1 to 2 cm
 //!   over it. From above, the ground right under a toe lies further from the
@@ -16,7 +16,9 @@
 //! - `round`: a ball with a belt standing a little off it, and a cap on top.
 //!   The belt's and the cap's shadows fade out where the ball turns from the
 //!   light, with no steps along its faces.
-//!
+//! - `cape`: the inside of a half round sheet, one face that is double-sided,
+//!   with a rod and two balls a little off it. They cast on it as they do on
+//!   the front of a face.
 //! - `arm`: hips and an arm hanging a few centimetres in front of them, on the
 //!   light's side. The arm's shadow on the hip is the shadow map's, soft: no
 //!   dark patch cut out of it where the march reaches the arm.
@@ -36,8 +38,11 @@ use aurora_prim::params::{
     LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, LL_PCODE_PROFILE_SQUARE,
 };
 use glam::{Quat, Vec3};
+use uuid::Uuid;
 
 const FIRST_ID: u32 = 85_900;
+/// The double-sided material of the `cape`.
+const SHEET: Uuid = Uuid::from_u128(0xc0a7_ac75_0000_4000_8000_0000_0000_0001);
 /// The plate: its sides and its thickness (m).
 const PLATE: Vec3 = Vec3::new(9.0, 9.0, 0.4);
 
@@ -47,6 +52,7 @@ enum Mode {
     Fur,
     Thin,
     Round,
+    Cape,
     Arm,
 }
 
@@ -62,6 +68,7 @@ fn mode_named(value: &str) -> Option<(Mode, bool)> {
         "fur" => Some(Mode::Fur),
         "thin" => Some(Mode::Thin),
         "round" => Some(Mode::Round),
+        "cape" => Some(Mode::Cape),
         "arm" => Some(Mode::Arm),
         _ => None,
     };
@@ -77,6 +84,8 @@ enum Form {
     Ball,
     Cylinder,
     Box,
+    /// The round side alone of half a cylinder, the half away from the camera.
+    Sheet,
 }
 
 /// A part of the scene: its middle over the plate's (x away from the camera,
@@ -210,6 +219,29 @@ fn parts(mode: Mode) -> Vec<Part> {
                 part(Vec3::new(-0.22, 0.22, 0.44), 0.1, Vec3::new(0.05, 0.08, 0.14), Form::Ball, PALE),
             ]
         }
+        Mode::Cape => {
+            let sheet = Vec3::new(0.1, 0.0, 0.3);
+            // `round` along the sheet, `off` its middle line
+            let part = |round: f32, off: f32, z: f32, size: Vec3, form: Form| Part {
+                at: sheet + Vec3::new(round.cos() * off, round.sin() * off, z),
+                turn: Quat::IDENTITY,
+                size,
+                form,
+                color: CLOTH,
+            };
+            vec![
+                Part {
+                    at: sheet,
+                    turn: Quat::IDENTITY,
+                    size: Vec3::splat(0.6),
+                    form: Form::Sheet,
+                    color: PALE,
+                },
+                part(0.5, 0.275, 0.0, Vec3::new(0.02, 0.02, 0.5), Form::Cylinder),
+                part(0.0, 0.265, 0.08, Vec3::splat(0.05), Form::Ball),
+                part(-0.6, 0.265, 0.0, Vec3::splat(0.05), Form::Ball),
+            ]
+        }
         Mode::Round => vec![
             Part {
                 at: Vec3::new(0.0, 0.0, 0.3),
@@ -250,12 +282,16 @@ fn view_of(mode: Mode, near: bool) -> (Vec3, Vec3) {
         Mode::Paws | Mode::Fur => (0.95, 0.7, 0.04),
         Mode::Thin => (1.5, 1.0, 0.12),
         Mode::Round => (1.5, 0.75, 0.3),
+        Mode::Cape => (1.1, 0.7, 0.3),
         Mode::Arm => (1.3, 0.85, 0.58),
     };
     let (eye, target) = (c + Vec3::new(-back, 0.0, up), c + Vec3::Z * look);
     if near {
-        // at the toes of the nearer paw
-        let target = c + Vec3::new(-0.17, -0.1, 0.02);
+        // at the toes of the nearer paw, or at what the scene is about
+        let target = match mode {
+            Mode::Paws | Mode::Fur => c + Vec3::new(-0.17, -0.1, 0.02),
+            Mode::Thin | Mode::Round | Mode::Cape | Mode::Arm => target,
+        };
         (target + (eye - c - Vec3::Z * look) / 3.0, target)
     } else {
         (eye, target)
@@ -264,6 +300,31 @@ fn view_of(mode: Mode, near: bool) -> (Vec3, Vec3) {
 
 pub fn view() -> Option<(Vec3, Vec3)> {
     mode().map(|(mode, near)| view_of(mode, near))
+}
+
+pub fn materials() -> [(Uuid, aurora_assets::PbrMaterial); 1] {
+    [(
+        SHEET,
+        aurora_assets::PbrMaterial {
+            base_color_factor: PALE,
+            metallic_factor: 0.0,
+            roughness_factor: 0.9,
+            double_sided: true,
+            ..Default::default()
+        },
+    )]
+}
+
+/// The face of `volume` that goes round: of those that stand upright, the one
+/// of the most points.
+fn round_face(volume: &aurora_prim::VolumeParams) -> Option<u8> {
+    let mesh = aurora_prim::generate_volume(volume, 2.0);
+    let upright = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.normals.iter().all(|n| n[2].abs() < 0.5));
+    upright.max_by_key(|(_, f)| f.normals.len()).map(|(i, _)| i as u8)
 }
 
 pub fn events() -> Vec<NetEvent> {
@@ -286,15 +347,30 @@ pub fn events() -> Vec<NetEvent> {
             Form::Ball => shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0),
             Form::Cylinder => shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0),
             Form::Box => shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+            // (the cut, in 50,000ths: the half at y > 0)
+            Form::Sheet => shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 25_000),
+        };
+        let (turn, color, render_materials) = if part.form == Form::Sheet {
+            // the other faces are clear
+            (
+                Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+                [1.0, 1.0, 1.0, 0.0],
+                round_face(&form).map(|face| (face, SHEET)).into_iter().collect(),
+            )
+        } else {
+            (part.turn, part.color, Vec::new())
         };
         objects.push(prim(
             FIRST_ID + 1 + i as u32,
             top + part.at,
-            part.turn,
+            turn,
             part.size,
             form,
-            te(part.color, 0, false, 0.0),
-            ExtraParams::default(),
+            te(color, 0, false, 0.0),
+            ExtraParams {
+                render_materials,
+                ..Default::default()
+            },
             "",
         ));
     }
@@ -312,6 +388,7 @@ mod tests {
         assert_eq!(mode_named(" paws "), Some((Mode::Paws, false)));
         assert_eq!(mode_named("thin"), Some((Mode::Thin, false)));
         assert_eq!(mode_named("round"), Some((Mode::Round, false)));
+        assert_eq!(mode_named("cape"), Some((Mode::Cape, false)));
         assert_eq!(mode_named("arm"), Some((Mode::Arm, false)));
         assert_eq!(mode_named("fur"), Some((Mode::Fur, false)));
         assert_eq!(mode_named("paws:near"), Some((Mode::Paws, true)));
@@ -319,9 +396,21 @@ mod tests {
         assert_eq!(mode_named("0"), None);
     }
 
+    /// The face of the sheet that is drawn is its round side, not an end nor
+    /// the cut: its normals turn half a round.
+    #[test]
+    fn the_sheet_is_the_round_side_of_half_a_cylinder() {
+        let volume = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 25_000);
+        let face = round_face(&volume).expect("a round side");
+        let normals = &aurora_prim::generate_volume(&volume, 2.0).faces[usize::from(face)].normals;
+        let along = |sign: f32| normals.iter().any(|n| n[0] * sign > 0.9);
+        assert!(along(1.0) && along(-1.0) && normals.iter().any(|n| n[1] > 0.9), "{normals:?}");
+        assert!(normals.iter().all(|n| n[1] > -0.2), "the half at y > 0: {normals:?}");
+    }
+
     #[test]
     fn the_parts_stand_on_the_plate_and_the_toes_over_it() {
-        for mode in [Mode::Paws, Mode::Fur, Mode::Thin, Mode::Round, Mode::Arm] {
+        for mode in [Mode::Paws, Mode::Fur, Mode::Thin, Mode::Round, Mode::Cape, Mode::Arm] {
             for p in parts(mode) {
                 assert!(p.at.truncate().length() + p.size.max_element() * 0.5 < PLATE.x * 0.5, "{p:?}");
                 assert!(p.at.z > 0.0, "{p:?}");
