@@ -1794,7 +1794,9 @@ pub struct DlssNrConfig {
     pub enabled: bool,
     /// Model preset: 0 = Automatic, 1 = Model A, 2 = Model B.
     pub preset: u8,
-    /// Neural Rendering intensity (0.0..=1.0).
+    /// Number of chained Neural Rendering passes per frame (1..=3).
+    pub passes: u8,
+    /// Neural Rendering intensity (0.0..=2.0).
     pub intensity: f32,
     /// Model style index (0 = Default, 1 = Natural, 2 = Cinematic).
     pub style: u8,
@@ -1823,6 +1825,7 @@ impl Default for DlssNrConfig {
         Self {
             enabled: false,
             preset: 0,
+            passes: 1,
             intensity: 0.35,
             style: 0,
             local_structure: 1.0,
