@@ -361,6 +361,9 @@ pub struct Region {
     /// SimulatorFeatures' GroupChatPostLinksEnabled: the group ability to
     /// post links in chat applies here, so the role editor shows it.
     pub group_chat_post_links: bool,
+    /// SimulatorFeatures' DynamicPathfindingEnabled: scripted pathfinding runs
+    /// here (LLViewerRegion::dynamicPathfindingEnabled).
+    pub dynamic_pathfinding: bool,
     /// SimulatorFeatures' GameControlEnabled: the region reads
     /// GameControlData (LLViewerRegion::gameControlEnabled).
     pub game_control: bool,
@@ -3279,6 +3282,7 @@ impl World {
             currency_symbol: String::new(),
             export_supported: false,
             group_chat_post_links: false,
+            dynamic_pathfinding: false,
             game_control: false,
         });
         if inserted || grew {
@@ -4022,6 +4026,7 @@ impl World {
                 currency_symbol,
                 export_supported,
                 group_chat_post_links,
+                dynamic_pathfinding,
                 game_control,
             } => {
                 self.grid_named |= !opensim.grid_url.is_empty();
@@ -4036,6 +4041,7 @@ impl World {
                 r.currency_symbol = currency_symbol;
                 r.export_supported = export_supported;
                 r.group_chat_post_links = group_chat_post_links;
+                r.dynamic_pathfinding = dynamic_pathfinding;
                 r.game_control = game_control;
                 r.voice_server = voice_server_type;
                 r.avatar_hover_height = avatar_hover_height;
@@ -12350,6 +12356,7 @@ mod motion_tests {
             export_supported: true,
             group_chat_post_links: true,
             game_control: true,
+            dynamic_pathfinding: true,
         });
         assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
 
@@ -12398,6 +12405,7 @@ mod motion_tests {
                 currency_symbol: String::new(),
                 export_supported: false,
                 group_chat_post_links: false,
+                dynamic_pathfinding: false,
                 game_control: false,
             };
             world.apply(features(true));

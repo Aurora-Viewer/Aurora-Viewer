@@ -524,14 +524,7 @@ impl App {
                 self.flush_build();
             }
             Action::Return(ids) => self.ask_return_objects(&ids),
-            Action::Delete(ids) => {
-                // (checked again once confirmed)
-                let Some(ids) = self.selectable(&ids) else { return };
-                match crate::build::delete_asks(&self.world, &ids) {
-                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Rows(ids), warning)),
-                    None => self.delete_objects(&ids),
-                }
-            }
+            Action::Delete(ids) => self.ask_delete_objects(&ids),
             Action::Blacklist(ids) => {
                 // the rows chosen, never the rest of a selection of the build
                 // tools one of them is in; a linked part's row is that part
@@ -581,6 +574,17 @@ impl App {
             self.settings.build.edit_linked &= self.build.selection.is_empty();
         }
         selected
+    }
+
+    /// Delete several objects, after LLSelectMgr::selectDelete's question
+    /// when their linksets call for it (Area Search, the pathfinding windows).
+    pub(super) fn ask_delete_objects(&mut self, ids: &[Uuid]) {
+        // (checked again once confirmed)
+        let Some(ids) = self.selectable(ids) else { return };
+        match crate::build::delete_asks(&self.world, &ids) {
+            Some(warning) => self.delete_confirm = Some((DeleteAsked::Rows(ids), warning)),
+            None => self.delete_objects(&ids),
+        }
     }
 
     /// Those of these objects the build tools take now; None, with a notice,
