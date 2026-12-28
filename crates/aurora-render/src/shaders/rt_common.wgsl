@@ -252,6 +252,12 @@ fn two_sided(record: u32) -> bool {
     return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
 }
 
+// Whether the face of `record` is fullbright: drawn in its own colour,
+// whatever light falls on it.
+fn is_fullbright(record: u32) -> bool {
+    return (record_vec(record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;
+}
+
 // The surface under a hit.
 struct Surface {
     record: u32,

@@ -94,6 +94,8 @@ pub(super) struct MoveSync {
     pub(super) model: [[f32; 4]; 4],
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// `Placement::bounded`.
+    pub(super) bounded: bool,
     pub(super) owner_avatar: Option<usize>,
     pub(super) mirror: bool,
     /// Placed by the GPU: `model` is relative to this anchor (a rigged
@@ -117,6 +119,11 @@ pub(super) struct Placement {
     /// World bounds.
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// They hold every vertex drawn: not where the shape moves on its own
+    /// (flexible prims, plants) nor where the model shears it (a mesh made
+    /// for a skeleton, rezzed), and a rigged mesh's are its skeleton's or its
+    /// pose's (`posed_rest`).
+    pub(super) bounded: bool,
     pub(super) rigged: bool,
     pub(super) skeleton_owner: Option<(Uuid, usize)>,
     /// Placed by the GPU (anchors.rs): a worn object from its attachment
@@ -617,6 +624,7 @@ impl SyncCtx<'_> {
             model,
             center,
             radius,
+            bounded: geom_key.keeps_its_shape() && !skinned,
             rigged,
             skeleton_owner,
             anchor: skeleton_anchor.or(point_anchor.map(|a| a.0)),
@@ -744,6 +752,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(world, idx).map(|(_, i)| i),
             // reflection probe with the box and mirror flags (LLReflectionProbeParams)
             mirror: o.extra.reflection_probe.is_some_and(|p| p.flags & 0x4 != 0 && p.flags & 0x1 != 0),
@@ -808,6 +817,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(self.world, idx).map(|(_, i)| i),
             mirror: g.mirror,
             anchor: p.anchor,

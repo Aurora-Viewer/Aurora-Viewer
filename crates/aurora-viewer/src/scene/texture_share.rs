@@ -38,7 +38,7 @@ const FADES: f32 = 4.0;
 const GRACE: Duration = Duration::from_secs(3);
 
 /// Part of the target that the pages are to take, and the one that finer pictures do not pass.
-const GOAL: f64 = 0.95;
+pub const GOAL: f64 = 0.95;
 const CEILING: f64 = 0.975;
 /// The cut comes down once it can by this part of the room, and could for so long.
 const SLACK: f64 = 0.06;
@@ -260,7 +260,8 @@ pub struct Share {
     room: Room,
     /// Part of the pages that the textures fill.
     fill: f64,
-    /// Bytes on their way to the card, and to lower.
+    /// Bytes of the textures in use with room for all of them, on their way to the card, and to lower.
+    all: u64,
     coming: u64,
     to_lower: u64,
     /// Textures may be held for a place.
@@ -283,6 +284,7 @@ impl Default for Share {
                 least: 1.0,
             },
             fill: 0.9,
+            all: 0,
             coming: 0,
             to_lower: 0,
             holds: true,
@@ -342,6 +344,11 @@ impl Share {
         (self.room.target as f64 * part * self.fill) as u64
     }
 
+    /// Bytes of pages that the textures in use come to with room for all of them. There is a cut from the target that this passes on.
+    pub fn wants(&self) -> u64 {
+        (self.all as f64 / self.fill) as u64
+    }
+
     /// Finds the cut again from every texture in use. (The others leave the card within a second while the memory is short.) True: those held
     /// for a place cost the screen too much, and are all to be let go now.
     pub fn settle(&mut self, now: Instant, looks: &[Look]) -> bool {
@@ -353,7 +360,7 @@ impl Share {
                 coming += look.chain(level).saturating_sub(look.held.map_or(0, |held| look.chain(held)));
             }
         }
-        (self.coming, self.looked) = (coming, Some(now));
+        (self.all, self.coming, self.looked) = (all, coming, Some(now));
         let budget = self.budget(GOAL);
         if self.cut == NONE && all <= budget {
             // (room for everything: on most cards, that is all there is to it)

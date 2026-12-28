@@ -3484,6 +3484,9 @@ impl BuildTool {
         self.advance_bulk_permissions(world, now);
         self.advance_deep_permissions(world, now);
         self.advance_link(world, now);
+        if let Some(scene) = scene {
+            self.follow_new_pictures(world, scene);
+        }
         self.update_material_preview(world, s);
         // "Place on surface" lives in the Edit tool of the open tools
         if !self.open || self.replacement_active() || self.tool != Tool::Edit {
@@ -4471,9 +4474,12 @@ impl BuildTool {
                 o.scale = sc;
             }
             o.velocity = Vec3::ZERO;
+            o.acceleration = Vec3::ZERO;
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (a value dragged shows in the photo mode's frozen world too)
+        world.objects.show_local_edit(idx);
         if !commit {
             return;
         }

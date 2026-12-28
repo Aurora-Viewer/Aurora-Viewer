@@ -97,7 +97,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
-    the latest `main`: what lands on `main` is exactly what was tested.
+    the latest `main`: what lands on `main` is exactly what was tested. The
+    viewer's tests run in English, then in French.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
@@ -810,10 +811,13 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
   published build does or what the agents are told to do (workflows, scripts,
   the agents' rules, CodeRabbit's settings, Cargo files, packaging, the
-  updater, the trust store, licences) and gives them to the `founders` team: GitHub asks it for a review
+  updater, the trust store, `LICENSE`, `SECURITY.md`) and gives them to the
+  `founders` team: GitHub asks it for a review
   on every PR that touches them, and the `main` ruleset requires the approval
   of a code owner other than the author (Settings › Rules, "Require review
   from Code Owners", on since 2026-12-03). The agent of a PR that touches an
   owned path stops before the merge and tells you that it waits; you ask
   another `founders` member to read the diff and approve it on GitHub. When a
-  path should have a second reader, add it to the file in a PR.
+  path should have a second reader, add it to the file in a PR. `NOTICE.md`
+  is not in the list: most ports add a credit there, and the review of the PR
+  checks it.
