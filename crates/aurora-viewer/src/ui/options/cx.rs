@@ -731,6 +731,15 @@ impl<'a> Cx<'a> {
             return;
         }
         self.end_block();
+        self.row_note(text);
+    }
+
+    /// A line of text under the row just drawn, inside the block of an open
+    /// cog where there is one (shown on the page only).
+    pub fn row_note(&mut self, text: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {
