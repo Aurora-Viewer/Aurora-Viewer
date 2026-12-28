@@ -594,6 +594,7 @@ impl App {
 
     /// End the film: the encoder finishes its file on its own thread.
     pub(super) fn director_record_stop(&mut self) {
+        self.director.films.live_begins = false;
         self.director_sound_end();
         if let Some((recording, _)) = self.director.recording.take() {
             if recording.skipped > 0 {

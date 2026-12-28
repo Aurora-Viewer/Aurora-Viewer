@@ -691,16 +691,25 @@ impl IsolateFades {
     }
 
     /// Keep a hiding object's derez fade blended across a mid-fade geometry
-    /// rebuild (`Scene::finish_faces`) or LOD fade completion (`Scene::end_lod_fade`),
-    /// preserving saved passes for unchanged face records and promoting new ones.
-    pub(super) fn rebuild_hiding_faces(&mut self, idx: usize, renderer: &mut Renderer, faces: &mut [super::FaceDraw], promote: bool) {
+    /// rebuild (`Scene::finish_faces`, `preserve_saved = false`) or LOD fade
+    /// completion (`Scene::end_lod_fade`, `preserve_saved = true`).
+    pub(super) fn rebuild_hiding_faces(
+        &mut self,
+        idx: usize,
+        renderer: &mut Renderer,
+        faces: &mut [super::FaceDraw],
+        promote: bool,
+        preserve_saved: bool,
+    ) {
         let Some(fade) = self.active.iter_mut().find(|f| f.hiding && f.members.contains(&idx)) else {
             return;
         };
         let mut kept: Vec<SavedFacePass> = Vec::new();
-        for (m, saved) in &mut fade.saved_passes {
-            if *m == idx {
-                kept.extend(saved.drain(..).filter(|s| faces.iter().any(|f| f.record == s.record)));
+        if preserve_saved {
+            for (m, saved) in &mut fade.saved_passes {
+                if *m == idx {
+                    kept.extend(saved.drain(..).filter(|s| faces.iter().any(|f| f.record == s.record)));
+                }
             }
         }
         fade.saved_passes.retain(|(m, _)| *m != idx);
@@ -751,6 +760,7 @@ impl Scene {
             if self.rez.units.contains_key(m) || self.rez.member_of.contains_key(m) {
                 continue;
             }
+            let lod_fading = self.lod_fade.is_fading(*m);
             let Some(g) = self.gpu.get_mut(*m) else {
                 continue;
             };
@@ -775,7 +785,10 @@ impl Scene {
                         }
                         renderer.records.set(f.record, r);
                     }
-                    renderer.records.set_face(f.record, super::cull_face(f, *m, fi == 0));
+                    let face = super::cull_face(f, *m, fi == 0);
+                    renderer
+                        .records
+                        .set_face(f.record, if lod_fading { super::lod_fade::routed(face) } else { face });
                     changed = true;
                 }
             }

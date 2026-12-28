@@ -3629,7 +3629,7 @@ impl Scene {
                 renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
             }
             if self.rez.value_of(idx).is_none() && self.iso_fades.holds_visible(idx) {
-                self.iso_fades.rebuild_hiding_faces(idx, renderer, &mut g.faces, true);
+                self.iso_fades.rebuild_hiding_faces(idx, renderer, &mut g.faces, true, true);
                 g.special = is_special(&g.faces);
                 self.list_index.set(idx, g);
             }
@@ -4406,7 +4406,14 @@ impl Scene {
                 if self.photo_marks.insert(idx)
                     && let Some(o) = world.objects.get(idx)
                 {
-                    stack.extend(world.objects.children_of(&o.key).iter().copied());
+                    stack.extend(
+                        world
+                            .objects
+                            .children_of(&o.key)
+                            .iter()
+                            .copied()
+                            .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                    );
                 }
             }
             if iso.mode.uses_list()
@@ -4418,7 +4425,14 @@ impl Scene {
                     if self.photo_hover_marks.insert(idx)
                         && let Some(o) = world.objects.get(idx)
                     {
-                        hover_stack.extend(world.objects.children_of(&o.key).iter().copied());
+                        hover_stack.extend(
+                            world
+                                .objects
+                                .children_of(&o.key)
+                                .iter()
+                                .copied()
+                                .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                        );
                     }
                 }
             }
@@ -5202,7 +5216,8 @@ impl Scene {
             }
         }
         if self.rez.value_of(idx).is_none() && self.iso_fades.holds_visible(idx) {
-            self.iso_fades.rebuild_hiding_faces(idx, renderer, &mut g.faces, fade_in.is_none());
+            self.iso_fades
+                .rebuild_hiding_faces(idx, renderer, &mut g.faces, fade_in.is_none(), false);
         }
         g.special = is_special(&g.faces);
     }

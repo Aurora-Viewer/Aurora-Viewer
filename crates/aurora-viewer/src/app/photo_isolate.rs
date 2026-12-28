@@ -28,8 +28,8 @@ use uuid::Uuid;
 /// What a point asked of the renderer is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pick {
-    /// A click: what it lands on is added, or removed, in the mode active when clicked.
-    Toggle(isolate::Mode),
+    /// A click: what it lands on is added, or removed, in the mode and list generation active when clicked.
+    Toggle(isolate::Mode, u64),
     /// The pointer: what it is over is named beside it.
     Hover,
     /// A click choosing the object a camera preset holds the camera by
@@ -85,8 +85,8 @@ impl App {
                     let blocked = self.world.photo_isolation.picking && root.is_some_and(|id| !self.world.photo_isolation.pickable(&id));
                     self.snapshots.isolate_hover = if blocked { None } else { root };
                 }
-                Pick::Toggle(mode) => {
-                    if mode != self.world.photo_isolation.mode {
+                Pick::Toggle(mode, list_gen) => {
+                    if mode != self.world.photo_isolation.mode || list_gen != self.snapshots.isolate_gen {
                         continue;
                     }
                     if let Some(id) = root {
@@ -245,7 +245,7 @@ impl App {
         }
         if words[0] == "pick" {
             if frame == 650 {
-                self.snapshots.isolate_point = Some((at, Pick::Toggle(iso.mode)));
+                self.snapshots.isolate_point = Some((at, Pick::Toggle(iso.mode, self.snapshots.isolate_gen)));
             } else if frame < 670 {
                 self.snapshots.isolate_point = Some((at, Pick::Hover));
             } else if frame == 680 && !words.contains(&"keep") {
@@ -268,13 +268,19 @@ impl App {
             Isolate::Remove(id) => iso.remove(&id),
             Isolate::Clear => {
                 iso.clear();
+                self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
+                if matches!(self.snapshots.isolate_point, Some((_, Pick::Toggle(_, _)))) {
+                    self.snapshots.isolate_point = None;
+                }
                 if iso.mode == isolate::Mode::Chosen && !iso.picking {
                     iso.set_picking(true);
                 }
             }
             Isolate::Transparent(on) => iso.set_transparent(on),
             Isolate::HideOwn(on) => iso.set_hide_own(on),
-            Isolate::Click(at) => self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Toggle(iso.mode))),
+            Isolate::Click(at) => {
+                self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Toggle(iso.mode, self.snapshots.isolate_gen)));
+            }
             Isolate::Hover(at) => {
                 if self.snapshots.isolate_point.is_none() {
                     self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover));
