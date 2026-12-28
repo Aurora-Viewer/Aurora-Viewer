@@ -918,6 +918,8 @@ struct DemoViewfinder {
     inventory: bool,
     /// Edit on, with an object selected (the dock's Edit).
     edit: bool,
+    /// The dock's right-click menu open.
+    dock_menu: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -3768,11 +3770,15 @@ LUT_3D_SIZE {n}
     }
 
     /// Escape leaves the full-frame view, then brings the free camera back,
-    /// instead of resetting the camera. In the viewfinder: a menu open
+    /// instead of resetting the camera. In the viewfinder: the dock's
+    /// right-click menu closes, before what Edit shows, then a menu open
     /// closes, then the selection, Edit and the inventory over the picture,
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        if self.viewfinder_on() && self.snapshots.vf.dock_menu.take().is_some() {
+            return true;
+        }
         if self.photo_edit_asks() {
             return true;
         }
@@ -4459,6 +4465,7 @@ LUT_3D_SIZE {n}
                     poser: has("poser"),
                     inventory: has("inventory"),
                     edit: has("edit"),
+                    dock_menu: has("dockmenu"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4593,6 +4600,10 @@ LUT_3D_SIZE {n}
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
                 self.snapshots.ui.set_pano(v.pano);
+                let screen = self.egui_ctx.content_rect();
+                let (inventory, edit) = (self.photo_inventory_facts().button(), self.photo_edit_button());
+                let room = crate::ui::viewfinder::windows_room(screen, &self.settings.snapshot.viewfinder, inventory, edit);
+                let dock_left_top = room.right_top() + egui::Vec2::Y * 260.0;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4602,6 +4613,10 @@ LUT_3D_SIZE {n}
                     vf.dial = crate::ui::viewfinder::Dial::Aperture;
                 }
                 vf.light = v.light;
+                if v.dock_menu {
+                    // (where a right click near its top asks it)
+                    vf.dock_menu = Some(dock_left_top);
+                }
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
                 if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)

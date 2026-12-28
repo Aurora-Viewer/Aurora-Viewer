@@ -1151,7 +1151,9 @@ the dock and the bars), `interface` the photo's "Interface" on for the run
 with and without `inventory`), `edit` Edit on over it, one of the plaza's
 objects selected (the dock's pointer button lit, the Build window above the
 viewfinder, stopping at the dock; the arrows and the outline in the world,
-none in the photo of `shoot`), `focus`
+none in the photo of `shoot`), `dockmenu` the dock's right-click menu open (a name
+presses its button, its switch shows or hides it, "Show all" brings them back),
+`focus`
 the own avatar's face aimed at
 and the shutter half-pressed at `AURORA_DEMO_SNAPSHOT_FRAME`, `shoot` the
 same then released two frames later (the photo saved to disk; with `timer`
