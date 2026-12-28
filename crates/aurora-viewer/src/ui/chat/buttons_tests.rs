@@ -3897,3 +3897,29 @@ fn input_behind_a_sending_enter_is_not_held() {
         assert!(typed.contains('z'), "{style:?}: the text behind Home is lost: {typed:?}");
     }
 }
+
+/// History recall keeps the keyboard in the field: a Home behind it still
+/// waits, and scrolls the lines when the recall empties the draft.
+#[test]
+fn home_after_history_recall_follows_the_restored_draft() {
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, Some(JANE));
+        h.st.keep_focus = true;
+        h.type_text("hi");
+        h.enter(Default::default());
+        h.history_key(egui::Key::ArrowUp, ctrl);
+        assert_eq!(draft(&h, Some(JANE)), "hi", "{style:?}: recalled");
+        assert!(!h.painted("paging line 1"));
+        let mut events = history_events(egui::Key::ArrowDown, ctrl);
+        events.push(key_press(egui::Key::Home));
+        h.frame(events);
+        h.settle();
+        assert_eq!(draft(&h, Some(JANE)), "");
+        assert!(h.painted("paging line 1"), "{style:?}: the oldest line");
+    }
+}

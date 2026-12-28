@@ -4206,7 +4206,8 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
                     }
                     held.push(event.clone());
                 }
-                // Enter or a send shortcut; the line break keeps the field
+                // a send or a conversation change may take the field away; a line
+                // break and history recall keep it
                 _ if focused == Some(true)
                     && (keys.any_pressed(event)
                         || matches!(
@@ -4218,7 +4219,10 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
                             }
                         )) =>
                 {
-                    leaving |= !keys.pressed(Action::ChatNewLine, event);
+                    leaving |= !keys.pressed(Action::ChatNewLine, event)
+                        && (classify_send(event, &keys).is_some()
+                            || keys.pressed(Action::ChatNextConversation, event)
+                            || keys.pressed(Action::ChatPreviousConversation, event));
                     pending = true;
                     return true;
                 }
