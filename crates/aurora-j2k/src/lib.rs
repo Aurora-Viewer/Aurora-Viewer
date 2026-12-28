@@ -33,6 +33,9 @@ mod file;
 mod general;
 mod lanes;
 mod memory;
+#[cfg(any(target_arch = "aarch64", test))]
+#[path = "../../aurora-bc7/src/neon.rs"]
+mod neon;
 mod processor;
 mod samples;
 mod single;

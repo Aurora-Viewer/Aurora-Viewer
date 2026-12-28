@@ -196,6 +196,11 @@ impl Capture360 {
         self.stage.is_some()
     }
 
+    /// The number of the capture begun last.
+    pub fn begun(&self) -> u64 {
+        self.epoch
+    }
+
     /// The title of its Save as dialog, while it is open.
     pub fn open_dialog_title(&self) -> Option<&'static str> {
         self.dialog.is_some().then_some(self.dialog_title)
@@ -461,6 +466,7 @@ impl App {
             photo: (size, size),
             cube: Some(next as u8),
             id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
+            preview: false,
         });
         self.capture_360.face_frame = Some(size);
     }
@@ -553,6 +559,8 @@ impl App {
         );
         crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
+        // (not once its faces are drawn: the panorama can still be refused)
+        self.picture_order_drawn(false, false);
         self.capture_360_arrived(width, height, rgba);
     }
 

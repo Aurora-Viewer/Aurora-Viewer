@@ -21,7 +21,7 @@
 //! the sending (`app::report_abuse`).
 
 use super::avatar_picker::AvatarPicker;
-use super::widgets::{self, ActionKind, Floater, action_button, flat_button, primary_button_sized};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater, action_button, flat_button, primary_button_sized};
 use crate::report_abuse::{self as rules, Form, Notice};
 use crate::theme::Palette;
 use crate::world::World;
@@ -339,10 +339,9 @@ impl ReportAbuseUi {
         egui::ComboBox::from_id_salt("report_abuse_category")
             .selected_text(selected)
             .width(width)
-            .height(320.0)
-            .show_ui(ui, |ui| {
+            .show_choices_within(ui, 320.0, |ui| {
                 for (value, label) in &self.categories {
-                    if ui.selectable_label(self.form.category == *value, label).clicked() {
+                    if widgets::choice_label(ui, self.form.category == *value, label).clicked() {
                         self.form.category = *value;
                         self.form.category_label.clone_from(label);
                     }

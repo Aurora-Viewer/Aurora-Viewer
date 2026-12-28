@@ -66,18 +66,22 @@ pub fn events() -> Vec<NetEvent> {
 const MISSING_MAP: Uuid = Uuid::from_u128(0xde7e_5c00_0000_4000_8000_0000_0000_0002);
 const MISSING_LOCAL_ID: u32 = 81_110;
 /// The sculpt arrives once the loading screen is gone; with `late` its map
-/// turns up at `LATE_FRAME`.
+/// turns up `LATE_FRAMES` after it.
 const ARRIVE_FRAME: u64 = 300;
-const LATE_FRAME: u64 = 900;
+const LATE_FRAMES: u64 = 600;
 
 /// AURORA_DEMO_SCULPT_MISSING=1|late: a gold torus sculpt east of the start
 /// position whose map the asset server does not have (a 404): LL's sphere
-/// placeholder stands in for it. With `late`, the map turns up at frame
-/// `LATE_FRAME` (in the disk cache, read again as a retry would find it on
+/// placeholder stands in for it. With `late`, the map turns up `LATE_FRAMES`
+/// frames later (in the disk cache, read again as a retry would find it on
 /// the server) and the torus replaces the sphere.
 pub struct MissingMapDemo {
+    /// Takes out what an earlier run kept, which may wait for the decodes that
+    /// end: the objects wait for it.
+    cleared: Option<std::thread::JoinHandle<()>>,
     late: bool,
-    sent: bool,
+    /// The frame at which the sculpt was sent.
+    sent: Option<u64>,
     found: bool,
 }
 
@@ -85,18 +89,25 @@ impl MissingMapDemo {
     pub fn from_env() -> Option<Self> {
         let value = std::env::var("AURORA_DEMO_SCULPT_MISSING").ok()?;
         Some(MissingMapDemo {
+            cleared: None,
             late: value.trim() == "late",
-            sent: false,
+            sent: None,
             found: false,
         })
     }
 
     pub fn tick(&mut self, frame: u64, world: &mut crate::world::World, textures: &mut crate::scene::textures::TextureStreamer) {
-        if !self.sent && frame >= ARRIVE_FRAME {
-            self.sent = true;
+        if self.sent.is_none() && frame >= ARRIVE_FRAME {
+            let cleared = self
+                .cleared
+                .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&MISSING_MAP)));
+            if !cleared.is_finished() {
+                return;
+            }
+            self.sent = Some(frame);
             let tex = textures.cache_dir().join("tex");
             // (left by a previous `late` run)
-            for ext in ["j2c", "part", "bc7"] {
+            for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_MAP}.{ext}")));
             }
             let mut volume = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE, 175, 0, 0);
@@ -130,7 +141,7 @@ impl MissingMapDemo {
         if textures.demo_needs_data(&MISSING_MAP) && textures.demo_missing(&MISSING_MAP) {
             log::info!("demo sculpt missing: its map is missing (404)");
         }
-        if self.late && frame >= LATE_FRAME {
+        if self.late && self.sent.is_some_and(|sent| frame >= sent + LATE_FRAMES) {
             self.found = true;
             let pixels = map_pixels(|v, u| {
                 // (big radius 0.3, tube 0.15, in the -0.5..0.5 box)
