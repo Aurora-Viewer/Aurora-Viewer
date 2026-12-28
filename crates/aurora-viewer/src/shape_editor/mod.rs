@@ -4,6 +4,9 @@
 //   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] llappearance/llwearable.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -86,6 +89,45 @@ impl Draft {
         if value.is_finite() {
             self.edited.params.insert(param.id, value.clamp(param.min, param.max));
         }
+    }
+    /// Whether this value differs from the saved wearable's, the one
+    /// `revert` and `revert_param` put back. LLWearable keeps the saved
+    /// value of every param in `mSavedVisualParamMap` (Firestorm,
+    /// indra/llappearance/llwearable.cpp, originally LGPL 2.1); a param the
+    /// saved wearable never held reads as its catalogue default.
+    pub fn param_changed(&self, param: &catalog::Param) -> bool {
+        self.value(param) != self.saved_value(param)
+    }
+    fn saved_value(&self, param: &catalog::Param) -> f32 {
+        self.original
+            .params
+            .get(&param.id)
+            .copied()
+            .unwrap_or(param.default)
+            .clamp(param.min, param.max)
+    }
+    /// Put this one value back to the saved wearable's. Port of the
+    /// single-value path of LLWearable::revertValues (Firestorm,
+    /// indra/llappearance/llwearable.cpp, originally LGPL 2.1): Firestorm
+    /// itself only reverts every value at once
+    /// (LLPanelEditWearable::revertChanges), the per-value control is
+    /// Aurora's addition the user asked for. A param the saved wearable
+    /// never held leaves the draft so `value` reads its default again.
+    pub fn revert_param(&mut self, param: &catalog::Param) {
+        match self.original.params.get(&param.id) {
+            Some(value) => {
+                self.edited.params.insert(param.id, *value);
+            }
+            None => {
+                self.edited.params.remove(&param.id);
+            }
+        }
+    }
+    /// LLPanelEditWearable::revertChanges (Firestorm,
+    /// indra/newview/llpaneleditwearable.cpp): every value and texture goes
+    /// back to the saved wearable, the draft stays open.
+    pub fn revert(&mut self) {
+        self.edited = self.original.clone();
     }
 }
 type Hint = (i32, bool, Arc<Model>);

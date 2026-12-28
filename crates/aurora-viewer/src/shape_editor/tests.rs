@@ -114,6 +114,58 @@ fn failed_save_keeps_the_draft_retryable_and_cannot_be_reported_as_saved() {
 }
 
 #[test]
+fn revert_puts_every_changed_value_back_to_the_saved_wearable() {
+    let (_, mut state) = fixture();
+    let draft = state.draft.as_mut().expect("draft");
+    let saved = draft.edited.params.clone();
+    draft.set(height(), 2.0);
+    let other = catalog::PARAMS.iter().find(|p| p.id == 1).expect("brow");
+    draft.set(other, 1.0);
+    assert!(draft.dirty());
+    draft.revert();
+    assert_eq!(draft.edited.params, saved);
+    assert!(!draft.dirty());
+}
+
+#[test]
+fn revert_one_value_leaves_the_other_changed_values_alone() {
+    let (_, mut state) = fixture();
+    let draft = state.draft.as_mut().expect("draft");
+    draft.set(height(), 2.0);
+    let param = catalog::PARAMS.iter().find(|p| p.id == 1).expect("brow");
+    draft.set(param, 1.5);
+    assert!(draft.param_changed(height()));
+    assert!(draft.param_changed(param));
+    draft.revert_param(height());
+    assert!(!draft.param_changed(height()));
+    assert!(draft.param_changed(param));
+    assert!(draft.dirty());
+    draft.revert_param(param);
+    assert!(!draft.dirty());
+}
+
+#[test]
+fn reverting_a_value_the_saved_shape_never_held_returns_it_to_its_default() {
+    let (_, mut state) = fixture();
+    let draft = state.draft.as_mut().expect("draft");
+    let id = catalog::PARAMS
+        .iter()
+        .find(|p| p.default == 0.0 && p.min < 0.0)
+        .expect("param with a default");
+    // The saved wearable never held this value: `loaded` seeds every catalogue
+    // param into `original`, so drop it from both sides and the revert must
+    // take the "leave the draft" path.
+    draft.original.params.remove(&id.id);
+    draft.edited.params.remove(&id.id);
+    draft.set(id, 1.0);
+    assert!(draft.param_changed(id));
+    draft.revert_param(id);
+    assert_eq!(draft.value(id), id.default);
+    assert!(!draft.edited.params.contains_key(&id.id));
+    assert!(!draft.param_changed(id));
+}
+
+#[test]
 fn concurrent_asset_change_prevents_overwriting_the_new_shape() {
     let (mut world, mut state) = fixture();
     let id = worn_shape(&world).expect("shape");

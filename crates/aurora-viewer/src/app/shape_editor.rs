@@ -236,6 +236,12 @@ impl App {
                 draft.edited.params.insert(33, 2.0);
                 self.shape_ui.close_confirmation = true;
             }
+            if mode == "revert" {
+                // A dirty Body slider with no close confirmation, unlike
+                // `dirty`: the Revert button is enabled and the row shows its
+                // own revert button from the moment the editor opens.
+                draft.edited.params.insert(33, 2.0);
+            }
             if mode == "saving" {
                 draft.pending = Some(uuid::Uuid::from_u128(91));
             }

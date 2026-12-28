@@ -3,6 +3,11 @@
 //   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/panel_edit_wearable.xml (the
+//   `revert_btn` of the shape editor)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
+//     Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -241,6 +246,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     let mut open = true;
     let mut close = false;
     let mut reset = false;
+    let mut reverted = false;
     let mut import = false;
     let mut export = false;
     let modify = st.draft.as_ref().is_some_and(|draft| draft.can_modify(world));
@@ -398,41 +404,82 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                 footer.label(RichText::new(aurora_i18n::tr!("shape-saving")).color(p.muted));
             }
             footer.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let size = Vec2::new((ui.available_width() - 16.0) / 3.0, 30.0);
-                    if widgets::action_button_if(
-                        ui,
-                        p,
-                        "copy-filled",
-                        aurora_i18n::tr!("common-save-as"),
-                        ActionKind::Flat,
-                        size,
-                        copy,
-                    )
-                    .clicked()
-                    {
-                        st.copy_name = Some(draft.item.name.clone());
+                // Four equal columns, each never narrower than the laid-out
+                // button needs: a long label (French "Rétablir les valeurs",
+                // ~134 points against a ~100-point column at the 440-point
+                // window) would otherwise overlap its neighbour; the row wraps
+                // onto another line when the four do not fit.
+                fn footer_size(ui: &egui::Ui, column: f32, icon: &str, label: &str) -> Vec2 {
+                    let content = widgets::action_button_keyed_content(ui, icon, label, None) + widgets::KEYED_PAD;
+                    Vec2::new(column.max(content), 30.0)
+                }
+                // Reserve the whole wrapped height before placing the
+                // row: this footer is bottom-up, so a second wrapped
+                // line below the first would fall past the bottom of
+                // `rest` and outside the floater (Save clipped at
+                // narrow widths, e.g. with the French labels). `rows`
+                // is the greedy wrap of the four content-sized
+                // buttons at the available width.
+                let column = ((ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0).max(0.0);
+                let save_as = aurora_i18n::tr!("common-save-as");
+                let sizes = [
+                    footer_size(ui, column, "copy-filled", save_as),
+                    footer_size(ui, column, "history", aurora_i18n::tr!("shape-reset")),
+                    footer_size(ui, column, "restore", aurora_i18n::tr!("common-cancel")),
+                    footer_size(ui, column, "device-floppy", aurora_i18n::tr!("common-save")),
+                ];
+                let spacing = ui.spacing().item_spacing;
+                let mut rows = 1usize;
+                let mut used = sizes[0].x;
+                for size in &sizes[1..] {
+                    if used + spacing.x + size.x > ui.available_width() {
+                        rows += 1;
+                        used = size.x;
+                    } else {
+                        used += spacing.x + size.x;
                     }
-                    if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true)
-                        .clicked()
-                    {
-                        reset = true;
-                        close = true;
-                    }
-                    if widgets::action_button_if(
-                        ui,
-                        p,
-                        "device-floppy",
-                        aurora_i18n::tr!("common-save"),
-                        ActionKind::Primary,
-                        size,
-                        modify && draft.dirty(),
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::Save(None));
-                    }
-                });
+                }
+                let height = rows as f32 * 30.0 + (rows - 1) as f32 * spacing.y;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if widgets::action_button_if(ui, p, "copy-filled", save_as, ActionKind::Flat, sizes[0], copy).clicked() {
+                                st.copy_name = Some(draft.item.name.clone());
+                            }
+                            // LLPanelEditWearable's revert button (panel_edit_wearable.xml
+                            // `revert_btn`): every value goes back to the saved wearable,
+                            // the draft stays open. Only offered while there is something
+                            // to revert.
+                            let revert = aurora_i18n::tr!("shape-reset");
+                            if widgets::action_button_if(ui, p, "history", revert, ActionKind::Flat, sizes[1], modify && draft.dirty())
+                                .clicked()
+                            {
+                                reverted = true;
+                            }
+                            let cancel = aurora_i18n::tr!("common-cancel");
+                            if widgets::action_button_if(ui, p, "restore", cancel, ActionKind::Flat, sizes[2], true).clicked() {
+                                reset = true;
+                                close = true;
+                            }
+                            let save = aurora_i18n::tr!("common-save");
+                            if widgets::action_button_if(
+                                ui,
+                                p,
+                                "device-floppy",
+                                save,
+                                ActionKind::Primary,
+                                sizes[3],
+                                modify && draft.dirty(),
+                            )
+                            .clicked()
+                            {
+                                actions.push(Action::Save(None));
+                            }
+                        });
+                    },
+                );
             });
             if !st.message.is_empty() {
                 footer.add_space(6.0);
@@ -531,8 +578,13 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                                 }
                                 let old = draft.value(param);
                                 let mut percent = (old - param.min) / (param.max - param.min) * 100.0;
+                                let param_changed = draft.param_changed(param);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(100.0);
+                                    // 62.0 for the DragValue and 20.0 for the
+                                    // revert slot beside it, changed value or
+                                    // not, so reverting never shifts the row.
+                                    let trailing = 62.0 + 20.0 + 2.0 * ui.spacing().item_spacing.x;
+                                    ui.spacing_mut().slider_width = (ui.available_width() - trailing).max(100.0);
                                     let a = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false));
                                     let b = ui.add_sized(
                                         Vec2::new(62.0, 22.0),
@@ -547,6 +599,17 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                                         changed = true;
                                     }
                                     st.editing |= a.dragged() || b.dragged() || b.has_focus();
+                                    // Revert this value alone (Aurora's
+                                    // addition: Firestorm reverts every value
+                                    // at once, LLPanelEditWearable::revertChanges).
+                                    if param_changed {
+                                        if widgets::icon_button(ui, p, "history", aurora_i18n::tr!("shape-param-reset"), true) {
+                                            draft.revert_param(param);
+                                            changed = true;
+                                        }
+                                    } else {
+                                        ui.add_space(20.0);
+                                    }
                                 });
                                 ui.add_space(9.0);
                             });
@@ -583,6 +646,9 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     if reset && let Some(draft) = &mut st.draft {
         draft.edited = draft.original.clone();
     }
+    if reverted && let Some(draft) = &mut st.draft {
+        draft.revert();
+    }
     if import && let Some(draft) = &st.draft {
         st.message.clear();
         st.xml.start(ctx, draft);
@@ -594,7 +660,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             st.message = message;
         }
     }
-    if changed || reset {
+    if changed || reset || reverted {
         st.changed(world);
     }
     if !open || (!had_confirmation && !had_copy && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || close {
@@ -1089,6 +1155,135 @@ mod tests {
             }
             assert!(!state.open, "{unsaved}");
             assert!(!crate::outside::wanted(&ctx, window), "{unsaved}");
+        }
+    }
+
+    /// The footer's "Revert" button (Firestorm's revert button, see
+    /// `Draft::revert`) puts every value back and refreshes the preview, and
+    /// does nothing while the draft is clean.
+    #[test]
+    fn the_revert_button_restores_every_value_and_refreshes_the_preview() {
+        let (mut world, mut state) = crate::shape_editor::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        fn frame(ctx: &egui::Context, world: &mut World, state: &mut State, events: Vec<egui::Event>) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            run_headless(ctx, input, |ui| {
+                let _ = show(
+                    ui.ctx(),
+                    &crate::theme::Theme::default().palette(),
+                    world,
+                    state,
+                    AppearanceControls { camera: true, pose: true },
+                );
+            })
+        }
+        // Clean draft: the button is there but greyed out, a click changes nothing.
+        for _ in 0..3 {
+            frame(&ctx, &mut world, &mut state, Vec::new());
+        }
+        // Dirty it: one value moved, the preview follows.
+        let height = catalog::PARAMS.iter().find(|p| p.id == 33).expect("height");
+        {
+            let draft = state.draft.as_mut().expect("draft");
+            draft.set(height, 2.0);
+        }
+        state.changed(&mut world);
+        let dirty_preview = world.visual_params(&world.agent_id).expect("preview").to_vec();
+        let output = frame(&ctx, &mut world, &mut state, Vec::new());
+        let at = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("shape-reset") => {
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(shape.clip_rect.contains_rect(rect), "revert button visible");
+                    Some(rect.center())
+                }
+                _ => None,
+            })
+            .expect("revert button");
+        let press = |pressed| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        frame(&ctx, &mut world, &mut state, press(true));
+        let output = frame(&ctx, &mut world, &mut state, press(false));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("shape-reset")))
+        );
+        let draft = state.draft.as_ref().expect("draft");
+        // The preview follows the revert, not just the draft values: it must
+        // show the saved wearable again, exactly as `State::changed` builds
+        // it from the draft (the mutation this click runs).
+        let saved_preview = world
+            .avatar_lib
+            .shape_params
+            .edit_values(world.server_visual_params(), &draft.original.params);
+        let preview = world.visual_params(&world.agent_id).expect("preview").to_vec();
+        assert_ne!(preview, dirty_preview, "preview left the edited value");
+        assert_eq!(preview, saved_preview, "preview refreshed to the saved shape");
+        assert!(!draft.dirty(), "every value is back");
+        assert_eq!(
+            draft.value(height),
+            draft.original.params.get(&33).copied().unwrap_or(height.default)
+        );
+    }
+
+    /// At a narrow width the four footer buttons wrap onto two lines
+    /// (the French labels do it at the floater's 440-point default
+    /// width; 400 points wraps in English too, 350 is the floater
+    /// minimum). The bottom-up footer must reserve both lines:
+    /// every button, Save included, stays inside the floater at
+    /// each width. The merge queue's French pass exercises the
+    /// 440-point case with the long French labels.
+    #[test]
+    fn a_wrapped_footer_keeps_every_button_inside_the_floater() {
+        for width in [440.0, 400.0, 350.0] {
+            let (mut world, mut state) = crate::shape_editor::tests::fixture();
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            state.draft.as_mut().expect("draft").edited.params.insert(33, 2.0);
+            state.changed(&mut world);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 800.0))),
+                ..Default::default()
+            };
+            let mut output = Default::default();
+            for _ in 0..4 {
+                output = run_headless(&ctx, input.clone(), |ui| {
+                    let _ = show(
+                        ui.ctx(),
+                        &crate::theme::Theme::default().palette(),
+                        &mut world,
+                        &mut state,
+                        AppearanceControls { camera: true, pose: true },
+                    );
+                });
+            }
+            for key in ["common-save-as", "shape-reset", "common-cancel", "common-save"] {
+                let label = aurora_i18n::text(key);
+                assert!(
+                    output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label
+                            && shape.clip_rect.contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size())))),
+                    "{label} must stay inside the floater at {width} points"
+                );
+            }
         }
     }
 }

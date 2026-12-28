@@ -14110,6 +14110,7 @@ shape-help = シェイプを変更し、結果をプレビューして、イン�
 shape-demo-name = Auroraシェイプ
 shape-preview-loading = プレビューを準備しています…
 shape-reset = 変更を元に戻す
+shape-param-reset = この値を元に戻す
 shape-param-1-label = 眉の大きさ
 shape-param-1-min = 小
 shape-param-1-max = 大
