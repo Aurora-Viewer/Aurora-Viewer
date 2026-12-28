@@ -16336,13 +16336,6 @@ impl App {
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
-            // under the open palette no window closes behind it
-            if self.command_search.is_open() {
-                ui.input_mut(|i| {
-                    i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::W);
-                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::W);
-                });
-            }
             ui::close_key::begin(ui.ctx());
             // before any window scrolls: a web page holding the pointer keeps
             // the wheel from what is drawn before it (review of #3599)
@@ -30187,10 +30180,14 @@ impl ApplicationHandler for App {
                     if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
                         // the Escape that dismissed the palette is not also the
                         // window's below it on the next frame (the shape
-                        // editor would close, or ask to)
+                        // editor would close, or ask to), and no window closes
+                        // behind the open one: decided as the key arrives, a
+                        // close pressed before it opened still counts
+                        let closes_window = mods.ctrl
+                            && !mods.alt
+                            && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W);
                         if pressed
-                            && code == KeyCode::Escape
-                            && !self.command_search.is_open()
+                            && (closes_window || code == KeyCode::Escape && !self.command_search.is_open())
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);
