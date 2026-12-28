@@ -30,7 +30,7 @@
 
 use crate::file_picker::FilePicker;
 use crate::message::PluginMessage;
-use crate::process::{PluginPaths, PluginProcess};
+use crate::process::{PageStop, PluginPaths, PluginProcess};
 use aurora_llsd::Llsd;
 use std::collections::VecDeque;
 
@@ -164,11 +164,20 @@ pub enum MediaEvent {
     SizeChanged,
     StatusChanged(MediaStatus),
     NavigateBegin(String),
-    NavigateComplete { uri: String, code: i32 },
+    NavigateComplete {
+        uri: String,
+        code: i32,
+    },
     LocationChanged(String),
     NameChanged(String),
-    ClickLinkHref { url: String, target: String },
-    ClickLinkNoFollow { url: String, nav_type: String },
+    ClickLinkHref {
+        url: String,
+        target: String,
+    },
+    ClickLinkNoFollow {
+        url: String,
+        nav_type: String,
+    },
     CloseRequest,
     CursorChanged(String),
     StatusText(String),
@@ -176,6 +185,8 @@ pub enum MediaEvent {
     TimeDurationUpdated,
     NavigateErrorPage(i32),
     PluginFailed(String),
+    /// The viewer ended the web page ([`PageStop`] says why).
+    PageStopped(PageStop),
     DebugMessage(String),
 }
 
@@ -492,6 +503,12 @@ impl MediaPlugin {
         self.status
     }
 
+    /// Whether a page ended with [`PageStop::NoSandbox`] did so because of
+    /// the plugins, not of the system: they are older than Aurora's pack 4.
+    pub fn plugins_too_old(&self) -> bool {
+        self.process.plugins_too_old()
+    }
+
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -545,7 +562,14 @@ impl MediaPlugin {
         if let Some(err) = self.process.error() {
             if !self.failed {
                 self.failed = true;
-                self.events.push(MediaEvent::PluginFailed(err.to_string()));
+                self.events.push(match self.process.stopped() {
+                    Some(stop) => MediaEvent::PageStopped(stop),
+                    // the browser says its texture's format once it runs
+                    None if self.plugin_name == "media_plugin_cef" && !self.texture_params_received => {
+                        MediaEvent::PageStopped(PageStop::NotStarted)
+                    }
+                    None => MediaEvent::PluginFailed(err.to_string()),
+                });
             }
             return;
         }
@@ -563,6 +587,11 @@ impl MediaPlugin {
         }
         if self.process.is_running() {
             while let Some(m) = self.queue.pop_front() {
+                if m.name == "load_uri" && !self.process.page_allowed() {
+                    // not yet: the browser's sandbox was not seen (Linux)
+                    self.queue.push_front(m);
+                    break;
+                }
                 self.process.send(&m);
             }
         }
@@ -1097,6 +1126,10 @@ impl MediaPlugin {
                 nav_type: m.string("nav_type"),
             }),
             "navigate_error_page" => self.events.push(MediaEvent::NavigateErrorPage(m.s32("status_code"))),
+            // Windows, from Aurora's own pack: without a page process there
+            // is no page; one that ended by itself leaves its last picture
+            "render_process_gone" if m.boolean("could_not_start") => self.process.no_page_process(),
+            "render_process_gone" => log::warn!("media: a page process ended ({:#x})", m.s32("error_code")),
             "close_request" => self.events.push(MediaEvent::CloseRequest),
             "link_hovered" => self.hover_text = m.string("title"),
             _ => {}

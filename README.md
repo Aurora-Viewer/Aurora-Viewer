@@ -329,8 +329,8 @@ are planned or in progress: they are not in the viewer yet.
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
   on-screen camera pad, and a 2 s or 10 s self-timer to get into your pose.
-- **Up to 8K**: 4K by default, in PNG, JPEG or BMP, to disk, inventory or the
-  profile feed ([how to use it](#photos)).
+- **Up to 8K, or 16K with a custom size**: 4K by default, in PNG, JPEG or BMP,
+  to disk, inventory or the profile feed ([how to use it](#photos)).
 - **A photo roll**: the session's last 10 photos pile up in a small stack in
   the viewfinder; look through them, then upload, e-mail or delete one
   without taking another.
@@ -704,7 +704,7 @@ frame on your own PC.
   grids without AIS.
 - **Photos and camera** — a full-screen viewfinder with face autofocus, lens
   rings, focus peaking, a live histogram, exposure lock and a self-timer;
-  group focus, HUDs and the poser in the viewfinder; snapshots up to 8K to
+  group focus, HUDs and the poser in the viewfinder; snapshots up to 16K to
   disk, inventory or the profile feed; isolation of your avatar or chosen subjects on a
   transparent background; 66 stackable filters and effects with their own
   sliders, and your `.cube` LUTs; camera presets, a frozen world, quiet
@@ -945,7 +945,8 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
-resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default).
+resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 

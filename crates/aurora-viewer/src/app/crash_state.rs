@@ -834,7 +834,7 @@ impl App {
             "minimized"
         } else if self.occluded {
             "occluded"
-        } else if !self.in_front() {
+        } else if !self.seen_in_front() {
             "background"
         } else {
             "focused"

@@ -2265,6 +2265,9 @@ pub struct TextureStreamer {
     share: Option<Share>,
     /// With the share: the geometry holds back as well.
     guards: bool,
+    /// Bytes that the meshes may take more before it does
+    /// (`texture_budget::room_for_meshes`).
+    pub(super) mesh_room: Option<u64>,
     /// The pressure that the log was last told, and when.
     pressure_told: Option<(u8, Instant)>,
     /// Memory pressure step (texture_budget.rs), decided in `maintain`.
@@ -2881,6 +2884,7 @@ impl TextureStreamer {
             hope: None,
             share: fit::share(),
             guards: false,
+            mesh_room: None,
             pressure_told: None,
             pressure: Pressure::new(Instant::now()),
             background: texture_budget::Background::default(),
@@ -3478,6 +3482,7 @@ impl TextureStreamer {
         self.uploads = Default::default();
         self.share = self.share.take().map(|_| Share::default());
         self.guards = false;
+        self.mesh_room = None;
         self.foreground = Foreground::default();
         self.reserve = 0;
         self.pending_scenery = 0;
@@ -6910,6 +6915,11 @@ impl TextureStreamer {
         }
     }
 
+    /// The window is behind, and its textures went for that.
+    pub(super) fn behind(&self) -> bool {
+        self.background.away()
+    }
+
     pub(super) fn guarding_memory(&self) -> bool {
         self.guards || self.foreground.stage != Recovery::Normal
     }
@@ -6944,12 +6954,10 @@ impl TextureStreamer {
             ..v
         });
         let load = self.gpu.get();
-        let over = match (self.card_total, load.adapter_used) {
-            (Some(total), Some(held)) if self.card_sharing => crate::gpu_load::oversubscribed(total, held, self.video_usage),
-            _ => 0,
-        };
+        let programs = self.card_total.zip(load.adapter_used).filter(|_| self.card_sharing);
+        let over = programs.map_or(0, |(total, held)| crate::gpu_load::oversubscribed(total, held, self.video_usage));
+        let steady = self.share.is_some() && renderer.geometry.grows_in_place();
         let target = texture_budget::forced_target().unwrap_or_else(|| {
-            let steady = self.share.is_some() && renderer.geometry.grows_in_place();
             let target = texture_budget::texture_target(setting, used, shared, steady);
             let cap = self.relief.update(load.seq, used, over);
             self.target_ramp.update(texture_budget::relieve(target, cap), now)
@@ -7014,6 +7022,9 @@ impl TextureStreamer {
                 refused: renderer.textures.page_failures(),
             };
             let short = self.press_share(now, card);
+            let wants = self.share.as_ref().map_or(0, Share::wants);
+            let left = programs.map(|(total, held)| crate::gpu_load::left(total, held));
+            self.mesh_room = texture_budget::room_for_meshes(used, wants, shared, steady, left);
             renderer.textures.set_recovery_target(short.then_some(self.stats.target_bytes));
             renderer.textures.set_eager_compaction(short);
             // (by the card and not by the setting: what the meshes give back

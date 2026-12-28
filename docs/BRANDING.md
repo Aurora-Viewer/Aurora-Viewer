@@ -85,7 +85,9 @@ dragging a handle switch to `violet_light`, like any selection.
   shaded scene blur to keep its text readable. With no world behind, as on
   the login screen, use `widgets::overlay_frame`. Never write a background,
   border or radius by hand. The bars
-  keep the `bar` colour as their tint (`widgets::finish_bar_glass`); the
+  keep the `bar` colour as their tint (`widgets::finish_bar_glass`), and the
+  top bar's goes a little towards `success` in god mode (`Palette::top_bar`);
+  the
   minimap keeps the Legacy Viewer's opacity with the border and the shadow of the
   windows. Menus, submenus, right-click menus and drop-down lists get this
   glass from a single place (`menu::glaze`, at the end of the frame, in the

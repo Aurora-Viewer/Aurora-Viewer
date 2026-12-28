@@ -265,6 +265,11 @@ jobs:
     # only one, whatever modules are added later; a new module only moves
     # the balance. The interface part may run on the self-hosted runner (see
     # windows-runner); main's cache builds stay on GitHub's runners.
+    #
+    # The runners are in English. The interface part, the first to finish,
+    # then runs all the viewer's tests again in French, so that one that
+    # holds in English only is red here and not after the merge, on the PCs
+    # in French.
     name: tests (Windows, ${{ matrix.part }})
     needs: windows-runner
     # windows-runner is skipped outside the queue: run anyway
@@ -342,6 +347,17 @@ jobs:
       - name: Tests (${{ matrix.part }})
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo test --profile ci --workspace --locked -- ${{ matrix.filter }}
+      # nothing is built again: the same test executable, 5 minutes on the
+      # team's runner, 12 to 17 on GitHub's. On 2026-12-27 this part ended 19
+      # to 38 minutes before "rest", which the queue waits for. Left out: the
+      # tests of the pipe that hands secondlife:// links over. They hold no
+      # text, "rest" runs them, and the account of the team's runner, a
+      # service, may not own that pipe (Windows error 1307)
+      - name: Tests of the viewer in French
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push' && matrix.part == 'interface'
+        env:
+          AURORA_SYSTEM_LANGUAGE: fr
+        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests
       # main: build the tests without running them, for the cache only
       # (one part writes it, the others have nothing to do)
       - name: Build the tests (cache)
