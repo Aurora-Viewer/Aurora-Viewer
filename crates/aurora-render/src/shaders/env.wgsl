@@ -1639,19 +1639,14 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
 // edge. There one pixel is read, a step from the edge on the depth's own
 // side, since with multisampling the edge's own pixel holds both.
 fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(depth_tex));
-    let last = size - vec2<i32>(1);
-    let at = uv * vec2<f32>(size);
-    let corner = vec2<i32>(floor(at - 0.5));
-    var edge = false;
-    for (var i = 0; i < 4; i++) {
-        let beside = textureLoad(depth_tex, clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last), 0);
-        edge = edge || (beside > 0.0) != (depth > 0.0);
-    }
-    if (!edge) {
+    // (the same four the filter mixes)
+    let four = textureGather(depth_tex, point_clamp, uv) > vec4<f32>(0.0);
+    if (all(four == vec4<bool>(depth > 0.0))) {
         return textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     }
-    let own = clamp(vec2<i32>(at), vec2<i32>(0), last);
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let last = size - vec2<i32>(1);
+    let own = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), last);
     var inward = vec2<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let way = vec2<i32>(i % 3, i / 3) - vec2<i32>(1);
