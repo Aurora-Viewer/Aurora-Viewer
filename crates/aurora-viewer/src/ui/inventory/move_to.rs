@@ -205,7 +205,7 @@ pub(super) fn show(
                 .visible
                 .iter()
                 .position(|index| Some(picker.destinations[*index].id) == picker.selected);
-            crate::ui::widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 40.0)
+            crate::ui::widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 40.0)
                 .id_salt(("inventory_move_destinations", st.ui_id))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])

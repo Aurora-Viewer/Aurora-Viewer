@@ -223,6 +223,15 @@ impl State {
         self.dismissed = false;
     }
 
+    /// Says that the last changes of the list could not be saved. Waits
+    /// until nothing else is shown, or the next step would clear it unread.
+    pub(crate) fn tell_refused(&mut self) {
+        let shown = self.dialog.is_some() || self.removal.active() || self.busy() || self.message.is_some() && !self.dismissed;
+        if !shown && self.library.take_refused() {
+            self.notify(aurora_i18n::tr!("toolbar-saved-not-written").to_owned());
+        }
+    }
+
     pub(super) fn can_remove(&self, source: &Source) -> bool {
         source.personal().is_some_and(|id| self.library.get(id).is_some())
     }
@@ -726,7 +735,10 @@ impl State {
             let pending = self.busy();
             let modal = widgets::Modal::new(egui::Id::unique("toolbar_notecard_result")).show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()),
+                );
                 if pending {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
@@ -747,6 +759,24 @@ mod tests {
     use crate::{ui::toolbar::presets::Preset, world::inventory::actions};
 
     const ACCOUNT: Uuid = Uuid::from_u128(2);
+
+    #[test]
+    fn a_refused_save_is_told_once_nothing_else_is_shown() {
+        let mut state = State {
+            dialog: Some(Dialog::Import),
+            ..Default::default()
+        };
+        state.library.refuse_for_test();
+        state.tell_refused();
+        assert!(state.message.is_none(), "the picker is open");
+        state.dialog = None;
+        state.notify("imported".into());
+        state.tell_refused();
+        assert_eq!(state.message.as_deref(), Some("imported"), "not read yet");
+        state.message = None;
+        state.tell_refused();
+        assert_eq!(state.message.as_deref(), Some(aurora_i18n::tr!("toolbar-saved-not-written")));
+    }
 
     fn inventory() -> (Inventory, InvItem) {
         let mut inv = Inventory {
@@ -846,7 +876,7 @@ mod tests {
         command
     }
 
-    /// One frame of the editor's notecard buttons and of its "Saved interfaces" list.
+    /// One frame of the editor's notecard buttons and of its "Interface layouts" list.
     fn list_frame(ctx: &egui::Context, state: &mut State, locked: bool, active: Option<&Source>, events: Vec<egui::Event>) {
         let p = crate::theme::Theme::default().palette();
         ctx.run_ui(

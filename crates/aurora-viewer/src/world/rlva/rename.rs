@@ -420,6 +420,7 @@ mod tests {
     fn fixture(modify: bool) -> (Inventory, Uuid, Uuid, HashMap<u8, String>) {
         let mut inv = Inventory {
             root: Uuid::from_u128(1),
+            owner: Uuid::from_u128(5),
             ..Default::default()
         };
         let shared = Uuid::from_u128(2);
@@ -454,6 +455,7 @@ mod tests {
                 parent,
                 name: "Bracelet".into(),
                 asset_type: 6,
+                owner: inv.owner,
                 owner_mask: if modify { actions::MODIFY } else { 0 },
                 ..Default::default()
             },

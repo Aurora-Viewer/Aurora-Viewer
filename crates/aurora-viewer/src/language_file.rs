@@ -154,6 +154,16 @@ mod tests {
         }
     }
 
+    /// A run of the tests in an asked language (the merge queue's in French)
+    /// is one: a code without a catalogue would read English, and pass for it.
+    #[test]
+    fn a_run_in_an_asked_language_reads_its_catalogue() {
+        let asked = std::env::var("AURORA_SYSTEM_LANGUAGE").unwrap_or_default();
+        if !asked.trim().is_empty() {
+            assert_eq!(aurora_i18n::language(), asked, "AURORA_SYSTEM_LANGUAGE names no catalogue");
+        }
+    }
+
     #[test]
     fn the_file_is_used_only_when_its_use_is_chosen() {
         assert_eq!(chosen(true, r"C:\t\de.ftl"), Some(r"C:\t\de.ftl"));

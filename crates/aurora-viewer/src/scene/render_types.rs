@@ -53,6 +53,13 @@ pub struct Hidden {
     pub animesh: bool,
     pub trees: bool,
     pub grass: bool,
+    /// Objects not loaded: prims, meshes and animated objects that are not
+    /// worn get no geometry, mesh or texture until it is turned off, while
+    /// the land, the avatars, the trees and the grass load as usual
+    /// (`unloads_object`). Aurora's own, Firestorm has no equivalent: to fly
+    /// over land at a long draw distance without waiting for what stands
+    /// on it.
+    pub unloaded: bool,
 }
 
 /// The kind of an object, for the rendering types.
@@ -88,9 +95,22 @@ impl Hidden {
         self.any_object() && kind(world, index).is_some_and(|k| self.hides(k))
     }
 
+    /// Whether object `index` is not loaded (never a HUD: the caller keeps
+    /// those). Worn objects stay with their avatar; trees and grass are the
+    /// viewer's own, with nothing to download.
+    pub fn unloads_object(&self, world: &World, index: usize) -> bool {
+        let worn = |idx| {
+            world
+                .objects
+                .get(world.objects.linkset_root(idx))
+                .is_none_or(|root| root.is_attachment())
+        };
+        self.unloaded && matches!(kind(world, index), Some(Kind::Object | Kind::Animesh)) && !worn(index)
+    }
+
     /// `AURORA_DEMO_RENDER_TYPES`: the kinds hidden, separated by commas
     /// (`terrain,water,sky,clouds,objects,avatars,animesh,trees,grass`,
-    /// `particles`), and whether the particles are among them; unknown
+    /// `particles`, and `unloaded` for objects not loaded), and whether the particles are among them; unknown
     /// words are left aside.
     pub fn parse(list: &str) -> (Hidden, bool) {
         let mut h = Hidden::default();
@@ -106,6 +126,7 @@ impl Hidden {
                 "animesh" => h.animesh = true,
                 "trees" => h.trees = true,
                 "grass" => h.grass = true,
+                "unloaded" => h.unloaded = true,
                 "particles" => particles = true,
                 _ => {}
             }
@@ -208,10 +229,32 @@ mod tests {
     }
 
     #[test]
+    fn objects_not_loaded_leave_the_avatars_their_attachments_and_the_plants() {
+        let mut w = fixture();
+        let prim = add(&mut w, 9302, aurora_prim::params::LL_PCODE_VOLUME);
+        let tree = add(&mut w, 9300, LL_PCODE_LEGACY_TREE);
+        let none = Hidden::default();
+        assert!(!none.unloads_object(&w, prim));
+        let unloaded = Hidden { unloaded: true, ..none };
+        // a prim, a ground animesh and a linked prim of it go
+        for idx in [prim, index(&w, 9200), index(&w, 9202)] {
+            assert!(unloaded.unloads_object(&w, idx), "object {idx}");
+        }
+        // an avatar, its attachment, a worn animated object and a tree stay
+        for idx in [index(&w, 9001), index(&w, 9100), index(&w, 9203), tree] {
+            assert!(!unloaded.unloads_object(&w, idx), "object {idx}");
+        }
+        assert!(!unloaded.unloads_object(&w, usize::MAX));
+        // (not loaded is not hidden: nothing is flagged for it)
+        assert!(!unloaded.any_object() && !unloaded.hides_object(&w, prim));
+    }
+
+    #[test]
     fn the_demo_list_names_the_hidden_kinds() {
         let (h, particles) = Hidden::parse("water, avatars,sky,particles,nope");
         assert!(h.water && h.avatars && h.sky && particles);
-        assert!(!h.terrain && !h.clouds && !h.objects && !h.animesh && !h.trees && !h.grass);
+        assert!(!h.terrain && !h.clouds && !h.objects && !h.animesh && !h.trees && !h.grass && !h.unloaded);
+        assert!(Hidden::parse("unloaded").0.unloaded);
         assert_eq!(Hidden::parse(""), (Hidden::default(), false));
     }
 }

@@ -5,6 +5,9 @@
 //   newview/llviewermenu.cpp
 //     Copyright (C) 2010-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, ground sit and Bento idle restart),
+//     Ansariel Hiller (FS:Ansariel, script permissions kept) and Kadah Coba
+//     (FS:KC, static eyes)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -114,8 +117,14 @@ impl App {
                 start: true,
             });
         }
-        // stopped with the rest: the frame's sync starts it again
+        // stopped with the rest: the frame's sync starts them again. The
+        // Bento idle pose as LLAgent::stopCurrentAnimations restarts it; the
+        // static eyes (FSStaticEyes) Firestorm does not ask for again here,
+        // only on the next region change (llstartup.cpp update_static_eyes),
+        // so its eyes move until then. We do, so the setting keeps working
+        // after a stop (#1905).
         self.bento_idle.on_arrival();
+        self.static_eyes.on_arrival();
     }
 }
 

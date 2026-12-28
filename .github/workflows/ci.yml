@@ -54,6 +54,12 @@ jobs:
       - name: Code changed?
         id: changes
         uses: ./.github/actions/code-changed
+      # AGENTS.md stays loadable whole by the agents. Not tied to "Code
+      # changed?": a change to AGENTS.md alone is what this is for
+      - name: AGENTS.md can be read whole
+        if: github.event_name != 'push'
+        shell: powershell
+        run: ./scripts/test-agents-md.ps1
       # the version of rust-toolchain.toml, the same as on every PC: not the
       # runner's own stable, which changes the day a release comes out
       - name: Rust stable
@@ -87,11 +93,27 @@ jobs:
       - name: Review queue rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-review-queue.ps1
+      # which comments decide a PR's review state in the PR panel
+      - name: PR panel rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-prs.ps1
+      # which CodeRabbit review threads an agent may answer
+      - name: CodeRabbit thread rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-threads.ps1
       # which issue comments the Issue lure guard workflow hides as malware
       # lures, on its table of comments
       - name: Issue lure guard rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-issue-lure-guard.ps1
+      # which jobs the self-hosted Windows runner's job hook lets through
+      - name: Runner job hook rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-runner-job-hook.ps1
+      # which pull requests build-release.ps1 -Pr builds on a maintainer's PC
+      - name: Release build of a PR rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-build-release.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check
@@ -201,7 +223,9 @@ jobs:
     # team's self-hosted runner (label aurora-mini, 10 cores, its build
     # folder kept between runs) when it is online and idle, GitHub's
     # otherwise, so that the queue never waits for a machine that is off.
-    # Never on pull requests: they could run anyone's code on it. Listing
+    # Never on pull requests: they could run anyone's code on it, and a pull
+    # request runs its own copy of this file, so the runner also refuses
+    # them itself, with a job hook (scripts/runner-job-hook.ps1). Listing
     # the runners needs the Administration permission, which GITHUB_TOKEN
     # cannot have: RUNNERS_TOKEN is a fine-grained token with Administration
     # read on this repository only. Without it, GitHub's runner.
@@ -241,6 +265,11 @@ jobs:
     # only one, whatever modules are added later; a new module only moves
     # the balance. The interface part may run on the self-hosted runner (see
     # windows-runner); main's cache builds stay on GitHub's runners.
+    #
+    # The runners are in English. The interface part, the first to finish,
+    # then runs all the viewer's tests again in French, so that one that
+    # holds in English only is red here and not after the merge, on the PCs
+    # in French.
     name: tests (Windows, ${{ matrix.part }})
     needs: windows-runner
     # windows-runner is skipped outside the queue: run anyway
@@ -318,6 +347,17 @@ jobs:
       - name: Tests (${{ matrix.part }})
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo test --profile ci --workspace --locked -- ${{ matrix.filter }}
+      # nothing is built again: the same test executable, 5 minutes on the
+      # team's runner, 12 to 17 on GitHub's. On 2026-12-27 this part ended 19
+      # to 38 minutes before "rest", which the queue waits for. Left out: the
+      # tests of the pipe that hands secondlife:// links over. They hold no
+      # text, "rest" runs them, and the account of the team's runner, a
+      # service, may not own that pipe (Windows error 1307)
+      - name: Tests of the viewer in French
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push' && matrix.part == 'interface'
+        env:
+          AURORA_SYSTEM_LANGUAGE: fr
+        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests
       # main: build the tests without running them, for the cache only
       # (one part writes it, the others have nothing to do)
       - name: Build the tests (cache)

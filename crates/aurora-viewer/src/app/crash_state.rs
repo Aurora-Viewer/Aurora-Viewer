@@ -82,6 +82,9 @@ struct Peak {
     /// Its ambient occlusion and contact shadows (ms), both inside the
     /// `effects` pass: what the pass's name alone cannot tell apart (#2238).
     ao_contact: Option<(f32, f32)>,
+    /// Its ray-traced passes (ms), inside the `effects` pass too; None
+    /// while nothing is traced.
+    traced: Option<f32>,
 }
 
 /// What [`Recent`] gives a note.
@@ -90,6 +93,7 @@ pub(super) struct Sample {
     gpu_ms: Option<f32>,
     peak: Option<(f32, Option<&'static str>)>,
     peak_ao_contact: Option<(f32, f32)>,
+    peak_traced: Option<f32>,
     /// A photo was being drawn in the last [`PEAK_SPAN`].
     photo: bool,
     last_pass: Option<&'static str>,
@@ -142,6 +146,7 @@ impl Recent {
                 ms,
                 pass,
                 ao_contact: stats.gpu_ssao.zip(stats.gpu_contact),
+                traced: stats.gpu_traced,
             });
             self.expire(now);
         }
@@ -183,6 +188,7 @@ impl Recent {
             gpu_ms: self.last_ms,
             peak: peak.map(|p| (p.ms, p.pass)),
             peak_ao_contact: peak.and_then(|p| p.ao_contact),
+            peak_traced: peak.and_then(|p| p.traced),
             photo: self.photo_at.is_some_and(|at| now.saturating_duration_since(at) <= PEAK_SPAN),
             last_pass: self.last_pass,
             uploads: (self.uploads, self.upload_bytes as f32 / MB),
@@ -266,7 +272,8 @@ pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr:
 
 /// [`effects`], with what drew in FSR 3.1's place: `aa-dlss` (with FSR's
 /// quality, which sets DLSS's render size) or `aa-dlaa` when DLSS drew the
-/// last frame, `aa-fsr` when FSR did (the setting is the same for both,
+/// last frame, `aa-metalfx` when Apple MetalFX did on a Mac (with FSR's
+/// quality too), `aa-fsr` when FSR did (the setting is the same for all,
 /// and FSR stands in for a DLSS that failed or is still being made).
 pub(super) fn effects_drawn(
     settings: &crate::settings::Settings,
@@ -313,6 +320,7 @@ pub(super) fn effects_drawn(
             Some(aurora_render::DlssDrawing::Dlss) => word(true, format_args!("aa-dlss{}", settings.fsr_quality)),
             Some(aurora_render::DlssDrawing::Dlaa) => word(true, format_args!("aa-dlaa")),
             Some(aurora_render::DlssDrawing::Rr) => word(true, format_args!("aa-dlss-rr{}", settings.fsr_quality)),
+            Some(aurora_render::DlssDrawing::MetalFx) => word(true, format_args!("aa-metalfx{}", settings.fsr_quality)),
             None => word(true, format_args!("aa-fsr{}", settings.fsr_quality)),
         },
         _ => {}
@@ -322,6 +330,7 @@ pub(super) fn effects_drawn(
     word(settings.blend_order > 0, format_args!("blend-exact{}", settings.blend_order));
     word(settings.bloom, format_args!("bloom"));
     word(settings.planet_curvature, format_args!("curvature"));
+    word(crate::far_terrain::wanted(settings).is_some(), format_args!("far-terrain"));
     word(settings.glow, format_args!("glow"));
     word(
         ao && settings.ao_method == 1 && settings.screen_indirect_light,
@@ -383,6 +392,17 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         caustics,
         splashes,
         bubbles,
+        wet_avatars,
+        wet_beads,
+        wet_line,
+        wet_drips,
+        wet_others,
+        // (how dark, how glossy and how quick to dry the wet look is: the
+        // same shading at other strengths; the test level is Debug Settings')
+        wet_darken: _,
+        wet_shine: _,
+        wet_drying: _,
+        wet_test_level: _,
     } = settings.water_effects;
     let crate::motion_blur::Settings {
         enabled: motion_blur,
@@ -444,6 +464,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
     word(rt && rt_indirect, "rt-indirect", None);
     word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
+    word(
+        rt && rt_indirect && s.rt_gi_probes,
+        "rt-sky-kept",
+        Some(hundredths(s.rt_gi_sky_kept)),
+    );
     word(rt && rt_reflections && s.ssr, "rt-reflections", None);
     // Anti-aliasing, graphics card, frames per second, parcels
     // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
@@ -451,13 +476,17 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // another anti-aliasing
     let upscaler = s.antialiasing == 7;
     let dlss = upscaler && s.dlss;
-    let fsr = upscaler && !s.dlss;
+    let metalfx = upscaler && s.metalfx;
+    let fsr = upscaler && !s.dlss && !s.metalfx;
     word(true, "aa", Some(u32::from(s.antialiasing)));
     word(dlss, "dlss", None);
+    word(metalfx, "metalfx", None);
+    word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
     word(s.allow_overlays, "overlays", None);
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
     word(s.vsync, "vsync", None);
+    word(!s.vsync && s.direct_present, "direct-present", None);
     word(s.window_fullscreen, "fullscreen", None);
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
@@ -477,6 +506,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "particles", Some(s.max_particles));
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
+    word(s.smooth_lod, "smooth-lod", None);
+    word(s.object_fade, "object-fade", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -517,6 +548,9 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // greyed without HDR, as tone mapping and sharpening below
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
+    word(hdr && s.exposure_steady_dark, "exposure-steady", None);
+    let local = hdr && s.local_exposure;
+    word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
     word(s.glow, "glow", None);
     word(s.bloom, "bloom", None);
     word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));
@@ -545,6 +579,13 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     ] {
         word(water && on, name, None);
     }
+    word(water && wet_avatars, "wet-avatars", None);
+    for (on, name) in [(wet_beads, "wet-beads"), (wet_drips, "wet-drips"), (wet_others, "wet-others")] {
+        word(water && wet_avatars && on, name, None);
+    }
+    // (the water line is its own switch: round what stands in the water
+    // too, wet avatars or not)
+    word(water && wet_line, "wet-line", None);
     // Image
     word(s.specular_aa, "specular-aa", None);
     word(true, "blend", Some(u32::from(s.blend_order)));
@@ -559,6 +600,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
     let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
+    word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
     word(hdr, "hdr", None);
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
@@ -627,13 +670,22 @@ pub(super) struct KeptState {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Live {
     swapchain_10s: u64,
+    /// The window's images that timed out, in the last 10 s and since the
+    /// start (`aurora_render::present::main_timeouts`).
+    image_timeouts: (u64, u64),
     /// The tightest video memory headroom of the last minute (MB, negative
     /// when over budget), taken at the loss itself: a dip between the last
     /// note and the loss is the one the report row is there to show.
     headroom_min_mb: Option<i64>,
+    /// The memories of an integrated GPU, at the loss itself too: which
+    /// one was full then is what they are there to show.
+    split: Option<aurora_render::vram::SplitMemory>,
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
+    /// The web page plugins running, at the loss itself: one that started
+    /// between the last note and the loss is the one that matters.
+    web_pages: aurora_media::WebPages,
 }
 
 impl Live {
@@ -642,6 +694,7 @@ impl Live {
             gpu_ms,
             peak,
             peak_ao_contact,
+            peak_traced,
             photo,
             last_pass,
             uploads,
@@ -649,15 +702,24 @@ impl Live {
             stall_ms,
         } = self.sample;
         state.loss = self.loss;
+        state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
+        state.image_timeouts = self.image_timeouts;
         if self.headroom_min_mb.is_some() {
             state.vram_headroom_min_mb = self.headroom_min_mb;
+        }
+        if let Some(split) = self.split {
+            let mb = |(used, budget): (u64, u64)| (used >> 20, budget >> 20);
+            state.vram_dedicated_mb = split.dedicated.map(mb);
+            state.vram_shared_mb = split.shared.map(mb);
+            state.vram_left_out_mb = split.left_out.map(mb);
         }
         state.gpu_ms = gpu_ms;
         state.gpu_peak_ms = peak.map(|p| p.0);
         state.gpu_peak_pass = peak.and_then(|p| p.1);
         state.gpu_peak_ao_contact = peak_ao_contact;
+        state.gpu_peak_traced = peak_traced;
         if photo {
             add_photo(&mut state.effects);
         }
@@ -679,6 +741,7 @@ impl KeptState {
             self.lost = true;
             let mut kept = self.last.take().unwrap_or_else(fresh);
             live.apply(&mut kept);
+            self.last = Some(kept.clone());
             return Some(kept);
         }
         let state = fresh();
@@ -689,6 +752,12 @@ impl KeptState {
     /// The loss is noted and the state no longer changes.
     fn done(&self) -> bool {
         self.lost
+    }
+
+    /// The state as noted at the loss, or the last one before it when no
+    /// frame noted the loss yet.
+    pub(super) fn state(&self) -> Option<&crate::crash::State> {
+        self.last.as_ref()
     }
 }
 
@@ -705,13 +774,19 @@ impl App {
             return;
         }
         self.crash_state_at = Some(now);
+        if !lost {
+            self.scene.meshes.count_held();
+        }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
         let live = Live {
             swapchain_10s,
+            image_timeouts: aurora_render::present::main_timeouts(),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
+            split: renderer.video_memory.split(),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
+            web_pages: aurora_media::WebPages::now(now),
         };
         let mut kept = std::mem::take(&mut self.crash_kept);
         let next = kept.next(lost, live, || self.crash_state_now(renderer, window, now, live));
@@ -767,7 +842,7 @@ impl App {
             "minimized"
         } else if self.occluded {
             "occluded"
-        } else if !self.in_front() {
+        } else if !self.seen_in_front() {
             "background"
         } else {
             "focused"
@@ -780,6 +855,7 @@ impl App {
         state.viewers_on_card = viewers_on_card(running, &self.instances.peers());
         (state.card_used_mb, state.card_others_mb) = card_memory_mb(self.scene.textures.card_used(), self.scene.textures.video_usage());
         state.loading = (tex.fetching + tex.decoding, tex.pending_upload, self.scene.stats.geom_pending);
+        state.meshes = (self.scene.meshes.held_counted()).map(|held| (held.meshes, held.bytes >> 20, held.unused >> 20));
         state
     }
 
@@ -833,6 +909,23 @@ mod tests {
         assert_eq!(recent.note(t + s(30), 71, false), 70);
     }
 
+    /// Images that time out until the GPU is lost: the report has their
+    /// count up to the loss, not the last note's.
+    #[test]
+    fn the_images_that_timed_out_are_counted_up_to_the_loss() {
+        let timed_out = |image_timeouts| Live { image_timeouts, ..live(0) };
+        let noted = |image_timeouts| crate::crash::State {
+            image_timeouts,
+            ..state(0.4, 0)
+        };
+        let mut kept = KeptState::default();
+        assert_eq!(kept.next(false, timed_out((4, 31)), || noted((4, 31))), Some(noted((4, 31))));
+        assert_eq!(
+            kept.next(true, timed_out((5, 33)), || panic!("no fresh state once lost")),
+            Some(noted((5, 33)))
+        );
+    }
+
     fn live(swapchain_10s: u64) -> Live {
         Live {
             swapchain_10s,
@@ -862,9 +955,12 @@ mod tests {
             Some(state(85.0, 5))
         );
         assert!(kept.done());
+        // the state at the loss stays readable for the crash report
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
         // the seconds the viewer takes to close change nothing
         assert_eq!(kept.next(true, live(5), || state(15.0, 5)), None);
         assert_eq!(kept.next(false, live(9), || state(15.0, 9)), None);
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
     }
 
     /// Every switch on and every level at its top, DLSS chosen: one of the
@@ -893,11 +989,13 @@ mod tests {
             rt_lamp_softness: 4.0,
             rt_shadow_lamps: 64,
             rt_gi_probes: true,
+            rt_gi_sky_kept: 1.0,
             antialiasing: 7,
             dlss: true,
+            metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
-            vsync: true,
+            direct_present: true,
             window_fullscreen: true,
             fps_cap: true,
             fps_limit: 360,
@@ -912,6 +1010,7 @@ mod tests {
             max_particles: 8192,
             attached_particles: true,
             occlusion_culling: true,
+            object_fade: true,
             texture_budget_auto: false,
             texture_budget_mb: 32_768,
             anisotropy: 16,
@@ -952,6 +1051,7 @@ mod tests {
             dlss_fg: true,
             dlss_reflex: 2,
             fsr_fg: true,
+            metalfx_fg: true,
             hdr_emissive: true,
             tonemapper: 1,
             ..Default::default()
@@ -976,6 +1076,15 @@ mod tests {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         };
         s.motion_blur.enabled = true;
         s.world_look.on = true;
@@ -1007,12 +1116,14 @@ mod tests {
                 },
                 false,
             ),
-            // TAA with the render scale chosen by hand
+            // TAA with the render scale chosen by hand, and vsync in
+            // direct presentation's place
             options(
                 &Settings {
                     antialiasing: 5,
                     dlss: false,
                     render_scale_auto: false,
+                    vsync: true,
                     ..every_option_on()
                 },
                 true,
@@ -1028,6 +1139,15 @@ mod tests {
                 true,
             ),
             options(&Settings::default(), true),
+            // MetalFX on a Mac, in DLSS's place
+            options(
+                &Settings {
+                    dlss: false,
+                    metalfx: true,
+                    ..every_option_on()
+                },
+                false,
+            ),
         ];
         // the report publishes each: a word it does not know, or a list
         // over its length, would drop the whole row
@@ -1035,9 +1155,11 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS, MetalFX's only
+        // there)
         for word in OPTION_WORDS {
-            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+            let skipped = if cfg!(target_os = "macos") { "fsr-fg" } else { "metalfx-fg" };
+            if *word == skipped {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
@@ -1046,6 +1168,12 @@ mod tests {
         assert!(has(&longest, "water-ripples"), "{longest}");
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        assert!(has(&longest, "direct-present") && !has(&longest, "vsync"), "{longest}");
+        assert!(
+            has(&variants[2], "vsync") && !has(&variants[2], "direct-present"),
+            "{}",
+            variants[2]
+        );
         // a switch off hides what sits under it
         let water_off = options(
             &Settings {
@@ -1101,6 +1229,13 @@ mod tests {
             assert!(named(&longest, word) && !named(&no_hdr, word), "{word}: {no_hdr}");
         }
         // FSR's sharpening in the place of the other, not under DLSS
+        let metalfx = &variants[5];
+        assert!(has(metalfx, "metalfx") && !has(metalfx, "dlss"), "{metalfx}");
+        assert!(
+            has(metalfx, "metalfx-reactive") && !has(&variants[1], "metalfx-reactive"),
+            "{metalfx}"
+        );
+        assert!(named(metalfx, "sharpen") && !named(metalfx, "fsr-sharpness"), "{metalfx}");
         let fsr = &variants[1];
         assert!(named(fsr, "fsr-sharpness") && !named(fsr, "sharpen"), "{fsr}");
         assert!(!named(&longest, "fsr-sharpness"), "{longest}");
@@ -1135,6 +1270,7 @@ mod tests {
             bloom: true,
             screen_indirect_light: true,
             planet_curvature: true,
+            far_terrain: true,
             ..Default::default()
         };
         let list = effects(&settings, (settings.shadow_quality, settings.ssao), true);
@@ -1146,6 +1282,7 @@ mod tests {
             "aa-smaa",
             "bloom",
             "curvature",
+            "far-terrain",
             "indirect-light",
             "vr",
             "scale",
@@ -1187,6 +1324,20 @@ mod tests {
         assert!(crate::crash::summary_state_value(&dlss).is_some(), "{dlss}");
         assert!(crate::crash::summary_state_value(&dlaa).is_some(), "{dlaa}");
         assert!(crate::crash::summary_state_value(&words(None)).is_some(), "{}", words(None));
+    }
+
+    #[test]
+    fn a_metalfx_frame_is_named_for_it() {
+        let settings = crate::settings::Settings {
+            antialiasing: 7,
+            fsr_quality: 1,
+            metalfx: true,
+            ..Default::default()
+        };
+        let drawn = (settings.shadow_quality, settings.ssao);
+        let words = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::MetalFx));
+        assert!(words.split(',').any(|w| w == "aa-metalfx1") && !words.contains("aa-fsr"), "{words}");
+        assert!(crate::crash::summary_state_value(&words).is_some(), "{words}");
     }
 
     #[test]
@@ -1400,6 +1551,27 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_frame_keeps_its_traced_passes_apart_from_its_contact_shadows() {
+        let mut recent = Recent::default();
+        let t = Instant::now();
+        let frame = |ms: f32, traced: Option<f32>| aurora_render::RenderStats {
+            gpu_ssao: Some(3.0),
+            gpu_contact: Some(0.4),
+            gpu_traced: traced,
+            ..stats(ms, [0.0, ms, 0.0, 0.0, 0.0, 0.0, 0.0])
+        };
+        recent.frame(t, &frame(2600.0, Some(2577.0)), 0, 0);
+        recent.frame(t + s(1), &frame(10.0, Some(5.0)), 0, 0);
+        let sample = recent.note(t + s(2), false);
+        assert_eq!(sample.peak_ao_contact, Some((3.0, 0.4)));
+        assert_eq!(sample.peak_traced, Some(2577.0));
+        // ray tracing off: no traced figure
+        let mut recent = Recent::default();
+        recent.frame(t, &frame(900.0, None), 0, 0);
+        assert_eq!(recent.note(t, false).peak_traced, None);
+    }
+
+    #[test]
     fn a_photo_begun_after_the_last_note_is_in_the_state_kept_at_the_loss() {
         let mut recent = Recent::default();
         let mut kept = KeptState::default();
@@ -1520,6 +1692,49 @@ mod tests {
         assert_eq!(
             kept.next(true, live_with(3, None), || panic!("no fresh state once lost")),
             Some(noted(Some(120)))
+        );
+    }
+
+    /// #6984: the sum hides which memory was full when the GPU was lost.
+    #[test]
+    fn the_memories_of_an_integrated_gpu_are_those_at_the_loss() {
+        const MB: u64 = 1 << 20;
+        let live_with = |split| Live { split, ..live(3) };
+        let split = |used| aurora_render::vram::SplitMemory {
+            dedicated: Some((used * MB, 512 * MB)),
+            shared: Some((400 * MB, 7800 * MB)),
+            left_out: Some((used / 2 * MB, 243 * MB)),
+        };
+        let with = |dedicated, shared, left_out| crate::crash::State {
+            vram_dedicated_mb: dedicated,
+            vram_shared_mb: shared,
+            vram_left_out_mb: left_out,
+            ..state(85.0, 3)
+        };
+        let noted = || with(Some((300, 512)), Some((400, 7800)), Some((150, 243)));
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(Some(split(520))), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), Some((400, 7800)), Some((260, 243))))
+        );
+        // the shared heap not readable at the loss: the full one still is
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        let half = aurora_render::vram::SplitMemory {
+            shared: None,
+            ..split(520)
+        };
+        assert_eq!(
+            kept.next(true, live_with(Some(half)), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), None, Some((260, 243))))
+        );
+        // without a reading at the loss, the last noted one stays
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(None), || panic!("no fresh state once lost")),
+            Some(noted())
         );
     }
 }

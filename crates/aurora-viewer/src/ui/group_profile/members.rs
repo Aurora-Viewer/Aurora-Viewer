@@ -3,6 +3,10 @@
 //   newview/llgroupmgr.cpp, newview/llgroupmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpanelgrouproles.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, member list export)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -266,7 +270,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: 
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     s.set_clip_rect(side.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_members_side")
         .auto_shrink([false, false])
         .show(&mut s, |ui| {
@@ -330,7 +334,7 @@ fn confirm_dialog(st: &mut GroupWindow, ctx: &egui::Context, c: &Ctx, v: &View, 
     let mut done: Option<bool> = None;
     let modal = widgets::Modal::new(egui::Id::unique("group_members_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -605,7 +609,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     let mut open_profile = None;
     let target = st.members.selected.or_else(|| st.members.checked.first().copied());
     let selected_row = st.members.rows.iter().position(|(id, _)| Some(*id) == target);
-    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, ROW_H)
+    widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, ROW_H)
         .id_salt("group_members_rows")
         .max_height(list_h)
         .auto_shrink([false, false])
@@ -1113,7 +1117,7 @@ pub fn classic_list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &Vi
     let width = widgets::scrolled_width(ui);
     // what the filter and the headings above it took
     let fit = (fit - (ui.cursor().top() - top)).max(CLASSIC_LIST_MIN_H);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_members_classic")
         // the window's height, as the managed list has (`part(ui, fit)`) and
         // as panel_group_roles.xml's member_list follows its panel; it stopped

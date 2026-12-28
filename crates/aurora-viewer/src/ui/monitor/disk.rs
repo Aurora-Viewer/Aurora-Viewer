@@ -22,6 +22,7 @@ fn folder_name(dir: &str) -> &'static str {
         "inventory" => tr!("monitor-http-inventory"),
         "sound" => tr!("monitor-http-sounds"),
         "settings" => tr!("monitor-http-environments"),
+        "terrain" => tr!("monitor-folder-terrain"),
         "clipboard-images" => tr!("ui-chat-preview-clipboard-cache"),
         _ => tr!("monitor-row-other"),
     }
@@ -68,7 +69,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
             out.push(Action::OpenCacheFolder);
         }
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-disk")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -181,7 +182,7 @@ fn cache(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
 fn hits(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
     let names = [
         tr!("monitor-hits-j2k"),
-        tr!("monitor-hits-bc7"),
+        tr!("monitor-hits-record"),
         tr!("monitor-row-meshes"),
         tr!("monitor-folder-objects"),
     ];

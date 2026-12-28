@@ -160,7 +160,7 @@ fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
     }
     let fresh = sum / max(weight, 1e-4);
     // a: the share of the texel's cosine lobe whose rays met nothing (the
-    // sky), for the shading's sky ambient (gi_sample.wgsl `gi_sky`)
+    // sky), for the shading's sky ambient (gi_sample.wgsl `gi_sky_share`)
     let fresh_sky = sky / max(weight, 1e-4);
     let global = probe.x * gi.dims.w + probe.y;
     let slot = gi_slot(probe.y);
@@ -258,10 +258,11 @@ fn gi_relocate(k: u32, offset: vec3<f32>, spacing: f32) -> vec4<f32> {
 // How open the place of the probe of update `k` is, from its fixed rays,
 // which go every way alike: twice the share of them that met nothing, at
 // most 1. Out in the open the sky is half of every way (1), in a closed
-// room none (0), under a porch's roof the ways under its eaves. The read
-// of the default reflection probe takes it (common.wgsl
-// `default_probe_outside`): unlike the sky's share along a normal, it does
-// not fall on a face turned to the ground out in the open.
+// room none (0), under a porch's roof the ways under its eaves. The
+// reflection passes take it for the place they are drawn from (rt_gi.wgsl
+// `gi_points`, common.wgsl `reflection_open`): unlike the sky's share along
+// a normal, it does not fall on a face turned to the ground out in the
+// open.
 fn gi_openness(k: u32) -> f32 {
     var misses = 0u;
     for (var r = 0u; r < GI_FIXED_RAYS; r++) {

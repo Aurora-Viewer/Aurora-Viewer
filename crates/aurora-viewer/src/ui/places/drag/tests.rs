@@ -184,8 +184,17 @@ fn place_portal_drags_start_from_every_favorites_and_places_view_and_leave_reord
                         let env = aurora::Env {
                             sort: Default::default(),
                             favorites: &[favorite],
+                            can_delete: &|_| true,
                         };
-                        let actions = places.show(&ctx, &mut c, &mut true, false, false, (mode >= 5 && mode != 11).then_some(&env));
+                        let actions = places.show(
+                            &ctx,
+                            &mut c,
+                            &mut true,
+                            false,
+                            false,
+                            (mode >= 5 && mode != 11).then_some(&env),
+                            None,
+                        );
                         if reorder_expected.get() {
                             reordered.set(actions.iter().any(|a| matches!(a, PlacesAction::MoveFavorite(..))));
                         } else {

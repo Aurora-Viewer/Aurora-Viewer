@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llviewermenu.cpp,
-//   newview/llworld.cpp, newview/llworld.h
+//   newview/llworld.cpp, newview/llworld.h, llmath/xform.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (AW, OpenSim limits)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -27,8 +28,6 @@ use glam::Vec3;
 /// How far inside the region's edges the home stays (setStartPosition's
 /// INSET, metres).
 const INSET: f32 = 0.5;
-/// LLWorld::getRegionMaxHeight (MAX_OBJECT_Z).
-const MAX_HEIGHT: f32 = 4096.0;
 
 /// The request sent and not yet confirmed: the region and the position asked.
 #[derive(Debug, Default)]
@@ -37,14 +36,15 @@ pub struct SetHome {
 }
 
 /// setStartPosition: from the avatar's centre down to its feet, inside the
-/// region by `INSET`, between the land and the highest object.
-pub fn start_position(centre: Vec3, half_height: f32, region: (f32, f32), land: impl Fn(Vec3) -> Option<f32>) -> Vec3 {
+/// region by `INSET`, between the land and the highest object (`max_height`,
+/// `World::max_object_height`).
+pub fn start_position(centre: Vec3, half_height: f32, region: (f32, f32), max_height: f32, land: impl Fn(Vec3) -> Option<f32>) -> Vec3 {
     let mut p = centre;
     p.z -= half_height;
     p.x = p.x.clamp(INSET, (region.0 - INSET).max(INSET));
     p.y = p.y.clamp(INSET, (region.1 - INSET).max(INSET));
-    let floor = land(p).unwrap_or(0.0).min(MAX_HEIGHT);
-    p.z = p.z.clamp(floor, MAX_HEIGHT);
+    let floor = land(p).unwrap_or(0.0).min(max_height);
+    p.z = p.z.clamp(floor, max_height);
     p
 }
 
@@ -71,7 +71,9 @@ impl World {
             .index_of_uuid(&self.agent_id)
             .and_then(|idx| self.objects.get(idx))
             .map_or(0.84, |o| 0.5 * o.scale.z);
-        let position = start_position(self.agent.position, half_height, size, |p| self.ground_height(p));
+        let position = start_position(self.agent.position, half_height, size, self.max_object_height(), |p| {
+            self.ground_height(p)
+        });
         self.set_home.pending = Some((handle, position));
         Some(NetCommand::SetHomeLocation {
             position,
@@ -150,18 +152,23 @@ mod tests {
     fn the_home_is_the_feet_inside_the_region_and_above_the_land() {
         let flat = |_: Vec3| Some(20.0);
         assert_eq!(
-            start_position(Vec3::new(128.0, 64.0, 31.0), 1.0, (256.0, 256.0), flat),
+            start_position(Vec3::new(128.0, 64.0, 31.0), 1.0, (256.0, 256.0), 4096.0, flat),
             Vec3::new(128.0, 64.0, 30.0)
         );
         // drifted past the edge, sunk under the land
         assert_eq!(
-            start_position(Vec3::new(-3.0, 300.0, 10.0), 0.9, (256.0, 256.0), flat),
+            start_position(Vec3::new(-3.0, 300.0, 10.0), 0.9, (256.0, 256.0), 4096.0, flat),
             Vec3::new(0.5, 255.5, 20.0)
         );
         // a variable region, and a sky box above the highest object
         assert_eq!(
-            start_position(Vec3::new(500.0, 1.0, 5000.0), 1.0, (512.0, 512.0), |_| None),
+            start_position(Vec3::new(500.0, 1.0, 5000.0), 1.0, (512.0, 512.0), 4096.0, |_| None),
             Vec3::new(500.0, 1.0, 4096.0)
+        );
+        // the same sky box on an OpenSim grid, where objects go higher
+        assert_eq!(
+            start_position(Vec3::new(500.0, 1.0, 5000.0), 1.0, (512.0, 512.0), 10_000.0, |_| None),
+            Vec3::new(500.0, 1.0, 4999.0)
         );
     }
 

@@ -20,6 +20,12 @@ pub fn ids(value: &PbrMaterial) -> [Option<Uuid>; 4] {
         value.emissive_texture,
     ]
 }
+/// The maps a material has: a slot with a local image, or an asset id
+/// whose picture may still be on its way, each slot once.
+pub fn assigned<T>(value: &PbrMaterial, images: &[Option<T>; 4]) -> usize {
+    let ids = ids(value);
+    (0..4).filter(|&slot| images[slot].is_some() || ids[slot].is_some()).count()
+}
 pub fn set(value: &mut PbrMaterial, slot: usize, asset: Option<Uuid>) {
     match slot {
         0 => value.base_color_texture = asset,
@@ -55,7 +61,8 @@ impl Imports {
                 self.entries
                     .iter()
                     .find(|entry| {
-                        entry.local && matches!(&entry.source, Some(Source::Texture(pixels)) if Arc::ptr_eq(pixels, &image.pixels))
+                        entry.local
+                            && matches!(&entry.source, Some(Source::Texture(pixels) | Source::Stored(pixels, _)) if Arc::ptr_eq(pixels, &image.pixels))
                     })
                     .map_or(image.asset.unwrap_or(image.key), |entry| entry.id)
             })
@@ -123,13 +130,22 @@ impl Imports {
     pub fn select_map(&mut self, id: Uuid, slot: usize, asset: Uuid) {
         // A local file contributes pixels to the material's normal upload
         // path; its viewer-only UUID must never become a remote map asset.
+        // its file as that local texture read it
+        let read = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == asset && entry.local)
+            .map(|entry| entry.read_stamp.clone())
+            .unwrap_or_default();
         let local = self
             .entries
             .iter()
             .find(|entry| entry.id == asset && entry.local)
             .and_then(|entry| {
-                let Source::Texture(pixels) = entry.source.as_ref()? else {
-                    return None;
+                let (pixels, stored) = match entry.source.as_ref()? {
+                    Source::Texture(pixels) => (pixels, None),
+                    Source::Stored(header, stored) => (header, Some(stored.clone())),
+                    _ => return None,
                 };
                 Some(LocalImage {
                     path: Some(entry.path.clone()),
@@ -138,18 +154,22 @@ impl Imports {
                     pixels: pixels.clone(),
                     asset: None,
                     empty_alpha: entry.empty_alpha,
+                    from_group: false,
+                    stored,
                 })
             });
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
             && let Some(Source::Material { value, images }) = &mut entry.source
         {
             set(value, slot, (local.is_none() && !asset.is_nil()).then_some(asset));
-            if entry.local
-                && let Some(path) = local.as_ref().and_then(|image| image.path.as_ref())
-            {
-                let mut paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-                paths.push(path.clone());
-                entry.watch = Some(local::Watch::new(paths));
+            if let Some(path) = local.as_ref().and_then(|image| image.path.as_ref()) {
+                // a row of the queue keeps what it read, for Refresh turned
+                // on later
+                if entry.local || entry.watch.is_some() {
+                    local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                } else {
+                    entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                }
             }
             images[slot] = local;
             entry.material_map_requests[slot] = None;
@@ -177,9 +197,13 @@ impl Imports {
             }
         }
     }
+    /// `name` is what the map is called on screen: the caller asks the shared
+    /// rule ([`crate::world::inventory::actions::asset_label`]), never the UUID
+    /// of a texture the agent may not see.
     pub fn request_remote_map(
         &mut self,
         asset: Uuid,
+        name: String,
         pixels: Arc<crate::scene::jobs::SculptMap>,
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
@@ -200,7 +224,7 @@ impl Imports {
                 path: None,
                 empty_alpha: false,
                 key: asset,
-                name: asset.to_string(),
+                name,
                 asset: Some(asset),
                 pixels: Arc::new(DecodedImage {
                     width: pixels.width,
@@ -209,6 +233,8 @@ impl Imports {
                     data,
                     discard: 0,
                 }),
+                from_group: false,
+                stored: None,
             };
             let _ = tx.send(Worker::Remote(asset, image));
             wake.request_repaint();
@@ -219,6 +245,21 @@ impl Imports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A map counts once whether its picture is here, its asset id only
+    /// (its picture still on its way), or both.
+    #[test]
+    fn assigned_maps_count_ids_and_pictures_once() {
+        let mut value = PbrMaterial::default();
+        let mut images: [Option<u8>; 4] = [None; 4];
+        assert_eq!(assigned(&value, &images), 0);
+        set(&mut value, 1, Some(Uuid::from_u128(1)));
+        assert_eq!(assigned(&value, &images), 1, "an id whose picture is not here yet");
+        images[1] = Some(0);
+        assert_eq!(assigned(&value, &images), 1, "its picture came: still one");
+        images[2] = Some(0);
+        assert_eq!(assigned(&value, &images), 2, "a local picture");
+    }
 
     #[test]
     fn material_map_picker_accepts_local_pixels_without_an_asset_reference() {
@@ -281,6 +322,8 @@ mod tests {
             pixels: pixels.clone(),
             asset: None,
             empty_alpha: false,
+            from_group: false,
+            stored: None,
         };
         let mut images = Box::new(std::array::from_fn(|_| None));
         images[1] = Some(image);

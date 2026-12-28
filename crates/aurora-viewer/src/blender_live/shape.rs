@@ -143,7 +143,7 @@ pub fn build(library: &AvatarLibrary, bytes: &[u8], id: Uuid, name: &str) -> Res
         .as_ref()
         .ok_or_else(|| aurora_i18n::tr!("blender-shape-invalid").to_owned())?;
     let weights = library.shape_params.weights_with(&[], &params);
-    let shape = library.shape_params.shape_weights(weights.clone(), rig);
+    let shape = library.shape_params.shape_weights(&weights, rig);
     let world = rig.world_with(&rig.local_rot, Vec3::ZERO, &shape.local_pos, &shape.scale);
     if world.iter().any(|matrix| !matrix.is_finite() || matrix.determinant().abs() < 1e-8) {
         return Err(aurora_i18n::tr!("blender-shape-invalid").into());
@@ -271,7 +271,7 @@ mod tests {
         let params = wearable.params;
         let shape = lib
             .shape_params
-            .shape_weights(lib.shape_params.weights_with(&[], &params), &lib.rig);
+            .shape_weights(&lib.shape_params.weights_with(&[], &params), &lib.rig);
         let world = lib.rig.world_with(&lib.rig.local_rot, Vec3::ZERO, &shape.local_pos, &shape.scale);
         for (joint, matrix) in payload["joints"].as_array().expect("joints").iter().zip(world) {
             let inverse: [f32; 16] = serde_json::from_value(joint["inverse_bind"].clone()).expect("inverse");

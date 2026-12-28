@@ -259,6 +259,29 @@ fn fluent_renders_english_and_french_plural_rules() {
 }
 
 #[test]
+fn the_french_network_monitor_inflects_its_counts() {
+    use aurora_i18n::tr_in;
+    for (count, circuit, queue, active) in [
+        (0, "circuit", "téléchargement", "requête HTTP active"),
+        (1, "circuit", "téléchargement", "requête HTTP active"),
+        (2, "circuits", "téléchargements", "requêtes HTTP actives"),
+    ] {
+        assert_eq!(
+            tr_in!("fr", "monitor-network-circuits", circuits = count),
+            format!("{count} {circuit} UDP")
+        );
+        assert_eq!(
+            tr_in!("fr", "monitor-asset-queue", count = count),
+            format!("{count} {queue} de ressources en attente")
+        );
+        assert_eq!(
+            tr_in!("fr", "monitor-network-sub", circuits = count, active = count),
+            format!("{count} {circuit} UDP · {count} {active}")
+        );
+    }
+}
+
+#[test]
 fn short_dates_follow_the_language_order() {
     use aurora_i18n::tr_in;
     assert_eq!(tr_in!("en", "date-day-month", day = "28", month = "Oct"), "28 Oct");
@@ -439,11 +462,11 @@ fn english_regional_locales_use_consistent_spelling() {
         ("common-add-to-favorites", "Add to favorites", "Add to favourites"),
         ("director-title-color", "Color", "Colour"),
         ("director-title-centre", "Center", "Centre"),
-        ("import-decompose", "Analyze convex hulls", "Analyse convex hulls"),
+        ("import-local-meters", "Assume units are meters", "Assume units are metres"),
         ("import-cancelled", "Canceled", "Cancelled"),
         ("shape-meters", "Meters", "Metres"),
         ("about-tab-licences", "Licenses", "Licences"),
-        ("photo-looks-catalogue", "Effects catalog", "Effects catalogue"),
+        ("photo-looks-catalogue", "Filter catalog", "Filter catalogue"),
         ("joystick-zoom", "Zoom (analog axis)", "Zoom (analogue axis)"),
         ("toolbar-command-wearable-favorites", "Favorite wearables", "Favourite wearables"),
         (
@@ -548,6 +571,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("analogue", "analog"),
     ("analyse", "analyze"),
     ("analysing", "analyzing"),
+    ("anticlockwise", "counterclockwise"),
     ("artefact", "artifact"),
     ("artefacts", "artifacts"),
     ("authorisation", "authorization"),
@@ -584,12 +608,15 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("neighbour", "neighbor"),
     ("neighbouring", "neighboring"),
     ("neighbours", "neighbors"),
+    ("optimisation", "optimization"),
+    ("optimisations", "optimizations"),
     ("optimiser", "optimizer"),
     ("organise", "organize"),
     ("organising", "organizing"),
     ("posterise", "posterize"),
     ("recognise", "recognize"),
     ("recognised", "recognized"),
+    ("stylised", "stylized"),
     ("synchronisation", "synchronization"),
     ("synchronise", "synchronize"),
     ("synchronised", "synchronized"),

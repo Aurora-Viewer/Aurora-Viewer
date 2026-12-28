@@ -68,6 +68,8 @@ class Simulator:
         self.listeners = {}
         self.prim_updates = []
         self.targets = []
+        self.agent_info = 0
+        self.velocity = lummao.Vector((0.0, 0.0, 0.0))
         self.reset()
 
     def reset(self):
@@ -93,8 +95,8 @@ class Simulator:
             "llDialog": lambda *args: self.dialogs.append(args),
             "llInstantMessage": lambda *args: self.ims.append(args),
             "llGetPos": lambda: lummao.Vector((128.0, 128.0, 25.0)),
-            "llGetVel": lambda: lummao.Vector((0.0, 0.0, 0.0)),
-            "llGetAgentInfo": lambda *args: 0,
+            "llGetVel": lambda: self.velocity,
+            "llGetAgentInfo": lambda *args: self.agent_info,
             "llGetAgentSize": lambda *args: lummao.Vector((0.0, 0.0, 0.0)),
             "llGetOwnerKey": lambda *args: OTHER,
             "llGetObjectDetails": self.object_details,
@@ -252,7 +254,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.44|", sim.messages[0])
+                self.assertIn("1.45|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -406,18 +408,31 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.start()
         await sim.grant()
         await sim.probe()
+        sim.velocity = lummao.Vector((1.0, 0.0, 0.0))
         await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|1|1|1|0|0|0|0|0")
         self.assertEqual(sim.responses[-1][1], 200)
         self.assertEqual(sim.script.gEnabled, 1)
         self.assertEqual(sim.script.gLocked, 1)
+        self.assertEqual(sim.script.gReportedLock, 0, "still moving: not held yet")
         # As movelockMe: the anchor sits 10 cm below the avatar so the floor,
-        # not a gravity balance, holds it (#1248), and later ticks keep it.
-        await sim.event("timer")
-        await sim.event("timer")
-        self.assertTrue(sim.targets)
+        # not a gravity balance, holds it (#1248). The command sets it (setLock
+        # and syncLock both issue it), the one settle tick re-issues it, and no
+        # timer remains: nothing re-arms the anchor afterwards.
+        self.assertEqual(len(sim.targets), 2)
         for target, tau in sim.targets:
             self.assertAlmostEqual(target[2], 24.9, places=4)
             self.assertEqual((target[0], target[1], tau), (128.0, 128.0, 0.05))
+        self.assertEqual(sim.timer, 0.3)
+        sim.velocity = lummao.Vector((0.0, 0.0, 0.0))
+        sim.now = 0.6
+        await sim.event("timer")
+        self.assertEqual(len(sim.targets), 3)
+        for target, tau in sim.targets:
+            self.assertAlmostEqual(target[2], 24.9, places=4)
+            self.assertEqual((target[0], target[1], tau), (128.0, 128.0, 0.05))
+        self.assertEqual(sim.script.gReportedLock, 1)
+        self.assertTrue(sim.messages[-1].startswith("<auroraMoveLock>"))
+        self.assertEqual(sim.timer, 0.0, "a held lock keeps no timer")
 
         sim = Simulator("query.lsl")
         await sim.start()
@@ -426,6 +441,40 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.ask(SEAT)
         self.assertEqual(sim.responses[-1][1], 200)
         self.assertEqual(sim.dialogs[-1][0], OTHER)
+
+    async def test_a_sit_or_stand_is_read_from_the_simulator_without_an_idle_timer(self):
+        sim = Simulator("bridge.lsl")
+        await sim.start()
+        await sim.grant()
+        await sim.probe()
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|1|1|1|0|0|0|0|0")
+        self.assertEqual(sim.script.gLocked, 1)
+        # AGENT_SITTING = 0x10. The viewer's command is what tells a
+        # timer-free script that the avatar sat down or stood up.
+        sim.agent_info = 16
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|2|1|1|0|0|0|0|0")
+        self.assertEqual(sim.script.gLocked, 0)
+        self.assertEqual(sim.responses[-1][2].split("|")[4], "1")
+        self.assertEqual(sim.timer, 0.0)
+        sim.agent_info = 0
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|3|1|1|0|0|0|0|0")
+        self.assertEqual(sim.script.gLocked, 1, "standing re-anchors where the avatar stands")
+        self.assertEqual(sim.responses[-1][2].split("|")[4], "0")
+        self.assertEqual(sim.timer, 0.3)
+
+    async def test_the_fast_timer_stops_with_the_motion_mode_and_the_lock(self):
+        sim = Simulator("bridge.lsl")
+        await sim.start()
+        await sim.grant()
+        await sim.probe()
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|1|1|1|0|0|0|0|0")
+        sim.now = 0.7
+        await sim.event("timer")
+        self.assertEqual(sim.timer, 0.0, "a held lock keeps no timer")
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|2|1|1|1|2.00|1.70|0.00|0")
+        self.assertEqual(sim.timer, 0.05)
+        await sim.event("http_request", OTHER, "POST", f"lock|{sim.script.gToken}|3|1|1|0|0.00|0.00|0.00|0")
+        self.assertEqual(sim.timer, 0.0, "the mode's timer stops when it is released")
 
     async def test_unpaired_region_services_never_forward_peer_traffic(self):
         sim = Simulator("query.lsl")

@@ -159,6 +159,10 @@ impl DemoSlm {
 /// loose items are what the audit reports), a draft SLM refuses to list,
 /// and a "Products" folder of the inventory to drag from.
 pub fn seed(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     if inv.root.is_nil() {
         return;
     }

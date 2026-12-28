@@ -150,7 +150,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, label: &str, value: impl FnOnce(&mut egui
 }
 
 fn wrapped(ui: &mut egui::Ui, text: RichText) {
-    ui.add(egui::Label::new(text).wrap());
+    ui.add(egui::Label::new(text).wrap().selectable(true));
 }
 
 impl BuyCurrencyUi {
@@ -390,6 +390,7 @@ impl BuyCurrencyUi {
         self.confirm_dialog(ctx, p, &mut out);
         // canClose: not while the purchase is with the helper
         if (!open || close) && !self.buying() {
+            widgets::closed_by_user(ctx, "buy_currency");
             *self = BuyCurrencyUi::default();
         }
         out
@@ -548,7 +549,7 @@ impl BuyCurrencyUi {
                 widgets::glyph(ui, "coin-filled", p.violet_light, 20.0);
                 ui.label(RichText::new(aurora_i18n::tr!("currency-title")).size(17.0).strong().color(p.ink));
             });
-            ui.label(RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
             wrapped(
                 ui,
                 RichText::new(aurora_i18n::tr!(

@@ -113,6 +113,116 @@ class TrackingTests(unittest.TestCase):
             bpy.ops.aurora.live_refresh()
             self.assertEqual(len(self.sent), 3)
 
+    def test_a_level_change_alone_sends_new_lod_inputs(self):
+        self.shirt.name = "Shirt"
+        tracking.add(bpy.context.scene, [self.shirt])
+        entry = bpy.context.scene.aurora_live.objects[0]
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live.time, "monotonic", return_value=100) as clock:
+            def at(now):
+                clock.return_value = now
+                self.tick()
+                return self.sent[-1]["meshes"][0]
+            first = at(100)
+            self.assertRegex(first["lod_inputs"], "^[0-9a-f]{16}$")
+            sent = len(self.sent)
+            at(101.5)
+            self.assertEqual(len(self.sent), sent, "nothing changed, nothing sent")
+            # a level's setting: Blender's depsgraph does not see it
+            entry.low.ratio = 40
+            ratio = at(103)
+            self.assertNotEqual(ratio["lod_inputs"], first["lod_inputs"])
+            self.assertEqual(ratio["faces"], first["faces"], "High is the same")
+            # an authored Medium, found by its name
+            authored = self.shirt.copy()
+            authored.data = self.shirt.data.copy()
+            authored.name = "Shirt_medium"
+            bpy.context.collection.objects.link(authored)
+            named = at(104.5)
+            self.assertNotEqual(named["lod_inputs"], ratio["lod_inputs"])
+            # an edit of that Medium alone
+            authored.data.vertices[0].co.x += 0.1
+            clock.return_value = 104.8
+            aurora_live._changed(bpy.context.scene, SimpleNamespace(updates=[SimpleNamespace(id=SimpleNamespace(original=authored.data))]))
+            edited = at(104.8)
+            self.assertNotEqual(edited["lod_inputs"], named["lod_inputs"])
+            self.assertEqual(edited["faces"], first["faces"])
+
+    def test_lod_inputs_change_after_a_pause_or_a_reconnection(self):
+        self.shirt.name = "Shirt"
+        tracking.add(bpy.context.scene, [self.shirt])
+        entry = bpy.context.scene.aurora_live.objects[0]
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live.time, "monotonic", return_value=100) as clock:
+            def at(now):
+                clock.return_value = now
+                self.tick()
+                return self.sent[-1]["meshes"][0]["lod_inputs"]
+            first = at(100)
+            entry.enabled = False
+            clock.return_value = 101.5
+            self.tick()
+            self.assertEqual(self.sent[-1]["meshes"], [], "paused")
+            entry.enabled = True
+            resumed = at(103)
+            self.assertNotEqual(resumed, first, "an edit made while paused may hide behind the same key")
+            aurora_live._stop()
+            aurora_live._client = self.fake
+            reconnected = at(104.5)
+            self.assertNotEqual(reconnected, resumed)
+            sent = len(self.sent)
+            at(106)
+            self.assertEqual(len(self.sent), sent, "idle tracking keeps its key")
+
+    def test_a_texture_paint_import_reads_the_latest_pixels(self):
+        context = SimpleNamespace(mode="PAINT_TEXTURE")
+        calls = []
+        with patch.object(aurora_live, "_client", self.fake), \
+                patch.object(aurora_live.materials, "invalidate", side_effect=lambda: calls.append("invalidate")), \
+                patch.object(aurora_live.lods, "prepare", side_effect=lambda *args: calls.append("prepare") or {}):
+            aurora_live._prepare_import(context, {}, self.names)
+            self.assertEqual(calls, ["invalidate", "prepare"])
+            calls.clear()
+            context.mode = "OBJECT"
+            aurora_live._prepare_import(context, {}, self.names)
+            self.assertEqual(calls, ["prepare"])
+
+    def test_prepared_levels_name_the_snapshot_of_the_scene_they_were_read_from(self):
+        self.shirt.modifiers.clear()
+        tracking.add(bpy.context.scene, [self.shirt])
+        source = tracking.source_ids(bpy.context.scene)[self.shirt.as_pointer()]
+        bpy.context.scene.aurora_live.auto_update = False
+        requests, replies = [], []
+        features = {"import-lods", "import-revision"}
+        self.fake.take_import = lambda ready=True: requests.pop() if requests and ready else None
+        self.fake.import_result = replies.append
+        self.fake.features = lambda: features
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live, "_prepare_import", return_value={"id": "r", "source": source, "levels": []}):
+            aurora_live._force_capture = True
+            self.tick()
+            first = aurora_live._revision
+            # nothing changed: the revision already sent
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertEqual(replies[-1]["revision"], first)
+            self.assertEqual(aurora_live._revision, first, "no new snapshot")
+            # changed and never streamed (no automatic updates): sent with the reply
+            self.shirt.data.vertices[0].co.x += 0.25
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertEqual(replies[-1]["revision"], first + 1)
+            self.assertEqual(self.sent[-1]["revision"], first + 1)
+            # the scene cannot be read: no levels go as current, an error does
+            requests.append({"id": "r", "source": source})
+            with patch.object(aurora_live.exporter, "snapshot", side_effect=ValueError("unreadable")), \
+                    patch.object(aurora_live.exporter, "material_snapshot", return_value=None):
+                self.shirt.data.vertices[0].co.x += 0.25
+                self.tick()
+            self.assertEqual(replies[-1], {"id": "r", "source": source, "error": "unreadable"})
+            # a viewer without the feature gets the reply as before
+            features.discard("import-revision")
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertNotIn("revision", replies[-1])
+
     def test_animation_playback_does_not_wait_indefinitely_for_editing_to_stop(self):
         context = SimpleNamespace(mode="EDIT_MESH", window_manager=SimpleNamespace(windows=[
             SimpleNamespace(screen=SimpleNamespace(is_animation_playing=True), modal_operators=[])]))

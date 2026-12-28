@@ -67,7 +67,7 @@ pub(super) fn category(command: &str) -> Category {
         return match path.split('/').next().unwrap_or_default() {
             "common-me" => Avatar,
             "ui-bars-communicate" => Communication,
-            "common-world" => World,
+            "common-world" | "vehicle-menu" => World,
             "common-build" | "common-contents" => Creation,
             "common-advanced" => Advanced,
             "common-help" => Help,

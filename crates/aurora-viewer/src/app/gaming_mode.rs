@@ -4,17 +4,24 @@
 //! waiting for slow frames: the user said why), the loop runs at
 //! `VISIBLE_FPS` while the window can be seen and `HIDDEN_FPS` once it is
 //! minimised or covered, and the in-world media stop drawing (Hidden
-//! priority, media/update.rs). The network, the chat, the sounds and the
-//! notifications go on: with fewer frames, each one may apply more of the
-//! network's events (`event_budget`). Back in front, it ends by itself
-//! (`gaming_mode_leave_on_focus`), or with the button again. A window of
+//! priority, media/update.rs). The weather stops with the drawing: nothing
+//! falls, no lightning, no fog, debris nor volumetric clouds, no shadows,
+//! and what lies on the ground holds still until the world is drawn again
+//! (`FrameParams::scene_paused`, as for every pause of the drawing); its
+//! rain, wind and thunder fall silent over the game. The network, the chat,
+//! the world's sounds and the notifications go on: with fewer frames, each
+//! one may apply more of the network's events (`event_budget`). Back in
+//! front, it ends by itself (`gaming_mode_leave_on_focus`), or with the
+//! button again. A window of
 //! the interface outside the viewer's (outside.rs) does not end it: one
 //! answers a message on another screen while the game keeps the card. The
 //! world stays paused, and the loop runs at `OUTSIDE_FPS` while such a
 //! window has the focus, for the typing. A headset that
 //! presents ends it too: the OpenXR frame waiter paces VR, and a world that
 //! stops drawing in front of the eyes is not a pause (busy_pause.rs leaves
-//! VR alone the same way).
+//! VR alone the same way). A live recording of the Director is let finish:
+//! gaming mode waits for its end, its button lit, and starts then; a message
+//! says so.
 //!
 //! Memory goes back too, so that the game gets it: the textures' video
 //! memory a second in, at the next computation of the textures' wants
@@ -28,6 +35,7 @@
 //! sharpening over a few seconds. Not in the Legacy Viewer.
 
 use super::*;
+use crate::scene::texture_budget::Film;
 
 /// Frames per second while the window is in sight: the interface over the
 /// blurred world still answers a click, slowly.
@@ -54,6 +62,8 @@ pub(super) struct GamingMode {
     pub(super) on: bool,
     /// AURORA_DEMO_GAMING_MODE: the scenario turned it on once.
     demo_done: bool,
+    /// AURORA_DEMO_GAMING_MODE's end frame: the scenario turned it off.
+    demo_ended: bool,
     /// When the focus coming back ended it (`gaming_mode_leave_on_focus`).
     left_on_focus: Option<Instant>,
     /// When its memory goes back (`RELEASE_AFTER` after it starts), until
@@ -98,6 +108,18 @@ pub(super) fn event_budget(on: bool, outside: bool) -> Duration {
     if on && !outside { EVENT_BUDGET } else { Duration::from_millis(8) }
 }
 
+/// Whether gaming mode, `on` or not, rests the viewer now: not while a live
+/// `recording` films the world.
+fn rests(on: bool, recording: bool) -> bool {
+    on && !recording
+}
+
+/// Whether gaming mode, just turned `on` or off, says that it waits: only
+/// what a live `recording` holds back does.
+fn says_it_waits(on: bool, recording: bool) -> bool {
+    on && !rests(on, recording)
+}
+
 /// Whether the memory goes back now, due at `at`.
 fn due(at: Option<Instant>, now: Instant) -> bool {
     at.is_some_and(|at| now >= at)
@@ -124,11 +146,22 @@ fn trim_working_set() {
     }
 }
 
-/// `AURORA_DEMO_GAMING_MODE=<frame>`: gaming mode turns on at that frame,
-/// as from its button, to see the pause, its notice and its title.
-fn demo_from() -> Option<u64> {
-    static FROM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| std::env::var("AURORA_DEMO_GAMING_MODE").ok()?.trim().parse().ok())
+/// `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]`: gaming mode turns on at that
+/// frame, as from its button, to see the pause, its notice and its title;
+/// with `<end>`, it ends at that frame, to see the world come back.
+fn demo_frames() -> Option<(u64, Option<u64>)> {
+    static FRAMES: std::sync::OnceLock<Option<(u64, Option<u64>)>> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| parse_demo_frames(&std::env::var("AURORA_DEMO_GAMING_MODE").ok()?))
+}
+
+fn parse_demo_frames(value: &str) -> Option<(u64, Option<u64>)> {
+    let (from, end) = value.split_once(',').map_or((value, None), |(from, end)| (from, Some(end)));
+    let from = from.trim().parse().ok()?;
+    let end = match end {
+        Some(end) => Some(end.trim().parse().ok().filter(|&end| end > from)?),
+        None => None,
+    };
+    Some((from, end))
 }
 
 impl App {
@@ -148,6 +181,9 @@ impl App {
         self.gaming_mode.on = on;
         self.gaming_mode.release_at = on.then(|| Instant::now() + RELEASE_AFTER);
         log::info!("gaming mode {}", if on { "on" } else { "off" });
+        if says_it_waits(on, self.director_film() == Film::Live) {
+            self.world.system_message(aurora_i18n::tr!("gaming-mode-after-recording"));
+        }
     }
 
     /// The memory the viewer can do without while gaming mode lasts goes
@@ -177,10 +213,16 @@ impl App {
         }
     }
 
+    /// Gaming mode is on and rests the viewer, or waits for the end of a
+    /// live recording.
+    pub(super) fn gaming_mode_rests(&self) -> bool {
+        rests(self.gaming_mode.on, self.director_film() == Film::Live)
+    }
+
     /// The 3D drawing pauses for gaming mode; a photo being taken is
     /// drawn all the same.
     pub(super) fn gaming_mode_pauses(&self) -> bool {
-        self.gaming_mode.on && !self.snapshots.drawing()
+        self.gaming_mode_rests() && !self.snapshots.drawing()
     }
 
     /// Every frame, after the render: a headset presenting ends gaming mode
@@ -195,9 +237,16 @@ impl App {
             self.gaming_mode.release_at = None;
             self.release_memory();
         }
-        if self.demo && !self.gaming_mode.demo_done && demo_from().is_some_and(|from| self.frame_count >= from) {
+        let Some((from, end)) = self.demo.then(demo_frames).flatten() else {
+            return;
+        };
+        if !self.gaming_mode.demo_done && self.frame_count >= from {
             self.gaming_mode.demo_done = true;
             self.set_gaming_mode(true);
+        }
+        if self.gaming_mode.demo_done && !self.gaming_mode.demo_ended && end.is_some_and(|end| self.frame_count >= end) {
+            self.gaming_mode.demo_ended = true;
+            self.set_gaming_mode(false);
         }
     }
 
@@ -214,6 +263,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaming_mode_waits_for_the_end_of_a_live_recording() {
+        assert!(rests(true, false));
+        assert!(!rests(true, true));
+        assert!(!rests(false, false) && !rests(false, true));
+        // its memory goes back once the recording is over, however long ago
+        // it was due
+        let start = Instant::now();
+        let at = Some(start + RELEASE_AFTER);
+        let now = start + Duration::from_secs(60);
+        assert!(!(due(at, now) && rests(true, true)));
+        assert!(due(at, now) && rests(true, false));
+    }
+
+    #[test]
+    fn gaming_mode_says_that_it_waits_only_when_turned_on_during_a_recording() {
+        assert!(says_it_waits(true, true));
+        assert!(!says_it_waits(true, false), "it starts at once");
+        assert!(!says_it_waits(false, true), "turned off again");
+        assert!(!says_it_waits(false, false));
+    }
+
+    #[test]
+    fn the_demo_turns_it_on_then_off_at_its_frames() {
+        assert_eq!(parse_demo_frames("1800"), Some((1800, None)));
+        assert_eq!(parse_demo_frames(" 900 , 1400 "), Some((900, Some(1400))));
+        assert_eq!(parse_demo_frames("900,900"), None, "an end before it starts is a typo");
+        assert_eq!(parse_demo_frames("900,soon"), None);
+        assert_eq!(parse_demo_frames("on"), None);
+    }
 
     #[test]
     fn the_memory_goes_back_once_due() {

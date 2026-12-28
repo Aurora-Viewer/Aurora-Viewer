@@ -10,8 +10,13 @@
 //   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by AmyLynnLaville (FS:Amy, favorite wearables folders) and
+//     Kitty Barnett (SL:KB, take off or detach entry)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -69,14 +74,36 @@ pub(crate) fn worn_items(world: &World) -> HashSet<Uuid> {
     worn
 }
 
+/// LLAppearanceMgr::getCanRemoveOutfit (Second Life viewer,
+/// llappearancemgr.cpp) with Firestorm's RlvFolderLocks::canRemoveFolder: an
+/// old-style outfit holds originals, so its Delete is refused while one of
+/// them is worn, an attachment worn before its COF link included, or is an
+/// active gesture (get_is_item_worn, llinventoryfunctions.cpp), or while RLVa
+/// locks the folder. Outfit folders hold links, which are always removable.
+pub(crate) fn outfit_delete_refused(world: &World, id: Uuid) -> bool {
+    let inv = &world.inventory;
+    if !crate::world::outfit_folders::old_style_outfit(inv, id) {
+        return false;
+    }
+    let worn = worn_items(world);
+    !world.rlva_outfit_removable(id)
+        || model::folder_originals(inv, id).any(|item| worn.contains(&item) || world.active_gestures.contains(&item))
+}
+
 /// LLObjectBridge::getLabelSuffix (llinventorybridge.cpp, LGPL 2.1): use
 /// the simulator's current attachment point, never the item's saved flags.
 pub(crate) fn worn_labels(world: &World) -> HashMap<Uuid, String> {
-    let mut labels: HashMap<_, _> = worn_items(world)
-        .into_iter()
+    worn_labels_for(world, &worn_items(world))
+}
+
+pub(crate) fn worn_labels_for(world: &World, worn: &HashSet<Uuid>) -> HashMap<Uuid, String> {
+    let mut labels: HashMap<_, _> = worn
+        .iter()
+        .copied()
         .map(|id| (id, aurora_i18n::tr!("common-worn").into()))
         .collect();
     for (id, point) in world.worn_attachment_points() {
+        let Some(label) = labels.get_mut(&id) else { continue };
         let name = world
             .avatar_lib
             .attach_names
@@ -84,13 +111,10 @@ pub(crate) fn worn_labels(world: &World) -> HashMap<Uuid, String> {
             .map(|name| point_name(name).to_owned())
             .unwrap_or_else(|| aurora_i18n::tr!("attachment-point", point = point));
         let hud = world.avatar_lib.attach_points.get(&point).is_some_and(|ap| ap.hud);
-        labels.insert(
-            id,
-            aurora_i18n::tr!(
-                "ui-appearance-items-worn-on",
-                value0 = (if hud { "HUD : " } else { "" }).to_string(),
-                name = name.to_string()
-            ),
+        *label = aurora_i18n::tr!(
+            "ui-appearance-items-worn-on",
+            value0 = (if hud { "HUD : " } else { "" }).to_string(),
+            name = name.to_string()
         );
     }
     labels
@@ -454,7 +478,7 @@ fn attach_menu(
         },
         !points.is_empty(),
         |ui| {
-            egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
                 for (id, _) in points {
                     let name = world
                         .avatar_lib

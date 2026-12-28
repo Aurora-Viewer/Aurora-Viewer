@@ -97,7 +97,7 @@ function Show-ResetInventory($Inv) {
     }
     if (-not $lost) { Write-Color '  Nothing: all your work is already on GitHub.' success }
     Write-Color '  Also erased, but rebuilt afterwards: builds (target), RELEASE folder.' muted_dim
-    Write-Color '  Kept: your git identity, your GitHub login, the Firestorm sources (updated).' muted_dim
+    Write-Color '  Kept: your git identity, your GitHub login, the sources of the reference viewers (updated).' muted_dim
     Write-Rule 90
     $lost
 }
@@ -120,7 +120,7 @@ function Invoke-Reset {
     if ($DryRun) {
         Write-Color "  [dry run] git worktree remove --force (each task, RELEASE$($DirSep)src); folders work$DirSep* and RELEASE$DirSep deleted" teal
         Write-Color '  [dry run] git checkout -B main origin/main; git reset --hard origin/main; git clean -ffdx; local branches and stashes deleted' teal
-        Write-Color '  [dry run] repair (toolchain, crates, Firestorm)' teal
+        Write-Color '  [dry run] repair (toolchain, crates, reference viewers)' teal
         Wait-Back; return
     }
 

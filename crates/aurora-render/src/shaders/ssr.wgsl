@@ -114,7 +114,10 @@ fn gloss_share(roughness: f32) -> f32 {
 // alone: the pixel's own light, its highlights and its colour stay, where
 // a plain mix over the lit colour dimmed a lamp's highlight on a metal as
 // much as it showed the reflection. The shading's reflection is worked out
-// again here, as a share of the lit colour (the scene copy's): what the
+// again here, with the G-buffer's roughness, which the shading takes for it
+// while these are on (object.wgsl `env_roughness`: the specular
+// anti-aliasing's wider one cut the mirror images of a polished relief up),
+// as a share of the lit colour (the scene copy's): what the
 // G-buffer does not tell (a material's own occlusion) can only make that
 // share too large, which a share of 1 bounds, the plain mix of before.
 @fragment
@@ -130,7 +133,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let sharp = textureLoad(rt_reflect_tex, px, 0);
     let gloss = textureLoad(rt_gloss_tex, px, 0);
     let smooth_k = clamp(1.0 - roughness * 2.0, 0.0, 1.0);
-    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * sharp.a;
+    // (a hit's alpha is 1 and more: rt_reflect.wgsl keeps its distance there)
+    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);
     let k_gloss = gloss_share(roughness);
     let traced = k_sharp + k_gloss * gloss.a;
     if (traced <= 0.0) {
@@ -165,7 +169,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
         }
     }
     // (the air between: what `apply_fog` lets through of a colour)
-    let through = apply_fog(vec3<f32>(1.0), p) - apply_fog(vec3<f32>(0.0), p);
+    let in_water = water_fogs_source(p);
+    let through = apply_fog_known(vec3<f32>(1.0), p, in_water) - apply_fog_known(vec3<f32>(0.0), p, in_water);
     let given = env * share * spec_ao * through;
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);

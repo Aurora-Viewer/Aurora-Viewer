@@ -281,6 +281,58 @@ fn radar_world() -> (crate::world::World, RegionHandle, aurora_net::objects::Obj
     world.objects.refresh_labelled();
     (world, region, avatar)
 }
+
+#[test]
+fn teleport_during_an_outage_discards_an_in_flight_inspection() {
+    let (mut world, _, _) = radar_world();
+    let mut services = Services::default();
+    let now = Instant::now();
+    let object = id(42);
+    let (target, _) = services.sync_world(&world, Some(endpoint()), false);
+    assert!(services.inspect_object(object, now, &HashMap::new()));
+    let request = command_request(services.update(target.as_ref(), now).0);
+
+    // Simulator silence alone pauses new queries without invalidating the session.
+    let (target, message) = services.sync_world(&world, Some(endpoint()), true);
+    assert!(target.is_none() && message.is_none());
+    assert!(services.owns(request));
+
+    // The local teleport begins before the HTTP reply and before any region change.
+    world.begin_teleport(true);
+    let (target, message) = services.sync_world(&world, Some(endpoint()), true);
+    assert!(target.is_none());
+    assert!(!services.owns(request));
+    assert_eq!(message.as_deref(), Some(aurora_i18n::tr!("bridge-query-interrupted")));
+    let reply = Ok(Reply::ObjectInfo(object_info(object)));
+    assert!(services.reply(request, reply, now + Duration::from_secs(2)).is_none());
+    assert!(services.sync_world(&world, Some(endpoint()), true).1.is_none());
+}
+
+#[test]
+fn an_outage_defers_inspections_but_keeps_both_deadlines() {
+    let (world, _, _) = radar_world();
+    let now = Instant::now();
+    for sent in [false, true] {
+        let mut services = Services::default();
+        let _ = services.sync_world(&world, None, false);
+        assert!(services.inspect(id(42), now));
+        let initial = sent.then(endpoint);
+        let (command, _) = services.update_world(&world, initial, false, now);
+        assert_eq!(command.is_some(), sent);
+        let deadline = now + Duration::from_secs(if sent { 5 } else { 60 });
+        let before = deadline - Duration::from_millis(1);
+        let (command, message) = services.update_world(&world, Some(endpoint()), true, before);
+        assert!(command.is_none() && message.is_none());
+        assert!(!services.inspect(id(42), before));
+        let (command, message) = services.update_world(&world, Some(endpoint()), true, deadline);
+        assert!(command.is_none());
+        assert_eq!(message.as_deref(), Some(aurora_i18n::tr!("bridge-query-timeout")));
+        assert!(services.inspect(id(42), deadline));
+        assert!(services.update_world(&world, Some(endpoint()), true, deadline).0.is_none());
+        assert!(services.update_world(&world, Some(endpoint()), false, deadline).0.is_some());
+    }
+}
+
 fn high_coarse(world: &mut crate::world::World, region: RegionHandle) {
     let _ = world.apply(NetEvent::CoarseLocations {
         handle: region,
@@ -323,8 +375,14 @@ fn unresolved_seat_ancestors_and_cycles_fall_back_to_coarse_until_the_complete_c
     let complete = avatar_sighting(&world);
     assert!(complete.loaded && complete.altitude_known);
     assert!(complete.position.abs_diff_eq(Vec3::new(150.0, 153.0, 2500.0), 0.001));
+    // The root sent onto its own seat: the store keeps that newest link and
+    // makes the seat a root (ObjectStore::break_parent_loop). A loop left in
+    // the fields must still stop the radar.
     root.parent_id = seat.local_id;
     world.objects.upsert(region, root);
+    let seat_idx = world.objects.index_of_uuid(&id(2)).expect("seat");
+    assert_eq!(world.objects.get(seat_idx).expect("seat").parent_id, 0);
+    world.objects.get_mut(seat_idx).expect("seat").parent_id = 49003;
     assert!(
         !avatar_sighting(&world).altitude_known,
         "a cycle must neither hang the radar nor invent a region position"

@@ -885,8 +885,9 @@ pub fn card_with<R>(
         .inner
 }
 
-/// A role chip: the owners' in amber, the officers' in violet, the others
-/// neutral.
+/// A role chip: the owners' in amber, the officers' in the skin's violet
+/// (`Palette::marks`, which an amber accent cannot turn into the owners'
+/// colour, #6124), the others neutral.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Chip {
     Owner,
@@ -897,7 +898,7 @@ pub enum Chip {
 pub fn role_chip(ui: &mut egui::Ui, p: &Palette, text: &str, chip: Chip) -> egui::Response {
     let (ink, fill) = match chip {
         Chip::Owner => (p.amber, p.amber.gamma_multiply(0.14)),
-        Chip::Officer => (p.violet_pale, p.violet.gamma_multiply(0.2)),
+        Chip::Officer => (p.marks.violet_pale, p.marks.violet.gamma_multiply(0.2)),
         Chip::Plain => (p.muted, p.raised),
     };
     let font = FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx()));

@@ -3,6 +3,8 @@
 //   newview/fslslpreproc.cpp, newview/fslslpreproc.h
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by Tankmaster Finesmith (port from the NaCl viewer) and
+//     Sei Lisa (patch provided, switch statements)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

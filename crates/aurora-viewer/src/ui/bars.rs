@@ -19,9 +19,17 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (Phoenix, quickjump), Arrehn Oberlander
+//     (fly override), Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
+//     (refusal modes, ad-hoc conference options)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -74,6 +82,8 @@ pub enum AdminAction {
 
 #[derive(Default)]
 pub enum BarAction {
+    /// The wolf menu's Vehicles entry (`ui::vehicle_hud::submenu`).
+    VehicleHud(crate::vehicle_hud::Action),
     ToggleAddressBar,
     VrView(crate::camera::VrView),
     IkEdit,
@@ -168,7 +178,7 @@ pub enum BarAction {
     /// Toolbar `face_nearest_avatar`, Me › Face nearest avatar
     /// (Avatar.FaceNearest).
     FaceNearestAvatar,
-    /// Advanced › Quiet snapshots (PlayModeUISndSnapshot).
+    /// Advanced › Quiet photos (PlayModeUISndSnapshot).
     ToggleQuietSnapshots,
     /// Advanced › Animation Speed: global session-only keyframe rate.
     AnimationSpeed(f32),
@@ -319,10 +329,28 @@ pub struct IslandsLook {
     pub rights_text: bool,
 }
 
+/// The frame rate the frames are held to, for the frame rate's colour: the
+/// FPS limit when it is on, or the screen's rate under vsync when that is
+/// lower (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp).
+/// None when nothing holds them (#5982). Aurora adds the rate power saving
+/// lowers the frames to (`power`, its own limits of Preferences › Graphics,
+/// `power_saving::lowering`), which Firestorm has no setting for. Nothing
+/// else counts, as in Firestorm: the background cap, `--fps-limit`, another
+/// viewer in front and gaming mode slow the frames without changing the
+/// colour's target.
+pub fn fps_target(cap: bool, limit: u32, vsync: bool, screen_hz: f32, power: Option<u32>) -> Option<f32> {
+    let limit = (cap && limit > 0).then_some(limit as f32);
+    let screen = (vsync && screen_hz.is_finite() && screen_hz > 0.0).then_some(screen_hz);
+    let power = power.map(|fps| fps as f32);
+    [limit, screen, power].into_iter().flatten().reduce(f32::min)
+}
+
 pub struct StatusInfo<'a> {
     pub location_hidden: bool,
     pub show_bug_report: bool,
     pub show_huds: bool,
+    /// The keys of World › HUDs › Show HUDs.
+    pub hud_keys: String,
     pub hud_zoom: f32,
     pub region: &'a str,
     /// Parcel the agent stands on (may be empty).
@@ -364,6 +392,8 @@ pub struct StatusInfo<'a> {
     pub status: crate::world::status::StatusModes,
     /// ShowBanLines mode (World › Ban lines).
     pub ban_lines: u8,
+    /// The vehicle instruments' choices (wolf menu › Vehicles).
+    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// Abilities of the current parcel (right end of the location field).
     pub parcel_icons: Vec<super::parcel_icons::ParcelIcon>,
     /// A local environment is shown (selector, preset, personal lighting).
@@ -381,7 +411,7 @@ pub struct StatusInfo<'a> {
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,
     /// Photos are taken without the shutter sound nor the snapshot
-    /// animation (Advanced › Quiet snapshots).
+    /// animation (Advanced › Quiet photos).
     pub quiet_snapshots: bool,
     pub animation_speed: f32,
     pub slow_motion_animations: bool,
@@ -453,6 +483,9 @@ pub struct StatusInfo<'a> {
     pub graphics_saved: Vec<(String, bool)>,
     pub fps_cap: bool,
     pub fps_limit: u32,
+    /// The frame rate the frames are held to (`fps_target`): the frame rate's
+    /// readout is teal once it reaches it.
+    pub fps_target: Option<f32>,
     pub camera_preset: crate::camera::CameraPreset,
     /// The interface hidden (an edge brought the islands back), and the
     /// keys of its shortcut.
@@ -607,6 +640,7 @@ fn icon_button_greyable(
 /// The right click of a home button: World › Set Home to Here, offered by
 /// the same rule; true when chosen.
 pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) -> bool {
+    let p = &p.window();
     let mut set = false;
     menu::context_menu(resp, p, |ui| {
         set = menu::item_if(ui, p, "home-check", aurora_i18n::tr!("world-set-home-here"), can_set_home);
@@ -630,6 +664,7 @@ pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, ac
 /// Legacy Viewer's "Show Currency Balance" of its status bar menu
 /// (menu_hide_navbar.xml, FSShowCurrencyBalanceInStatusbar), then Buy L$.
 pub(super) fn balance_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let p = &p.window();
     let shown = st.show_balance;
     balance_switch(ui, p, st, action);
     // the L$ received and spent under it, each on its own: nowhere to show
@@ -676,6 +711,7 @@ pub(super) fn bug_menu(
     action: &mut BarAction,
     also: bool,
 ) {
+    let p = &p.window();
     menu::context_menu_also(resp, p, also, |ui| {
         if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("bug-copy-version")) {
             *action = BarAction::CopyVersion;
@@ -693,6 +729,7 @@ pub(super) fn bug_menu(
 }
 
 pub(super) fn bell_menu(resp: &egui::Response, p: &Palette, dnd: bool) -> bool {
+    let p = &p.window();
     let mut changed = false;
     menu::context_menu_of_button(resp, p, |ui| {
         changed = menu::check(ui, p, "bell-off", aurora_i18n::tr!("common-do-not-disturb"), dnd, true);
@@ -863,6 +900,14 @@ fn render_types_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &m
             changed = true;
         }
     }
+    // Aurora's own: the objects not loaded at all (render_types::Hidden::unloaded)
+    let mut loaded = !h.unloaded;
+    if menu::identified(ui, "type-load-objects", |ui| {
+        menu::toggle(ui, p, "download", tr!("render-types-load-objects"), &mut loaded)
+    }) {
+        h.unloaded = !loaded;
+        changed = true;
+    }
     let any_hidden = h != Default::default() || particles;
     if menu::command(ui, p, "render-types-show-all").item_if(RENDER_TYPE_ICONS[11], tr!("render-types-show-all"), any_hidden) {
         h = Default::default();
@@ -992,6 +1037,7 @@ fn status_tip(status: &crate::world::status::StatusModes) -> String {
 /// The menu of the status light (and of the account island's picture):
 /// availability, automatic responses, refusals.
 fn status_menu_body(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::StatusModes, action: &mut BarAction) {
+    let p = &p.window();
     {
         ui.set_min_width(250.0);
         // availability: one of four, like a presence menu. "Invisible"
@@ -1378,11 +1424,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         menu::separator(ui, p);
         menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", "HUDs", true, |ui| {
-            let mut visible = st.show_huds;
-            if menu::identified(ui, "ui-bars-show-huds", |ui| {
-                flip(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-show-huds"), &mut visible, true)
-            }) {
-                *action = BarAction::ShowHuds(visible);
+            let label = aurora_i18n::tr!("ui-bars-show-huds");
+            if menu::command(ui, p, "ui-bars-show-huds").check_keys("eye-filled", label, st.show_huds, true, &st.hud_keys) {
+                *action = BarAction::ShowHuds(!st.show_huds);
             }
             for (zoom, icon, label) in [
                 (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
@@ -1818,6 +1862,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
     });
+    if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
+        *action = BarAction::VehicleHud(chosen);
+    }
     menu::command(ui, p, "common-build").submenu("box", aurora_i18n::tr!("common-build"), true, |ui| {
         build_menu(
             ui,
@@ -2112,8 +2159,12 @@ fn build_menu(
     save_to_contents: bool,
     options: crate::build::MenuOptions,
 ) {
-    if menu::command(ui, p, "avatar-studio-title").check("man-filled", aurora_i18n::tr!("avatar-studio-title"), panels.avatar_studio, true)
-    {
+    if menu::command(ui, p, "avatar-studio-title").check(
+        "accessible-filled",
+        aurora_i18n::tr!("avatar-studio-title"),
+        panels.avatar_studio,
+        true,
+    ) {
         *action = run_command(ui.ctx(), "avatar_studio", panels);
     }
     if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {
@@ -2385,6 +2436,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
             separator: false,
             enabled: command.ready,
             checked: None,
+            keys: String::new(),
         }));
     super::toolbar::commands::publish(ui.ctx(), catalogue);
 }
@@ -2511,6 +2563,7 @@ fn landmark_star(
 /// The outline star's quick menu: Favorites, Landmarks, the Create Landmark
 /// window.
 fn star_menu(ui: &mut egui::Ui, p: &Palette) -> Option<StarAction> {
+    let p = &p.window();
     let mut out = None;
     if menu::item(ui, p, "star-filled", aurora_i18n::tr!("landmark-star-add-favorites")) {
         out = Some(StarAction::AddFavorite);
@@ -2847,6 +2900,9 @@ pub fn top_bars(
     if !st.classic_bars {
         return islands::top(ui, p, icons, panels, st, audio, audio_ui, media, notif, bell, toolbar, settings);
     }
+    // green in god mode, the favourites' row under it left as it is
+    let usual = p;
+    let p = &usual.top_bar();
     let mut action = BarAction::None;
     let mut audio_action = super::audio::AudioAction::None;
     let mut glass = None;
@@ -2869,7 +2925,7 @@ pub fn top_bars(
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                    menu::searchable(ui, usual, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                 });
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
@@ -2987,7 +3043,7 @@ pub fn top_bars(
                         let height = ui.fonts_mut(|f| f.row_height(&font));
                         let (rect, balance) = ui.allocate_exact_size(Vec2::new(width.ceil(), height), egui::Sense::click());
                         let left = egui::pos2(rect.left(), rect.center().y);
-                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, st.balance_ink);
+                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, p.written_on_bar(st.balance_ink));
                         let balance = balance
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(aurora_i18n::tr!("ui-bars-balance-click-to-buy-l"));
@@ -2999,7 +3055,7 @@ pub fn top_bars(
                             text_top: balance.rect.top(),
                             top: balance.rect.bottom() + 4.0,
                         };
-                        super::balance_gains::paint(ui.ctx(), p, &st.balance_gains, &anchor, font);
+                        super::balance_gains::paint(ui.ctx(), usual, &st.balance_gains, &anchor, font);
                         menu::context_menu(&balance, p, |ui| balance_menu(ui, p, st, &mut action));
                     }
                     // the conversations' thumbnails, left of the balance as
@@ -3041,6 +3097,9 @@ pub fn top_bars(
                     }
                     ui.add_space(4.0);
                     if settings.address_visible.unwrap_or(true) {
+                        // (the field keeps its own background, and what is
+                        // written on it its usual colours)
+                        let p = usual;
                         egui::Frame::new()
                             .fill(p.field)
                             .corner_radius(ui.visuals().window_corner_radius)
@@ -3091,10 +3150,14 @@ pub fn top_bars(
                                     // keep the maturity badge and the parcel icons visible when
                                     // the field is narrow; the icons go first in a very narrow
                                     // window (they would spill over the clock)
+                                    // (the room before them is where the shader notice's
+                                    // spinner turns, `shader_notice.rs`: kept at all times,
+                                    // so that nothing moves when it comes and goes)
+                                    const BEFORE_ICONS: f32 = 20.0;
                                     let icons_w = if st.parcel_icons.is_empty() {
                                         0.0
                                     } else {
-                                        super::parcel_icons::width(ui, &st.parcel_icons) + 8.0
+                                        super::parcel_icons::width(ui, &st.parcel_icons) + BEFORE_ICONS
                                     };
                                     let icons_w = if ui.available_width() - 24.0 - STAR_W - icons_w >= 80.0 {
                                         icons_w
@@ -3110,16 +3173,34 @@ pub fn top_bars(
                                     super::widgets::maturity_badge(ui, p, st.maturity, 14.0);
                                     // parcel abilities then the landmark star, anchored to
                                     // the right edge of the field
+                                    let notice = super::shader_notice::in_bar(ui.ctx());
                                     if icons_w > 0.0 {
-                                        ui.add_space((ui.available_width() - icons_w + 8.0 - STAR_W).max(0.0));
+                                        let lead = (ui.available_width() - icons_w + BEFORE_ICONS - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + super::parcel_icons::GAP;
+                                        let notice = notice.filter(|_| lead >= slot);
+                                        ui.add_space(if notice.is_some() { lead - slot } else { lead });
                                         ui.scope(|ui| {
+                                            if let Some(work) = notice {
+                                                ui.spacing_mut().item_spacing.x = super::parcel_icons::GAP;
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
                                             if super::parcel_icons::show(ui, p, icons, &st.parcel_icons, p.field) {
                                                 let id = super::land::window_id(panels.about_land_classic);
                                                 super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
                                             }
                                         });
                                     } else {
-                                        ui.add_space((ui.available_width() - STAR_W).max(0.0));
+                                        // no icons (the parcel not known yet, a very narrow
+                                        // window): the spinner alone, before the star
+                                        let lead = (ui.available_width() - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + ui.spacing().item_spacing.x;
+                                        match notice.filter(|_| lead >= slot) {
+                                            Some(work) => {
+                                                ui.add_space(lead - slot);
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
+                                            None => ui.add_space(lead),
+                                        }
                                     }
                                     // LLLocationInputCtrl::updateAddLandmarkButton: no star under @showloc
                                     if !st.location_hidden
@@ -3137,7 +3218,7 @@ pub fn top_bars(
         super::widgets::finish_bar_glass(&painter, slot, bar.response.rect, p);
     }
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect);
+        let (row, a) = favorites::row(ui.ctx(), usual, icons, st.favorites, bar.response.rect);
         if let Some(a) = a {
             action = a;
         }
@@ -3906,6 +3987,7 @@ fn mic_button(
 /// both ends of the same conversation) and the way to the sound
 /// preferences. `list_open`: the list of a device combo is unfolded.
 fn mic_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, mic: &mut MicButton, list_open: &mut bool) {
+    let p = &p.window();
     super::widgets::overlay(ui, p, egui::Margin::same(10), |ui| {
         ui.set_width(340.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -4120,6 +4202,24 @@ pub(crate) fn toolbar_row(
     icons: &Icons,
     buttons: &[crate::ui::skin::ToolButton],
     look: impl Fn(&crate::ui::skin::ToolButton) -> ButtonLook,
+    toolbar: &mut super::toolbar::ToolbarUi,
+    panels: &mut Panels,
+    mic: &mut MicButton,
+    row: &Row,
+    action: &mut BarAction,
+) -> Vec<egui::Rect> {
+    toolbar_row_dyn(ui, p, icons, buttons, &look, toolbar, panels, mic, row, action)
+}
+
+/// `toolbar_row` for every bar: one copy, not one per `look`
+/// (`widgets::dyn_body`).
+#[allow(clippy::too_many_arguments)]
+fn toolbar_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    buttons: &[crate::ui::skin::ToolButton],
+    look: &dyn Fn(&crate::ui::skin::ToolButton) -> ButtonLook,
     toolbar: &mut super::toolbar::ToolbarUi,
     panels: &mut Panels,
     mic: &mut MicButton,
@@ -4448,6 +4548,8 @@ pub(crate) fn toolbar_row(
             // with nothing to do now
             continue;
         }
+        // (the menus and lists below keep the windows' colours)
+        let p = &p.window();
         let catalogue = super::toolbar::commands::catalogue(ui.ctx());
         if b.command == "aurora_menu" || catalogue.find(&b.command).is_some_and(|entry| entry.group) {
             let settings = super::toolbar::appearance::settings(ui.ctx());
@@ -4743,10 +4845,13 @@ pub fn bottom_bar(
                 } else {
                     32.0
                 };
-                let natural: Vec<f32> = buttons
+                let mut natural: Vec<f32> = buttons
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
+                // the place's name whole before stretch spaces share the rest
+                // (#5338), on this bar too
+                sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
                 let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
                 let mut widths: Vec<f32> = widths
                     .into_iter()
@@ -4770,7 +4875,7 @@ pub fn bottom_bar(
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
                 let mut rects = Vec::new();
-                egui::ScrollArea::horizontal()
+                crate::ui::scroll_area::ScrollArea::horizontal()
                     .id_salt("toolbar_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -4829,18 +4934,25 @@ pub fn bottom_bar(
 
 /// Advanced › Admin: the Object, Parcel and Region entries of the Legacy
 /// Viewer's Admin menu (menu_viewer.xml; handle_force_ownership,
-/// handle_force_delete, handle_object_lock, handle_claim_public_land…).
+/// handle_force_delete, handle_object_lock, handle_claim_public_land…),
+/// shown while the god level is above GOD_NOT (show_debug_menus,
+/// indra/newview/llviewermenu.cpp). Every row has a key of its own
+/// (`menu::command`): the main menu is drawn from the command catalogue,
+/// which drops a row without one, and the whole Admin menu was gone in god
+/// mode (#5359).
 fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, action: &mut BarAction) {
-    let mut row = |ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, a: AdminAction| {
-        if ui.add_enabled_ui(enabled, |ui| menu::item(ui, p, icon, label)).inner {
+    // (the key is the label's i18n key, as the other rows of the menu)
+    let mut row = |ui: &mut egui::Ui, icon: &str, key: &str, label: &str, enabled: bool, a: AdminAction| {
+        if menu::command(ui, p, key).item_if(icon, label, enabled) {
             *action = BarAction::Admin(a);
         }
     };
-    menu::submenu(ui, p, "crown-filled", aurora_i18n::tr!("admin-menu"), true, |ui| {
-        menu::submenu(ui, p, "cube", aurora_i18n::tr!("admin-object"), true, |ui| {
+    menu::command(ui, p, "admin-menu").submenu("crown-filled", aurora_i18n::tr!("admin-menu"), true, |ui| {
+        menu::command(ui, p, "admin-object").submenu("cube", aurora_i18n::tr!("admin-object"), true, |ui| {
             row(
                 ui,
                 "copy-filled",
+                "admin-take-copy",
                 aurora_i18n::tr!("admin-take-copy"),
                 objects,
                 AdminAction::TakeCopy,
@@ -4848,6 +4960,7 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
             row(
                 ui,
                 "user-filled",
+                "admin-force-owner",
                 aurora_i18n::tr!("admin-force-owner"),
                 objects,
                 AdminAction::ForceOwnerToMe,
@@ -4855,20 +4968,43 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
             row(
                 ui,
                 "key-filled",
+                "admin-force-permissive",
                 aurora_i18n::tr!("admin-force-permissive"),
                 objects,
                 AdminAction::ForceOwnerPermissive,
             );
-            row(ui, "trash-filled", aurora_i18n::tr!("admin-delete"), objects, AdminAction::Delete);
-            row(ui, "lock-filled", aurora_i18n::tr!("admin-lock"), objects, AdminAction::Lock);
+            row(
+                ui,
+                "trash-filled",
+                "admin-delete",
+                aurora_i18n::tr!("admin-delete"),
+                objects,
+                AdminAction::Delete,
+            );
+            row(
+                ui,
+                "lock-filled",
+                "admin-lock",
+                aurora_i18n::tr!("admin-lock"),
+                objects,
+                AdminAction::Lock,
+            );
             if requests {
-                row(ui, "id-filled", aurora_i18n::tr!("admin-asset-ids"), objects, AdminAction::AssetIds);
+                row(
+                    ui,
+                    "id-filled",
+                    "admin-asset-ids",
+                    aurora_i18n::tr!("admin-asset-ids"),
+                    objects,
+                    AdminAction::AssetIds,
+                );
             }
         });
-        menu::submenu(ui, p, "map-pin-filled", aurora_i18n::tr!("admin-parcel"), true, |ui| {
+        menu::command(ui, p, "admin-parcel").submenu("map-pin-filled", aurora_i18n::tr!("admin-parcel"), true, |ui| {
             row(
                 ui,
                 "user-filled",
+                "admin-force-owner",
                 aurora_i18n::tr!("admin-force-owner"),
                 true,
                 AdminAction::ParcelForceOwnerToMe,
@@ -4877,6 +5013,7 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
                 row(
                     ui,
                     "flag-filled",
+                    "admin-claim-public-land",
                     aurora_i18n::tr!("admin-claim-public-land"),
                     true,
                     AdminAction::ClaimPublicLand,
@@ -4884,10 +5021,11 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
             }
         });
         if requests {
-            menu::submenu(ui, p, "world-filled", aurora_i18n::tr!("admin-region"), true, |ui| {
+            menu::command(ui, p, "admin-region").submenu("world-filled", aurora_i18n::tr!("admin-region"), true, |ui| {
                 row(
                     ui,
                     "device-floppy-filled",
+                    "admin-save-region-state",
                     aurora_i18n::tr!("admin-save-region-state"),
                     true,
                     AdminAction::SaveRegionState,

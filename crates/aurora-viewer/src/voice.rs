@@ -8,6 +8,7 @@
 //   newview/llworld.h
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, only the agent's region)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -205,8 +206,8 @@ impl Voice {
 
     /// Leaves every neighbouring region's channel.
     fn leave_neighbours(&mut self) {
-        for (handle, link) in self.neighbours.drain() {
-            log::info!("voice: leaving neighbour region {handle:x}");
+        for (_, link) in self.neighbours.drain() {
+            log::info!("voice: leaving neighbour region");
             self.closing.push(link.session.disconnect());
         }
     }
@@ -230,7 +231,7 @@ impl Voice {
         }
         new.session.set_primary(true);
         new.session.set_mic(self.mic.clone());
-        log::info!("voice: region {region:x} is now the primary voice region (joined as a neighbour)");
+        log::info!("voice: promoted a neighbouring region to primary");
         self.session = Some((key.clone(), new));
         self.receive_volume = None;
         true
@@ -244,13 +245,9 @@ impl Voice {
             return;
         };
         let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
-        if !gone.is_empty() {
-            // a promoted crossing never goes through `leave`
-            self.closing.retain(|session| !session.is_finished());
-        }
         for handle in gone {
             if let Some(link) = self.neighbours.remove(&handle) {
-                log::info!("voice: leaving neighbour region {handle:x}");
+                log::info!("voice: leaving neighbour region");
                 self.closing.push(link.session.disconnect());
             }
         }
@@ -261,7 +258,7 @@ impl Voice {
             let Some(provision) = r.caps.get("ProvisionVoiceAccountRequest") else {
                 continue;
             };
-            log::info!("voice: joining neighbour region {:x} (listen-only)", r.handle);
+            log::info!("voice: joining neighbour region (listen-only)");
             let params = VoiceConnectParams {
                 provision_cap_url: provision.clone(),
                 signaling_cap_url: r.caps.get("VoiceSignalingRequest").cloned(),
@@ -432,11 +429,12 @@ impl Voice {
         }
     }
 
-    pub fn update(&mut self, mut v: VoiceInputs) {
-        // until a teleport's arrival, voice stays where the agent was: for
-        // the neighbours joined as for the positions sent
-        (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
-        // microphone: open while voice is on in world, or for the settings meter
+    /// The microphone: open while voice is on in world, or for the settings
+    /// meter. `open` never waits for the audio system
+    /// ([`MicCapture::open_with`]): the handle is there at once, delivers
+    /// nothing while its device is missing (we are heard by nobody, and
+    /// still hear the others), and takes it by itself when it comes.
+    fn update_mic(&mut self, v: &VoiceInputs, open: fn(Option<String>, bool) -> MicCapture) {
         let want_mic = v.enabled && (v.in_world || v.tuning);
         // with "Better in-world audio", the device itself is closed while
         // muted; this frame's connection state is last frame's
@@ -445,19 +443,8 @@ impl Voice {
             capture_wanted(v.stop_mic_when_muted, v.tuning, v.transmit, self.connected || v.offline),
         );
         if want_mic && self.mic.is_none() {
-            match MicCapture::open_with(non_empty(v.input_device), !capturing) {
-                Ok(m) => {
-                    self.mic_device = v.input_device.to_owned();
-                    self.mic = Some(m);
-                }
-                Err(e) => {
-                    // keep listening without a microphone; retry when the device changes
-                    if self.mic_device != v.input_device || self.status.is_empty() {
-                        log::warn!("microphone unavailable: {e}");
-                    }
-                    self.mic_device = v.input_device.to_owned();
-                }
-            }
+            self.mic = Some(open(non_empty(v.input_device), !capturing));
+            self.mic_device = v.input_device.to_owned();
         } else if !want_mic && self.mic.is_some() {
             // closing it removes Windows' "microphone in use" indicator
             self.mic = None;
@@ -475,12 +462,21 @@ impl Voice {
             // one gain only (they multiply): on the capture, so the meter shows it
             m.set_gain(v.mic_gain);
             m.set_processing(v.processing, v.engine.map(AudioEngine::echo_reference));
+            m.report_unanswered();
             self.mic_level = m.level();
             self.mic_meter = (m.level() / OVERDRIVEN_POWER_LEVEL).clamp(0.0, 1.0);
         } else {
             self.mic_meter = 0.0;
             self.mic_level = 0.0;
         }
+    }
+
+    pub fn update(&mut self, mut v: VoiceInputs) {
+        self.closing.retain(|session| !session.is_finished());
+        // until a teleport's arrival, voice stays where the agent was: for
+        // the neighbours joined as for the positions sent
+        (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
+        self.update_mic(&v, MicCapture::open_with);
 
         // session for the current channel
         let current = self.session.as_ref().map(|(key, _)| key.clone());
@@ -493,7 +489,7 @@ impl Voice {
                     self.leave();
                     if let Some(engine) = v.engine {
                         match &key {
-                            ChannelKey::Local { region, parcel } => log::info!("voice: joining region {region:x} parcel {parcel:?}"),
+                            ChannelKey::Local { .. } => log::info!("voice: joining local channel"),
                             ChannelKey::Call(_) => log::info!("voice: joining the call's channel"),
                         }
                         let params = VoiceConnectParams {
@@ -555,6 +551,8 @@ impl Voice {
             VoiceStatus::Unsupported(m) => aurora_i18n::tr!("voice-voice-not-supported", m = m.to_string()),
             VoiceStatus::ChannelFull => aurora_i18n::tr!("voice-voice-channel-full").into(),
             VoiceStatus::ChannelLocked => aurora_i18n::tr!("voice-voice-channel-locked").into(),
+            VoiceStatus::DataChannelClosed => aurora_i18n::tr!("voice-data-channel-closed").into(),
+            VoiceStatus::JoinFailed => aurora_i18n::tr!("voice-join-failed").into(),
             VoiceStatus::Error(e) => aurora_i18n::tr!("voice-voice-error", e = e.to_string()),
             VoiceStatus::Disconnected => aurora_i18n::tr!("voice-voice-disconnected").into(),
         };
@@ -640,7 +638,11 @@ impl Voice {
         };
         let s = &link.session;
         let status = match s.status() {
-            VoiceStatus::Connecting | VoiceStatus::Error(_) | VoiceStatus::Disconnected => ChannelStatus::Connecting,
+            VoiceStatus::Connecting
+            | VoiceStatus::DataChannelClosed
+            | VoiceStatus::JoinFailed
+            | VoiceStatus::Error(_)
+            | VoiceStatus::Disconnected => ChannelStatus::Connecting,
             VoiceStatus::Connected => ChannelStatus::Connected,
             VoiceStatus::ChannelFull | VoiceStatus::ChannelLocked => ChannelStatus::Full,
             VoiceStatus::Unsupported(_) => ChannelStatus::Failed,
@@ -872,6 +874,9 @@ fn held_place(last: &mut Option<(DVec3, DVec3)>, placed: bool, avatar: DVec3, ca
 }
 
 /// LLVoiceWebRTC spatial ears: avatar head offset and a 50 m camera tether.
+/// The 1 m head offset is added here and only here: `VoiceSession::set_position`
+/// takes the head as it is, as LLWebRTCVoiceClient::updatePosition sends the
+/// avatar 1 m up and hears the "avatar" ear from that same raised point.
 fn listening_positions(mut avatar: (DVec3, Quat), camera: (DVec3, Quat), ear: crate::settings::VoiceEar) -> ((DVec3, Quat), (DVec3, Quat)) {
     avatar.0.z += 1.0;
     let listener = match ear {
@@ -1030,6 +1035,64 @@ mod tests {
             no_neighbour_regions: false,
             arrived: true,
         }
+    }
+
+    /// Windows' audio service can leave a request unanswered for more than a
+    /// minute, and each frame waited 10 s for it.
+    #[test]
+    fn no_frame_waits_for_an_audio_system_that_does_not_answer() {
+        aurora_audio::simulate_trouble(aurora_audio::AudioTrouble::NoAnswer, Duration::from_secs(120));
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        // offline, as in the demo: the microphone opens without a voice server
+        let frame = |enabled| VoiceInputs {
+            enabled,
+            offline: true,
+            ..inputs(&http)
+        };
+        let mut voice = Voice::default();
+        let start = Instant::now();
+        for _ in 0..200 {
+            voice.update(frame(true));
+        }
+        assert!(voice.mic.as_ref().is_some_and(|m| !m.is_paused()), "its device was asked for");
+        // turned off while the device opens, on again, then the viewer quits
+        voice.update(frame(false));
+        assert!(voice.mic.is_none());
+        voice.update(frame(true));
+        let _ = voice.close_for_exit();
+        assert!(start.elapsed() < Duration::from_secs(2), "the frames waited {:?}", start.elapsed());
+        aurora_audio::simulate_trouble(aurora_audio::AudioTrouble::NoAnswer, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_microphone_is_opened_once_and_not_at_every_frame() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        // delivers nothing, as one whose device is missing
+        fn open(_: Option<String>, _: bool) -> MicCapture {
+            OPENED.fetch_add(1, Ordering::Relaxed);
+            MicCapture::virtual_input().1
+        }
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let mut voice = Voice::default();
+        let mut frames = |enabled, input_device| {
+            for _ in 0..100 {
+                voice.update_mic(
+                    &VoiceInputs {
+                        enabled,
+                        input_device,
+                        ..inputs(&http)
+                    },
+                    open,
+                );
+            }
+            (voice.mic.is_some(), OPENED.load(Ordering::Relaxed))
+        };
+        assert_eq!(frames(true, ""), (true, 1));
+        // the handle the voice session has takes the other device
+        assert_eq!(frames(true, "Headset"), (true, 1));
+        assert_eq!(frames(false, "Headset"), (false, 1));
+        assert_eq!(frames(true, "Headset"), (true, 2));
     }
 
     /// A teleport next to a border, as in the grid log: standing at x 5 in
