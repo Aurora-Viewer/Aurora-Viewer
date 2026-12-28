@@ -318,20 +318,6 @@ pub struct Settings {
     pub capture_360: capture_360::Settings,
 }
 
-/// The "Look intensity" steps of the viewfinder's quick menu, from full to
-/// a glance (%); a click takes the next one.
-pub const LOOK_INTENSITY_STEPS: [u8; 5] = [100, 75, 50, 25, 0];
-
-/// The step after `percent`: a value between steps goes to the next lower
-/// one, and after 0 back to 100.
-pub fn next_look_intensity(percent: u8) -> u8 {
-    LOOK_INTENSITY_STEPS
-        .iter()
-        .copied()
-        .find(|&s| s < percent)
-        .unwrap_or(LOOK_INTENSITY_STEPS[0])
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Settings {

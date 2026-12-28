@@ -4471,9 +4471,12 @@ impl BuildTool {
                 o.scale = sc;
             }
             o.velocity = Vec3::ZERO;
+            o.acceleration = Vec3::ZERO;
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (a value dragged shows in the photo mode's frozen world too)
+        world.objects.show_local_edit(idx);
         if !commit {
             return;
         }

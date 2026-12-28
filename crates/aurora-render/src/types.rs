@@ -1235,6 +1235,11 @@ pub mod particle_flags {
     /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
     /// and does not fade where it lies on a surface.
     pub const RIBBON: u32 = 32;
+    /// A light pillar (Aurora Weather's), with `AXIS`: a bright core in a
+    /// soft halo across its width, brightest where it starts and fading
+    /// toward its top. The colour's alpha is where it starts on its height:
+    /// 0 at its foot (the lamp, the axis's start), 255 at its top.
+    pub const PILLAR: u32 = 64;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2763,6 +2768,11 @@ pub struct FrameParams {
     /// None: `water_height` everywhere, as LLVOVoidWater.
     pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
+    /// With `shadows`, the projectors' maps alone: the sun casts none (its
+    /// cascades stay empty), and there are no contact shadows nor anything
+    /// traced. The Avatar Studio's, where only the user's studio lights cast
+    /// shadows and most of the world the ray tracer holds is not drawn.
+    pub projector_shadows_only: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
     /// With soft shadows: the size of the light, 1 = 2.3 degrees across (the

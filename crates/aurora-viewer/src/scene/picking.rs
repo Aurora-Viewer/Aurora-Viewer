@@ -2297,7 +2297,7 @@ impl Scene {
     /// Whether what is behind that face stays hidden all over it: neither
     /// blended, nor cut out, nor left out, whatever the alpha of its color
     /// says of an opaque glTF material.
-    fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
+    pub(super) fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
         let mut drawn = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
         drawn.peek().is_some()
             && drawn.all(|f| {
