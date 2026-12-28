@@ -143,6 +143,14 @@ Use the PID of the viewer's executable, never that of `cargo`. The viewer
 and the script must run in the same Windows session, on the interactive
 desktop. The script uses Windows PowerShell 5.1 in STA mode.
 
+The tagged window opens behind every other window, without the keyboard, so
+that a test never interrupts what the user is doing; its startup splash and,
+after a crash, its crash window do too. A capture (`AURORA_CAPTURE`) does the
+same with any title. Bring it in front from the taskbar to look at it. A test
+that needs the real focus (keys or clicks sent by Windows) starts with
+`AURORA_NO_FOCUS=0`; `AURORA_NO_FOCUS=1` leaves any other demo behind
+(details under "`AURORA_NO_FOCUS`" below).
+
 The outline follows the position and size of the windows carrying the tag,
 without taking the focus or intercepting clicks. It disappears when the
 window is minimised, hidden or loses its tag, and the script stops when the
@@ -243,6 +251,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_DEMO_ALTITUDE=<m>` | Puts the whole demo location at this altitude |
 | `AURORA_FPS_LIMIT=<n>` | Frames-per-second cap for tests (0: uncapped; 10–500) |
 | `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
+| `AURORA_NO_FOCUS=1\|0` | The windows of this launch open behind the others without the keyboard, or in front whatever the launch is (Windows) |
 | `AURORA_RENDER_SCALE=50..100` | World resolution percentage; turns "Match the display" off for the launch |
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
@@ -707,6 +716,31 @@ of a screenshot (neither position nor maximised state saved) and its size is
 not remembered for the next launch. The actual size is at the start of the
 `perf settings` line.
 
+`AURORA_NO_FOCUS` (Windows; `window_show.rs`): `1` leaves the front and the
+keyboard to the user, `0` takes them. Without it, a capture
+(`AURORA_CAPTURE`) and a launch whose title has
+`[AUTOMATION - DO NOT TOUCH]` leave them, any other launch takes them.
+
+- The viewer's window, its splash, the windows it opens outside and its
+  crash window go behind every other window. None comes in front by itself,
+  nor moves the mouse cursor, until the user brings one there; from then on
+  they are windows like any other.
+- The window is placed like that of `AURORA_WINDOW_SIZE`: neither maximized
+  nor in full screen (the shortcut does nothing), its size and place not
+  remembered. Give
+  `AURORA_WINDOW_SIZE` too when the size matters.
+- The scenario runs as in a window in front (scripted keys, frame rate), but
+  the messages it simulates neither flash the taskbar button nor show a
+  Windows notification, unless the window is minimized or
+  `AURORA_DEMO_ATTENTION` asks for them. What spares the user's own
+  programs still applies, except in a capture or with `AURORA_PROFILE`: the
+  drawing pauses while another program keeps the graphics card busy, and
+  runs at 10 frames a second while another Aurora Viewer is in front on the
+  same card (outside the demo, which looks for no other viewer).
+- To check it: type in another program while the demo starts. The typing is
+  never interrupted, and the log says `startup window opened behind the
+  others`.
+
 `AURORA_FPS_LIMIT`: user cap for tests (0 disables the user cap; positive
 values are brought back into 10–500 fps, an invalid value is ignored). Outside a
 timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) the lower cap in the background
@@ -1077,7 +1111,8 @@ viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open
-(with `drawer`, `camera` or `lens` its Camera or Focus tab), `mf` or `afc` the focus mode
+(with `drawer`, `camera` or `lens` its Camera or Focus tab), `pano` the
+360° format, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
 peaking), `aperture` the lens ring on the aperture (thirds of a stop from
 f/0.5 to f/128, then All sharp; with `drawer`, the drawer on Focus), `point` the Point area, `sharp` the aperture ring on All sharp (the
@@ -12101,7 +12136,8 @@ Viewer's upload window.
   is another process of the same executable (`--splash`), drawn on the
   CPU, and closes when the viewer's window shows its first frame. `0`:
   none; `1`: one even in an automated capture (`AURORA_CAPTURE` has none
-  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). On
+  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). It opens
+  behind the other windows when the viewer does (`AURORA_NO_FOCUS`). On
   macOS it is a window of the viewer itself (`splash/mac.rs`; another
   process would add an icon to the Dock), the same card, in the middle of
   the screen the viewer's window opens on, and it fades over that window.
@@ -14194,13 +14230,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   48-hour note), and the new group's classic profile.
 - **`AURORA_DEMO_GOD=1`**: at frame 400 Advanced › Request Admin Status is
   asked, and the demo grants god level 200 at once (OpenSim's level for a
-  region owner or a grid god): the crown leads the navigation bar's parcel
+  region owner or a grid god): the top bar turns green (its islands, or the
+  classic bar; the dock, the menus and the windows keep their colour), the
+  crown leads the navigation bar's parcel
   icons, its tooltip names the level, and nearby chat says "Entering god
   mode, level 200". Advanced then offers "Leave admin status", which takes
-  the crown away with "Leaving god mode, level 200". Outside the demo the
+  the green and the crown away with "Leaving god mode, level 200". Outside the demo the
   request goes to the region (RequestGodlikePowers), which answers with
   GrantGodlikePowers or not at all. On an OpenSim grid, test as the region
-  owner: the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
+  owner: the green bar, the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
   level, Advanced › Admin appears: Object (its entries need a selection),
   Parcel and, outside OpenSim, Region. In the demo they are only logged
   ("admin: …").

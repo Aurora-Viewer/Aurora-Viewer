@@ -285,6 +285,15 @@ pub fn register(ui: &mut egui::Ui, button: &ToolButton, row: &super::Row, size: 
     Some(rect)
 }
 
+fn top_layer_id() -> Id {
+    Id::unique("toolbar_chrome_top_layer")
+}
+
+/// The layer the customised top bar is drawn on, for the blocks it holds.
+pub(super) fn set_top_layer(ui: &egui::Ui) {
+    ui.ctx().data_mut(|data| data.insert_temp(top_layer_id(), ui.layer_id()));
+}
+
 pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, rect: Rect) {
     let placeholder = index(&button.command).is_some_and(|i| {
         ui.ctx()
@@ -580,7 +589,15 @@ pub fn show(
     let tip_id = Id::unique("toolbar_system_tip_control");
     let previous_tip = ui.ctx().data(|data| data.get_temp::<String>(tip_id)).unwrap_or_default();
     let mut tip = None;
+    let usual = p;
+    let tinted = usual.top_bar();
+    let top_layer = ui.ctx().data(|data| data.get_temp::<egui::LayerId>(top_layer_id()));
     for slot in slots {
+        // green in god mode, with the top bar it stands in; the favourites'
+        // row under it left as it is (a drawer's or a floating row lies as
+        // the top bar does, on a layer of its own)
+        let top = slot.bar == Bar::Top && top_layer == Some(slot.layer);
+        let p = if top { &tinted } else { usual };
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("toolbar_chrome", &slot.button.command))
@@ -654,7 +671,7 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (favorites, next) = super::favorites::row(child.ctx(), p, icons, st.favorites, rect);
+                    let (favorites, next) = super::favorites::row(child.ctx(), usual, icons, st.favorites, rect);
                     if slot.bar == Bar::Top {
                         super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
                     }
@@ -743,6 +760,7 @@ pub fn show(
                 slot.layer,
                 slot.clip,
                 slot.bar.vertical(),
+                top,
             ),
             "aurora_menu" => {
                 let response = super::top::native_styled(
@@ -762,7 +780,7 @@ pub fn show(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::BOTTOM_START, 10.0)),
                     |ui| {
-                        crate::ui::menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                        crate::ui::menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                     },
                 );
             }
