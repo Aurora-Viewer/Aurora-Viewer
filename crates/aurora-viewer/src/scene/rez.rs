@@ -807,6 +807,11 @@ impl Scene {
             .filter(|m| !self.rez.units.contains_key(m) && !self.rez.member_of.contains_key(m))
             .collect();
         self.write_rez(renderer, &clear, [0; 4], false);
+        for m in &clear {
+            for f in self.lod_fade.old_faces(*m) {
+                renderer.records.set_rez(f.record, [0; 4]);
+            }
+        }
 
         if fade.hiding {
             if use_targets {

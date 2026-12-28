@@ -620,6 +620,7 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_gen: u64,
+    pub(super) isolate_hover_gen: u64,
     pub(super) isolate_hover: Option<Uuid>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
@@ -1124,6 +1125,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_gen: 0,
+            isolate_hover_gen: 0,
             isolate_hover: None,
             inventory_over: Default::default(),
             edit: Default::default(),

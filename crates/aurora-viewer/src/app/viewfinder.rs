@@ -1395,7 +1395,7 @@ impl App {
             Preset::Click(at) => self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Anchor)),
             Preset::Hover(at) => {
                 if self.snapshots.isolate_point.is_none() {
-                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover));
+                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover(self.snapshots.isolate_hover_gen)));
                 }
             }
         }

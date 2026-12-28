@@ -438,7 +438,7 @@ impl App {
                 form.picking = true;
             }
             631..640 if steps.contains(&"pick") => {
-                self.snapshots.isolate_point = Some((at, super::photo_isolate::Pick::Hover));
+                self.snapshots.isolate_point = Some((at, super::photo_isolate::Pick::Hover(self.snapshots.isolate_hover_gen)));
             }
             640 if steps.contains(&"pick") => {
                 self.snapshots.isolate_point = Some((at, super::photo_isolate::Pick::Anchor));

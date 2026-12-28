@@ -31,7 +31,7 @@ pub(super) enum Pick {
     /// A click: what it lands on is added, or removed, in the mode and list generation active when clicked.
     Toggle(isolate::Mode, u64),
     /// The pointer: what it is over is named beside it.
-    Hover,
+    Hover(u64),
     /// A click choosing the object a camera preset holds the camera by
     /// (`ui::viewfinder::presets`).
     Anchor,
@@ -81,7 +81,10 @@ impl App {
                 .and_then(|(idx, _)| isolate::root_of(&self.world, idx))
                 .map(|(_, id)| id);
             match pick {
-                Pick::Hover => {
+                Pick::Hover(hover_gen) => {
+                    if hover_gen != self.snapshots.isolate_hover_gen {
+                        continue;
+                    }
                     let blocked = self.world.photo_isolation.picking && root.is_some_and(|id| !self.world.photo_isolation.pickable(&id));
                     self.snapshots.isolate_hover = if blocked { None } else { root };
                 }
@@ -116,7 +119,7 @@ impl App {
         }
         // this frame's point (a click before the pointer's hover)
         if let Some(((x, y), pick)) = self.snapshots.isolate_point.take()
-            && (pick != Pick::Hover || !self.snapshots.isolate_picks.iter().any(|(_, p)| *p == Pick::Hover))
+            && (!matches!(pick, Pick::Hover(_)) || !self.snapshots.isolate_picks.iter().any(|(_, p)| matches!(p, Pick::Hover(_))))
         {
             let picks = &mut self.snapshots.isolate_picks;
             if picks.len() >= PENDING {
@@ -247,7 +250,7 @@ impl App {
             if frame == 650 {
                 self.snapshots.isolate_point = Some((at, Pick::Toggle(iso.mode, self.snapshots.isolate_gen)));
             } else if frame < 670 {
-                self.snapshots.isolate_point = Some((at, Pick::Hover));
+                self.snapshots.isolate_point = Some((at, Pick::Hover(self.snapshots.isolate_hover_gen)));
             } else if frame == 680 && !words.contains(&"keep") {
                 iso.set_picking(false);
                 log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len());
@@ -283,10 +286,14 @@ impl App {
             }
             Isolate::Hover(at) => {
                 if self.snapshots.isolate_point.is_none() {
-                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover));
+                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover(self.snapshots.isolate_hover_gen)));
                 }
             }
             Isolate::HoverNone => {
+                self.snapshots.isolate_hover_gen = self.snapshots.isolate_hover_gen.wrapping_add(1);
+                if matches!(self.snapshots.isolate_point, Some((_, Pick::Hover(_)))) {
+                    self.snapshots.isolate_point = None;
+                }
                 self.snapshots.isolate_hover = None;
                 iso.hover = None;
             }

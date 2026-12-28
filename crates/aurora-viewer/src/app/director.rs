@@ -584,6 +584,14 @@ impl App {
             self.world.photo_isolation.set_picking(false);
             self.world.photo_isolation.hover = None;
             self.snapshots.isolate_hover = None;
+            self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
+            self.snapshots.isolate_hover_gen = self.snapshots.isolate_hover_gen.wrapping_add(1);
+            if matches!(
+                self.snapshots.isolate_point,
+                Some((_, super::photo_isolate::Pick::Toggle(_, _) | super::photo_isolate::Pick::Hover(_)))
+            ) {
+                self.snapshots.isolate_point = None;
+            }
         }
         self.director.recording = Some((film, with_track));
         self.director.films.live_begins = true;

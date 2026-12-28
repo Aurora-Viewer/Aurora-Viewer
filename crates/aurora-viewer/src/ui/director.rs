@@ -852,7 +852,7 @@ fn isolate_section(
     }
     if iso.mode == Shown::Excluded {
         let mut hide_own = iso.hide_own;
-        if widgets::checkbox(ui, p, &mut hide_own, aurora_i18n::tr!("photo-isolate-hide-own"))
+        if widgets::switch_labeled(ui, p, &mut hide_own, aurora_i18n::tr!("photo-isolate-hide-own"))
             .on_hover_text(aurora_i18n::tr!("photo-isolate-hide-own-tip"))
             .changed()
         {

@@ -14304,7 +14304,8 @@ impl App {
             let faces = still || self.capture_360.capturing();
             let film = self.director_render_dt().is_some();
             self.scene.arrivals_at = crate::scene::edge_fade::arrivals_at(frozen, film, faces, self.scene.arrivals_at, Instant::now());
-            self.scene.isolate_fade_flush = faces || film || hold.is_some() || self.director.films.live_begins;
+            self.scene.isolate_fade_flush =
+                faces || film || hold.is_some() || self.director.films.live_begins || self.photo_job_open().is_some();
             let focus = self.camera.focus_object_id().and_then(|id| self.world.objects.index_of_uuid(&id));
             self.scene.set_geometry_policy(
                 &mut gfx.renderer,
