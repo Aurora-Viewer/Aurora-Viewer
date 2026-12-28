@@ -18355,6 +18355,7 @@ impl App {
         }
         // the turn of AURORA_DEMO_NEON_ROOM=lamps
         if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
             && let Some((eye, target)) = crate::demo::neon_room::view(self.frame_count)
         {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);

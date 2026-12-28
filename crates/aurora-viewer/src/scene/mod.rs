@@ -3731,6 +3731,9 @@ impl Scene {
         self.physics_shapes.clear(renderer);
         self.land_overlays.clear(renderer);
         self.particles.clear(&mut self.textures);
+        for id in self.probe_lights.take_textures() {
+            self.textures.release(&id);
+        }
         // (our avatar is a first appearance again at the next login)
         self.loading = Default::default();
         self.last_origin = None;
@@ -3776,9 +3779,6 @@ impl Scene {
             .into_iter()
             .chain(world.into_iter().flatten())
         {
-            self.textures.release(&id);
-        }
-        for id in self.probe_lights.take_textures() {
             self.textures.release(&id);
         }
         // the snow's and the water's own textures, made again on the new

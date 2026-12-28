@@ -1064,6 +1064,7 @@ impl DrawLists {
         self.reflection_blend.clone_from(&src.reflection_blend);
         self.reflection_blend_rigged = src.reflection_blend_rigged;
         self.probe.clone_from(&src.probe);
+        self.probe_blend.clone_from(&src.probe_blend);
         self.reflection_terrain.clone_from(&src.reflection_terrain);
         self.reflection_terrain_pbr.clone_from(&src.reflection_terrain_pbr);
         self.particles.clone_from(&src.particles);
@@ -1138,6 +1139,7 @@ impl DrawLists {
         self.reflection_blend.clear();
         self.reflection_blend_rigged = 0;
         self.probe.clear();
+        self.probe_blend.clear();
         self.reflection_terrain.clear();
         self.reflection_terrain_pbr.clear();
         self.particles.clear();
@@ -3914,6 +3916,15 @@ mod tests {
         scene.hud_select_outline_child.push(cmd(35));
         scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
         scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
+        let caster = |record| ShadowCaster {
+            cmd: cmd(record),
+            center: Vec3::ONE,
+            radius: 2.0,
+            alpha: true,
+            two_sided: false,
+        };
+        scene.probe.push(caster(40));
+        scene.probe_blend.push(caster(41));
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -3973,6 +3984,7 @@ mod tests {
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
+        assert_eq!((packet.probe[0].cmd.record, packet.probe_blend[0].cmd.record), (40, 41));
         assert_eq!(packet.select_faces[0].record, 6);
         assert_eq!(packet.select_outline_root[0].record, 32);
         assert_eq!(packet.select_outline_child[0].record, 33);

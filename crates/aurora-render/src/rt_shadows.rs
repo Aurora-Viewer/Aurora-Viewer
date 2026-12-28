@@ -8358,12 +8358,13 @@ impl RtShadows {
                     queue.write_buffer(&l.casters, 0, bytemuck::cast_slice(&l.listed));
                 }
             }
+            // (those that cast past the hits' own too)
+            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0);
             lamps.truncate(traced_count(tuning));
             if !lamps.is_empty() {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
-            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0);
             if round.still() {
                 self.lamps_still = lamps;
             }
