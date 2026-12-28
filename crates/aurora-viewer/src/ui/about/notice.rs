@@ -242,7 +242,7 @@ mod tests {
     const WORDS: &str = "copyright c portions with modifications all rights reserved inc the and by in second life me \
         too firestorm authors author contributors changes contributions a patch feature after imported wrote this file \
         these files originally lgpl only or later parts under mit licence license sources s bsd clause boost software \
-        beer ware revision wtfpl version apache cc no individual notice stated line its header history viewer \
+        beer ware revision wtfpl version apache used here cc no individual notice stated line its header history viewer \
         repository aperture black dragon sl kb world minimapoverlay catznip parallax corrected cubemaps ray sphere \
         intersection";
 
