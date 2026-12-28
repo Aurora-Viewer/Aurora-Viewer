@@ -1694,7 +1694,7 @@ pub fn sync_commands(inv: &Inventory, agent: Uuid, worn: &HashSet<Uuid>) -> Vec<
 /// LLAttachmentsMgr::wasRequestedRecently) and is linked when it arrives
 /// (`update_attachment_inventory`). Gestures are always applied, their state
 /// is not in the links.
-pub fn force_changes_nothing(inv: &Inventory, action: &Action, worn: &HashMap<Uuid, u8>, requested: &HashSet<Uuid>, limit: usize) -> bool {
+pub fn force_changes_nothing(inv: &Inventory, action: &Action, worn: &HashMap<Uuid, u8>, requested: &HashSet<Uuid>) -> bool {
     let Action::Force { remove, wear } = action else {
         return false;
     };
@@ -1719,7 +1719,9 @@ pub fn force_changes_nothing(inv: &Inventory, action: &Action, worn: &HashMap<Uu
     if !remove.iter().all(settled_off) || !wear.iter().all(settled_on) {
         return false;
     }
-    let (Some(cof), Ok((change, _))) = (cof(inv), plan_limited(inv, action.clone(), worn, limit)) else {
+    // (nothing new is attached from here on: the limit, lowered while a wear
+    // is on its way, does not make its repeats worth sending)
+    let (Some(cof), Ok((change, _))) = (cof(inv), plan_limited(inv, action.clone(), worn, usize::MAX)) else {
         return false;
     };
     let arriving: HashSet<_> = wear
@@ -4396,9 +4398,7 @@ mod tests {
         };
         let on = HashMap::from([(linked, 5)]);
         let none = HashMap::new();
-        let nothing = |action: &Action, worn: &HashMap<Uuid, u8>| {
-            force_changes_nothing(&inv, action, worn, &HashSet::new(), DEFAULT_ATTACHMENT_LIMIT)
-        };
+        let nothing = |action: &Action, worn: &HashMap<Uuid, u8>| force_changes_nothing(&inv, action, worn, &HashSet::new());
         assert!(nothing(&remove(&[other]), &on), "off already, no link");
         assert!(!nothing(&remove(&[other]), &HashMap::from([(other, 5)])), "still on");
         assert!(!nothing(&remove(&[linked]), &none), "its link is still there");
@@ -4409,18 +4409,9 @@ mod tests {
         assert!(nothing(&wear(other, 0), &HashMap::from([(other, 5)])), "on, linked when it arrived");
         assert!(!nothing(&wear(other, 0), &none), "off, no request");
         let requested = HashSet::from([other]);
+        assert!(force_changes_nothing(&inv, &wear(other, 0), &none, &requested), "on its way");
         assert!(
-            force_changes_nothing(&inv, &wear(other, 0), &none, &requested, DEFAULT_ATTACHMENT_LIMIT),
-            "on its way"
-        );
-        assert!(
-            !force_changes_nothing(
-                &inv,
-                &wear(other, 6),
-                &HashMap::from([(other, 5)]),
-                &requested,
-                DEFAULT_ATTACHMENT_LIMIT
-            ),
+            !force_changes_nothing(&inv, &wear(other, 6), &HashMap::from([(other, 5)]), &requested),
             "still to be moved"
         );
         assert!(nothing(&wear(shirt, 0), &none), "clothing already linked");
@@ -4558,6 +4549,9 @@ mod tests {
         assert_eq!(world.rlva.requested_wears.get(&objects[41].id), Some(&after(6600)));
         assert!(!world.rlva.requested_wears.contains_key(&objects[40].id));
         assert!(world.rlva_force_settled(&wear, after(6800)), "the first one stands for its repeat");
+        // the limit falls while it is on its way
+        limited(&mut world, 20);
+        assert!(world.rlva_force_settled(&wear, after(6900)), "nothing more to ask");
     }
 
     /// The bridge item: on while it is worn, whether the COF links it or not,
