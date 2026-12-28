@@ -58,9 +58,18 @@ pub(super) fn follow_wait_timed_out(now: Instant, since: Option<Instant>) -> boo
 
 impl Recovery {
     fn step(&self, now: Instant, teleporting: bool, failed: bool, cancelled: bool) -> RecoveryStep {
-        if cancelled || failed || now.saturating_duration_since(self.started) >= Duration::from_secs(30) {
+        // An accepted-lure teleport can stay in progress longer than the
+        // 30-second window: while it runs (or its late arrival completes),
+        // the deadline pauses so the follow is not dropped mid-teleport.
+        // Failures and manual cancellation still cancel, "Teleport if stuck"
+        // keeps the bounded deadline, and a lure teleport that ends without
+        // a successful arrival is still bounded by it.
+        let arrived = self.arrived && !teleporting;
+        let timed_out = now.saturating_duration_since(self.started) >= Duration::from_secs(30)
+            && (!self.accepted_lure || (!teleporting && !arrived));
+        if cancelled || failed || timed_out {
             RecoveryStep::Cancel
-        } else if self.arrived && !teleporting {
+        } else if arrived {
             RecoveryStep::Resume
         } else {
             RecoveryStep::Wait
@@ -303,6 +312,37 @@ mod tests {
         assert_eq!(follow_resume(true, false, false), FollowResume::None);
         // "Teleport if stuck" (not a lure) never moves to the wait.
         assert_eq!(follow_resume(false, false, true), FollowResume::None);
+    }
+
+    /// An accepted lure still in progress past the 30-second deadline keeps
+    /// its recovery (a slow teleport), and its later arrival is processed;
+    /// failure, manual cancellation still cancel, and "Teleport if stuck"
+    /// keeps the bounded deadline.
+    #[test]
+    fn an_accepted_lure_survives_a_slow_teleport_and_resumes_on_arrival() {
+        let now = Instant::now();
+        let mut recovery = Recovery {
+            leader: uuid::Uuid::from_u128(8),
+            started: now,
+            arrived: false,
+            accepted_lure: true,
+        };
+        let late = now + Duration::from_secs(31);
+        // Still in progress at 31 seconds: the wait stays alive.
+        assert_eq!(recovery.step(late, true, false, false), RecoveryStep::Wait);
+        // A failure or a manual cancellation during the wait still cancels.
+        assert_eq!(recovery.step(late, false, true, false), RecoveryStep::Cancel);
+        assert_eq!(recovery.step(late, true, false, true), RecoveryStep::Cancel);
+        // The slow arrival after the deadline (AgentMovementComplete marks
+        // it arrived): processed, not expired.
+        recovery.arrived = true;
+        assert_eq!(recovery.step(late, false, false, false), RecoveryStep::Resume);
+        // "Teleport if stuck" keeps the bounded deadline while in progress.
+        let stuck = Recovery {
+            accepted_lure: false,
+            ..recovery
+        };
+        assert_eq!(stuck.step(late, true, false, false), RecoveryStep::Cancel);
     }
 
     #[test]
