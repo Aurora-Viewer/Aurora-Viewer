@@ -462,6 +462,8 @@ impl ParticleManager {
         max_particles: usize,
         draw_distance: f32,
         attached: bool,
+        // (`Scene::view_arms_carry`)
+        arms: Option<glam::Mat4>,
         filters: &crate::world::particle_filters::ParticleFilters,
         out: &mut Vec<ParticleInstance>,
         parts: &mut Parts,
@@ -574,8 +576,19 @@ impl ParticleManager {
             // a new one would burst at every frame, LL's first run)
             let held = frozen && !s.cloud;
             let dt = if held { 0.0 } else { dt };
-            let transform = idx.and_then(|i| Scene::object_transform(world, i, now, 0));
-            let Some((pos, rot, hud)) = transform else {
+            // what the first-person arms hold emits, and is aimed at, where it
+            // is drawn
+            let placed = |i: usize| {
+                let (pos, rot, hud) = Scene::object_transform(world, i, now, 0)?;
+                Some(match arms {
+                    Some(carry) if !hud && crate::interaction::own_attachment(world, i) && Scene::hangs_from_an_arm(world, i) => {
+                        let turn = glam::Quat::from_mat4(&carry);
+                        (carry.transform_point3(pos), (turn * rot).normalize(), hud)
+                    }
+                    _ => (pos, rot, hud),
+                })
+            };
+            let Some((pos, rot, hud)) = idx.and_then(placed) else {
                 // object gone: stop emitting, let the particles live out
                 s.ps.stop();
                 let mut none = 0;
@@ -593,11 +606,7 @@ impl ParticleManager {
                 if t.is_nil() {
                     None
                 } else {
-                    world
-                        .objects
-                        .index_of_uuid(&t)
-                        .and_then(|ti| Scene::object_transform(world, ti, now, 0))
-                        .map(|(p, _, _)| p)
+                    world.objects.index_of_uuid(&t).and_then(placed).map(|(p, _, _)| p)
                 }
             };
             let ctx = SourceContext {

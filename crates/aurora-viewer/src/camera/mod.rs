@@ -67,7 +67,8 @@ pub mod vr;
 pub use focus::FocusObject;
 pub use free::FreeCamera;
 pub use settings::{
-    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrView, zoom_lens,
+    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VIEW_ARMS_DISTANCE,
+    VIEW_ARMS_HEIGHT, VrView, zoom_lens,
 };
 
 /// Reference for a rolled view, shared with flycam handoff and AgentUpdate.

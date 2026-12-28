@@ -6209,6 +6209,17 @@ impl App {
         }
     }
 
+    /// The first-person arms as the demo's `ml-arms` scenarios want them, on
+    /// or off, and where when they say it, whatever the settings say: the
+    /// settings are saved and shared with the other viewers, so a scenario
+    /// does not write to them.
+    fn demo_view_arms(&self) -> Option<crate::camera::demo::ViewArms> {
+        static WANTED: std::sync::OnceLock<Option<crate::camera::demo::ViewArms>> = std::sync::OnceLock::new();
+        self.demo
+            .then(|| *WANTED.get_or_init(|| crate::camera::demo::view_arms(&std::env::var("AURORA_DEMO_CAMERA").ok()?)))
+            .flatten()
+    }
+
     /// AURORA_DEMO_CAMERA: scripted camera input (camera/demo.rs).
     fn demo_camera_steps(&mut self, spec: &str) {
         use crate::camera::demo::Step;
@@ -6264,6 +6275,31 @@ impl App {
                 for event in crate::demo::first_person_visibility_events() {
                     self.world.apply(event);
                 }
+            }
+        }
+        if spec.starts_with("ml-arms") {
+            if self.frame_count == 500 {
+                for event in crate::demo::first_person_visibility_events()
+                    .into_iter()
+                    .chain(crate::demo::held_blaster_events())
+                {
+                    self.world.apply(event);
+                }
+            }
+            if self.frame_count == 540 {
+                let id = crate::scene::default_motions::GUN_AIM_ANIMS[0];
+                self.scene.anims.insert(
+                    id,
+                    Arc::new(crate::scene::anim::BoundAnim::bind(
+                        crate::demo::aiming_animation(),
+                        &self.world.avatar_lib.rig,
+                    )),
+                );
+                self.world.apply(NetEvent::AvatarAnimations {
+                    avatar: self.world.agent_id,
+                    anims: vec![(id, 1)],
+                    sources: Vec::new(),
+                });
             }
         }
         if spec.contains("-eyes-") && self.frame_count == 540 {
@@ -14600,6 +14636,30 @@ impl App {
             if self.world.shape_tweens.active() {
                 self.world.shape_tweens.step(Instant::now());
             }
+            // first-person arms: locked to the camera drawn in this frame.
+            // Not on a seat, whose pose holds something of the seat's (a
+            // wheel, a rail), nor in VR, where the headset turns the view,
+            // nor in a view imposed on the camera (each face of a 360 photo
+            // would get its own pair)
+            let demo = self.demo_view_arms();
+            let wanted = demo.map_or(self.settings.camera.first_person_arms, |d| d.on);
+            let (height, distance) = demo.and_then(|d| d.moved).unwrap_or((
+                self.settings.camera.first_person_arms_height,
+                self.settings.camera.first_person_arms_distance,
+            ));
+            let arms = wanted
+                && self.camera.first_person_view()
+                && self.camera.fixed_view.is_none()
+                && studio_view.is_none()
+                && !gfx.renderer.vr_engaged()
+                && !self.world.agent.is_sitting();
+            self.scene.set_view_arms(
+                arms.then(|| crate::scene::view_arms::camera_turn(self.camera.forward(), view.row(1).truncate()))
+                    .flatten()
+                    .map(|turn| (self.camera.position, turn)),
+                glam::Vec3::new(distance, 0.0, height) * 0.01,
+                !self.settings.reduce_motion,
+            );
             self.scene.sync(&mut gfx.renderer, &mut self.world, &cull);
             self.frame_profile.lap(Lap::Sync);
             {
@@ -14765,9 +14825,11 @@ impl App {
                 let overlays = self.settings.world_overlays;
                 self.scene
                     .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
-                self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
-                );
+                let show_body = self
+                    .demo_view_arms()
+                    .map_or(self.settings.camera.show_avatar_in_mouselook, |arms| !arms.on);
+                self.scene
+                    .set_first_person((self.camera.first_person_view() && studio_view.is_none()).then_some(show_body));
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
                 self.scene.water_clock = if self.demo {
@@ -15341,6 +15403,7 @@ impl App {
             let mut out = std::mem::take(&mut self.scene.lists.particles);
             let scene = &mut self.scene;
             scene.particles.set_preview(self.particle_editor.preview());
+            let arms = scene.view_arms_carry();
             scene.particles.update(
                 &mut gfx.renderer,
                 &mut scene.textures,
@@ -15355,6 +15418,7 @@ impl App {
                 max_particles,
                 self.settings.draw_distance,
                 self.settings.attached_particles,
+                arms,
                 &self.settings.particle_filters,
                 &mut out,
                 &mut scene.parts,
@@ -15581,6 +15645,7 @@ impl App {
                 .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map_or([0; 8], |(_, mask)| mask),
             part_classes: self.ik_editor.poser_pick_classes(&self.world.avatar_lib.rig),
+            view_arms: self.scene.view_arms().filter(|_| self.scene.first_person.is_some()),
             part_pick: self
                 .ik_editor
                 .poser_pick_subject()

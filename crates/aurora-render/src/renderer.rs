@@ -387,6 +387,10 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// First-person arms (`FrameParams::view_arms`), the main view only: x
+    /// my avatar's palette base, y the base of the arms' own palette, z 1
+    /// when they are drawn.
+    view_arms: [u32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -17187,6 +17191,11 @@ impl Backend {
             frame: self.frame_index,
             reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
         });
+        // (this view and the pick of its drawn faces, which copies it: the
+        // shadows, the reflections and the HUD keep the avatar's real pose)
+        if let Some([own, arms]) = f.view_arms {
+            main.view_arms = [own, arms, 1, 0];
+        }
         if let Some((view, proj)) = air_view {
             main.water_air_vp = air_vp.to_cols_array_2d();
             main.water_air_inv_vp = air_vp.inverse().to_cols_array_2d();
@@ -17652,6 +17661,8 @@ impl Backend {
             let mut hud = main;
             // (its group binds no soft shadow mask)
             hud.soft[0] = 0.0;
+            // (a mesh skinned on a HUD keeps the avatar's own joints)
+            hud.view_arms = [0; 4];
             hud.view_proj = view.matrix().to_cols_array_2d();
             // (HUD records are in screen space: nothing to take away)
             hud.eye_view_proj = hud.view_proj;

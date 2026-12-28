@@ -97,6 +97,8 @@ const OBJ_PHYSICAL: u32 = 256u;
 // left out of the photo's picture only (snapshot::isolate::View::Unseen):
 // out of the main view, still casting and in the reflections (#2316)
 const OBJ_UNSEEN: u32 = 512u;
+// can show in the first-person arms (CullFrame.edge.z)
+const OBJ_VIEW_ARM: u32 = 2048u;
 const FACE_FIRST_PERSON_HIDDEN: u32 = 16u;
 
 // a skeleton's own anchor, from the first joint of its palette (common.wgsl)
@@ -210,7 +212,8 @@ struct CullFrame {
     groups: vec4<u32>,
     // the fade at the draw distance (edge_fade): x how far inside it an object
     // starts to go (m; 0: none fades), y how much of one this frame adds or
-    // takes (of EDGE_GONE)
+    // takes (of EDGE_GONE), z not 0: my avatar is drawn as first-person arms,
+    // placed from the camera
     edge: vec4<f32>,
     // Inward normals of the widened camera frustum's side planes.
     shadow_cone: array<vec4<f32>, 4>,
@@ -521,7 +524,11 @@ fn face_mask(i: u32) -> u32 {
     }
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
-    let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
+    var framed = sphere_in(frame.planes, c, r);
+    if (own_first_person && frame.edge.z != 0.0) {
+        framed = (o.flags & OBJ_VIEW_ARM) != 0u;
+    }
+    let viewed = (o.flags & OBJ_UNSEEN) == 0u && framed && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
     // what has faded out, or not come in yet, is in no other view either:
     // no shadow nor reflection of an object one does not see
     let hidden = past || gone == EDGE_GONE;
@@ -838,7 +845,11 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     let rec = args[a + 4u];
     let f = faces[rec];
     var vis = true;
-    if (f.object < frame.sizes.y) {
+    // (the first-person arms are drawn from the camera, not where the sphere
+    // of their real pose is: a wall in front of that hides nothing of them)
+    let placed_by_view = f.object < frame.sizes.y && frame.edge.z != 0.0 && frame.groups.y != 0u
+        && objects[f.object].avatar == frame.groups.y - 1u;
+    if (f.object < frame.sizes.y && !placed_by_view) {
         vis = hiz_sphere_visible(hiz, spheres[f.object], occl.view_proj, occl.screen, occl.levels);
     }
     args[a + 1u] = select(0u, 1u, vis);

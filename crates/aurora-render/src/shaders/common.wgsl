@@ -258,6 +258,10 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // First-person arms (main view; zero in the other passes): x my avatar's
+    // palette base, y the base of the arms' own palette, z 1 when drawn
+    // (object.wgsl `view_arms_record`)
+    view_arms: vec4<u32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).

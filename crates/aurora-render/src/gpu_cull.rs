@@ -103,6 +103,9 @@ pub mod object_flags {
     /// while it is posed, not where `world_sphere` fell back on `sphere`.
     /// The sun's cascades leave out no other caster (shadow_occlusion.rs).
     pub const BOUNDED: u32 = 1024;
+    /// Can show in the first-person arms: the avatar's body, a mesh skinned
+    /// to its skeleton, or what hangs from a point of its arms.
+    pub const VIEW_ARM: u32 = 2048;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.
@@ -499,7 +502,10 @@ pub struct CullFrame {
     /// the rain's shelter (`frame_flags::SPOT_SHELTER`).
     pub groups: [u32; 4],
     /// The fade at the draw distance: how far inside it an object starts to
-    /// go (m; 0: none fades), how much of one a frame adds or takes.
+    /// go (m; 0: none fades), how much of one a frame adds or takes. Then,
+    /// not 0: the main view draws my avatar as first-person arms, placed from
+    /// the camera, and what can show in them is in view wherever the body is
+    /// (here because `frame_flags` has no bit left).
     pub edge: [f32; 4],
     /// Side planes of the widened camera frustum. The receiver check
     /// works relative to the eye, so only their inward normals are used.
@@ -558,7 +564,12 @@ impl CullFrame {
             dist: [view.shadow_distance, view.reflection_distance, view.pixel_scale, merge_size],
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
-            edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            edge: [
+                view.edge[0],
+                view.edge[1],
+                f32::from(u8::from(view.first_person.is_some() && view.view_arms)),
+                0.0,
+            ],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
         }
@@ -571,6 +582,8 @@ impl CullFrame {
 pub struct GpuCullView {
     /// Own avatar slot and FirstPersonAvatarVisible; None outside mouselook.
     pub first_person: Option<(u32, bool)>,
+    /// My avatar drawn as first-person arms (`FrameParams::view_arms`).
+    pub view_arms: bool,
     /// Main view frustum (`CullView` planes; may be the frozen debug view).
     pub planes: [Vec4; 6],
     pub eye: Vec3,
@@ -785,8 +798,13 @@ pub fn face_bins_from(
         return (0, false);
     }
     let fl = frame.sizes[3];
+    let framed = if own_first_person && frame.edge[2] != 0.0 {
+        o.flags & object_flags::VIEW_ARM != 0
+    } else {
+        sphere_in(&frame.planes, c, r)
+    };
     let viewed = o.flags & object_flags::UNSEEN == 0
-        && sphere_in(&frame.planes, c, r)
+        && framed
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
     // what has faded out, or not come in yet, is in no other view either
     let hidden = past || gone == EDGE_GONE;
@@ -2115,6 +2133,47 @@ mod tests {
         }
     }
 
+    /// First-person arms: what can show in them is in the main view wherever
+    /// its real pose is, the rest of my avatar is not, and every other view
+    /// keeps the whole avatar.
+    #[test]
+    fn view_arms_ignore_the_frustum_and_leave_the_other_views() {
+        let mut frame = frame_for_tests();
+        frame.sizes[1] = 3;
+        frame.sizes[3] = frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER | frame_flags::MIRROR;
+        frame.groups[1] = 1;
+        let object = |flags| CullObject {
+            flags: object_flags::ACTIVE | flags,
+            avatar: 0,
+            state: avatar_state::FULL,
+            ..CullObject::NONE
+        };
+        let objects = vec![
+            object(object_flags::AVATAR | object_flags::VIEW_ARM),
+            object(object_flags::VIEW_ARM),
+            object(0),
+        ];
+        let faces: Vec<CullFace> = (0..3)
+            .map(|object| CullFace {
+                object,
+                bits: pass::OPAQUE | FACE_FIRST,
+                ..CullFace::NONE
+            })
+            .collect();
+        let spheres = vec![(Vec3::ZERO, 1.0); 3];
+        let bins = |frame: &CullFrame, i| face_bins(frame, &faces, &objects, &spheres, i).0;
+        let before: Vec<u32> = (0..3).map(|i| bins(&frame, i)).collect();
+        assert!(before.iter().all(|m| m & 1 != 0));
+        frame.sizes[3] |= frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF;
+        frame.edge[2] = 1.0;
+        // a frustum nothing is in
+        frame.planes = [[0.0, 0.0, 0.0, -1.0e6]; 6];
+        assert_eq!([0, 1, 2].map(|i| bins(&frame, i) & 15), [1, 1, 0]);
+        for (i, before) in before.iter().enumerate() {
+            assert_eq!(bins(&frame, i) & !15, before & !15, "the other views keep the avatar");
+        }
+    }
+
     /// The constants shared with the shader have the same values.
     #[test]
     fn constants_match_wgsl() {
@@ -2133,7 +2192,8 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 55] = [
+            ("OBJ_VIEW_ARM", object_flags::VIEW_ARM),
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -3164,6 +3224,146 @@ mod tests {
         assert!(pollster::block_on(validation.pop()).is_none());
     }
 
+    /// The first-person arms are drawn from the camera: a wall in front of
+    /// their real pose hides nothing of them, only what else is behind it.
+    /// Needs a GPU, as `gpu_bins_match_the_reference`.
+    #[test]
+    #[ignore]
+    fn gpu_occlusion_leaves_the_first_person_arms() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let buffer = |size: u64, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let storage = wgpu::BufferUsages::STORAGE;
+        // a weapon in my avatar's hand and a prim of the world, side by side
+        let mut tables = CullTables::new(&device);
+        let sphere = [10.0, 0.0, 0.0, 0.5];
+        let weapon = CullObject {
+            sphere,
+            flags: object_flags::ACTIVE | object_flags::VIEW_ARM,
+            avatar: 0,
+            state: avatar_state::FULL,
+            ..CullObject::NONE
+        };
+        tables.objects.set(0, weapon);
+        tables.objects.set(
+            1,
+            CullObject {
+                sphere,
+                flags: object_flags::ACTIVE,
+                ..CullObject::NONE
+            },
+        );
+        tables.boxes.set(0, bytemuck::Zeroable::zeroed());
+        let mut faces = GpuTable::new(&device, "faces", 16, CullFace::NONE);
+        for object in 0..2 {
+            faces.set(
+                object as usize,
+                CullFace {
+                    index_count: 3,
+                    object,
+                    bits: pass::OPAQUE | FACE_FIRST,
+                    ..CullFace::NONE
+                },
+            );
+        }
+        let mut writes = GpuWrites::default();
+        faces.flush(&device, &mut writes);
+        tables.objects.flush(&device, &mut writes);
+        tables.boxes.flush(&device, &mut writes);
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        let palettes = buffer(64, storage);
+        let binds = buffer(std::mem::size_of::<SkinBind>() as u64, storage);
+        // the depth of a wall against the lens, over the whole view (reverse-Z)
+        let hiz = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            hiz.as_image_copy(),
+            bytemuck::bytes_of(&1.0f32),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            hiz.size(),
+        );
+        // OcclParams: view_proj, screen, levels, count
+        let view_proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1)
+            * glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let params = buffer(80, wgpu::BufferUsages::UNIFORM);
+        queue.write_buffer(&params, 0, bytemuck::cast_slice(&view_proj.to_cols_array()));
+        queue.write_buffer(&params, 64, bytemuck::cast_slice(&[2.0f32.to_bits(), 2.0f32.to_bits(), 1, 0]));
+        let visible = |arms: f32| {
+            let mut cull = GpuCull::new(&device);
+            let visibility = buffer(8, storage | wgpu::BufferUsages::COPY_SRC);
+            queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&[1u32, 1]));
+            let mut frame = frame_for_tests();
+            frame.groups[1] = 1;
+            frame.sizes[3] = frame_flags::OCCLUSION | frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF;
+            frame.edge[2] = arms;
+            cull.prepare(&device, &queue, 2, tables.objects.len(), 100, frame);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            cull.encode(
+                &device,
+                &mut encoder,
+                &CullInputs {
+                    faces: faces.buffer(),
+                    objects: tables.objects.buffer(),
+                    palettes: &palettes,
+                    skin_binds: &binds,
+                    boxes: tables.boxes.buffer(),
+                },
+                &visibility,
+                None,
+            );
+            cull.encode_occlusion(
+                &device,
+                &mut encoder,
+                faces.buffer(),
+                tables.objects.buffer(),
+                &visibility,
+                &params,
+                &hiz.create_view(&Default::default()),
+            );
+            let read = buffer(8, wgpu::BufferUsages::MAP_READ);
+            encoder.copy_buffer_to_buffer(&visibility, 0, &read, 0, 8);
+            queue.submit([encoder.finish()]);
+            read.map_async(wgpu::MapMode::Read, .., |_| {});
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let range = read.get_mapped_range(..).expect("mapped");
+            crate::readback::u32s(&range[..8]).to_vec()
+        };
+        assert_eq!(visible(0.0), [0, 0], "the wall hides both");
+        assert_eq!(visible(1.0), [1, 0], "but not the weapon drawn from the camera");
+    }
+
     /// The compute passes give the reference bins, in record order, for a
     /// random scene larger than one workgroup and one scan chunk. Needs a
     /// GPU: `cargo test -p aurora-render gpu_bins -- --ignored`.
@@ -3352,7 +3552,8 @@ mod tests {
         queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&was));
         let mut frame = frame_for_tests();
         // (some of the objects are at the edge of the draw distance)
-        frame.edge = [frame.eye[3] * 0.2, 9000.0, 0.0, 0.0];
+        // and my avatar is drawn as first-person arms
+        frame.edge = [frame.eye[3] * 0.2, 9000.0, 1.0, 0.0];
         frame.groups[1] = 1;
         frame.sizes[3] = frame_flags::FIRST_PERSON
             | frame_flags::SHOW_SELF

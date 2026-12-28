@@ -2688,6 +2688,10 @@ pub struct FrameParams {
     /// The pixel whose visible part of `part_faces` to read back
     /// (part_pick.rs): the cursor while Ctrl hovers the subject.
     pub part_pick: Option<[u32; 2]>,
+    /// First-person arms: my avatar's palette base, then the base of the
+    /// palette the main view reads instead (the viewer's
+    /// `scene/view_arms.rs`). None: my avatar as it is posed.
+    pub view_arms: Option<[u32; 2]>,
     pub view: Mat4,
     /// VR pivot policy; ignored by the desktop renderer.
     pub vr_rig: crate::stereo_view::RigMode,
@@ -3930,6 +3934,7 @@ mod tests {
         });
         scene.gpu = Some(crate::gpu_cull::GpuCullView {
             first_person: None,
+            view_arms: false,
             planes: [Vec4::ZERO; 6],
             eye: Vec3::ONE,
             draw_distance: 128.0,

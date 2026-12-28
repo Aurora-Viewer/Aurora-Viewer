@@ -2074,7 +2074,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-arms…|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2162,6 +2162,29 @@ when unfocused") is ignored during a screenshot.
   degrees off the view while it turns (640, 740) and once the mouse rests
   (662, 690, 782, 830); then `kind 1` (idle, ahead of us) once out of
   mouselook (860, 1000).
+  `ml-arms`, `ml-arms-up` and `ml-arms-down` show the first-person arms
+  (Preferences › Camera › Mouselook, whose switch the scenario neither reads
+  nor changes), with a blaster in the right hand and a band on the left
+  forearm: first person at 600, the view level, or tipped up or down from 640
+  to 679. The hand and the blaster stay at the same place on the screen
+  wherever the view tips, but for the avatar's breathing (up to 100 pixels of
+  a 900 pixel picture); only the edge of the left forearm's band shows at
+  the default field of view. The body, the chest's red box and the head's never show.
+  `ml-arms-glance` looks down and back up, the avatar's look-at target left
+  low (add `AURORA_DEMO_LOOKAT=own`: without a look-at target of ours there is
+  none to leave): the hand and the blaster are where `ml-arms` has them at 960.
+  `ml-arms-turn` turns left from 700 to 899 and `ml-arms-walk` walks from 700
+  to 900, for the sway: at 890 the weapon is to the right of its place in the
+  turn, and nearer, bobbing, in the walk; at 1000 both are back at rest.
+  With "Reduce animations" on there is no sway to see.
+  `ml-arms,<height>,<distance>` moves the arms by so many cm, past the ends
+  of their sliders too: no shoulder shows at `ml-arms,8,15`, the highest and
+  farthest the sliders go, and both show at `ml-arms,15,15`. With `-off`
+  after `ml-arms`, `ml-arms-up` or `ml-arms-down` the option is off and the
+  avatar shown as it is posed, to compare. Without a height and a distance they
+  are the settings': `ml-arms,0,0` (or `ml-arms-up,0,0`…) is the place the
+  scenarios above describe, whatever they hold.
+  The view stays in first person, to look around by hand.
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the
   preference's default); the avatar walks on from 1500 to 1560. It is the

@@ -1256,6 +1256,75 @@ pub fn first_person_visibility_events() -> Vec<NetEvent> {
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 
+/// A blaster in the right hand and a band on the left forearm, for the
+/// first-person arms (AURORA_DEMO_CAMERA=ml-arms).
+pub fn held_blaster_events() -> Vec<NetEvent> {
+    let volume = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let part = |local, position, scale, color| {
+        prim(
+            local,
+            position,
+            Quat::IDENTITY,
+            scale,
+            volume,
+            te(color, 1, false, 0.0),
+            ExtraParams::default(),
+            "",
+        )
+    };
+    // the grip in the palm; the arm runs along -Y of the wrist
+    let mut grip = part(29_011, Vec3::ZERO, Vec3::new(0.035, 0.05, 0.12), [0.08, 0.08, 0.1, 1.0]);
+    grip.parent_id = 9000;
+    grip.state = 6u8.rotate_right(4);
+    let mut barrel = part(
+        29_012,
+        Vec3::new(0.0, -0.1, 0.075),
+        Vec3::new(0.04, 0.3, 0.05),
+        [0.35, 0.38, 0.45, 1.0],
+    );
+    barrel.parent_id = grip.local_id;
+    let mut sight = part(
+        29_013,
+        Vec3::new(0.0, -0.22, 0.11),
+        Vec3::new(0.012, 0.02, 0.025),
+        [1.0, 0.35, 0.1, 1.0],
+    );
+    sight.parent_id = grip.local_id;
+    let mut band = part(29_014, Vec3::ZERO, Vec3::new(0.11, 0.05, 0.11), [0.2, 0.8, 0.9, 1.0]);
+    band.parent_id = 9000;
+    band.state = 21u8.rotate_right(4);
+    vec![NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![grip, barrel, sight, band],
+    }]
+}
+
+/// Both arms held forward around a weapon, made for a level aim as the
+/// grid's own aiming animations are.
+pub fn aiming_animation() -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, RotKey};
+    use std::f32::consts::FRAC_PI_2;
+    let mut animation = idle_animation();
+    animation.base_priority = 4;
+    animation.joints.clear();
+    for (joint, rotation) in [
+        ("mShoulderRight", Quat::from_rotation_z(FRAC_PI_2)),
+        ("mElbowRight", Quat::IDENTITY),
+        ("mWristRight", Quat::IDENTITY),
+        ("mShoulderLeft", Quat::from_rotation_z(-FRAC_PI_2 - 0.45)),
+        ("mElbowLeft", Quat::from_rotation_z(-0.15)),
+        ("mWristLeft", Quat::IDENTITY),
+    ] {
+        animation.joints.push(JointMotion {
+            joint_name: joint.into(),
+            priority: 4,
+            rot_keys: vec![RotKey { time: 0.0, rotation }],
+            pos_keys: Vec::new(),
+        });
+    }
+    animation
+}
+
 /// Head turn and nod for testing eye-position following without camera rotation.
 pub fn first_person_eye_animation() -> aurora_assets::Animation {
     use aurora_assets::anim::{JointMotion, RotKey};
