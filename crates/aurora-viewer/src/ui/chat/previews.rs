@@ -2125,19 +2125,9 @@ fn save_video(ctx: egui::Context, id: egui::Id, url: String) {
         return;
     }
     std::thread::spawn(move || {
-        let name = reqwest::Url::parse(&url)
-            .ok()
-            .and_then(|url| {
-                let name = url.path_segments()?.next_back()?;
-                (!name.is_empty()
-                    && name.len() <= 100
-                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
-                .then(|| name.to_owned())
-            })
-            .unwrap_or_else(|| "video.mp4".to_owned());
         let result = rfd::FileDialog::new()
             .set_title(aurora_i18n::tr!("ui-chat-preview-save-video"))
-            .set_file_name(name)
+            .set_file_name(lp::video_save::suggested_name(&url))
             .save_file()
             .map(|path| {
                 let (command, receiver) = tokio::sync::watch::channel(SaveCommand::Run);

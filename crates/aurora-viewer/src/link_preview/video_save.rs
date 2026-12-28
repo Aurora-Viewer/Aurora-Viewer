@@ -57,6 +57,25 @@ impl From<io::Error> for Outcome {
     }
 }
 
+pub(crate) fn suggested_name(source: &str) -> String {
+    Url::parse(source)
+        .ok()
+        .and_then(|url| {
+            let name = url.path_segments()?.next_back()?;
+            if name.is_empty() || name.len() > 100 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+                return None;
+            }
+            // Reddit serves the MP4 rendition at the original GIF path.
+            if super::services::reddit_gif_video_source(&url)
+                && let Some(stem) = name.strip_suffix(".gif")
+            {
+                return Some(format!("{stem}.mp4"));
+            }
+            Some(name.to_owned())
+        })
+        .unwrap_or_else(|| "video.mp4".to_owned())
+}
+
 pub(super) fn is_video(response: &Response) -> bool {
     response
         .headers()
@@ -322,6 +341,20 @@ fn free_bytes(directory: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_reddit_gif_renditions_use_the_mp4_extension() {
+        assert_eq!(
+            suggested_name("https://cf.preview.redd.it/example123.gif?format=mp4&s=public"),
+            "example123.mp4"
+        );
+        assert_eq!(
+            suggested_name("https://preview.redd.it/example123.gif?format=webp"),
+            "example123.gif"
+        );
+        assert_eq!(suggested_name("https://example.com/example123.gif?format=mp4"), "example123.gif");
+        assert_eq!(suggested_name("https://example.com/movie.webm?token=public"), "movie.webm");
+    }
 
     #[test]
     fn saving_video_publishes_only_complete_files_and_never_overwrites() {
