@@ -5079,13 +5079,15 @@ impl Scene {
                     let old_pass = f.pass;
                     f.pass = pass;
                     let new_mode = f.record_flags();
-                    let hiding_promoted = self.iso_fades.sync_saved_pass(
-                        idx,
-                        f.record,
-                        pass,
-                        (new_mode & flags::ALPHA_BLEND) != 0,
-                        (new_mode & flags::ALPHA_MASK) != 0,
-                    );
+                    let hiding_promoted = self.rez.value_of(idx).is_none()
+                        && self.iso_fades.sync_saved_pass(
+                            idx,
+                            f.record,
+                            old_pass,
+                            pass,
+                            (new_mode & flags::ALPHA_BLEND) != 0,
+                            (new_mode & flags::ALPHA_MASK) != 0,
+                        );
                     if hiding_promoted {
                         // Keep the face promoted to Blend while the hiding fade runs;
                         // finish_isolate_fade restores the updated classification when it ends.

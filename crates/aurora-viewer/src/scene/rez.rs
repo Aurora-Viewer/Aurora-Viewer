@@ -627,18 +627,48 @@ impl IsolateFades {
     }
 
     /// Keep a hiding fade's saved classification in step when `reclassify_slots`
-    /// updates a face after texture pixels arrive mid-fade.
-    pub(super) fn sync_saved_pass(&mut self, idx: usize, record: u32, pass: super::Pass, alpha_blend: bool, alpha_mask: bool) -> bool {
+    /// updates a face after texture pixels arrive mid-fade, and defer
+    /// `Blend -> Opaque/Mask` transitions so faces stay blended until the fade ends.
+    pub(super) fn sync_saved_pass(
+        &mut self,
+        idx: usize,
+        record: u32,
+        old_pass: super::Pass,
+        pass: super::Pass,
+        alpha_blend: bool,
+        alpha_mask: bool,
+    ) -> bool {
+        let defer_blend = old_pass == super::Pass::Blend && !matches!(pass, super::Pass::Blend | super::Pass::Hidden);
         for fade in &mut self.active {
-            if !fade.hiding {
+            if !fade.hiding || !fade.members.contains(&idx) {
                 continue;
             }
-            if let Some((_, saved)) = fade.saved_passes.iter_mut().find(|(m, _)| *m == idx)
-                && let Some(entry) = saved.iter_mut().find(|s| s.record == record)
-            {
-                entry.pass = pass;
-                entry.alpha_blend = alpha_blend;
-                entry.alpha_mask = Some(alpha_mask);
+            if let Some((_, saved)) = fade.saved_passes.iter_mut().find(|(m, _)| *m == idx) {
+                if let Some(entry) = saved.iter_mut().find(|s| s.record == record) {
+                    entry.pass = pass;
+                    entry.alpha_blend = alpha_blend;
+                    entry.alpha_mask = Some(alpha_mask);
+                    return true;
+                }
+                if defer_blend {
+                    saved.push(SavedFacePass {
+                        record,
+                        pass,
+                        alpha_blend,
+                        alpha_mask: Some(alpha_mask),
+                    });
+                    return true;
+                }
+            } else if defer_blend {
+                fade.saved_passes.push((
+                    idx,
+                    vec![SavedFacePass {
+                        record,
+                        pass,
+                        alpha_blend,
+                        alpha_mask: Some(alpha_mask),
+                    }],
+                ));
                 return true;
             }
         }
@@ -661,17 +691,29 @@ impl IsolateFades {
     }
 
     /// Keep a hiding object's derez fade blended across a mid-fade geometry
-    /// rebuild (`Scene::finish_faces`), replacing stale saved face records.
+    /// rebuild (`Scene::finish_faces`) or LOD fade completion (`Scene::end_lod_fade`),
+    /// preserving saved passes for unchanged face records and promoting new ones.
     pub(super) fn rebuild_hiding_faces(&mut self, idx: usize, renderer: &mut Renderer, faces: &mut [super::FaceDraw], promote: bool) {
         let Some(fade) = self.active.iter_mut().find(|f| f.hiding && f.members.contains(&idx)) else {
             return;
         };
+        let mut kept: Vec<SavedFacePass> = Vec::new();
+        for (m, saved) in &mut fade.saved_passes {
+            if *m == idx {
+                kept.extend(saved.drain(..).filter(|s| faces.iter().any(|f| f.record == s.record)));
+            }
+        }
         fade.saved_passes.retain(|(m, _)| *m != idx);
         if promote {
-            let (saved, _) = promote_derez_faces(renderer, idx, faces);
-            if !saved.is_empty() {
-                fade.saved_passes.push((idx, saved));
+            let (newly_saved, _) = promote_derez_faces(renderer, idx, faces);
+            for entry in newly_saved {
+                if !kept.iter().any(|s| s.record == entry.record) {
+                    kept.push(entry);
+                }
             }
+        }
+        if !kept.is_empty() {
+            fade.saved_passes.push((idx, kept));
         }
     }
 }
@@ -876,7 +918,7 @@ impl Scene {
             members: Vec<usize>,
             targets: Vec<(usize, (bool, bool))>,
             face_count: usize,
-            score: f32,
+            distance: f32,
         }
 
         let mut grouped: HashMap<(usize, bool), (Vec<usize>, Vec<(usize, (bool, bool))>)> = HashMap::new();
@@ -902,17 +944,17 @@ impl Scene {
                 continue;
             }
             let mut visible = false;
-            let mut score = 0.0_f32;
-            let (rv, rs) = self.rez_visible(&view, root);
+            let mut distance = f32::MAX;
+            let (rv, rd) = self.rez_visible(&view, root);
             if rv {
                 visible = true;
-                score = rs;
+                distance = rd;
             } else {
                 for &m in &members {
-                    let (mv, ms) = self.rez_visible(&view, m);
+                    let (mv, md) = self.rez_visible(&view, m);
                     if mv {
                         visible = true;
-                        score = score.max(ms);
+                        distance = distance.min(md);
                     }
                 }
             }
@@ -929,11 +971,11 @@ impl Scene {
                 members,
                 targets,
                 face_count,
-                score,
+                distance,
             });
         }
 
-        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         let now = Instant::now();
         let ms = renderer.anim_clock().ms(now);
         let mut started_roots = 0usize;
@@ -1641,7 +1683,7 @@ impl Scene {
                 continue;
             }
             let (start, outfit) = rez.avatar_look(o.full_id, look, now, watching, ours, lifted);
-            if start && !rez.units.contains_key(&idx) {
+            if start && !rez.units.contains_key(&idx) && !self.iso_fades.owns(idx) {
                 rez.add_unit(idx, Self::avatar_unit(o.full_id, idx, now, outfit));
             }
         }
@@ -1666,7 +1708,7 @@ impl Scene {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
-            if self.defers_avatar(idx) || rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
+            if self.defers_avatar(idx) || rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) || self.iso_fades.owns(idx) {
                 continue;
             }
             if o.parent_id != 0 {
@@ -1696,7 +1738,7 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
-                if self.defers_avatar(avatar) {
+                if self.defers_avatar(avatar) || self.iso_fades.owns(avatar) {
                     continue;
                 }
                 // (the region's object of a copy drawn from the cache takes
@@ -1766,6 +1808,9 @@ impl Scene {
                 continue;
             }
             let members = Self::rez_members(world, idx);
+            if members.iter().any(|&m| self.iso_fades.owns(m)) {
+                continue;
+            }
             let loaded = self.members_loaded(&members);
             if rezzed {
                 rez.stats.rezzed += 1;
