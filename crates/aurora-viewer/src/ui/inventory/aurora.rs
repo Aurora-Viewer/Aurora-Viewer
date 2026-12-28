@@ -807,9 +807,6 @@ fn explorer_list(
                 if st.follows(id) {
                     st.browse_moved_itself();
                 }
-            } else if !waits(st, id) {
-                // no loaded folder lists it: the explorer does not wait
-                st.reveal = None;
             }
             st.reveal_path.clear();
             if going.is_some_and(|(_, into)| into) {
@@ -838,6 +835,7 @@ fn explorer_list(
         // for a copied folder, which waits for it (`show_copied_folder`)
         if let Some(id) = st.reveal
             && !waits(st, id)
+            && shown_in(inv, id).is_some()
             && !st.plain.kept(inv, id)
         {
             if let Some(text) = &mut st.folder_filter {
@@ -856,6 +854,7 @@ fn explorer_list(
         // so does a closed group
         if let Some(id) = st.reveal
             && !waits(st, id)
+            && shown_in(inv, id).is_some()
         {
             st.plain.open_group_of(id);
         }
@@ -892,6 +891,8 @@ fn explorer_list(
         if let Some(id) = st.reveal
             && revealing == Some(id)
             && !waits(st, id)
+            // one not loaded yet is still to come
+            && shown_in(inv, id).is_some()
             && !st.plain.order.contains(&id)
         {
             st.reveal = None;
@@ -3092,7 +3093,7 @@ mod tests {
     }
 
     /// The explorer keeps the folder the user had gone to, and its Forward,
-    /// when the window is made narrow and wide again with the same selection.
+    /// when the window is made narrow and wide again.
     #[test]
     fn the_explorer_keeps_its_folder_through_the_narrow_window() {
         let resize = |h: &mut Harness, width: f32| {
@@ -3130,6 +3131,21 @@ mod tests {
             assert_eq!(h.st.browse, folder);
             assert!(h.st.history.can_forward());
         }
+    }
+
+    /// Narrowed, the tree shows what is still selected even when the row
+    /// chosen last was toggled out of the selection.
+    #[test]
+    fn a_selection_without_its_last_chosen_row_stays_through_the_narrow_window() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let kept = Uuid::from_u128(30_000_100);
+        h.st.show_original(&h.inv, kept);
+        h.frames(20);
+        h.st.selected = Some(Uuid::from_u128(30_000_050));
+        widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(DEFAULT_SIZE.x, 720.0));
+        h.frames(20);
+        assert!(h.st.selection.contains(&kept));
+        assert!(h.st.visible.contains(&kept));
     }
 
     /// An explorer in the selection's own folder shows it again when the
@@ -3260,8 +3276,34 @@ mod tests {
         h.frames(4);
         h.st.reveal = Some(Uuid::from_u128(99_999_999));
         h.frames(2);
-        assert_eq!(h.st.reveal, None);
         assert_eq!(h.st.folder_filter.as_deref(), Some("sample"));
+    }
+
+    /// An entry asked for before it is loaded (a link in chat) is shown when
+    /// it arrives.
+    #[test]
+    fn an_entry_not_loaded_yet_is_revealed_when_it_arrives() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let id = Uuid::from_u128(50_000_100);
+        let folder = Uuid::from_u128(20_000_050);
+        h.st.show_original(&h.inv, id);
+        h.frames(4);
+        h.inv.server_updated(
+            vec![],
+            vec![aurora_net::inventory::InvItem {
+                id,
+                parent: folder,
+                name: "Late notecard".into(),
+                asset_type: 7,
+                inv_type: 7,
+                owner: h.facts.agent,
+                ..Default::default()
+            }],
+        );
+        h.frames(20);
+        assert_eq!(h.st.browse, folder);
+        assert_eq!(h.st.selected, Some(id));
+        assert!(h.st.visible.contains(&id));
     }
 
     /// An entry shown in the explorer's folder while its filter hides it, or

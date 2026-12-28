@@ -1094,11 +1094,6 @@ pub struct InventoryUi {
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
     reveal: Option<Uuid>,
-    /// The selection when the window became the tree, which revealed it, and
-    /// its place in the explorer's folder then (`place_in_explorer`): while
-    /// both stay the same, the explorer comes back as it was
-    /// (`reveal_in_new_layout`).
-    explorer_left: Option<(Uuid, Option<usize>)>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
@@ -1662,38 +1657,19 @@ impl InventoryUi {
     /// The window just went from the explorer to the tree (`compact`) or
     /// back: each has its own list, and only the one drawn had shown the
     /// selection. The other one reveals it now. A search or a filter lists
-    /// its results in both. The explorer comes back as it was, in the folder
-    /// and at the place the user had taken it to, unless something else was
-    /// chosen in the tree, the selection moved meanwhile or the list still
-    /// follows it (`follows`: its items can take it to another group without
-    /// changing its place); one inside the selected folder stays.
+    /// its results in both. An explorer inside the selected folder stays.
     fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
-        let left = self.explorer_left.take();
         if self.result_view() {
             return;
         }
-        if !compact
-            && let Some((id, place)) = left
-            && self.selected == Some(id)
-            && !self.follows(id)
-            && self.place_in_explorer(inv, id) == place
-        {
-            if self.reveal == Some(id) {
-                // the tree's own, not drawn yet
-                self.reveal = None;
-                self.reveal_path.clear();
-            }
-            // these are the tree's, not the explorer's list
-            self.copied_row = None;
-            self.list_shown = None;
-            return;
-        }
-        let undrawn = self.reveal.is_some();
+        // (the row last chosen may be out of the selection: any other
+        // selected is revealed then, as `controls::after_search`)
+        let main = self.selected.filter(|id| self.selection.contains(id));
         let id = match self.reveal {
             // still to come, its path not opened yet
             Some(_) if !self.reveal_path.is_empty() => return,
             Some(id) => id,
-            None => match self.selected.filter(|id| self.selection.contains(id)) {
+            None => match main.or_else(|| self.selection.iter().min().copied()) {
                 Some(id) => id,
                 None => return,
             },
@@ -1702,21 +1678,14 @@ impl InventoryUi {
         let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
         if listed && (compact || !rules::under(inv, self.browse, id)) {
             self.reveal_item(inv, id);
-            if compact && !undrawn {
-                self.explorer_left = Some((id, self.place_in_explorer(inv, id)));
+            // the tree keeps every selected row in sight (not the explorer:
+            // a path through the revealed folder would go into it)
+            if compact {
+                for other in self.selection.clone() {
+                    self.open_path(inv, other);
+                }
             }
         }
-    }
-
-    /// `id`'s place among the entries of the explorer's folder, in the order
-    /// last sorted. None when another folder holds it.
-    fn place_in_explorer(&self, inv: &Inventory, id: Uuid) -> Option<usize> {
-        if aurora::shown_in(inv, id) != Some(self.browse) {
-            return None;
-        }
-        self.view
-            .children_iter(self.browse, true, inv.lib_root)
-            .position(|child| child == id)
     }
 
     /// A file just uploaded, selected where the upload callback of
@@ -2264,7 +2233,6 @@ impl InventoryUi {
     /// (indra/newview/llpanelmaininventory.cpp): reopen the selected path
     /// without replacing the selection or the window's current tab/filters.
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
-        self.explorer_left = None;
         self.reveal = Some(id);
         self.reveal_path.clear();
         self.open_path(inv, id);

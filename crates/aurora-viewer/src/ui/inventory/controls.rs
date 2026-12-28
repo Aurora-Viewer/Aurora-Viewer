@@ -387,10 +387,7 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
         // is revealed then)
         let main = st.selected.filter(|id| st.selection.contains(id));
         if let Some(id) = main.or_else(|| st.selection.iter().min().copied()) {
-            // the same selection: the explorer keeps the place it left
-            let left = st.explorer_left.filter(|(left, _)| *left == id);
             st.reveal_item(inv, id);
-            st.explorer_left = left;
             // the others selected stay in sight too (LLOpenFoldersWithSelection)
             for other in st.selection.clone() {
                 st.open_path(inv, other);
