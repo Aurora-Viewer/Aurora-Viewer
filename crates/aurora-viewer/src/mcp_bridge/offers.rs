@@ -94,19 +94,15 @@ impl App {
         let now = Instant::now();
         let trash = crate::world::inventory::actions::system(&self.world.inventory, 14);
         for p in std::mem::take(&mut self.mcp_bridge.pending_offers) {
-            let kept = self
-                .world
-                .inventory
-                .items
-                .get(&p.item)
-                .filter(|it| Some(it.parent) != trash)
-                .map(|it| it.parent);
+            let kept = crate::world::inventory::actions::parent(&self.world.inventory, p.item).filter(|parent| Some(*parent) != trash);
+            let is_folder = self.world.inventory.folders.contains_key(&p.item);
             if let Some(parent) = kept {
                 let _ = p.reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "ok": true,
                     "verified": true,
                     "accepted": p.name,
                     "item_id": p.item.to_string(),
+                    "is_folder": is_folder,
                     "parent_path": self.inventory_folder_path(parent),
                 }))));
             } else if now.duration_since(p.started) > OFFER_DEADLINE {
@@ -136,10 +132,7 @@ impl App {
             return Err(McpError::PermissionDenied(format!("'{}' is no-transfer", item.name)));
         }
         let no_copy = (mask & perm::COPY) == 0;
-        self.apply_inventory_action(crate::ui::inventory::InvAction::Share {
-            items: vec![item_id],
-            residents: vec![to],
-        });
+        self.share_inventory_items(&[item_id], &[to]).map_err(McpError::PermissionDenied)?;
         let still_here = self.world.inventory.items.contains_key(&item_id);
         Ok(ViewerResponse::Json(json!({
             "ok": true,

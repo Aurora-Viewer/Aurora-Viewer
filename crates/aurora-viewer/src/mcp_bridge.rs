@@ -485,7 +485,12 @@ pub struct McpBridge {
     pending_profiles: VecDeque<perception::PendingProfile>,
     pending_media_info: VecDeque<perception::PendingMediaInfo>,
     pending_landmarks: VecDeque<social::PendingLandmark>,
+    claimed_landmark_ids: HashSet<Uuid>,
     pending_duplicates: VecDeque<building::PendingDuplicate>,
+    claimed_duplicate_ids: HashSet<u32>,
+    pending_media_edits: VecDeque<building::PendingMediaEdit>,
+    rez_probed_uuids: HashSet<Uuid>,
+    pre_lease_local_env: Option<Option<crate::world::eep_env::LocalEnv>>,
     pending_folder_creates: VecDeque<inv_tools::PendingFolderCreate>,
     pending_inv_moves: VecDeque<inv_tools::PendingInvMove>,
     pending_inv_renames: VecDeque<inv_tools::PendingInvRename>,
@@ -612,6 +617,7 @@ impl McpBridge {
             ViewerRequest::MediaInfo { .. } => Some(("media_info", self.pending_media_info.len())),
             ViewerRequest::LandmarkCreate { .. } => Some(("landmark_create", self.pending_landmarks.len())),
             ViewerRequest::PrimDuplicate { .. } => Some(("prim_duplicate", self.pending_duplicates.len())),
+            ViewerRequest::PrimSetMedia { .. } => Some(("prim_set_media", self.pending_media_edits.len())),
             ViewerRequest::InventoryCreateFolder { .. } => Some(("inventory_create_folder", self.pending_folder_creates.len())),
             ViewerRequest::InventoryMove { .. } => Some(("inventory_move", self.pending_inv_moves.len())),
             ViewerRequest::InventoryRename { .. } => Some(("inventory_rename", self.pending_inv_renames.len())),
@@ -1310,17 +1316,50 @@ impl App {
             {
                 self.mcp_bridge.last_rez_poll = Some(now);
                 let mut matched = Vec::new();
-                for (_, o) in self.world.objects.iter() {
+                let mut to_probe = Vec::new();
+                for (idx, o) in self.world.objects.iter() {
                     if o.is_avatar() || o.parent_id != 0 {
                         continue;
                     }
                     let pos = [o.position.x, o.position.y, o.position.z];
+                    if self.mcp_bridge.build_tx_mgr.claimed_local_ids.contains(&o.key.local_id) {
+                        continue;
+                    }
+                    let near_any = self.mcp_bridge.build_tx_mgr.pending_rez.iter().any(|tx| {
+                        !tx.known_local_ids.contains(&o.key.local_id)
+                            && ((tx.expected_pos[0] - pos[0]).hypot(tx.expected_pos[1] - pos[1]) <= 0.5)
+                            && (tx.expected_pos[2] - pos[2]).abs() <= 2.5
+                    });
+                    if !near_any {
+                        continue;
+                    }
+                    // Verify ownership before claiming and renaming an object so a foreign
+                    // prim rezzed nearby cannot be hijacked or renamed.
+                    if !self.demo {
+                        let owner = self.linkset_owner(idx);
+                        if owner.is_nil() {
+                            if !self.mcp_bridge.rez_probed_uuids.contains(&o.full_id) {
+                                to_probe.push((o.key.region, o.full_id));
+                            }
+                            continue;
+                        }
+                        if owner != self.world.agent_id {
+                            continue;
+                        }
+                    }
                     if let Some((name, reply_tx)) = self.mcp_bridge.build_tx_mgr.try_match_candidate(o.key.local_id, o.full_id, pos) {
                         matched.push((o.key.local_id, o.full_id, pos, o.key, name, reply_tx));
                         if self.mcp_bridge.build_tx_mgr.pending_rez.is_empty() {
                             break;
                         }
                     }
+                }
+                for (region, uid) in to_probe {
+                    self.mcp_bridge.rez_probed_uuids.insert(uid);
+                    self.send(NetCommand::RequestObjectProperties {
+                        handle: region,
+                        object: uid,
+                    });
                 }
                 for (local_id, object_uuid, pos, key, name, reply_tx) in matched {
                     let assigned_name = name
@@ -1369,6 +1408,7 @@ impl App {
             }
             if self.mcp_bridge.build_tx_mgr.pending_rez.is_empty() {
                 self.mcp_bridge.build_tx_mgr.claimed_local_ids.clear();
+                self.mcp_bridge.rez_probed_uuids.clear();
             }
         }
 
@@ -1862,6 +1902,7 @@ impl App {
         self.poll_mcp_media_info();
         self.poll_mcp_landmark_create();
         self.poll_mcp_prim_duplicate();
+        self.poll_mcp_prim_set_media();
         self.poll_mcp_inventory_create_folder();
         self.poll_mcp_inventory_move();
         self.poll_mcp_inventory_rename();
@@ -2066,7 +2107,7 @@ impl App {
         if !self.mcp_bridge.radar_seeded {
             self.mcp_bridge.known_radar_avatars.clear();
             for (_, o) in self.world.objects.avatars() {
-                if o.parent_id == 0 && o.full_id != self.world.agent_id {
+                if o.full_id != self.world.agent_id {
                     let name = self.world.social.display_name_of(&o.full_id);
                     self.mcp_bridge.known_radar_avatars.insert(o.full_id, name);
                 }
@@ -2079,15 +2120,16 @@ impl App {
         let mut seen = std::mem::take(&mut self.mcp_bridge.radar_seen_scratch);
         seen.clear();
         let mut entered = Vec::new();
-        for (_, o) in self.world.objects.avatars() {
-            if o.parent_id != 0 || o.full_id == self.world.agent_id {
+        for (idx, o) in self.world.objects.avatars() {
+            if o.full_id == self.world.agent_id {
                 continue;
             }
             seen.insert(o.full_id);
             if !self.mcp_bridge.known_radar_avatars.contains_key(&o.full_id) {
                 let name = self.world.social.display_name_of(&o.full_id);
-                let dist = o.position.distance(me);
-                entered.push((o.full_id, name, [o.position.x, o.position.y, o.position.z], dist));
+                let (wpos, _) = perception::resolve_object_world_pose(&self.world, idx).unwrap_or((o.position, o.rotation));
+                let dist = wpos.distance(me);
+                entered.push((o.full_id, name, [wpos.x, wpos.y, wpos.z], dist));
             }
         }
         let mut left = Vec::new();
@@ -2286,14 +2328,14 @@ impl App {
             ViewerRequest::RadarScanAvatars { max_radius_m, limit } => {
                 self.world.objects.refresh_labelled();
                 let me = self.world.agent.position;
-                let mut rows: Vec<(f32, usize)> = self
+                let mut rows: Vec<(f32, usize, Vec3)> = self
                     .world
                     .objects
                     .avatars()
-                    .filter(|(_, o)| o.parent_id == 0)
                     .filter_map(|(idx, o)| {
-                        let dist = o.position.distance(me);
-                        (dist <= max_radius_m).then_some((dist, idx))
+                        let (wpos, _) = perception::resolve_object_world_pose(&self.world, idx).unwrap_or((o.position, o.rotation));
+                        let dist = wpos.distance(me);
+                        (dist <= max_radius_m).then_some((dist, idx, wpos))
                     })
                     .collect();
                 if limit == 0 {
@@ -2306,7 +2348,7 @@ impl App {
                 let asset_ids = crate::world::inventory::asset_ids::AssetIds::of(&self.world);
                 let avatars: Vec<Value> = rows
                     .into_iter()
-                    .filter_map(|(dist, idx)| {
+                    .filter_map(|(dist, idx, wpos)| {
                         let o = self.world.objects.get(idx)?;
                         let anims = radar_avatar_animations(&self.world, &asset_ids, &o.full_id);
                         let name = self.world.social.display_name_of(&o.full_id);
@@ -2314,7 +2356,7 @@ impl App {
                             "uuid": o.full_id.to_string(),
                             "local_id": o.key.local_id,
                             "name": name,
-                            "position": [o.position.x, o.position.y, o.position.z],
+                            "position": [wpos.x, wpos.y, wpos.z],
                             "distance_m": (dist * 100.0).round() / 100.0,
                             "sitting_on": o.parent_id,
                             "animations": anims,
@@ -3089,15 +3131,18 @@ impl App {
                 let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "open": self.imports.open,
                     "busy": self.imports.busy(),
-                    "auto_reload": self.mcp_bridge.local_mesh_auto_reload,
+                    "auto_reload": self.settings.imports.local_mesh_auto_reload,
                     "entries_count": entries.len(),
                     "entries": entries,
                 }))));
             }
             ViewerRequest::LocalMeshAutoReload { enabled } => {
+                self.settings.imports.local_mesh_auto_reload = enabled;
                 self.mcp_bridge.local_mesh_auto_reload = enabled;
+                let updated_entries = self.imports.set_local_mesh_auto_reload(enabled);
                 let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                    "auto_reload": self.mcp_bridge.local_mesh_auto_reload,
+                    "auto_reload": self.settings.imports.local_mesh_auto_reload,
+                    "updated_entries": updated_entries,
                 }))));
             }
             ViewerRequest::ApplyRollbacks { actions } => {
@@ -3696,8 +3741,7 @@ impl App {
                 clear,
                 spec,
             } => {
-                let resp = self.handle_mcp_prim_set_media(local_id, face, clear, &spec);
-                let _ = reply_tx.send(resp);
+                self.start_mcp_prim_set_media(local_id, face, clear, spec, reply_tx);
             }
             ViewerRequest::PrimSetSculpt {
                 local_id,
@@ -3868,7 +3912,7 @@ impl App {
             }
             ("LLAppViewer", "getversion") => Ok(ViewerResponse::Json(json!({
                 "name": "Aurora Viewer",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": aurora_version::version(),
             }))),
             ("LLViewerControl", "get") => {
                 let key = arguments
@@ -4443,7 +4487,37 @@ impl App {
                 }
             }
         } else if !query.is_empty() {
+            let scope_folders: Option<HashSet<Uuid>> = folder_uuid.map(|root| {
+                let mut allowed = HashSet::new();
+                let mut stack = vec![root];
+                while let Some(fid) = stack.pop() {
+                    if allowed.insert(fid)
+                        && let Some(f) = inv.folders.get(&fid)
+                    {
+                        for &child in &f.children {
+                            stack.push(child);
+                        }
+                    }
+                }
+                // Include folders whose parent chain points into `allowed` even if `children` wasn't hydrated.
+                let mut grew = true;
+                while grew {
+                    grew = false;
+                    for f in inv.folders.values() {
+                        if allowed.contains(&f.info.parent) && allowed.insert(f.info.id) {
+                            grew = true;
+                        }
+                    }
+                }
+                allowed
+            });
             for folder in inv.folders.values() {
+                if scope_folders
+                    .as_ref()
+                    .is_some_and(|scope| !scope.contains(&folder.info.id) || Some(folder.info.id) == folder_uuid)
+                {
+                    continue;
+                }
                 if contains_ascii_case_insensitive(&folder.info.name, &query) {
                     folders_out.push(json!({
                         "uuid": folder.info.id.to_string(),
@@ -4459,6 +4533,9 @@ impl App {
                 }
             }
             for item in inv.items.values() {
+                if scope_folders.as_ref().is_some_and(|scope| !scope.contains(&item.parent)) {
+                    continue;
+                }
                 if worn_set.as_ref().is_some_and(|ws| !ws.contains(&item.id)) {
                     continue;
                 }
@@ -4731,6 +4808,9 @@ impl App {
         let Some(obj) = self.world.objects.get(obj_idx) else {
             return Err(McpError::InvalidParams("Object not found".into()));
         };
+        if !self.world.rlva_can_edit(obj_idx) {
+            return Err(McpError::PermissionDenied("RLVa prevents editing this object".into()));
+        }
         if self.world.god_level < crate::world::inventory::actions::GOD_MAINTENANCE {
             let props = self.build.props.get(&obj.full_id);
             let owner_id = self.linkset_owner(obj_idx);
@@ -4742,10 +4822,16 @@ impl App {
             if owner_id != self.world.agent_id {
                 return Err(McpError::PermissionDenied("you do not have Modify rights on this object".into()));
             }
-            if let Some(props) = props
-                && (props.owner_mask & perm::MODIFY) == 0
-            {
-                return Err(McpError::PermissionDenied("object lacks Modify permission".into()));
+            match props {
+                Some(props) if (props.owner_mask & perm::MODIFY) == 0 => {
+                    return Err(McpError::PermissionDenied("object lacks Modify permission".into()));
+                }
+                None if !self.demo => {
+                    return Err(McpError::PermissionDenied(
+                        "object permissions are not loaded yet; inspect or select the object first to verify Modify rights".into(),
+                    ));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -5567,7 +5653,9 @@ impl App {
                     restored += 1;
                 }
                 RollbackAction::RestoreEnvironment { time_of_day } => {
-                    if time_of_day == 0 {
+                    if let Some(saved_local) = self.mcp_bridge.pre_lease_local_env.take() {
+                        self.world.eep.restore_local_snapshot(saved_local);
+                    } else if time_of_day == 0 {
                         self.world.eep.clear_local();
                     } else {
                         self.world.eep.set_time_of_day(time_of_day);
@@ -6519,9 +6607,6 @@ impl App {
                         tf.bump_shiny_fullbright &= !0x20;
                     }
                 }
-                if let Some(am) = alpha_mode {
-                    tf.media_flags = (tf.media_flags & !0x06) | ((am & 0x03) << 1);
-                }
             }
         }
 
@@ -6532,8 +6617,7 @@ impl App {
             || rotation_rad.is_some()
             || glow.is_some()
             || bump_shiny.is_some()
-            || fullbright.is_some()
-            || alpha_mode.is_some();
+            || fullbright.is_some();
         if te_changed {
             let packed = aurora_prim::te::pack_texture_entry(&te, num_faces);
             let obj = self.world.objects.get_mut(idx).unwrap();
@@ -6546,6 +6630,45 @@ impl App {
                 media_url,
                 texture_entry: packed,
             }));
+        }
+
+        if let Some(am) = alpha_mode {
+            let clamped_mode = am.min(3);
+            let mut puts = Vec::with_capacity(target_indices.len());
+            let obj_uuid = self.world.objects.get(idx).map(|o| o.full_id).unwrap_or_default();
+            for &fi in &target_indices {
+                let face_u8 = fi as u8;
+                let tf_mat_id = self
+                    .world
+                    .objects
+                    .get(idx)
+                    .and_then(|o| o.te.as_ref())
+                    .and_then(|t| t.faces.get(fi))
+                    .map(|tf| tf.material_id)
+                    .unwrap_or_default();
+                let pending = self
+                    .build
+                    .ui
+                    .legacy_pending
+                    .get(&(obj_uuid, face_u8))
+                    .filter(|(old, _)| *old == tf_mat_id)
+                    .and_then(|(_, m)| m.clone());
+                let mut legacy = pending
+                    .or_else(|| {
+                        (!tf_mat_id.is_nil())
+                            .then(|| self.scene.legacy_mats.peek(&tf_mat_id).map(|m| (*m).clone()))
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                legacy.diffuse_alpha_mode = clamped_mode;
+                self.build
+                    .ui
+                    .legacy_pending
+                    .insert((obj_uuid, face_u8), (tf_mat_id, Some(legacy.clone())));
+                puts.push((idx, face_u8, Some(legacy)));
+            }
+            self.build.legacy_put(&self.world, puts);
+            self.flush_build();
         }
 
         // material_id is the PBR (glTF) material, PRIM_RENDER_MATERIAL: it goes
@@ -7726,6 +7849,8 @@ impl App {
     // ---- Phase 7: Physics Flags, Metadata, Animations & Economy ----
 
     fn handle_mcp_set_animated_mesh(&mut self, local_id: u32, enabled: bool) -> Result<ViewerResponse, McpError> {
+        let (idx, _) = self.resolve_prim_by_local_id(local_id)?;
+        self.check_object_modify_permission(idx)?;
         let (region_handle, new_flags) = toggle_animated_mesh_in_world(&mut self.world, local_id, enabled)?;
         self.send(NetCommand::Build(BuildCmd::SetExtraParam {
             handle: region_handle,
@@ -7760,13 +7885,17 @@ impl App {
             let _ = reply_tx.send(Err(McpError::NotInWorld));
             return;
         };
-        let (_idx, object_uuid) = match self.resolve_prim_by_local_id(local_id) {
+        let (idx, object_uuid) = match self.resolve_prim_by_local_id(local_id) {
             Ok(v) => v,
             Err(e) => {
                 let _ = reply_tx.send(Err(e));
                 return;
             }
         };
+        if let Err(e) = self.check_object_modify_permission(idx) {
+            let _ = reply_tx.send(Err(e));
+            return;
+        }
         let shape_type_u8 = match shape_type {
             Some(st) => match st.trim().to_ascii_lowercase().as_str() {
                 "prim" => Some(0),
@@ -7861,6 +7990,7 @@ impl App {
         baseline: Option<aurora_net::build::PhysicsParams>,
     ) -> Result<ViewerResponse, McpError> {
         let (idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
+        self.check_object_modify_permission(idx)?;
         let obj = self
             .world
             .objects
@@ -7968,7 +8098,8 @@ impl App {
         let Some(handle) = self.world.main_region else {
             return Err(McpError::NotInWorld);
         };
-        let (_idx, _uuid) = self.resolve_prim_by_local_id(local_id)?;
+        let (idx, _uuid) = self.resolve_prim_by_local_id(local_id)?;
+        self.check_object_modify_permission(idx)?;
 
         if let Some(new_name) = name {
             self.send(NetCommand::Build(BuildCmd::SetName {
@@ -8599,6 +8730,9 @@ impl App {
         };
 
         let previous_time_of_day = self.panels.time_of_day;
+        self.mcp_bridge
+            .pre_lease_local_env
+            .get_or_insert_with(|| self.world.eep.snapshot_local());
 
         if target_preset == 0 {
             self.world.eep.clear_local();
@@ -8636,6 +8770,9 @@ impl App {
         }
 
         let previous_time_of_day = self.panels.time_of_day;
+        self.mcp_bridge
+            .pre_lease_local_env
+            .get_or_insert_with(|| self.world.eep.snapshot_local());
 
         // Validate all parameters before mutating environment state.
         let parsed_preset: Option<u8> = match preset_str {
@@ -9470,6 +9607,9 @@ mod tests {
             super::building::GroupTransformTarget {
                 local_id: 1,
                 is_root: true,
+                parent_local_id: 0,
+                parent_world_pos: Vec3::ZERO,
+                parent_world_rot: Quat::IDENTITY,
                 position: Vec3::new(10.0, 10.0, 25.0),
                 rotation: Quat::IDENTITY,
                 scale: Vec3::ONE,
@@ -9477,6 +9617,9 @@ mod tests {
             super::building::GroupTransformTarget {
                 local_id: 2,
                 is_root: false,
+                parent_local_id: 0,
+                parent_world_pos: Vec3::ZERO,
+                parent_world_rot: Quat::IDENTITY,
                 position: Vec3::new(11.0, 10.0, 25.0),
                 rotation: Quat::IDENTITY,
                 scale: Vec3::ONE,
@@ -9494,11 +9637,49 @@ mod tests {
         assert!((*root_pos - Vec3::new(10.0, 10.0, 27.0)).length() < 1e-3);
         assert_eq!(*root_scale, Vec3::new(64.0, 2.0, 0.5));
 
-        // Child relative to root [1, 0, 0] scaled by [100, 2, 0.5] => [100, 0, 0], rotated +90 deg Z => [0, 100, 0], + [10, 10, 27]
+        // Unlinked member relative to root [1, 0, 0] scaled by [100, 2, 0.5] => [100, 0, 0], rotated +90 deg Z => [0, 100, 0], + [10, 10, 27]
         let (child_upd, child_pos, _, child_scale) = &out[1];
         assert_eq!(child_upd.local_id, 2);
         assert!((*child_pos - Vec3::new(10.0, 110.0, 27.0)).length() < 1e-2);
         assert_eq!(*child_scale, Vec3::new(64.0, 2.0, 0.5));
+
+        // Linked child (stored root-relative at x=+1 under root at x=100) translated by +10
+        // keeps root-relative offset x=+1 (world x=111, not x=121).
+        let linked_targets = vec![
+            super::building::GroupTransformTarget {
+                local_id: 10,
+                is_root: true,
+                parent_local_id: 0,
+                parent_world_pos: Vec3::ZERO,
+                parent_world_rot: Quat::IDENTITY,
+                position: Vec3::new(100.0, 0.0, 20.0),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+            super::building::GroupTransformTarget {
+                local_id: 11,
+                is_root: false,
+                parent_local_id: 10,
+                parent_world_pos: Vec3::new(100.0, 0.0, 20.0),
+                parent_world_rot: Quat::IDENTITY,
+                position: Vec3::new(1.0, 0.0, 0.0),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+        ];
+        let linked_out = super::building::compute_group_transforms(&linked_targets, Some([10.0, 0.0, 0.0]), None, None, None);
+        assert!((linked_out[0].1 - Vec3::new(110.0, 0.0, 20.0)).length() < 1e-4);
+        assert!(
+            (linked_out[1].1 - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4,
+            "linked child local offset should stay (1,0,0), got {:?}",
+            linked_out[1].1
+        );
+
+        // Rotating linkset 90 deg around root pivot keeps rigid child local offset (1,0,0).
+        let rot_out = super::building::compute_group_transforms(&linked_targets, None, Some([0.0, 0.0, 90.0]), None, None);
+        assert!((rot_out[1].1 - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4);
+        let child_world_after_rot = rot_out[0].1 + rot_out[0].2 * rot_out[1].1;
+        assert!((child_world_after_rot - Vec3::new(100.0, 1.0, 20.0)).length() < 1e-3);
     }
 
     #[test]

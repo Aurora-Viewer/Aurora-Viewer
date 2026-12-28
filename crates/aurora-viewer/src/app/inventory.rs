@@ -448,7 +448,9 @@ impl App {
             worn: &worn,
         };
         match self.world.inventory.plan_history(undo, &rules_of, named) {
-            Ok((change, step)) => self.submit_inventory_edit(change, None, editor, Undo::Step(undo, step), None),
+            Ok((change, step)) => {
+                let _ = self.submit_inventory_edit(change, None, editor, Undo::Step(undo, step), None);
+            }
             Err(reason) => self.inventory_pane(editor).message = reason,
         }
     }
@@ -463,7 +465,7 @@ impl App {
         editor: Uuid,
         undo: Undo,
         places_folder: Option<Uuid>,
-    ) {
+    ) -> bool {
         // a "+" New Folder's marks go with this change only, sent or not
         let (in_all, rename) = if places_folder.is_none() {
             (
@@ -475,14 +477,14 @@ impl App {
         };
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
-            return;
+            return false;
         }
         if crate::world::appearance::cof(&self.world.inventory).is_some_and(|id| change.refresh.contains(&id))
             && self.appearance_ui.pending.is_some()
         {
             self.inventory_pane(editor).message =
                 aurora_i18n::tr!("app-inventory-wait-for-the-outfit-update-before-replacing-its-links").into();
-            return;
+            return false;
         }
         let request = Uuid::new_v4();
         change.defer_folder_contents = true;
@@ -520,12 +522,75 @@ impl App {
         }
         self.send(NetCommand::EditInventory { request, change });
         self.world.rlva.deletes.remove(&request);
+        true
+    }
+
+    /// Shared inventory Share implementation used by both the UI (`InvAction::Share`)
+    /// and MCP (`give_inventory`). Returns the number of offers dispatched or the first
+    /// rejection reason if no offer could be sent.
+    pub(super) fn share_inventory_items(&mut self, items: &[Uuid], residents: &[Uuid]) -> Result<usize, String> {
+        let worn = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
+        let roots = rules::roots(&self.world.inventory, items);
+        let mut blocked = false;
+        let mut sent = 0usize;
+        let mut first_error: Option<String> = None;
+        for &resident in residents {
+            if resident == self.world.agent_id || resident.is_nil() {
+                continue;
+            }
+            if !self.world.rlva.allows("share", &resident.to_string()) {
+                blocked = true;
+                first_error.get_or_insert_with(|| aurora_i18n::tr!("rlva-blocked").into());
+                continue;
+            }
+            for &id in &roots {
+                match rules::offer_for_residents(&self.world.inventory, id, &worn, residents.len()) {
+                    Ok(bucket) => {
+                        // the Chat Service boundary before it leaves (#4891)
+                        let context = self.world.inventory_offer_context(resident);
+                        let command = self.world.inventory.begin_offer(
+                            self.world.login.as_ref().map(|l| l.session_id),
+                            resident,
+                            id,
+                            bucket,
+                            context,
+                        );
+                        match command {
+                            Ok(command) => {
+                                if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
+                                    self.offer_feedback(crate::world::inventory::outgoing::Feedback::Checking);
+                                }
+                                self.send(command);
+                                sent += 1;
+                            }
+                            Err(reason) => {
+                                first_error.get_or_insert_with(|| format!("{reason:?}"));
+                                self.offer_feedback(reason);
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        first_error.get_or_insert_with(|| reason.clone());
+                        self.inventory_ui.message = reason;
+                    }
+                }
+            }
+        }
+        if blocked {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        if sent > 0 {
+            Ok(sent)
+        } else {
+            Err(first_error.unwrap_or_else(|| "inventory offer could not be sent".to_owned()))
+        }
     }
 
     /// An inventory change, after the listings' questions; `drag` when it
-    /// comes from a drop on a folder.
-    pub(super) fn edit_inventory(&mut self, change: aurora_net::inventory::operations::Mutation, drag: bool, editor: Uuid) {
-        self.edit_inventory_with_places_selection(change, drag, editor, None);
+    /// comes from a drop on a folder. Returns `true` iff the edit was submitted.
+    pub(super) fn edit_inventory(&mut self, change: aurora_net::inventory::operations::Mutation, drag: bool, editor: Uuid) -> bool {
+        self.edit_inventory_with_places_selection(change, drag, editor, None)
     }
 
     pub(super) fn edit_places_folder(&mut self, change: aurora_net::inventory::operations::Mutation) {
@@ -539,7 +604,7 @@ impl App {
         }
         if let [Operation::Folder { id, .. }] = change.operations.as_slice() {
             let requested = *id;
-            self.edit_inventory_with_places_selection(change, false, Uuid::nil(), Some(requested));
+            let _ = self.edit_inventory_with_places_selection(change, false, Uuid::nil(), Some(requested));
         }
     }
 
@@ -549,7 +614,7 @@ impl App {
         drag: bool,
         editor: Uuid,
         places_folder: Option<Uuid>,
-    ) {
+    ) -> bool {
         // the clipboard is shared by both panes: the main window holds it
         let cut = std::mem::take(&mut self.inventory_ui.consume_clipboard);
         if let Some(change) = self
@@ -557,8 +622,9 @@ impl App {
             .guard_inventory_change(&self.world.inventory, change, cut, drag, editor)
         {
             self.inventory_ui.consume_clipboard = cut;
-            self.submit_inventory_edit(change, None, editor, Undo::Record, places_folder);
+            return self.submit_inventory_edit(change, None, editor, Undo::Record, places_folder);
         }
+        false
     }
 
     /// An animation preview's Play buttons (LLPreviewAnim::play): `asset`
@@ -776,13 +842,17 @@ impl App {
             InvAction::TakeTask(request) => self.take_task_inventory(*request),
             InvAction::StopConfirmingDelete => self.settings.inventory.confirm_delete = false,
             InvAction::Notice(text) => self.world.system_message(text),
-            InvAction::Edit(change) => self.edit_inventory(change, false, editor),
+            InvAction::Edit(change) => {
+                let _ = self.edit_inventory(change, false, editor);
+            }
             InvAction::Delete(deletion) => {
                 if let Some(deletion) = self.listings_ui.guard_inventory_delete(&self.world.inventory, *deletion) {
                     self.submit_inventory_delete(deletion);
                 }
             }
-            InvAction::Drop(change) => self.edit_inventory(change, true, editor),
+            InvAction::Drop(change) => {
+                let _ = self.edit_inventory(change, true, editor);
+            }
             InvAction::History { undo, named } => self.inventory_history(undo, named, editor),
             InvAction::Create { parent, kind, name } => {
                 // nil: New from the empty space of Recent, Worn or
@@ -1075,47 +1145,7 @@ impl App {
                         self.inventory_ui.offers_in_session.remove(resident);
                     }
                 }
-                let worn = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
-                let roots = rules::roots(&self.world.inventory, &items);
-                let mut blocked = false;
-                for &resident in &residents {
-                    if resident == self.world.agent_id || resident.is_nil() {
-                        continue;
-                    }
-                    if !self.world.rlva.allows("share", &resident.to_string()) {
-                        blocked = true;
-                        continue;
-                    }
-                    for &id in &roots {
-                        match rules::offer_for_residents(&self.world.inventory, id, &worn, residents.len()) {
-                            Ok(bucket) => {
-                                // the Chat Service boundary before it leaves (#4891)
-                                let context = self.world.inventory_offer_context(resident);
-                                let command = self.world.inventory.begin_offer(
-                                    self.world.login.as_ref().map(|l| l.session_id),
-                                    resident,
-                                    id,
-                                    bucket,
-                                    context,
-                                );
-                                match command {
-                                    Ok(command) => {
-                                        if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
-                                            self.offer_feedback(crate::world::inventory::outgoing::Feedback::Checking);
-                                        }
-                                        self.send(command);
-                                    }
-                                    Err(reason) => self.offer_feedback(reason),
-                                }
-                            }
-                            Err(reason) => self.inventory_ui.message = reason,
-                        }
-                    }
-                }
-                if blocked {
-                    self.world
-                        .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
-                }
+                let _ = self.share_inventory_items(&items, &residents);
             }
             // asked from a name the inventory shows (`ui::inventory::resident_scopes`:
             // a hidden owner or creator is no link), or from a calling card

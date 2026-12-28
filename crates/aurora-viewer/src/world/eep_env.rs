@@ -979,6 +979,30 @@ impl EnvSelector {
         self.drop_preset();
     }
 
+    /// Snapshots the current local environment (sky, water, day cycle, origin)
+    /// so temporary overrides (such as MCP lease rollbacks) can restore it verbatim.
+    pub fn snapshot_local(&self) -> Option<LocalEnv> {
+        self.local.clone()
+    }
+
+    /// Restores a previously snapshotted local environment verbatim (clearing
+    /// any pending local loads).
+    pub fn restore_local_snapshot(&mut self, prev: Option<LocalEnv>) {
+        if self.rlva_locked {
+            return;
+        }
+        self.pending.clear();
+        let preset_active = prev
+            .as_ref()
+            .and_then(|l| l.sky.as_ref())
+            .is_some_and(|(orig, _)| matches!(orig, LocalOrigin::Preset(_)));
+        self.local = prev;
+        self.note_local_choice();
+        if !preset_active {
+            self.drop_preset();
+        }
+    }
+
     pub fn has_local(&self) -> bool {
         self.local.is_some()
     }

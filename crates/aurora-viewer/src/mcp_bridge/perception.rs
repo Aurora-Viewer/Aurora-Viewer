@@ -12,6 +12,8 @@ pub(super) struct PendingObjectInspect {
     local_id: u32,
     object_uuid: Uuid,
     root_uuid: Uuid,
+    by_uuid: bool,
+    need_media: bool,
     started: Instant,
     deadline: Duration,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
@@ -30,10 +32,40 @@ pub(super) struct PendingMapLookup {
 pub(super) struct PendingSearch {
     tab: wsearch::Tab,
     query: Option<String>,
+    query_id: Option<Uuid>,
     resolve_uuids: Vec<Uuid>,
     started: Instant,
     deadline: Duration,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+}
+
+/// Resolves an object's world-space `(position, rotation)` by walking any
+/// parent chain (seated avatars, linked children) and applying the region offset.
+pub(super) fn resolve_object_world_pose(world: &World, idx: usize) -> Option<(Vec3, Quat)> {
+    let obj = world.objects.get(idx)?;
+    let region = obj.key.region;
+    let region_off = world.region_offset(region).unwrap_or(Vec3::ZERO);
+    let mut pos = obj.position;
+    let mut rot = obj.rotation;
+    let mut parent_id = obj.parent_id;
+    for _ in 0..8 {
+        if parent_id == 0 {
+            break;
+        }
+        let Some(pidx) = world.objects.index_of(&crate::world::objects::ObjKey {
+            region,
+            local_id: parent_id,
+        }) else {
+            break;
+        };
+        let Some(parent) = world.objects.get(pidx) else {
+            break;
+        };
+        pos = parent.position + parent.rotation * pos;
+        rot = (parent.rotation * rot).normalize();
+        parent_id = parent.parent_id;
+    }
+    Some((pos + region_off, rot))
 }
 
 /// Avatar profile request awaiting `Profiles::get(&agent_id)`.
@@ -475,12 +507,13 @@ impl App {
             }
         }
 
-        let obb_hit = |obj: &crate::world::objects::Object, cap: f32| {
+        let obb_hit = |world: &World, idx: usize, obj: &crate::world::objects::Object, cap: f32| {
+            let (world_pos, world_rot) = resolve_object_world_pose(world, idx).unwrap_or((obj.position, obj.rotation));
             let radius = obj.scale.length() * 0.5 + 1e-3;
-            if !ray_sphere_may_hit(origin, dir, obj.position, radius, cap) {
+            if !ray_sphere_may_hit(origin, dir, world_pos, radius, cap) {
                 return None;
             }
-            ray_box_hit(origin, dir, obj.position, obj.rotation, obj.scale * 0.5)
+            ray_box_hit(origin, dir, world_pos, world_rot, obj.scale * 0.5)
         };
 
         // 2a. Avatars (using indexed avatar slots instead of scanning all prims).
@@ -491,7 +524,7 @@ impl App {
                     continue;
                 }
                 let cap = best.as_ref().map_or(max_distance, |b| b.distance);
-                if let Some((dist, normal)) = obb_hit(obj, cap) {
+                if let Some((dist, normal)) = obb_hit(&self.world, idx, obj, cap) {
                     consider(
                         &mut best,
                         HitCandidate {
@@ -521,7 +554,7 @@ impl App {
                 continue;
             }
             let cap = best.as_ref().map_or(max_distance, |b| b.distance);
-            if let Some((dist, normal)) = obb_hit(obj, cap) {
+            if let Some((dist, normal)) = obb_hit(&self.world, idx, obj, cap) {
                 consider(
                     &mut best,
                     HitCandidate {
@@ -628,18 +661,37 @@ impl App {
         timeout_ms: u64,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
-        let idx_res = if let Some(lid) = local_id {
-            self.resolve_prim_by_local_id(lid)
+        let (by_uuid, idx_res) = if let Some(lid) = local_id {
+            (false, self.resolve_prim_by_local_id(lid))
         } else if let Some(uid) = object_uuid {
-            match self.world.objects.index_of_uuid(&uid) {
+            let res = match self.world.objects.index_of_uuid(&uid) {
                 Some(i) => {
-                    let lid = self.world.objects.get(i).map(|o| o.key.local_id).unwrap_or(0);
-                    self.resolve_prim_by_local_id(lid)
+                    let root_uuid = self
+                        .world
+                        .objects
+                        .get(i)
+                        .and_then(|o| {
+                            if o.parent_id == 0 {
+                                Some(o.full_id)
+                            } else {
+                                self.world
+                                    .objects
+                                    .index_of(&crate::world::objects::ObjKey {
+                                        region: o.key.region,
+                                        local_id: o.parent_id,
+                                    })
+                                    .and_then(|ri| self.world.objects.get(ri))
+                                    .map(|r| r.full_id)
+                            }
+                        })
+                        .unwrap_or(uid);
+                    Ok((i, root_uuid))
                 }
                 None => Err(McpError::InvalidParams(format!("Object {uid} not found in region"))),
-            }
+            };
+            (true, res)
         } else {
-            Err(McpError::InvalidParams("provide 'local_id' or 'object_uuid'".into()))
+            (false, Err(McpError::InvalidParams("provide 'local_id' or 'object_uuid'".into())))
         };
 
         let (idx, root_uuid) = match idx_res {
@@ -656,7 +708,11 @@ impl App {
         let lid = obj.key.local_id;
         let full_id = obj.full_id;
         let handle = obj.key.region;
-        let has_media_url = !obj.media_url.is_empty();
+        let has_media_url = !obj.media_url.is_empty()
+            || obj
+                .te
+                .as_ref()
+                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & crate::build::materials::MF_HAS_MEDIA != 0));
 
         let needs_props = fetch && !self.build.props.contains_key(&full_id);
         let needs_cost = fetch && !self.build.costs.objects.contains_key(&root_uuid);
@@ -686,6 +742,8 @@ impl App {
             local_id: lid,
             object_uuid: full_id,
             root_uuid,
+            by_uuid,
+            need_media: needs_media,
             started: Instant::now(),
             deadline: Duration::from_millis(timeout_ms.clamp(200, 10_000)),
             reply_tx,
@@ -695,13 +753,14 @@ impl App {
     pub(super) fn poll_mcp_object_inspect(&mut self) {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_object_inspects) {
-            let ready = self.build.props.contains_key(&p.object_uuid) && self.build.costs.objects.contains_key(&p.root_uuid);
-            if ready || now.duration_since(p.started) >= p.deadline {
-                let resp = self
-                    .world
-                    .objects
-                    .index_of_uuid(&p.object_uuid)
-                    .or_else(|| {
+            let media_ready = !p.need_media || self.build.object_media(&self.media, &p.object_uuid).is_some();
+            let ready = self.build.props.contains_key(&p.object_uuid) && self.build.costs.objects.contains_key(&p.root_uuid) && media_ready;
+            let expired = now.duration_since(p.started) >= p.deadline;
+            if ready || expired {
+                let idx = if p.by_uuid {
+                    self.world.objects.index_of_uuid(&p.object_uuid)
+                } else {
+                    self.world.objects.index_of_uuid(&p.object_uuid).or_else(|| {
                         self.world.main_region.and_then(|region| {
                             self.world.objects.index_of(&crate::world::objects::ObjKey {
                                 region,
@@ -709,7 +768,16 @@ impl App {
                             })
                         })
                     })
-                    .and_then(|idx| serialize_object_inspect(&self.world, &self.build, &self.media, idx))
+                };
+                let resp = idx
+                    .and_then(|i| serialize_object_inspect(&self.world, &self.build, &self.media, i))
+                    .map(|mut payload| {
+                        if !ready && let Value::Object(ref mut map) = payload {
+                            map.insert("partial".into(), json!(true));
+                            map.insert("timed_out".into(), json!(true));
+                        }
+                        payload
+                    })
                     .ok_or_else(|| McpError::InvalidParams(format!("Object {} no longer present", p.object_uuid)));
                 let _ = p.reply_tx.send(resp.map(ViewerResponse::Json));
             } else {
@@ -922,12 +990,26 @@ impl App {
                 self.send(NetCommand::RequestDisplayNames(missing));
             }
         }
+        if query.is_some()
+            && self
+                .mcp_bridge
+                .pending_searches
+                .iter()
+                .any(|s| s.tab == wsearch::Tab::People && s.query.is_some())
+        {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another People search is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
+        let mut query_id = None;
         if let Some(ref q) = query {
             self.world.search.find(
                 wsearch::Request::People { text: q.clone() },
                 self.world.agent_access(),
                 Instant::now(),
             );
+            query_id = self.world.search.list(wsearch::Tab::People).map(|l| l.query_id);
             for cmd in self.world.search.take_commands() {
                 self.send(cmd);
             }
@@ -955,6 +1037,7 @@ impl App {
         self.mcp_bridge.pending_searches.push_back(PendingSearch {
             tab: wsearch::Tab::People,
             query,
+            query_id,
             resolve_uuids,
             started: Instant::now(),
             deadline: Duration::from_millis(timeout_ms.clamp(300, 15_000)),
@@ -972,6 +1055,17 @@ impl App {
         timeout_ms: u64,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
+        if self
+            .mcp_bridge
+            .pending_searches
+            .iter()
+            .any(|s| s.tab == wsearch::Tab::Places && s.query.is_some())
+        {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another Places search is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
         let ratings = aurora_net::search::Ratings { pg, mature, adult };
         self.world.search.find(
             wsearch::Request::Places {
@@ -982,6 +1076,7 @@ impl App {
             self.world.agent_access(),
             Instant::now(),
         );
+        let query_id = self.world.search.list(wsearch::Tab::Places).map(|l| l.query_id);
         for cmd in self.world.search.take_commands() {
             self.send(cmd);
         }
@@ -1004,6 +1099,7 @@ impl App {
         self.mcp_bridge.pending_searches.push_back(PendingSearch {
             tab: wsearch::Tab::Places,
             query: Some(query),
+            query_id,
             resolve_uuids: Vec::new(),
             started: Instant::now(),
             deadline: Duration::from_millis(timeout_ms.clamp(300, 15_000)),
@@ -1073,6 +1169,15 @@ impl App {
     pub(super) fn poll_mcp_search(&mut self) {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_searches) {
+            if let Some(expected_qid) = p.query_id
+                && !expected_qid.is_nil()
+                && self.world.search.list(p.tab).is_some_and(|l| l.query_id != expected_qid)
+            {
+                let _ = p.reply_tx.send(Err(McpError::Internal(
+                    "search query was superseded by another search on the same tab; retry".into(),
+                )));
+                continue;
+            }
             let resolved_ready = p
                 .resolve_uuids
                 .iter()

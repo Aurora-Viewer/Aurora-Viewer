@@ -217,11 +217,39 @@ impl App {
         if !self.in_world() {
             return Err(McpError::NotInWorld);
         }
-        if let Some(to) = target_uuid {
+        let resolved_target = if let Some(to) = target_uuid {
+            Some((
+                to,
+                session_id.unwrap_or_else(|| Uuid::from_u128(to.as_u128() ^ self.world.agent_id.as_u128())),
+            ))
+        } else if let Some(sid) = session_id {
+            if self.world.groups.is_member(&sid) || self.world.groups.sessions.contains_key(&sid) {
+                return Err(McpError::NotImplemented(
+                    "im_typing is not supported for group or conference chat sessions".into(),
+                ));
+            }
+            if let Some(im) = self
+                .world
+                .social
+                .ims
+                .iter()
+                .find(|s| s.other == sid || Uuid::from_u128(s.other.as_u128() ^ self.world.agent_id.as_u128()) == sid)
+            {
+                let to = im.other;
+                Some((to, Uuid::from_u128(to.as_u128() ^ self.world.agent_id.as_u128())))
+            } else {
+                return Err(McpError::InvalidParams(format!(
+                    "unknown 1:1 IM session_id '{sid}'; pass target_uuid for a resident or omit both for local chat"
+                )));
+            }
+        } else {
+            None
+        };
+
+        if let Some((to, sid)) = resolved_target {
             if !self.world.rlva_can_start_im(to) {
                 return Err(McpError::PermissionDenied("RLVa prevents IM to that resident".into()));
             }
-            let sid = session_id.unwrap_or_else(|| Uuid::from_u128(to.as_u128() ^ self.world.agent_id.as_u128()));
             let dialog = if typing {
                 crate::world::IM_TYPING_START
             } else {
@@ -241,6 +269,10 @@ impl App {
                 "typing": typing,
             })))
         } else {
+            if typing && !self.world.rlva.can_send_typing_start() {
+                return Err(McpError::PermissionDenied("RLVa prevents sending local typing state".into()));
+            }
+            self.send_local_typing(typing);
             Ok(ViewerResponse::Json(json!({
                 "ok": true,
                 "scope": "local",
@@ -494,24 +526,30 @@ impl App {
             }
             p.last_checked_gen = Some(inv_gen);
             let inv = &self.world.inventory;
+            let claimed = &self.mcp_bridge.claimed_landmark_ids;
             let created = if let Some(folder) = inv
                 .folders
                 .get(&p.parent)
                 .filter(|f| f.state == crate::world::inventory::FetchState::Fetched)
             {
-                folder
-                    .items
-                    .iter()
-                    .filter_map(|id| inv.items.get(id))
-                    .filter(|it| it.parent == p.parent && it.asset_type == 3 && !p.before_ids.contains(&it.id))
-                    .max_by_key(|it| u8::from(it.name == p.name))
+                folder.items.iter().filter_map(|id| inv.items.get(id)).find(|it| {
+                    it.parent == p.parent
+                        && it.asset_type == 3
+                        && it.name == p.name
+                        && !p.before_ids.contains(&it.id)
+                        && !claimed.contains(&it.id)
+                })
             } else {
-                inv.items
-                    .values()
-                    .filter(|it| it.parent == p.parent && it.asset_type == 3 && !p.before_ids.contains(&it.id))
-                    .max_by_key(|it| u8::from(it.name == p.name))
+                inv.items.values().find(|it| {
+                    it.parent == p.parent
+                        && it.asset_type == 3
+                        && it.name == p.name
+                        && !p.before_ids.contains(&it.id)
+                        && !claimed.contains(&it.id)
+                })
             };
-            if let Some(item) = created {
+            if let Some(item) = created.cloned() {
+                self.mcp_bridge.claimed_landmark_ids.insert(item.id);
                 let ids = crate::world::inventory::asset_ids::AssetIds::of(&self.world);
                 let _ = p.reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "ok": true,
@@ -524,6 +562,9 @@ impl App {
             } else {
                 self.mcp_bridge.pending_landmarks.push_back(p);
             }
+        }
+        if self.mcp_bridge.pending_landmarks.is_empty() {
+            self.mcp_bridge.claimed_landmark_ids.clear();
         }
     }
 

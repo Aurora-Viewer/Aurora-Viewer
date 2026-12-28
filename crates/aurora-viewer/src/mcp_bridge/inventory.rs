@@ -39,6 +39,7 @@ pub(super) struct PendingInvMove {
 pub(super) struct PendingInvRename {
     id: Uuid,
     name: String,
+    expected_desc: Option<String>,
     started: Instant,
     deadline: Duration,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
@@ -152,7 +153,12 @@ impl App {
                 return;
             }
         };
-        self.edit_inventory(change, false, Uuid::nil());
+        if !self.edit_inventory(change, false, Uuid::nil()) {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another inventory edit is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
         self.mcp_bridge.pending_trash.push_back(PendingTrash {
             items,
             trash,
@@ -236,7 +242,12 @@ impl App {
                 return;
             }
         };
-        self.edit_inventory(change, false, Uuid::nil());
+        if !self.edit_inventory(change, false, Uuid::nil()) {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another inventory edit is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
         self.mcp_bridge.pending_folder_creates.push_back(PendingFolderCreate {
             folder_id,
             parent,
@@ -306,7 +317,12 @@ impl App {
                 return;
             }
         };
-        self.edit_inventory(change, false, Uuid::nil());
+        if !self.edit_inventory(change, false, Uuid::nil()) {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another inventory edit is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
         self.mcp_bridge.pending_inv_moves.push_back(PendingInvMove {
             ids,
             target,
@@ -360,11 +376,14 @@ impl App {
         };
         let mut map = aurora_llsd::Map::new();
         map.insert("name".into(), aurora_llsd::Llsd::String(clean.clone()));
-        if let Some(desc) = description
+        let expected_desc = if let Some(desc) = description
             && inv.items.contains_key(&id)
         {
-            map.insert("desc".into(), aurora_llsd::Llsd::String(desc));
-        }
+            map.insert("desc".into(), aurora_llsd::Llsd::String(desc.clone()));
+            Some(desc)
+        } else {
+            None
+        };
         let change = match rules::patch(inv, id, aurora_llsd::Llsd::Map(map)) {
             Ok(c) => c,
             Err(e) => {
@@ -372,10 +391,16 @@ impl App {
                 return;
             }
         };
-        self.edit_inventory(change, false, Uuid::nil());
+        if !self.edit_inventory(change, false, Uuid::nil()) {
+            let _ = reply_tx.send(Err(McpError::Internal(
+                "another inventory edit is already in progress; retry shortly".into(),
+            )));
+            return;
+        }
         self.mcp_bridge.pending_inv_renames.push_back(PendingInvRename {
             id,
             name: clean,
+            expected_desc,
             started: Instant::now(),
             deadline: Duration::from_millis(timeout_ms.clamp(500, 20_000)),
             reply_tx,
@@ -385,12 +410,18 @@ impl App {
     pub(super) fn poll_mcp_inventory_rename(&mut self) {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_inv_renames) {
-            if rules::name(&self.world.inventory, p.id) == p.name {
+            let name_matches = rules::name(&self.world.inventory, p.id) == p.name;
+            let desc_matches = p
+                .expected_desc
+                .as_deref()
+                .is_none_or(|d| self.world.inventory.items.get(&p.id).is_some_and(|it| it.desc == d));
+            if self.inventory_ui.pending.is_none() && name_matches && desc_matches {
                 let _ = p.reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "ok": true,
                     "verified": true,
                     "id": p.id.to_string(),
                     "name": p.name,
+                    "description": p.expected_desc,
                 }))));
             } else if now.duration_since(p.started) >= p.deadline {
                 let _ = p.reply_tx.send(Err(McpError::Timeout(p.deadline.as_millis() as u64)));
@@ -422,7 +453,11 @@ impl App {
         let worn = self.world.outfit_attachment_items();
         let change = rules::paste(&self.world.inventory, &ids, target, false, as_links, &HashSet::new(), &worn)
             .map_err(McpError::PermissionDenied)?;
-        self.edit_inventory(change, false, Uuid::nil());
+        if !self.edit_inventory(change, false, Uuid::nil()) {
+            return Err(McpError::Internal(
+                "another inventory edit is already in progress; retry shortly".into(),
+            ));
+        }
         Ok(ViewerResponse::Json(json!({
             "ok": true,
             "copied_count": ids.len(),

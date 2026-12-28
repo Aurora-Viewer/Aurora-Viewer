@@ -19953,7 +19953,7 @@ impl App {
     /// only with PlayTypingAnim, always stopped), then the empty typing
     /// notice on channel 0 for those in range. AGENT_STATE_TYPING follows
     /// in the agent updates (`ChatUi::local_typing`).
-    fn send_local_typing(&mut self, typing: bool) {
+    pub(super) fn send_local_typing(&mut self, typing: bool) {
         if typing && !self.world.rlva.can_send_typing_start() {
             return;
         }

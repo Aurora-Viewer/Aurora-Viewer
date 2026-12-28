@@ -207,14 +207,19 @@ impl App {
         op: ContentsOp,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
-        let (idx, object_uuid) = match self.resolve_prim_by_local_id(object_local_id) {
+        let (idx, _) = match self.resolve_prim_by_local_id(object_local_id) {
             Ok(v) => v,
             Err(e) => {
                 let _ = reply_tx.send(Err(e));
                 return;
             }
         };
-        let handle = self.world.objects.get(idx).map(|o| o.key.region).unwrap_or_default();
+        let Some((handle, object_uuid)) = self.world.objects.get(idx).map(|o| (o.key.region, o.full_id)) else {
+            let _ = reply_tx.send(Err(McpError::InvalidParams(format!(
+                "prim with local_id {object_local_id} not found"
+            ))));
+            return;
+        };
         // the object's own properties (owner, group, masks) come with it
         self.send(NetCommand::RequestObjectProperties {
             handle,
@@ -461,7 +466,18 @@ impl App {
                 } else {
                     inv.items.values().filter(|it| it.parent == folder).collect()
                 };
-                if !names.iter().all(|n| arrived.iter().any(|it| &it.name == n)) {
+                let mut expected_counts: HashMap<&str, usize> = HashMap::new();
+                for n in names.iter() {
+                    *expected_counts.entry(n.as_str()).or_default() += 1;
+                }
+                let mut observed_counts: HashMap<&str, usize> = HashMap::new();
+                for it in &arrived {
+                    *observed_counts.entry(it.name.as_str()).or_default() += 1;
+                }
+                if !expected_counts
+                    .iter()
+                    .all(|(name, &need)| observed_counts.get(name).copied().unwrap_or(0) >= need)
+                {
                     return None;
                 }
                 let items: Vec<Value> = arrived
@@ -564,12 +580,12 @@ impl App {
                     return Some(Err(McpError::PermissionDenied(format!("'{}' is not yours", it.name))));
                 }
                 if !crate::world::inventory::actions::can_set_task_next_owner(&it, self.world.agent_id) {
-                    // Second Life's rule (the Legacy Viewer greys the boxes out too)
                     let owner_mask = crate::world::inventory::actions::task_agent_mask(&it, self.world.agent_id);
                     return Some(Err(McpError::PermissionDenied(format!(
-                        "'{}' is no-modify for you (owner: copy {}, transfer {}), and Second Life only lets you set next-owner permissions on what you can modify. Set them on the original before it is copied (object_set_permissions on the object, or task_item_permissions where you can modify it).",
+                        "'{}' cannot have its next-owner permissions changed (owner: copy {}, modify {}, transfer {}); requires ownership and Transfer rights",
                         it.name,
                         (owner_mask & perm::COPY) != 0,
+                        (owner_mask & perm::MODIFY) != 0,
                         (owner_mask & perm::TRANSFER) != 0
                     ))));
                 }
@@ -578,10 +594,25 @@ impl App {
                     Some(false) => m & !bit,
                     None => m,
                 };
+                if modify == Some(true) && (it.base_mask & perm::MODIFY) == 0 {
+                    return Some(Err(McpError::PermissionDenied(format!(
+                        "cannot grant next-owner Modify on '{}' without base Modify permission",
+                        it.name
+                    ))));
+                }
+                if copy == Some(true) && (it.base_mask & perm::COPY) == 0 {
+                    return Some(Err(McpError::PermissionDenied(format!(
+                        "cannot grant next-owner Copy on '{}' without base Copy permission",
+                        it.name
+                    ))));
+                }
                 let mut next = it.next_owner_mask;
                 next = set(next, perm::COPY, copy);
                 next = set(next, perm::MODIFY, modify);
                 next = set(next, perm::TRANSFER, transfer);
+                if (next & (perm::COPY | perm::TRANSFER)) == 0 {
+                    next |= perm::TRANSFER;
+                }
                 // never more than the owner may give
                 next &= it.base_mask | perm::MOVE;
                 let mut updated = it.clone();
@@ -620,8 +651,17 @@ impl App {
                 }
                 if !crate::world::inventory::actions::can_set_object_next_owner(pr.owner_id, pr.owner_mask, self.world.agent_id) {
                     return Some(Err(McpError::PermissionDenied(
-                        "this object is no-modify for you, and Second Life only lets you set next-owner permissions on what you can modify"
-                            .into(),
+                        "this object cannot have its next-owner permissions changed; requires ownership and Transfer rights".into(),
+                    )));
+                }
+                if modify == Some(true) && (pr.base_mask & perm::MODIFY) == 0 {
+                    return Some(Err(McpError::PermissionDenied(
+                        "cannot grant next-owner Modify without base Modify permission".into(),
+                    )));
+                }
+                if copy == Some(true) && (pr.base_mask & perm::COPY) == 0 {
+                    return Some(Err(McpError::PermissionDenied(
+                        "cannot grant next-owner Copy without base Copy permission".into(),
                     )));
                 }
                 let (handle, local_id) = {

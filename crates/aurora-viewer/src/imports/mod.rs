@@ -1723,6 +1723,20 @@ impl Imports {
         // An in-flight paid upload runs to its confirmed result. Cancelling a
         // future step never discards the current server acknowledgement.
     }
+
+    /// Applies `local_mesh_auto_reload` to importer load preferences and all
+    /// currently loaded local mesh preview entries, returning how many entries updated.
+    pub(crate) fn set_local_mesh_auto_reload(&mut self, enabled: bool) -> usize {
+        self.load_preferences.local_mesh_auto_reload = enabled;
+        let mut updated = 0usize;
+        for entry in &mut self.entries {
+            if entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
+                entry.local_live = enabled;
+                updated += 1;
+            }
+        }
+        updated
+    }
     /// Takes back what the row's last failed preview said in the footer, if
     /// it still says it.
     fn clear_preview_message(&mut self, id: Uuid) {

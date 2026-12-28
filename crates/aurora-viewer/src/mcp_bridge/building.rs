@@ -16,8 +16,22 @@ use aurora_prim::params::{LL_SCULPT_FLAG_INVERT, LL_SCULPT_FLAG_MIRROR, SculptPa
 pub(super) struct PendingDuplicate {
     region: RegionHandle,
     known_ids: HashSet<u32>,
+    expected_positions: Vec<Vec3>,
+    probed_uuids: HashSet<Uuid>,
+    confirmed: Vec<(u32, Uuid, [f32; 3])>,
     expected_count: usize,
     last_polled: Option<Instant>,
+    started: Instant,
+    deadline: Duration,
+    reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+}
+
+pub(super) struct PendingMediaEdit {
+    local_id: u32,
+    object_uuid: Uuid,
+    face: u8,
+    clear: bool,
+    spec: Value,
     started: Instant,
     deadline: Duration,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
@@ -27,6 +41,12 @@ pub(super) struct PendingDuplicate {
 pub(super) struct GroupTransformTarget {
     pub local_id: u32,
     pub is_root: bool,
+    /// Parent root `local_id` when linked (`0` for standalone/root prims).
+    pub parent_local_id: u32,
+    /// Region-space pose of the parent root when `parent_local_id != 0`.
+    pub parent_world_pos: Vec3,
+    pub parent_world_rot: Quat,
+    /// Stored prim transform (`o.position`/`o.rotation`/`o.scale`): region-space for roots, root-relative for children.
     pub position: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
@@ -36,6 +56,7 @@ pub(super) struct GroupTransformTarget {
 struct PrimSnapshot {
     idx: usize,
     local_id: u32,
+    object_uuid: Uuid,
     position: Vec3,
     rotation: Quat,
     scale: Vec3,
@@ -45,10 +66,27 @@ struct PrimSnapshot {
     gltf_asset: Option<Vec<(u8, Uuid)>>,
     gltf_overrides: Option<Arc<[(u8, PbrOverride)]>>,
     physics_flags: u32,
+    physics_params: Option<aurora_net::build::PhysicsParams>,
+    name: Option<String>,
+    description: Option<String>,
+    media_data: Option<crate::media::entry::ObjectMediaData>,
+    legacy_faces: Vec<(u8, Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
+    was_animated_mesh: bool,
+    num_faces: usize,
+    touched_metadata: bool,
+    touched_physics_params: bool,
+    touched_animated_mesh: bool,
+    touched_media: bool,
+    touched_gltf: bool,
+    touched_legacy: bool,
 }
 
 /// Pure helper computing batched [`TransformUpdate`]s for a linkset/group
 /// (`translate`, `rotate_deg` around `pivot`, and `scale_factor` clamped to `[0.01, 64.0]`).
+///
+/// Linked children (`parent_local_id != 0`) are resolved into region space before
+/// applying the group transform, then converted back into the transformed root's
+/// local frame as required by [`TransformUpdate`].
 pub(super) fn compute_group_transforms(
     targets: &[GroupTransformTarget],
     translate: Option<[f32; 3]>,
@@ -59,10 +97,28 @@ pub(super) fn compute_group_transforms(
     if targets.is_empty() {
         return Vec::new();
     }
-    let default_pivot = targets.iter().find(|t| t.is_root).map(|t| t.position).unwrap_or_else(|| {
-        let sum: Vec3 = targets.iter().map(|t| t.position).sum();
-        sum / targets.len() as f32
-    });
+    let world_poses: Vec<(Vec3, Quat)> = targets
+        .iter()
+        .map(|t| {
+            if t.parent_local_id == 0 {
+                (t.position, t.rotation)
+            } else {
+                (
+                    t.parent_world_pos + t.parent_world_rot * t.position,
+                    (t.parent_world_rot * t.rotation).normalize(),
+                )
+            }
+        })
+        .collect();
+    let default_pivot = targets
+        .iter()
+        .enumerate()
+        .find(|(_, t)| t.is_root)
+        .map(|(i, _)| world_poses[i].0)
+        .unwrap_or_else(|| {
+            let sum: Vec3 = world_poses.iter().map(|(p, _)| *p).sum();
+            sum / targets.len() as f32
+        });
     let pivot_v = pivot.map(Vec3::from_array).unwrap_or(default_pivot);
     let trans_v = translate.map(Vec3::from_array).unwrap_or(Vec3::ZERO);
     let delta_rot = rotate_deg
@@ -73,25 +129,45 @@ pub(super) fn compute_group_transforms(
 
     let clamp_scale = |s: Vec3| Vec3::new(s.x.clamp(0.01, 64.0), s.y.clamp(0.01, 64.0), s.z.clamp(0.01, 64.0));
 
+    let mut transformed_world: Vec<(Vec3, Quat, Vec3)> = Vec::with_capacity(targets.len());
+    let mut transformed_roots: HashMap<u32, (Vec3, Quat)> = HashMap::new();
+    for (t, (wpos, wrot)) in targets.iter().zip(world_poses.iter()) {
+        let rel = *wpos - pivot_v;
+        let scaled_rel = if has_scale { rel * scale_f } else { rel };
+        let new_wpos = pivot_v + delta_rot * scaled_rel + trans_v;
+        let new_wrot = (delta_rot * *wrot).normalize();
+        let new_scale = if has_scale { clamp_scale(t.scale * scale_f) } else { t.scale };
+        if t.parent_local_id == 0 {
+            transformed_roots.insert(t.local_id, (new_wpos, new_wrot));
+        }
+        transformed_world.push((new_wpos, new_wrot, new_scale));
+    }
+
     targets
         .iter()
-        .map(|t| {
-            let rel = t.position - pivot_v;
-            let scaled_rel = if has_scale { rel * scale_f } else { rel };
-            let new_pos = pivot_v + delta_rot * scaled_rel + trans_v;
-            let new_rot = (delta_rot * t.rotation).normalize();
-            let new_scale = if has_scale { clamp_scale(t.scale * scale_f) } else { t.scale };
+        .zip(transformed_world)
+        .map(|(t, (new_wpos, new_wrot, new_scale))| {
+            let (out_pos, out_rot) = if t.parent_local_id == 0 {
+                (new_wpos, new_wrot)
+            } else {
+                let (ppos, prot) = transformed_roots
+                    .get(&t.parent_local_id)
+                    .copied()
+                    .unwrap_or((t.parent_world_pos, t.parent_world_rot));
+                let inv = prot.inverse();
+                (inv * (new_wpos - ppos), (inv * new_wrot).normalize())
+            };
             (
                 TransformUpdate {
                     local_id: t.local_id,
-                    position: Some(new_pos),
-                    rotation: Some(new_rot),
+                    position: Some(out_pos),
+                    rotation: Some(out_rot),
                     scale: has_scale.then_some(new_scale),
                     linked: false,
                     uniform: false,
                 },
-                new_pos,
-                new_rot,
+                out_pos,
+                out_rot,
                 new_scale,
             )
         })
@@ -165,6 +241,8 @@ impl App {
             let _ = reply_tx.send(Err(McpError::PermissionDenied("RLVa prevents building here".into())));
             return;
         }
+        let mut expected_positions = Vec::with_capacity(local_ids.len());
+        let off_v = Vec3::from_array(offset);
         for &lid in &local_ids {
             let idx = match self.resolve_prim_by_local_id(lid) {
                 Ok((i, _)) => i,
@@ -177,13 +255,24 @@ impl App {
                 let _ = reply_tx.send(Err(e));
                 return;
             }
-            if let Some(obj) = self.world.objects.get(idx)
-                && let Some(props) = self.build.props.get(&obj.full_id)
-                && (props.owner_mask & perm::COPY) == 0
-                && self.world.god_level < crate::world::inventory::actions::GOD_MAINTENANCE
-            {
-                let _ = reply_tx.send(Err(McpError::PermissionDenied(format!("prim {lid} lacks Copy permission"))));
-                return;
+            if let Some(obj) = self.world.objects.get(idx) {
+                if self.world.god_level < crate::world::inventory::actions::GOD_MAINTENANCE && !self.demo {
+                    match self.build.props.get(&obj.full_id) {
+                        Some(props) if (props.owner_mask & perm::COPY) == 0 => {
+                            let _ = reply_tx.send(Err(McpError::PermissionDenied(format!("prim {lid} lacks Copy permission"))));
+                            return;
+                        }
+                        None => {
+                            let _ = reply_tx.send(Err(McpError::PermissionDenied(format!(
+                                "prim {lid} properties are not loaded yet to verify Copy permission; inspect or select it first"
+                            ))));
+                            return;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let (wpos, _) = super::perception::resolve_object_world_pose(&self.world, idx).unwrap_or((obj.position, obj.rotation));
+                expected_positions.push(wpos + off_v);
             }
         }
 
@@ -211,6 +300,9 @@ impl App {
         self.mcp_bridge.pending_duplicates.push_back(PendingDuplicate {
             region: handle,
             known_ids,
+            expected_positions,
+            probed_uuids: HashSet::new(),
+            confirmed: Vec::new(),
             expected_count: local_ids.len(),
             last_polled: None,
             started: Instant::now(),
@@ -231,16 +323,55 @@ impl App {
                 continue;
             }
             p.last_polled = Some(now);
-            let mut new_prims: Vec<(u32, Uuid, [f32; 3])> = self
-                .world
-                .objects
-                .iter()
-                .filter(|(_, o)| o.key.region == p.region && !o.is_avatar() && !p.known_ids.contains(&o.key.local_id))
-                .map(|(_, o)| (o.key.local_id, o.full_id, [o.position.x, o.position.y, o.position.z]))
-                .collect();
-            if new_prims.len() >= p.expected_count || expired {
-                new_prims.sort_by_key(|(lid, _, _)| *lid);
-                let created: Vec<Value> = new_prims
+            let mut to_probe = Vec::new();
+            let mut newly_confirmed = Vec::new();
+            for (idx, o) in self.world.objects.iter() {
+                if o.key.region != p.region
+                    || o.is_avatar()
+                    || p.known_ids.contains(&o.key.local_id)
+                    || self.mcp_bridge.claimed_duplicate_ids.contains(&o.key.local_id)
+                    || p.confirmed.iter().any(|(lid, _, _)| *lid == o.key.local_id)
+                {
+                    continue;
+                }
+                let (wpos, _) = super::perception::resolve_object_world_pose(&self.world, idx).unwrap_or((o.position, o.rotation));
+                let near_expected = p.expected_positions.iter().any(|exp| (wpos - *exp).length() <= 3.0);
+                if !near_expected {
+                    continue;
+                }
+                let owner_ok = if self.demo {
+                    true
+                } else {
+                    let owner = self.linkset_owner(idx);
+                    if owner.is_nil() {
+                        if !p.probed_uuids.contains(&o.full_id) {
+                            to_probe.push(o.full_id);
+                        }
+                        false
+                    } else {
+                        owner == self.world.agent_id
+                    }
+                };
+                if owner_ok {
+                    newly_confirmed.push((o.key.local_id, o.full_id, [o.position.x, o.position.y, o.position.z]));
+                }
+            }
+            for uid in to_probe {
+                p.probed_uuids.insert(uid);
+                self.send(NetCommand::RequestObjectProperties {
+                    handle: p.region,
+                    object: uid,
+                });
+            }
+            for entry in newly_confirmed {
+                self.mcp_bridge.claimed_duplicate_ids.insert(entry.0);
+                p.confirmed.push(entry);
+            }
+            if p.confirmed.len() >= p.expected_count || expired {
+                let confirmed_all = p.confirmed.len() >= p.expected_count;
+                p.confirmed.sort_by_key(|(lid, _, _)| *lid);
+                let created: Vec<Value> = p
+                    .confirmed
                     .into_iter()
                     .map(|(local_id, object_uuid, position)| {
                         json!({
@@ -251,13 +382,19 @@ impl App {
                     })
                     .collect();
                 let _ = p.reply_tx.send(Ok(ViewerResponse::Json(json!({
-                    "ok": true,
+                    "ok": confirmed_all,
+                    "confirmed": confirmed_all,
+                    "timed_out": !confirmed_all,
+                    "expected_count": p.expected_count,
                     "duplicated_count": created.len(),
                     "created": created,
                 }))));
             } else {
                 self.mcp_bridge.pending_duplicates.push_back(p);
             }
+        }
+        if self.mcp_bridge.pending_duplicates.is_empty() {
+            self.mcp_bridge.claimed_duplicate_ids.clear();
         }
     }
 
@@ -334,9 +471,25 @@ impl App {
         for &idx in &target_idxs {
             self.check_object_modify_permission(idx)?;
             if let Some(o) = self.world.objects.get(idx) {
+                let (parent_world_pos, parent_world_rot) = if o.parent_id == 0 {
+                    (Vec3::ZERO, Quat::IDENTITY)
+                } else {
+                    self.world
+                        .objects
+                        .index_of(&crate::world::objects::ObjKey {
+                            region: o.key.region,
+                            local_id: o.parent_id,
+                        })
+                        .and_then(|pi| self.world.objects.get(pi))
+                        .map(|p| (p.position, p.rotation))
+                        .unwrap_or((Vec3::ZERO, Quat::IDENTITY))
+                };
                 targets.push(GroupTransformTarget {
                     local_id: o.key.local_id,
                     is_root: o.parent_id == 0,
+                    parent_local_id: o.parent_id,
+                    parent_world_pos,
+                    parent_world_rot,
                     position: o.position,
                     rotation: o.rotation,
                     scale: o.scale,
@@ -373,6 +526,7 @@ impl App {
 
         // Preflight & snapshot all touched local_ids before any mutation.
         let mut snapshots: HashMap<u32, PrimSnapshot> = HashMap::new();
+        let mut op_local_ids: Vec<u32> = Vec::with_capacity(ops.len());
         for (i, op) in ops.iter().enumerate() {
             let kind = op
                 .get("op")
@@ -384,32 +538,138 @@ impl App {
             ) {
                 return Err(McpError::InvalidParams(format!("op[{i}] unknown op '{kind}'")));
             }
-            let local_id = op
+            let raw_lid = op
                 .get("local_id")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32)
                 .ok_or_else(|| McpError::InvalidParams(format!("op[{i}] missing 'local_id'")))?;
+            let local_id =
+                u32::try_from(raw_lid).map_err(|_| McpError::InvalidParams(format!("op[{i}] local_id ({raw_lid}) exceeds u32::MAX")))?;
+            op_local_ids.push(local_id);
             let (idx, _) = self.resolve_prim_by_local_id(local_id)?;
             self.check_object_modify_permission(idx)?;
-            if !snapshots.contains_key(&local_id)
-                && let Some(o) = self.world.objects.get(idx)
-            {
-                snapshots.insert(
+            let obj_uuid = self
+                .world
+                .objects
+                .get(idx)
+                .ok_or_else(|| McpError::InvalidParams(format!("prim {local_id} not found")))?
+                .full_id;
+            let num_faces = self.build.num_faces(&self.world, idx).max(1);
+
+            // Verify rollback preconditions before mutating anything.
+            let touches_metadata =
+                kind == "metadata" || (kind == "transform" && (op.get("name").is_some() || op.get("description").is_some()));
+            if touches_metadata && !self.demo && !self.build.props.contains_key(&obj_uuid) {
+                self.send(NetCommand::RequestObjectProperties { handle, object: obj_uuid });
+                return Err(McpError::InvalidParams(format!(
+                    "op[{i}]: object properties for local_id {local_id} are not cached yet for transactional metadata rollback; retry shortly"
+                )));
+            }
+            if kind == "prim_media" {
+                let has_media = self.world.objects.get(idx).is_some_and(|o| {
+                    !o.media_url.is_empty()
+                        || o.te
+                            .as_ref()
+                            .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & crate::build::materials::MF_HAS_MEDIA != 0))
+                });
+                if has_media && self.build.object_media(&self.media, &obj_uuid).is_none() {
+                    self.build.media_get(&self.world, idx);
+                    self.flush_build();
+                    return Err(McpError::InvalidParams(format!(
+                        "op[{i}]: existing media data for local_id {local_id} is not cached yet; retry shortly"
+                    )));
+                }
+            }
+            if kind == "physics" {
+                let has_params = op.get("shape_type").is_some()
+                    || op.get("density").is_some()
+                    || op.get("friction").is_some()
+                    || op.get("restitution").is_some()
+                    || op.get("gravity_multiplier").is_some();
+                if has_params && !self.demo && !self.build.physics.contains_key(&obj_uuid) {
+                    self.build.request_physics_data(handle, obj_uuid);
+                    self.flush_build();
+                    return Err(McpError::InvalidParams(format!(
+                        "op[{i}]: physics parameters for local_id {local_id} are not cached yet for rollback; retry shortly"
+                    )));
+                }
+            }
+
+            let snap = snapshots.entry(local_id).or_insert_with(|| {
+                let o = self.world.objects.get(idx).expect("checked");
+                let props = self.build.props.get(&obj_uuid);
+                let faces_count = num_faces.min(aurora_prim::te::MAX_TES);
+                let mut legacy_faces = Vec::with_capacity(faces_count);
+                for fi in 0..faces_count {
+                    let face_u8 = fi as u8;
+                    let tf_mat_id =
+                        o.te.as_ref()
+                            .and_then(|t| t.faces.get(fi))
+                            .map(|tf| tf.material_id)
+                            .unwrap_or_default();
+                    let pending = self
+                        .build
+                        .ui
+                        .legacy_pending
+                        .get(&(obj_uuid, face_u8))
+                        .filter(|(old, _)| *old == tf_mat_id)
+                        .and_then(|(_, m)| m.clone());
+                    let legacy = pending.or_else(|| {
+                        (!tf_mat_id.is_nil())
+                            .then(|| self.scene.legacy_mats.peek(&tf_mat_id).map(|m| (*m).clone()))
+                            .flatten()
+                    });
+                    legacy_faces.push((face_u8, tf_mat_id, legacy));
+                }
+                PrimSnapshot {
+                    idx,
                     local_id,
-                    PrimSnapshot {
-                        idx,
-                        local_id,
-                        position: o.position,
-                        rotation: o.rotation,
-                        scale: o.scale,
-                        volume: o.volume,
-                        te: o.te.clone(),
-                        media_url: o.media_url.clone(),
-                        gltf_asset: (!o.extra.render_materials.is_empty()).then(|| o.extra.render_materials.clone()),
-                        gltf_overrides: self.world.gltf_overrides.get(&o.key).cloned(),
-                        physics_flags: o.update_flags,
-                    },
-                );
+                    object_uuid: obj_uuid,
+                    position: o.position,
+                    rotation: o.rotation,
+                    scale: o.scale,
+                    volume: o.volume,
+                    te: o.te.clone(),
+                    media_url: o.media_url.clone(),
+                    gltf_asset: (!o.extra.render_materials.is_empty()).then(|| o.extra.render_materials.clone()),
+                    gltf_overrides: self.world.gltf_overrides.get(&o.key).cloned(),
+                    physics_flags: o.update_flags,
+                    physics_params: self.build.physics.get(&obj_uuid).copied(),
+                    name: props.map(|p| p.name.clone()),
+                    description: props.map(|p| p.description.clone()),
+                    media_data: self.build.object_media(&self.media, &obj_uuid).cloned(),
+                    legacy_faces,
+                    was_animated_mesh: super::object_is_animated_mesh(o),
+                    num_faces,
+                    touched_metadata: false,
+                    touched_physics_params: false,
+                    touched_animated_mesh: false,
+                    touched_media: false,
+                    touched_gltf: false,
+                    touched_legacy: false,
+                }
+            });
+            match kind {
+                "metadata" => snap.touched_metadata = true,
+                "transform" if op.get("name").is_some() || op.get("description").is_some() => {
+                    snap.touched_metadata = true;
+                }
+                "physics" => {
+                    snap.touched_physics_params = true;
+                    if op.get("animated_mesh").is_some() {
+                        snap.touched_animated_mesh = true;
+                    }
+                }
+                "prim_media" => snap.touched_media = true,
+                "gltf_material" => snap.touched_gltf = true,
+                "material" => {
+                    if op.get("material_id").is_some() {
+                        snap.touched_gltf = true;
+                    }
+                    if op.get("alpha_mode").is_some() {
+                        snap.touched_legacy = true;
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -426,8 +686,7 @@ impl App {
 
         let mut results = Vec::with_capacity(ops.len());
         let mut applied_ids: Vec<u32> = Vec::new();
-        for (i, op) in ops.iter().enumerate() {
-            let local_id = op["local_id"].as_u64().unwrap() as u32;
+        for (i, (op, local_id)) in ops.iter().zip(op_local_ids).enumerate() {
             let res = self.execute_build_tx_op(op, local_id);
             match res {
                 Ok(v) => {
@@ -609,19 +868,6 @@ impl App {
                 o.te = Some(Arc::clone(te));
                 o.material_dirty = true;
             }
-            match &snap.gltf_overrides {
-                Some(ov) => {
-                    self.world.gltf_overrides.insert(o.key, Arc::clone(ov));
-                }
-                None => {
-                    self.world.gltf_overrides.remove(&o.key);
-                }
-            }
-            if let Some(mats) = &snap.gltf_asset {
-                o.extra.render_materials = mats.clone();
-            } else {
-                o.extra.render_materials.clear();
-            }
         }
         self.send(NetCommand::Build(BuildCmd::Transform {
             handle,
@@ -645,13 +891,101 @@ impl App {
                 texture_entry: packed,
             }));
         }
-        self.send(NetCommand::Build(BuildCmd::SetFlags {
-            handle,
-            local_id: snap.local_id,
-            physics: (snap.physics_flags & crate::build::edits::FLAGS_USE_PHYSICS) != 0,
-            temporary: (snap.physics_flags & crate::build::edits::FLAGS_TEMPORARY_ON_REZ) != 0,
-            phantom: (snap.physics_flags & crate::build::edits::FLAGS_PHANTOM) != 0,
-        }));
+        if snap.touched_metadata {
+            if let Some(name) = &snap.name {
+                if let Some(props) = self.build.props.get_mut(&snap.object_uuid) {
+                    props.name = name.clone();
+                }
+                self.send(NetCommand::Build(BuildCmd::SetName {
+                    handle,
+                    local_ids: vec![snap.local_id],
+                    name: name.clone(),
+                }));
+            }
+            if let Some(desc) = &snap.description {
+                if let Some(props) = self.build.props.get_mut(&snap.object_uuid) {
+                    props.description = desc.clone();
+                }
+                self.send(NetCommand::Build(BuildCmd::SetDescription {
+                    handle,
+                    local_ids: vec![snap.local_id],
+                    description: desc.clone(),
+                }));
+            }
+        }
+        let phys_flag = (snap.physics_flags & crate::build::edits::FLAGS_USE_PHYSICS) != 0;
+        let temp_flag = (snap.physics_flags & crate::build::edits::FLAGS_TEMPORARY_ON_REZ) != 0;
+        let phan_flag = (snap.physics_flags & crate::build::edits::FLAGS_PHANTOM) != 0;
+        if snap.touched_physics_params
+            && let Some(params) = snap.physics_params
+        {
+            self.build.physics.insert(snap.object_uuid, params);
+            self.send(NetCommand::Build(BuildCmd::SetPhysicsParams {
+                handle,
+                local_id: snap.local_id,
+                physics: phys_flag,
+                temporary: temp_flag,
+                phantom: phan_flag,
+                params,
+            }));
+        } else {
+            self.send(NetCommand::Build(BuildCmd::SetFlags {
+                handle,
+                local_id: snap.local_id,
+                physics: phys_flag,
+                temporary: temp_flag,
+                phantom: phan_flag,
+            }));
+        }
+        if snap.touched_media {
+            let restored_media = snap.media_data.clone().unwrap_or_else(|| {
+                let mut faces = Vec::with_capacity(snap.num_faces);
+                faces.resize_with(snap.num_faces, || None);
+                crate::media::entry::ObjectMediaData { version: 0, faces }
+            });
+            self.build.media_update(&self.world, snap.idx, &restored_media);
+            self.build.ui.media_data.insert(snap.object_uuid, restored_media.clone());
+            self.media.set_object_media(snap.object_uuid, restored_media, self.demo);
+        }
+        if snap.touched_gltf {
+            let faces_count = snap.num_faces.min(aurora_prim::te::MAX_TES);
+            let mut updates = Vec::with_capacity(faces_count);
+            for f in 0..faces_count as u8 {
+                let asset = snap
+                    .gltf_asset
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|(fi, _)| *fi == f || *fi == u8::MAX).map(|(_, id)| *id))
+                    .unwrap_or_else(Uuid::nil);
+                let over = snap
+                    .gltf_overrides
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|(fi, _)| *fi == f).map(|(_, ov)| ov.clone()));
+                updates.push(GltfUpdate {
+                    object: snap.idx,
+                    face: f,
+                    asset: Some(asset),
+                    over,
+                });
+            }
+            self.build.gltf_update(&mut self.world, updates);
+        }
+        if snap.touched_legacy {
+            let mut puts = Vec::with_capacity(snap.legacy_faces.len());
+            for (face_u8, tf_mat_id, legacy) in &snap.legacy_faces {
+                self.build
+                    .ui
+                    .legacy_pending
+                    .insert((snap.object_uuid, *face_u8), (*tf_mat_id, legacy.clone()));
+                puts.push((snap.idx, *face_u8, legacy.clone()));
+            }
+            self.build.legacy_put(&self.world, puts);
+        }
+        if snap.touched_animated_mesh {
+            let currently_animated = self.world.objects.get(snap.idx).is_some_and(super::object_is_animated_mesh);
+            if currently_animated != snap.was_animated_mesh {
+                let _ = self.handle_mcp_set_animated_mesh(snap.local_id, snap.was_animated_mesh);
+            }
+        }
         self.flush_build();
     }
 
@@ -753,8 +1087,9 @@ impl App {
         })))
     }
 
-    /// Resolve an inventory item (or direct asset UUID) before applying a texture or material
-    /// to a prim, enforcing attachment RLVa locks and `BuildTool::admit_item`.
+    /// Resolve an inventory item (or admitted asset UUID) before applying a texture or
+    /// material to a prim, enforcing attachment RLVa locks and `BuildTool::admit_item`.
+    /// Arbitrary unowned raw asset UUIDs are refused outside built-in defaults, demo, or god mode.
     pub(super) fn resolve_and_admit_prim_asset(
         &mut self,
         idx: usize,
@@ -764,6 +1099,20 @@ impl App {
     ) -> Result<Uuid, McpError> {
         if crate::build::contents_drop::attachment_locked(&self.world, idx) {
             return Err(McpError::PermissionDenied("RLVa locks this attachment".into()));
+        }
+        const MEDIA_TEXTURE: Uuid = Uuid::from_u128(0x8b5fec65_8d8d_9dc5_cda8_8fdf2716e361);
+        let is_builtin_default = id.is_nil()
+            || (expected_asset_type == 0
+                && matches!(
+                    id,
+                    aurora_prim::te::DEFAULT_TEXTURE
+                        | aurora_prim::te::BLANK_TEXTURE
+                        | aurora_prim::te::TRANSPARENT_TEXTURE
+                        | aurora_prim::te::IMG_DEFAULT
+                        | MEDIA_TEXTURE
+                ));
+        if is_builtin_default {
+            return Ok(id);
         }
         let target_id = crate::world::inventory::actions::original(&self.world.inventory, id).unwrap_or(id);
         if let Some(item) = self.world.inventory.items.get(&target_id).cloned() {
@@ -776,10 +1125,28 @@ impl App {
             self.build
                 .admit_item(&mut self.world, target_id, &[idx])
                 .map_err(|m| McpError::PermissionDenied(m.to_owned()))?;
-            Ok(item.asset_id)
-        } else {
-            Ok(id)
+            return Ok(item.asset_id);
         }
+        // Check if the caller passed a raw asset UUID belonging to an admitted item in inventory.
+        let matching_items: Vec<Uuid> = self
+            .world
+            .inventory
+            .items
+            .values()
+            .filter(|it| it.asset_id == id && it.asset_type == expected_asset_type)
+            .map(|it| it.id)
+            .collect();
+        for item_id in matching_items {
+            if self.build.admit_item(&mut self.world, item_id, &[idx]).is_ok() {
+                return Ok(id);
+            }
+        }
+        if self.demo || self.world.god_level >= crate::world::inventory::actions::GOD_MAINTENANCE {
+            return Ok(id);
+        }
+        Err(McpError::PermissionDenied(format!(
+            "{kind_label} UUID '{id}' is not a built-in default or an admitted item in your inventory"
+        )))
     }
 
     pub(super) fn handle_mcp_prim_set_gltf_material(
@@ -931,6 +1298,72 @@ impl App {
             "faces": target_faces,
             "asset_id": resolved_asset.map(|u| ids.id(u).to_string()),
         })))
+    }
+
+    pub(super) fn start_mcp_prim_set_media(
+        &mut self,
+        local_id: u32,
+        face: u8,
+        clear: bool,
+        spec: Value,
+        reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+    ) {
+        if self.world.main_region.is_none() {
+            let _ = reply_tx.send(Err(McpError::NotInWorld));
+            return;
+        }
+        let (idx, _) = match self.resolve_prim_by_local_id(local_id) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = reply_tx.send(Err(e));
+                return;
+            }
+        };
+        if let Err(e) = self.check_object_modify_permission(idx) {
+            let _ = reply_tx.send(Err(e));
+            return;
+        }
+        let Some(obj) = self.world.objects.get(idx) else {
+            let _ = reply_tx.send(Err(McpError::InvalidParams(format!("prim {local_id} not found"))));
+            return;
+        };
+        let obj_uuid = obj.full_id;
+        let has_existing_media = !obj.media_url.is_empty()
+            || obj
+                .te
+                .as_ref()
+                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & crate::build::materials::MF_HAS_MEDIA != 0));
+        if has_existing_media && self.build.object_media(&self.media, &obj_uuid).is_none() {
+            self.build.media_get(&self.world, idx);
+            self.flush_build();
+            self.mcp_bridge.pending_media_edits.push_back(PendingMediaEdit {
+                local_id,
+                object_uuid: obj_uuid,
+                face,
+                clear,
+                spec,
+                started: Instant::now(),
+                deadline: Duration::from_secs(5),
+                reply_tx,
+            });
+            return;
+        }
+        let resp = self.handle_mcp_prim_set_media(local_id, face, clear, &spec);
+        let _ = reply_tx.send(resp);
+    }
+
+    pub(super) fn poll_mcp_prim_set_media(&mut self) {
+        let now = Instant::now();
+        for p in std::mem::take(&mut self.mcp_bridge.pending_media_edits) {
+            if self.build.object_media(&self.media, &p.object_uuid).is_some() {
+                let resp = self.handle_mcp_prim_set_media(p.local_id, p.face, p.clear, &p.spec);
+                let _ = p.reply_tx.send(resp);
+            } else if now.duration_since(p.started) >= p.deadline {
+                let _ = p.reply_tx.send(Err(McpError::Timeout(p.deadline.as_millis() as u64)));
+            } else {
+                self.mcp_bridge.pending_media_edits.push_back(p);
+            }
+        }
     }
 
     pub(super) fn handle_mcp_prim_set_media(

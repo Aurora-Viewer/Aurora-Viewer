@@ -8,6 +8,7 @@
 //! waiting, or Hold on. Chat, IMs and everything else keep working beneath it.
 
 use super::fonts;
+use super::scroll_area::ScrollArea;
 use super::widgets::{self, ActionKind, action_button};
 use crate::theme::Palette;
 use aurora_mcp::{ApprovalReason, ControlView, HumanMode, PendingApprovalView};
@@ -39,7 +40,7 @@ fn heading(ctx: &egui::Context, text: impl Into<String>, size: f32, color: egui:
 }
 
 fn bounded_label(ui: &mut egui::Ui, id_salt: &str, text: impl Into<String>, size: f32, color: egui::Color32) {
-    egui::ScrollArea::vertical()
+    ScrollArea::vertical()
         .id_salt(id_salt)
         .max_height(MAX_TEXT_HEIGHT)
         .auto_shrink([false, true])
@@ -50,13 +51,12 @@ fn bounded_label(ui: &mut egui::Ui, id_salt: &str, text: impl Into<String>, size
 
 fn localized_approval_summary(reason: &ApprovalReason) -> String {
     match reason {
-        ApprovalReason::PayAvatar { amount } => aurora_i18n::tr!("agent-control-reason-pay-avatar", amount = amount.to_string()).into(),
+        ApprovalReason::PayAvatar { amount } => aurora_i18n::tr!("agent-control-reason-pay-avatar", amount = amount.to_string()),
         ApprovalReason::PayObject { local_id, amount } => aurora_i18n::tr!(
             "agent-control-reason-pay-object",
             local_id = local_id.to_string(),
             amount = amount.to_string()
-        )
-        .into(),
+        ),
         ApprovalReason::AssetUpload => aurora_i18n::tr!("agent-control-reason-asset-upload").into(),
         ApprovalReason::AssetUploadUi => aurora_i18n::tr!("agent-control-reason-asset-upload-ui").into(),
         ApprovalReason::ViewerLoginMenu => aurora_i18n::tr!("agent-control-reason-viewer-login-menu").into(),
