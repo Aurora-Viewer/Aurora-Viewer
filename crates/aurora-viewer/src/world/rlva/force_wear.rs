@@ -155,6 +155,10 @@ impl World {
             if self.rlva.refused_wears.holds(remove, wear) {
                 return true;
             }
+        }
+        // (a repeat skipped above leaves those of the batch it repeats)
+        self.rlva.batch_wears.clear();
+        if let Action::Force { remove, wear } = action {
             let planned = |limit| appearance::plan_limited(&self.inventory, action.clone(), &points, limit).is_ok();
             if !planned(limit) {
                 // (refused for another reason, an outfit still loading, it is
@@ -167,18 +171,23 @@ impl World {
             for request in wear {
                 let item = super::super::inventory::actions::original(&self.inventory, request.item).unwrap_or(request.item);
                 if self.inventory.items.get(&item).is_some_and(|it| it.asset_type == 6) && !points.contains_key(&item) {
-                    self.rlva.requested_wears.insert(item, now);
+                    let earlier = self.rlva.requested_wears.insert(item, now);
+                    self.rlva.batch_wears.push((item, earlier));
                 }
             }
         }
         false
     }
 
-    /// The outfit change of a forced batch failed: its attachments are never
-    /// asked of the region, so none is on its way and a repeat is worth it.
-    pub fn rlva_force_failed(&mut self, attachments: &[aurora_net::AttachRequest]) {
-        for attachment in attachments {
-            self.rlva.requested_wears.remove(&attachment.item_id);
+    /// The outfit change of the last forced batch failed: its attachments are
+    /// never asked of the region, so none is on its way for it and a repeat is
+    /// worth it. One that an earlier batch asked for still is.
+    pub fn rlva_force_failed(&mut self) {
+        for (item, earlier) in std::mem::take(&mut self.rlva.batch_wears) {
+            match earlier {
+                Some(at) => self.rlva.requested_wears.insert(item, at),
+                None => self.rlva.requested_wears.remove(&item),
+            };
         }
     }
 

@@ -4498,9 +4498,24 @@ mod tests {
         assert!(world.rlva.requested_wears.contains_key(&objects[41].id));
         assert!(world.rlva_force_settled(&wear, after(6500)), "not asked twice");
         // the outfit change failed: it never went out
-        let attachments = attachments_for_action(&world.inventory, world.agent_id, &wear);
-        world.rlva_force_failed(&attachments);
+        world.rlva_force_failed();
         assert!(!world.rlva_force_settled(&wear, after(6600)), "asked again after a failure");
+        // a second batch with the same object fails: the first is still on its way
+        let both = Action::Force {
+            remove: Vec::new(),
+            wear: [40, 41]
+                .map(|id: usize| WearRequest {
+                    item: objects[id].id,
+                    replace: false,
+                    point: 0,
+                })
+                .to_vec(),
+        };
+        assert!(!world.rlva_force_settled(&both, after(6700)));
+        world.rlva_force_failed();
+        assert_eq!(world.rlva.requested_wears.get(&objects[41].id), Some(&after(6600)));
+        assert!(!world.rlva.requested_wears.contains_key(&objects[40].id));
+        assert!(world.rlva_force_settled(&wear, after(6800)), "the first one stands for its repeat");
     }
 
     /// The bridge item: on while it is worn, whether the COF links it or not,
