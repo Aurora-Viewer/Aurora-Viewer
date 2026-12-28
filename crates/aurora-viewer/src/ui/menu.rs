@@ -71,6 +71,8 @@ enum End<'a> {
     CheckKeys(bool, &'a str),
     /// A small label in the brand teal (a suggestion).
     Tag(&'a str),
+    /// Room for a switch of its own (`item_switch`).
+    Switch,
 }
 
 /// Rows of the menu opened with [`popup_at`], for the hover sounds of the
@@ -1019,7 +1021,10 @@ fn row_presented(
         End::CheckKeys(..) => CHECK_ROOM,
         _ => 0.0,
     };
-    let right = keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room);
+    let right = match end {
+        End::Switch => SWITCH_ROOM,
+        _ => keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room),
+    };
     let beside = PAD + ICON + PAD + right + PAD;
     // wider than its window (a window outside the viewer's, made narrow,
     // `fitted`) or than its menu of a set width (`fixed_width`): the row
@@ -1118,7 +1123,7 @@ fn row_presented(
     super::widgets::paint_row_text(painter, galley, rect.left() + PAD + ICON + PAD, rect.center().y, ink);
     let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(PAD + 6.0, 0.0), Vec2::splat(12.0));
     match end {
-        End::None | End::Check(false) => {}
+        End::None | End::Check(false) | End::Switch => {}
         End::Caret => paint_icon(painter, "caret-right-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
         End::Down => paint_icon(painter, "caret-down-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
         End::Check(true) => paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim }),
@@ -1416,6 +1421,9 @@ pub(crate) fn editable_submenu(
 /// Horizontal room inside a tag.
 const TAG_PAD: f32 = 6.0;
 
+/// A row's switch (`item_switch`) and the space on both its sides.
+const SWITCH_ROOM: f32 = super::widgets::SWITCH_SIZE.x + PAD * 2.0;
+
 /// Entry with a detail at its right end (where a landmark leads); true when
 /// clicked (the menu closes).
 pub fn item_detail(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str) -> bool {
@@ -1684,6 +1692,50 @@ pub fn toggle_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut boo
         *on = !*on;
     }
     clicked
+}
+
+/// Entry with a switch of its own at the right end (the photo mode's dock:
+/// press a button, or show it): true when its name is clicked, which closes
+/// the menu; its switch flips `on` and leaves it open. Not `enabled`, the name
+/// is greyed, with `tip` saying why, and the switch still works. Neither keeps
+/// the keyboard: Enter stays the shutter's.
+pub(crate) fn item_switch(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, tip: &str, on: &mut bool) -> bool {
+    use super::widgets::{SWITCH_SIZE, switch_face};
+    let p = &p.window();
+    let mut name = row(ui, p, icon, label, enabled, End::Switch, false);
+    let place = egui::Rect::from_center_size(name.rect.right_center() - Vec2::new(PAD + SWITCH_SIZE.x * 0.5, 0.0), SWITCH_SIZE);
+    // (over the row, whose own click ends where it starts)
+    let zone = egui::Rect::from_min_max(egui::pos2(place.left() - PAD, name.rect.top()), name.rect.max);
+    let switch = ui
+        .interact(zone, name.id.with("switch"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if switch.clicked() {
+        *on = !*on;
+        switch.surrender_focus();
+    }
+    let t = ui.ctx().animate_bool_responsive(switch.id, *on);
+    switch_face(ui, p, place, 14.0, t, *on, true);
+    if !tip.is_empty() {
+        name = name.on_hover_text(tip);
+    }
+    let clicked = name.clicked() && enabled;
+    if clicked {
+        name.surrender_focus();
+        ui.close();
+    }
+    clicked
+}
+
+/// The width of a menu whose rows are `item_switch` of these `labels`: each
+/// whole.
+pub(crate) fn switch_width<'a>(ctx: &egui::Context, labels: impl Iterator<Item = &'a str>) -> f32 {
+    let font = FontId::proportional(12.5);
+    let widest = labels
+        .map(|label| {
+            ctx.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE).size().x) // theme-guard: content — only measured
+        })
+        .fold(0.0, f32::max);
+    (PAD * 3.0 + ICON + widest + SWITCH_ROOM).ceil().max(MIN_W)
 }
 
 /// Entry opening a sub-menu on hover (▸). A disabled sub-menu does not open.

@@ -6871,6 +6871,11 @@ impl App {
 
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
+        // the photo dock's right-click menu closes first: a path the Director
+        // takes, a playback or a light held go on under it
+        if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.dock_menu_escape() {
+            return;
+        }
         // a studio light's handle let go: it goes back where it was
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.placed_escape() {
             return;
