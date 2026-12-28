@@ -874,10 +874,19 @@ impl ChatUi {
     /// The user opens `conversation` (None = nearby chat): a close of its own
     /// window that still waits (the window outside closed while the interface
     /// is hidden) is over. A call or a message that shows it leaves the close.
-    pub fn drop_waiting_close(&self, ctx: &egui::Context, conversation: Option<uuid::Uuid>) {
+    fn drop_waiting_close(&self, ctx: &egui::Context, conversation: Option<uuid::Uuid>) {
         if let Some(floater) = self.popped.floater(conversation) {
             super::widgets::drop_close(ctx, floater);
         }
+    }
+
+    /// A notification of the nearby chat clicked: its own window, when it has
+    /// one, is shown from now on, the keyboard left where it is. Not at its
+    /// next draw: a logout may come first, and the window's state is saved
+    /// there (`App::remember_chat_windows`).
+    pub fn show_nearby_window(&mut self, ctx: &egui::Context) {
+        self.drop_waiting_close(ctx, None);
+        self.popped.raise(None, false);
     }
 
     /// The chat island's button with the nearby chat in its own window:

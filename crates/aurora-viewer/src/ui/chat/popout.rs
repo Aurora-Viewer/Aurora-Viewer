@@ -1,10 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, llui/llfloater.cpp,
+//   [Firestorm] newview/fsfloaterim.cpp, newview/fsfloaterim.h, llui/llfloater.cpp,
 //   llui/llfloater.h, llui/llmultifloater.cpp, llui/llmultifloater.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
@@ -17,7 +17,7 @@
 //   [Second Life viewer] newview/llfloaterimnearbychat.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
 //   newview/skins/default/xui/en/floater_fs_im_session.xml
 //     no copyright line in its header: the sources' authors
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -1365,7 +1365,7 @@ mod tests {
             }),
             ("a notification of the desktop clicked", |kit, ctx| {
                 kit.world.social.focus_im = Some(Uuid::nil());
-                kit.st.drop_waiting_close(ctx, None);
+                kit.st.show_nearby_window(ctx);
             }),
         ];
         for style in STYLES {
@@ -1394,6 +1394,18 @@ mod tests {
             settle(&mut frames, &mut kit);
             assert!(!drawn(&frames, &source) && !kit.st.popped.shown(None), "{style:?}: closed");
         }
+    }
+
+    /// A click on a desktop notification while the interface is hidden: the
+    /// nearby chat counts as shown at once, for a logout before the next draw.
+    #[test]
+    fn a_notification_clicked_shows_the_nearby_chat_before_it_is_drawn() {
+        let (mut kit, mut frames, source) = detached_fixture(ChatStyle::Aurora, false);
+        close(&mut frames, &mut kit, &source, true);
+        assert!(!kit.st.popped.shown(None));
+        kit.st.show_nearby_window(&frames.ctx.clone());
+        assert!(kit.st.popped.shown(None));
+        assert!(!kit.st.popped.focus_requested(None), "the keyboard stays where it is");
     }
 
     /// A conference keeps its window's floater when the server gives it its

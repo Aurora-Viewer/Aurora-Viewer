@@ -535,7 +535,7 @@ impl App {
                 Some(Open::NearbyChat) => {
                     self.world.social.focus_im = Some(uuid::Uuid::nil());
                     self.world.social.focus_im_to_type = false;
-                    self.chat_ui.drop_waiting_close(&self.egui_ctx, None);
+                    self.chat_ui.show_nearby_window(&self.egui_ctx);
                     crate::ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
                 }
                 Some(Open::Notifications) => self.notif_ui.open = true,
