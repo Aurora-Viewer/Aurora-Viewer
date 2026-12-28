@@ -210,7 +210,8 @@ impl TextureStreamer {
         self.to_lower = share.to_lower();
         self.stats.target_bytes = room.target;
         self.stats.pressure = step;
-        let near = card.budget > 0 && card.usage >= card.budget - card.budget / 10;
+        // (`texture_budget::room_for_meshes` says how far both are)
+        let near = card.budget > 0 && card.usage >= texture_budget::guarded_from(card.budget);
         self.guards = self.adaptive.enabled && !self.full_resolution && !self.background.away() && (short || near);
         let (before, at) = self.pressure_told.unzip();
         let before = before.unwrap_or(0);

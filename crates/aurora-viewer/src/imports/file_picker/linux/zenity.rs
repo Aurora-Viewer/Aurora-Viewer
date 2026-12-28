@@ -39,7 +39,7 @@ pub(super) fn select(request: &Request, cancellation: &Cancellation) -> io::Resu
             .arg("--file-filter")
             .arg(format!("{} | {}", request.label, patterns.join(" ")));
     }
-    let mut child = Picker(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+    let mut child = Picker(aurora_child::spawn(command.stdout(Stdio::piped()).stderr(Stdio::null()))?);
     let mut stdout = child
         .0
         .stdout

@@ -48,7 +48,7 @@ use super::decode_queue::{Again, DecodeQueue, Filed};
 use super::fetch_priority;
 use super::jobs::{AlphaKind, Crew, JobResult, Jobs, SculptMap, Trash};
 use super::legacy_mat::alpha_mode;
-use super::texture_budget::{self, Foreground, Pressure, Recovery};
+use super::texture_budget::{self, Film, Foreground, Pressure, Recovery};
 use super::texture_early::{self as early, FINISHED, Held, Moment, Picture};
 use super::texture_level;
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
@@ -2112,6 +2112,19 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
     }
 }
 
+/// Whether the picture in `slot` has an alpha channel (`has_alpha_channel`).
+fn set_slot_alpha_channel(channels: &mut Vec<bool>, generation: &mut u64, changes: &mut Vec<u32>, slot: u32, has: bool) {
+    let i = slot as usize;
+    if i >= channels.len() {
+        channels.resize(i + 1024, false);
+    }
+    if channels[i] != has {
+        channels[i] = has;
+        *generation += 1;
+        changes.push(slot);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReductionReason {
     MaxResolution,
@@ -2275,6 +2288,9 @@ pub struct TextureStreamer {
     share: Option<Share>,
     /// With the share: the geometry holds back as well.
     guards: bool,
+    /// Bytes that the meshes may take more before it does
+    /// (`texture_budget::room_for_meshes`).
+    pub(super) mesh_room: Option<u64>,
     /// The pressure that the log was last told, and when.
     pressure_told: Option<(u8, Instant)>,
     /// Memory pressure step (texture_budget.rs), decided in `maintain`.
@@ -2284,8 +2300,12 @@ pub struct TextureStreamer {
     background: texture_budget::Background,
     in_front: bool,
     minimized: bool,
-    /// The Director films the view (`texture_budget::Background::filmed`).
-    filming: bool,
+    /// What the Director makes of the view
+    /// (`texture_budget::Background::shown_as`), and whether a live recording
+    /// behind has been short of memory for too long.
+    film: Film,
+    film_short: texture_budget::FilmShort,
+    film_stops: bool,
     /// Gaming mode (app/gaming_mode.rs): the textures go back after a
     /// minimised window's second, the avatars' bakes too
     /// (`set_stepped_back`).
@@ -2896,12 +2916,15 @@ impl TextureStreamer {
             hope: None,
             share: fit::share(),
             guards: false,
+            mesh_room: None,
             pressure_told: None,
             pressure: Pressure::new(Instant::now()),
             background: texture_budget::Background::default(),
             in_front: true,
             minimized: false,
-            filming: false,
+            film: Film::None,
+            film_short: Default::default(),
+            film_stops: false,
             stepped_back: false,
             peers: Default::default(),
             video_usage: 0,
@@ -3154,6 +3177,21 @@ impl TextureStreamer {
         Some(self.alpha_channel_by_slot.get(slot).copied().unwrap_or(false))
     }
 
+    /// `has_alpha_channel`, where the pictures this viewer paints itself and
+    /// never downloads are always known (the transparent ones have it, blank
+    /// and the default grey do not), and one the full texture table draws
+    /// white is not known yet.
+    pub fn picture_alpha(&self, id: &Uuid) -> Option<bool> {
+        if reserved_slot(id).is_some() {
+            return Some(is_builtin_transparent(id));
+        }
+        // (a local picture asked for before its file was there keeps that entry)
+        if !self.local_slots.contains_key(id) && self.entries.get(id).is_some_and(|e| e.slot == NO_SLOT) {
+            return None;
+        }
+        self.has_alpha_channel(id)
+    }
+
     /// Alpha mode of a face with no stored material, from the format of its
     /// diffuse (LLPanelFace::createDefaultMaterial): one rule for the build
     /// panel and for a local normal or specular map's material.
@@ -3334,6 +3372,14 @@ impl TextureStreamer {
                     &mut self.alpha_changes,
                     slot,
                     made.alpha,
+                );
+                // (the demo's opaque pictures count as made without the channel)
+                set_slot_alpha_channel(
+                    &mut self.alpha_channel_by_slot,
+                    &mut self.generation,
+                    &mut self.alpha_changes,
+                    slot,
+                    made.alpha != AlphaKind::Opaque,
                 );
                 if short {
                     // (its pick mask waits with it: clicks hit the solid
@@ -3604,6 +3650,7 @@ impl TextureStreamer {
         self.uploads = Default::default();
         self.share = self.share.take().map(|_| Share::default());
         self.guards = false;
+        self.mesh_room = None;
         self.foreground = Foreground::default();
         self.reserve = 0;
         self.pending_scenery = 0;
@@ -4177,13 +4224,14 @@ impl TextureStreamer {
     }
     pub fn register_local_image(&mut self, id: Uuid, slot: u32, alpha: AlphaKind, has_alpha: bool) {
         set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
-        if let Some(channel) = self.alpha_channel_by_slot.get_mut(slot as usize)
-            && *channel != has_alpha
-        {
-            *channel = has_alpha;
-            self.generation += 1;
-            self.alpha_changes.push(slot);
-        }
+        // (the list is empty at start-up and after a device loss, and grows here)
+        set_slot_alpha_channel(
+            &mut self.alpha_channel_by_slot,
+            &mut self.generation,
+            &mut self.alpha_changes,
+            slot,
+            has_alpha,
+        );
         self.set_local_slot(id, slot);
     }
 
@@ -6652,14 +6700,13 @@ impl TextureStreamer {
                 self.generation += 1;
                 self.alpha_changes.push(e.slot);
             }
-            if slot >= self.alpha_channel_by_slot.len() {
-                self.alpha_channel_by_slot.resize(slot + 1024, false);
-            }
-            if self.alpha_channel_by_slot[slot] != u.alpha_channel {
-                self.alpha_channel_by_slot[slot] = u.alpha_channel;
-                self.generation += 1;
-                self.alpha_changes.push(e.slot);
-            }
+            set_slot_alpha_channel(
+                &mut self.alpha_channel_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                e.slot,
+                u.alpha_channel,
+            );
             u.retire(&mut self.trash);
         }
         if self.uploads.len() > 0 {
@@ -6966,11 +7013,23 @@ impl TextureStreamer {
 
     /// The window's state, each frame: whether it has the focus, whether it
     /// is minimised (`press` gives the textures back behind,
-    /// texture_budget::Background), and whether the Director films its view.
-    pub fn set_window_state(&mut self, in_front: bool, minimized: bool, filming: bool) {
+    /// texture_budget::Background), and what the Director makes of its view.
+    pub fn set_window_state(&mut self, in_front: bool, minimized: bool, film: Film) {
         self.in_front = in_front;
         self.minimized = minimized;
-        self.filming = filming;
+        self.film = film;
+        if film != Film::Live {
+            // (here and not at the next reading: a recording begun before it
+            // would go on counting from the last one's)
+            self.film_short = Default::default();
+            self.film_stops = false;
+        }
+    }
+
+    /// The live recording is to stop: behind, the viewer stays past the
+    /// driver's budget (`texture_budget::FilmShort`).
+    pub fn film_stops(&self) -> bool {
+        self.film_stops
     }
 
     /// Gaming mode is on (app/gaming_mode.rs): the world is not drawn, and
@@ -7037,6 +7096,11 @@ impl TextureStreamer {
         }
     }
 
+    /// The window is behind, and its textures went for that.
+    pub(super) fn behind(&self) -> bool {
+        self.background.away()
+    }
+
     pub(super) fn guarding_memory(&self) -> bool {
         self.guards || self.foreground.stage != Recovery::Normal
     }
@@ -7071,12 +7135,10 @@ impl TextureStreamer {
             ..v
         });
         let load = self.gpu.get();
-        let over = match (self.card_total, load.adapter_used) {
-            (Some(total), Some(held)) if self.card_sharing => crate::gpu_load::oversubscribed(total, held, self.video_usage),
-            _ => 0,
-        };
+        let programs = self.card_total.zip(load.adapter_used).filter(|_| self.card_sharing);
+        let over = programs.map_or(0, |(total, held)| crate::gpu_load::oversubscribed(total, held, self.video_usage));
+        let steady = self.share.is_some() && renderer.geometry.grows_in_place();
         let target = texture_budget::forced_target().unwrap_or_else(|| {
-            let steady = self.share.is_some() && renderer.geometry.grows_in_place();
             let target = texture_budget::texture_target(setting, used, shared, steady);
             let cap = self.relief.update(load.seq, used, over);
             self.target_ramp.update(texture_budget::relieve(target, cap), now)
@@ -7088,7 +7150,9 @@ impl TextureStreamer {
         // again once in front (LLViewerTexture::updateClass,
         // texture_budget::Background)
         let crowded = video.is_some_and(|v| v.usage > v.budget);
-        let (in_front, minimized) = self.background.filmed(self.in_front, self.minimized, self.filming, crowded);
+        let (in_front, minimized) = self.background.shown_as(self.in_front, self.minimized, self.film, crowded);
+        let recorded_behind = self.film == Film::Live && (!self.in_front || self.minimized);
+        self.film_stops = self.film_short.update(now, recorded_behind.then_some(crowded));
         // (gaming mode counts as minimised, `set_stepped_back`)
         let minimized = minimized || self.stepped_back;
         let away = self.background.update(now, in_front, minimized, crowded);
@@ -7139,6 +7203,9 @@ impl TextureStreamer {
                 refused: renderer.textures.page_failures(),
             };
             let short = self.press_share(now, card);
+            let wants = self.share.as_ref().map_or(0, Share::wants);
+            let left = programs.map(|(total, held)| crate::gpu_load::left(total, held));
+            self.mesh_room = texture_budget::room_for_meshes(used, wants, shared, steady, left);
             renderer.textures.set_recovery_target(short.then_some(self.stats.target_bytes));
             renderer.textures.set_eager_compaction(short);
             // (by the card and not by the setting: what the meshes give back
@@ -10114,6 +10181,51 @@ mod tests {
     }
 
     #[test]
+    fn the_alpha_of_a_picture_without_a_slot_is_not_known() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        let mut full = entry(Some(0), 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None);
+        s.entries.insert(id, entry(Some(0), 0.0));
+        assert_eq!(s.picture_alpha(&id), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::BLANK_TEXTURE), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::TRANSPARENT_TEXTURE), Some(true));
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_over_an_entry_without_a_slot() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        s.alpha_channel_by_slot = vec![false; 40];
+        let mut full = entry(None, 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None, "its file is not there yet");
+        for has_alpha in [true, false] {
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            assert_eq!(s.picture_alpha(&id), Some(has_alpha));
+        }
+        s.unregister_local(&id);
+        assert_eq!(s.picture_alpha(&id), None, "its file is gone again");
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_in_a_slot_past_the_end_of_the_list() {
+        for has_alpha in [true, false] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            assert!(s.alpha_channel_by_slot.is_empty());
+            let id = Uuid::from_u128(1);
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            let before = s.picture_alpha(&id);
+            // another upload, into a later slot, makes the list longer
+            set_slot_alpha_channel(&mut s.alpha_channel_by_slot, &mut s.generation, &mut s.alpha_changes, 5000, true);
+            assert_eq!((before, s.picture_alpha(&id)), (Some(has_alpha), Some(has_alpha)));
+        }
+    }
+
+    #[test]
     fn creator_local_alpha_format_follows_gpu_registration_and_reload() {
         let mut s = TextureStreamer::new(PathBuf::new());
         let id = Uuid::from_u128(1);
@@ -11621,6 +11733,25 @@ mod tests {
         current.epoch = fresh;
         s.uploads.push(current, shows(true, 1.0));
         assert_eq!(s.uploads.pop(&mut s.trash).unwrap().epoch, fresh);
+    }
+
+    #[test]
+    fn a_recording_begun_right_after_a_stopped_one_counts_its_own_time() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let t0 = Instant::now();
+        let reading = |s: &mut TextureStreamer, n: u32| {
+            s.film_stops = s.film_short.update(t0 + BUDGET_EVERY * n, Some(true));
+            s.film_stops()
+        };
+        s.set_window_state(false, false, Film::Live);
+        let stopped = (0..).find(|&n| reading(&mut s, n)).expect("it stops");
+        s.set_window_state(false, false, Film::Live);
+        assert!(s.film_stops(), "until the recording has ended");
+        // it ends and the next one begins, no reading of the memory between
+        s.set_window_state(false, false, Film::None);
+        assert!(!s.film_stops());
+        s.set_window_state(false, false, Film::Live);
+        assert!(!reading(&mut s, stopped + 1));
     }
 
     #[test]

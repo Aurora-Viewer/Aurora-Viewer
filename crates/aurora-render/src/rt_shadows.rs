@@ -2763,6 +2763,23 @@ pub(crate) struct ParamsU {
     pub soft: [f32; 4],
 }
 
+impl ParamsU {
+    /// Where `mode` says the avatars' top level is traced (`mode.w`).
+    const POSED: usize = 3;
+
+    /// Whether the posed top level is traced this frame: when it holds a
+    /// skeleton or a moving face. Kept in the constants, which a photo's
+    /// later rounds write again whole (`RtShadows::retrace`): left out of
+    /// them, the avatars cast their shadow in the first round of 32 alone,
+    /// and a photo showed next to none of it (#5864).
+    fn trace_posed(&mut self, skeletons: usize, moving: usize) -> bool {
+        let traced = skeletons > 0 || moving > 0;
+        self.mode[Self::POSED] = if traced { 1.0 } else { 0.0 };
+
+        traced
+    }
+}
+
 /// The tangent of the radius of the sun's or the moon's disc as the traced
 /// shadows take it: half a degree, about twice the real one, so a
 /// penumbra is a centimetre wide per 60 cm from what casts it (the Legacy
@@ -3197,6 +3214,10 @@ struct Ab {
     hair: bool,
     /// `glowmap`: a hit's emission by its emissive map.
     glow_map: bool,
+    /// `ambiance`: the traced ambient weighed by the sky's probe ambiance.
+    ambiance: bool,
+    /// `bounce`: the bounced light is of the light that arrives alone.
+    bounce: bool,
     /// `grain`: the reflections' roughness on a normal map's fine grain.
     grain: bool,
     /// `steady`: the mirror rays' memory where the normal turns fast.
@@ -3245,6 +3266,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         strands: false,
         hair: false,
         glow_map: false,
+        ambiance: false,
+        bounce: false,
         grain: false,
         steady: false,
         mask: false,
@@ -3275,6 +3298,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
             "glowmap" => ab.glow_map = true,
+            "ambiance" => ab.ambiance = true,
+            "bounce" => ab.bounce = true,
             "grain" => ab.grain = true,
             "steady" => ab.steady = true,
             "mask" => ab.mask = true,
@@ -3513,6 +3538,19 @@ fn ab_glow_map_off() -> bool {
     ab_out().is_some_and(|ab| ab.glow_map)
 }
 
+/// What the shaders take of the traced global illumination's shares this
+/// frame ([`crate::gi::traced_shares`]): all of a face's ambient and the
+/// kept ambient bounced, as they were, while `ambiance` is taken out; the
+/// kept ambient bounced and weighed by the ambient's share while `bounce`
+/// is.
+pub(crate) fn traced_ambient(kept: f32) -> f32 {
+    let out = ab_out();
+    if out.is_some_and(|ab| ab.ambiance) {
+        return 1.0;
+    }
+    crate::gi::traced_shares(kept, !out.is_some_and(|ab| ab.bounce))
+}
+
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
 /// in the alternation's first half and off in its second, the others as a
 /// launch without it has them.
@@ -3677,6 +3715,29 @@ struct TracedLightU {
     /// zero for a point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
+    /// A projector's direction and the depth of its frustum, then its
+    /// image's texture slot, its ambiance and its focus: what a hit of the
+    /// indirect light or of a reflection is lit by (rt_light.wgsl
+    /// `projector_light`); zero for a point light.
+    aim: [f32; 4],
+    image: [f32; 4],
+    /// How far a projector turned since last frame (rt_gi.wgsl
+    /// `lamp_step`): x its direction, y about that direction; zero for a
+    /// point light.
+    turn: [f32; 4],
+}
+
+impl TracedLightU {
+    /// Whether its light went anywhere since last frame.
+    fn moved(&self) -> bool {
+        self.source[2] > 0.0 || self.turn[0] > 0.0 || self.turn[1] > 0.0
+    }
+
+    /// Where it stands, with no motion since last frame.
+    fn hold(&mut self) {
+        self.source[2] = 0.0;
+        self.turn = [0.0; 4];
+    }
 }
 
 /// The most lights of the frame's list (the frame uniform's).
@@ -3719,12 +3780,14 @@ struct Lights {
     sun_asks: wgpu::Buffer,
     sun_list: SunList,
     denoise: Denoise,
-    /// The lights listed this frame (the timer's log counts them).
+    /// The lights listed this frame ([`shadow_casters`]; the timer's log
+    /// counts them), and the buffer the passes read them from.
     listed: Vec<TracedLightU>,
+    casters: wgpu::Buffer,
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
     /// history.
-    places: HashMap<u32, glam::Vec3>,
+    places: HashMap<u32, LampPlace>,
     /// The lamps that came, went or changed: the history lets go there.
     changes: crate::rt_light_changes::LightChanges,
     timer: Option<Timer>,
@@ -4353,6 +4416,12 @@ pub(crate) struct TraceLight<'a> {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// `RtTuning::larger_bounce`: those reflected faces take the larger of
+    /// that light and the reflection probes', as the view's pixels do.
+    pub larger_bounce: bool,
+    /// How much of a face's ambient the traced global illumination gives
+    /// ([`traced_ambient`]).
+    pub traced_ambient: f32,
     /// Where the hits find the lying snow (rt_hit_light.rs `snow_rows`),
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
@@ -4373,6 +4442,8 @@ impl TraceLight<'_> {
             self.sky_horizon,
             self.ground_color,
         ]);
+        // (rt_light.wgsl `sky_reach`)
+        lit[2][3] = self.traced_ambient;
         // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
         lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
@@ -4389,6 +4460,7 @@ impl TraceLight<'_> {
             zenith: rgb(self.sky_zenith),
             horizon: rgb(self.sky_horizon),
             ground: rgb(self.ground_color),
+            share: self.traced_ambient,
         }
     }
 }
@@ -5065,12 +5137,7 @@ impl RtShadows {
             rebased: 0,
             cpu: Cpu::default(),
             frame: 0,
-            lamps: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("rt lights list"),
-                size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            lamps: lamp_list(device, "rt lights list"),
             lamps_count: 0,
             lamps_moved: false,
             sun: ParamsU::zeroed(),
@@ -6575,15 +6642,17 @@ impl RtShadows {
             })
             .collect();
         let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
-        let moving = movers.len();
+        // those the posed top level holds: none when the memory refused it,
+        // and the passes then read the scene's in its place (`Poser::traced`)
+        let moving = self.poser.movers;
         drop(movers);
         part(3);
-        self.posed_live = skeletons > 0 || moving > 0;
+        self.posed_live = self.sun.trace_posed(skeletons, moving);
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
             &self.buffer,
-            (std::mem::offset_of!(ParamsU, mode) + 12) as u64,
-            bytemuck::bytes_of(&if self.posed_live { 1.0f32 } else { 0.0 }),
+            (std::mem::offset_of!(ParamsU, mode) + ParamsU::POSED * std::mem::size_of::<f32>()) as u64,
+            bytemuck::bytes_of(&self.sun.mode[ParamsU::POSED]),
         );
         self.stats = RtStats {
             instances: self.scene_instances + self.merged_faces + moving,
@@ -7317,9 +7386,9 @@ impl SunMorePass {
 
 /// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
 /// unless a whole number from 1 to 3600), are even: the half of
-/// `AURORA_RT_SUN_MORE_PASS=alt` and of `AURORA_RT_GLASS=alt` that draws as
-/// before.
-fn alt_even() -> bool {
+/// `AURORA_RT_SUN_MORE_PASS=alt`, of `AURORA_RT_GLASS=alt` and of
+/// `AURORA_SHADOW_OCCLUSION=alt` that draws as before.
+pub(crate) fn alt_even() -> bool {
     static SECONDS: OnceLock<u64> = OnceLock::new();
     let seconds = *SECONDS.get_or_init(|| {
         std::env::var("AURORA_ALT_SECONDS")
@@ -7998,6 +8067,7 @@ impl Lights {
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
             },
             listed: Vec::new(),
+            casters: lamp_list(device, "rt lights casters"),
             places: HashMap::new(),
             changes: crate::rt_light_changes::LightChanges::default(),
             timer: Timer::new(device, queue, 5),
@@ -8153,28 +8223,50 @@ fn posed_build_named(value: Option<&str>) -> wgpu::AccelerationStructureFlags {
     }
 }
 
-/// How many of the frame's first lights cast traced shadows, as
-/// Preferences set it: common.wgsl `shared_light` leaves the others
-/// unshadowed (the frame's `light_mode.z`, renderer.rs).
+/// How many of the frame's lights cast traced shadows, as Preferences set
+/// it (lamp_casters.rs, which has them come and go smoothly): common.wgsl
+/// `shared_light` leaves the others unshadowed.
 pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
-/// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
-/// order, as many as cast traced shadows ([`traced_count`]); `places` is
-/// where each was last frame, then where it is. A projector whose shadows
-/// are off is listed (the lights keep their place) but never drawn
-/// (`source.y` 2, rt_lights.wgsl `light_target`).
-fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, glam::Vec3>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
+/// Where a light is, where a projector points and the top of its image.
+type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
+
+/// The frame's lights as the traced passes read them, in the frame uniform's
+/// order, all of them: the hits of the indirect light and of the reflections
+/// are lit by each (rt_hit_plan.wgsl sends one ray at a hit, or four, however
+/// many lamps there are), and the view's own shadows take some of them
+/// ([`shadow_casters`]). With as many as cast traced shadows, a room of
+/// twenty lamps kept the bounce of the eight nearest the camera, others as
+/// the view turned. `places` is where each was last frame and how it was
+/// turned, then where it is. A projector whose shadows are off is listed
+/// (the lights keep their place) but never drawn (`source.y` 2,
+/// rt_lights.wgsl `light_target`).
+fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, LampPlace>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
-        .take(traced_count(tuning))
+        .take(MAX_TRACED_LIGHTS)
         .map(|l| {
-            let mut moved = 0.0;
+            let aim = l.projector.map_or(glam::Vec3::ZERO, |p| p.direction);
+            let up = l.projector.map_or(glam::Vec3::ZERO, |p| p.up);
+            let (mut moved, mut turned, mut rolled) = (0.0, 0.0, 0.0);
             if l.source_id != 0 {
-                moved = before.get(&l.source_id).map_or(0.0, |was| was.distance(l.position));
-                places.insert(l.source_id, l.position);
+                if let Some((at, was, top)) = before.get(&l.source_id) {
+                    (moved, turned) = (at.distance(l.position), was.distance(aim));
+                    // about its own direction alone (past a quarter turn, all
+                    // of it): `turned` leaves the top of its image in the
+                    // plane it was in
+                    // (nothing where it stands: the product alone leaves
+                    // a rounding, and any motion reads as a lamp that moves)
+                    rolled = match top.dot(up) {
+                        _ if *top == up => 0.0,
+                        d if d < 0.0 => 1.0,
+                        _ => top.dot(aim.cross(up)).abs(),
+                    };
+                }
+                places.insert(l.source_id, (l.position, aim, up));
             }
             TracedLightU {
                 pos_radius: l.position.extend(l.radius).to_array(),
@@ -8191,9 +8283,47 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
                 apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(p.light_radius).to_array()),
+                aim: l.projector.map_or([0.0; 4], |p| p.direction.extend(p.range).to_array()),
+                image: l.projector.map_or([0.0; 4], |p| [p.texture as f32, p.ambiance, p.focus, 0.0]),
+                turn: l.projector.map_or([0.0; 4], |_| {
+                    [turned, rolled, 0.0, 0.0].map(|by| if by.is_finite() { by } else { 0.0 })
+                }),
             }
         })
         .collect()
+}
+
+/// `lamps` ([`traced_lights`]) as the view's own shadows are traced
+/// (rt_lights.wgsl): up to the last that casts, each lighting by the share of
+/// its shadow it casts, so that the tracer draws it by that much.
+fn shadow_casters(lamps: &[TracedLightU], casters: &crate::lamp_casters::LampCasters) -> Vec<TracedLightU> {
+    let mut lamps = lamps[..lamps.len().min(casters.listed())].to_vec();
+    for (i, lamp) in lamps.iter_mut().enumerate() {
+        let cast = casters.cast(i);
+        for c in &mut lamp.color_falloff[..3] {
+            *c *= cast;
+        }
+    }
+    lamps
+}
+
+fn lamp_list(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The lights of each screen column (light_tiles.rs), those of `set` alone.
+fn columns_of(mut columns: [[u32; 4]; crate::light_tiles::TILES / 2], set: [u32; 2]) -> [[u32; 4]; crate::light_tiles::TILES / 2] {
+    for pair in &mut columns {
+        for (k, word) in pair.iter_mut().enumerate() {
+            *word &= set[k % 2];
+        }
+    }
+    columns
 }
 
 impl RtShadows {
@@ -8283,6 +8413,7 @@ impl RtShadows {
         t: &Targets,
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
+        casters: &crate::lamp_casters::LampCasters,
         depth: &wgpu::TextureView,
         layer_drawn: bool,
         legacy_ao: u8,
@@ -8295,28 +8426,39 @@ impl RtShadows {
         let scene_group = self.scene_group(device, scene);
         // the frame's lights, for the hits the reflections and the indirect
         // light shade too (a photo's later rounds have the first's)
-        let lamps = match (round.first(), self.lights.as_mut()) {
-            (false, Some(l)) if l.points => self.lamps_still.clone(),
-            (false, _) => Vec::new(),
-            (true, Some(l)) => traced_lights(point_lights, &mut l.places, tuning),
-            (true, None) => traced_lights(point_lights, &mut HashMap::new(), tuning),
-        };
         if round.first() {
+            let lamps = match self.lights.as_mut() {
+                Some(l) => traced_lights(point_lights, &mut l.places, tuning),
+                None => traced_lights(point_lights, &mut HashMap::new(), tuning),
+            };
+            // the lamps whose shadows the view traces, in a list of their own
+            if let Some(l) = self.lights.as_mut() {
+                l.listed = if l.points { shadow_casters(&lamps, casters) } else { Vec::new() };
+                if !l.listed.is_empty() {
+                    queue.write_buffer(&l.casters, 0, bytemuck::cast_slice(&l.listed));
+                }
+            }
             if !lamps.is_empty() {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
-            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0);
+            self.lamps_moved = lamps.iter().any(TracedLightU::moved);
             if round.still() {
-                self.lamps_still = lamps.clone();
+                self.lamps_still = lamps;
             }
         } else if std::mem::take(&mut self.lamps_moved) {
             // a lamp that moved since the view's last frame stands still
             // between two rounds: the history near it is no longer let go
             for lamp in &mut self.lamps_still {
-                lamp.source[2] = 0.0;
+                lamp.hold();
             }
             put(device, queue, encoder, &self.lamps, bytemuck::cast_slice(&self.lamps_still), round);
+            if let Some(l) = self.lights.as_mut().filter(|l| !l.listed.is_empty()) {
+                for lamp in &mut l.listed {
+                    lamp.hold();
+                }
+                put(device, queue, encoder, &l.casters, bytemuck::cast_slice(&l.listed), round);
+            }
         }
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
@@ -8336,14 +8478,14 @@ impl RtShadows {
             );
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
-        let listed = if l.points { lamps } else { Vec::new() };
-        l.listed = listed;
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
         let normals = round.normal_mode(mesh_normals, ab_smooth_off());
         let tinted = l.points && lt.tinted;
-        let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
+        // (every lamp's, whether it casts or not: one that joins the casters
+        // did not come)
+        let traced = if l.points { point_lights } else { &[] };
         let changed = l
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
@@ -8386,7 +8528,7 @@ impl RtShadows {
                 light.light_sets.forward[2],
                 light.light_sets.mode[0] as f32,
             ],
-            columns: light.light_sets.columns,
+            columns: columns_of(light.light_sets.columns, casters.set()),
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
             tuning: {
@@ -8441,7 +8583,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -8478,7 +8620,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -8515,7 +8657,7 @@ impl RtShadows {
                 view(1, depth),
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.lamps.as_entire_binding(),
+                    resource: l.casters.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -8539,7 +8681,7 @@ impl RtShadows {
             view(1, depth),
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: self.lamps.as_entire_binding(),
+                resource: l.casters.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
@@ -9341,7 +9483,7 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
+            indirect: [light.indirect_strength, if light.larger_bounce { 1.0 } else { 0.0 }, 0.0, 0.0],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -9806,6 +9948,111 @@ mod tests {
         assert!(Round::Live.first() && Round::Still(0).first());
         assert!(!Round::Still(1).first());
         assert!(Round::Still(0).still() && Round::Still(1).still() && !Round::Live.still());
+    }
+
+    /// A photo's later rounds write the sun's constants again from the copy
+    /// kept (`retrace`): it must say that the avatars' top level is traced,
+    /// or their shadows are cast in the first round alone and averaged away
+    /// (#5864).
+    #[test]
+    fn a_photos_later_rounds_still_trace_the_avatars() {
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one skeleton, or one moving face, is enough
+        assert!(sun.trace_posed(1, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+        assert!(sun.trace_posed(0, 1));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+
+        // nothing posed: the level is not read
+        assert!(!sun.trace_posed(0, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 0.0);
+    }
+
+    /// A device with ray queries, for [`Poser`]'s test: none (skipped)
+    /// without a GPU, or on one that traces no rays.
+    fn tracing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        // (the scene's tables that the pose pass reads name the textures)
+        let features = FEATURES
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if !adapter.features().contains(features) {
+            eprintln!("no ray queries on this GPU: skipped");
+            return None;
+        }
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                // SAFETY: the ray queries the viewer itself opens its device
+                // with; this one lives only for the test, and traces no ray.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    /// Faces move, but the memory refused their top level: the scene's
+    /// stands in for it, whose hits are no posed records', so no round may
+    /// trace it as the posed one.
+    #[test]
+    fn a_refused_level_is_not_traced() {
+        use crate::rt_levels::Making;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = tracing_device() else { return };
+
+        // the scene's tables, as `RtShadows::new` lays them out
+        const TABLES: u32 = 10;
+        let tables: Vec<_> = (0..TABLES).map(|b| storage_entry(b, true)).collect();
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &tables,
+        });
+        let mut poser = Poser::new(&device, &scene_layout);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one face that moves, and no skeleton
+        const TRIANGLE: u32 = 3;
+        let mut making = Making::new();
+        let mut level = |size| {
+            let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] };
+            making.blas(&device, "test face", posed_build_flags(), false, sizes)
+        };
+        let blas = level(posed_size(TRIANGLE, true)).expect("a face's level");
+        let movers = [Mover {
+            blas: &blas,
+            transform: IDENTITY,
+            motion: Motion::UNKNOWN,
+            record: 0,
+            flags: wgpu::TlasInstanceFlags::empty(),
+            mask: SOLID as u8,
+        }];
+
+        // wgpu refuses a level with an index count and no format, and none
+        // is made while that refusal is waited out: the poser's neither
+        let invalid = wgpu::BlasTriangleGeometrySizeDescriptor {
+            index_count: Some(TRIANGLE),
+            ..posed_size(TRIANGLE, true)
+        };
+        assert!(level(invalid).is_none());
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut making);
+        assert!(poser.traced().is_none());
+        assert!(!sun.trace_posed(skeletons, poser.movers));
+
+        // made on a later frame, it is traced
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut Making::new());
+        assert!(poser.traced().is_some());
+        assert!(sun.trace_posed(skeletons, poser.movers));
     }
 
     /// A photo is planned by the rounds the view's frame did not run.
@@ -10806,6 +11053,8 @@ fn rule(v: vec4<f32>) -> f32 {{
             strands: false,
             hair: false,
             glow_map: false,
+            ambiance: false,
+            bounce: false,
             grain: false,
             steady: false,
             mask: false,
@@ -10848,6 +11097,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
+        assert_eq!(ab_of("ambiance"), Ok(Ab { ambiance: true, ..none }));
+        assert_eq!(ab_of("bounce"), Ok(Ab { bounce: true, ..none }));
         assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
         assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
@@ -10875,6 +11126,8 @@ fn rule(v: vec4<f32>) -> f32 {{
                 strands: false,
                 hair: false,
                 glow_map: false,
+                ambiance: false,
+                bounce: false,
                 grain: false,
                 steady: false,
                 mask: false,
@@ -10998,6 +11251,122 @@ fn rule(v: vec4<f32>) -> f32 {{
                 "{name} takes no emission without its map"
             );
         }
+    }
+
+    /// The traced light's shares, in the view and at the hits (gi.rs
+    /// `ambient_share`, `traced_shares`). The view and what mirrors it (a
+    /// reflection's hit) take the sky's ambient alike, by the probes' sight
+    /// of the sky for the traced light's share of it and whole for the
+    /// rest, under every lighting model (a classic sky's ambient is the
+    /// view's `ll_ssao`, its hits' `open`). A hit of the indirect light
+    /// sends back the light that arrives alone, so it is never the screen's
+    /// colour where that holds the ambient a face keeps; and every face
+    /// takes the bounced light by one weight.
+    #[test]
+    fn the_traced_ambient_is_the_views_and_the_bounced_light_is_of_what_arrives() {
+        let norm = |s: &str| s.replace("\r\n", "\n");
+        let common = norm(include_str!("shaders/common.wgsl"));
+        let ambient = crate::blend_tests::shader_function(&common, "traced_ambient", &[]);
+        assert!(ambient.contains("return select(w, w - 2.0, w >= 2.0);"), "{ambient}");
+        let bounced = crate::blend_tests::shader_function(&common, "traced_bounced", &[]);
+        assert!(bounced.contains("return select(w, 1.0, w >= 2.0);"), "{bounced}");
+        assert_eq!(crate::gi::ARRIVING, 2.0);
+        let shade = crate::blend_tests::shader_function(&common, "shade_pbr", &[]);
+        assert!(
+            shade.contains("let sky = mix(1.0, screen_sky(frag), traced_ambient());")
+                && shade.contains("let kept = ao * sky;")
+                && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);"),
+            "{shade}"
+        );
+        // the sky's reflection by the same share as its ambient
+        assert!(shade.contains("    if (env_of_sky) {\n        occl *= sky;\n    }\n"), "{shade}");
+        assert_eq!(shade.matches("screen_sky(frag)").count(), 1, "{shade}");
+        assert!(crate::blend_tests::shader_function(&common, "ambient_with_bounce", &[]).contains("return kept + bounced;"));
+        let ssao = crate::blend_tests::shader_function(&common, "ll_ssao", &[]);
+        assert!(ssao.contains("* mix(1.0, screen_sky(frag), traced_ambient());"), "{ssao}");
+        // no face takes the bounced light but by its weight
+        assert_eq!(
+            common.matches("screen_indirect(frag)").count(),
+            common.matches("screen_indirect(frag) * traced_bounced()").count()
+                + common.matches("screen_indirect(frag) * mat_ao * traced_bounced()").count(),
+        );
+        assert_eq!(common.matches("* traced_bounced()").count(), 4);
+        let light = norm(include_str!("shaders/rt_light.wgsl"));
+        let share = crate::blend_tests::shader_function(&light, "traced_share", &[]);
+        assert!(share.contains("return select(w, w - 2.0, w >= 2.0);"), "{share}");
+        let arriving = crate::blend_tests::shader_function(&light, "bounce_of_arriving", &[]);
+        assert!(arriving.contains("return lit.sky_zenith.w >= 2.0;"), "{arriving}");
+        let reach = crate::blend_tests::shader_function(&light, "sky_reach", &[]);
+        assert!(reach.contains("return mix(1.0, open, traced_share(lit));"), "{reach}");
+        let diffuse = crate::blend_tests::shader_function(&light, "hit_diffuse", &[]);
+        assert!(
+            crate::blend_tests::shader_function(&light, "bounced_share", &[])
+                .contains("return select(traced_share(lit), 1.0, bounce_of_arriving(lit));")
+        );
+        // (as its callers give it, for the three models: a reflection weighs
+        // it against the probes' with its share taken, as the view does)
+        assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("(occlusion * params.indirect.x * bounced_share(params.lit));"));
+        // the indirect light's hits and the probes': the sky's ambient that
+        // arrives
+        let hit = norm(include_str!("shaders/gi_hit.wgsl"));
+        let arrives = crate::blend_tests::shader_function(&hit, "hit_reach", &[]);
+        assert!(arrives.contains("return sky_reach(lit, open);"), "{arrives}");
+        assert!(
+            arrives.contains("return select(traced_share(lit), open, gi.frame.y != 0u);"),
+            "{arrives}"
+        );
+        assert!(hit.contains("sky_sent(lit, s.normal) * hit_reach(lit, open)"));
+        assert!(hit.contains("let reach = hit_reach(lit, open);"));
+        assert!(hit.contains("let bounced = around * bounced_share(lit);"));
+        assert_eq!(hit.matches("direct, ambient, reach, bounced)").count(), 2);
+        let gi = norm(include_str!("shaders/rt_gi.wgsl"));
+        assert!(gi.contains("sky_sent(params.lit, s.normal) * hit_reach(params.lit, open)"));
+        // never the screen's colour where it holds the kept ambient, and
+        // before either use of what the screen shows
+        let copy = "        var before = seen_before(hit, dir);\n";
+        // (but a fullbright face's, which holds none of it)
+        let gate = "        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;\n        let twinned = behind && !two_sided(record) && part(PART_TWIN);\n        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {\n            before.seen = false;\n        }\n";
+        let (at, gated) = (gi.find(copy).expect("the screen's copy"), gi.find(gate).expect("its gate"));
+        assert!(
+            at < gated && !gi[at + copy.len()..gated].contains("before.seen"),
+            "the gate comes first"
+        );
+        assert_eq!(gi.matches("seen_before(hit, dir)").count(), 1);
+        // a photo's copy, and the view's of a twin: decided on the face
+        // lit, once the twin is known
+        assert!(gi.contains("        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {\n"));
+        let twin = gi.find("record = face.record;").expect("the twin");
+        let photo = "            if (kept && !is_fullbright(record)) {\n                before.seen = false;\n            }\n            if (before.seen) {\n";
+        assert!(gi.find(photo).is_some_and(|at| at > twin), "after the twin");
+        // the passes that draw a reflection (the mirror, a probe's capture)
+        // take the share the main view has, or a mirror in a closed room
+        // showed it dark under a sky that leaves it its ambient
+        let renderer = include_str!("renderer.rs");
+        assert_eq!(
+            renderer
+                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);")
+                .count(),
+            3
+        );
+        // a reflection's hit: as the view shows the face
+        let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
+        assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
+        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        // the lamps' light once: the larger of the probes' and the traced,
+        // by the view's own rule and switch
+        assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
+        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
+        let probes = norm(RT_PROBES)
+            .replace("dot(base, LUMA)", "grey_of(base)")
+            .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
+            .replace("dot(t * sent, LUMA)", "grey_of(t * sent)");
+        assert_eq!(
+            crate::blend_tests::shader_function(&probes, "larger_of", &[]),
+            crate::blend_tests::shader_function(&common, "larger_of", &[])
+        );
+        assert!(!reflect.contains("hit_reach"));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
@@ -13613,6 +13982,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(listed[0].source[1], 1.0);
         assert_eq!(listed[0].beam, beam.matrix.to_cols_array_2d());
         assert_eq!(listed[0].apex, beam.origin.extend(0.0).to_array());
+        // and what a hit is lit by: its direction and depth, its image, its
+        // ambiance and its focus, as the view's projector has them
+        // (renderer.rs `ProjectorU`: `dir`, `tex`, `params.y`, `origin.w`)
+        assert_eq!(listed[0].aim, beam.direction.extend(beam.range).to_array());
+        assert_eq!(listed[0].image, [beam.texture as f32, beam.ambiance, beam.focus, 0.0]);
         // a point below the apex, along the beam, is inside its frustum
         let below = beam.origin + beam.direction * (beam.near + 1.0);
         let tc = beam.matrix * below.extend(1.0);
@@ -13621,9 +13995,35 @@ fn rule(v: vec4<f32>) -> f32 {{
             tc.z >= 0.0 && uv.cmpgt(glam::Vec2::ZERO).all() && uv.cmplt(glam::Vec2::ONE).all(),
             "{tc}"
         );
+        // the hits take that light through the image, shadowed from the
+        // apex (rt_light.wgsl): a wall a projector lights bounces it
+        let light_src = RT_LIGHT.replace("\r\n", "\n");
+        let lamp = crate::blend_tests::shader_function(&light_src, "lamp_light", &[]);
+        assert!(lamp.contains("return projector_light(lt, p, n, pbr);"), "{lamp}");
+        // its ambiance with no shadow, as the view's (common.wgsl
+        // `projector_at`: the beam alone is shadowed)
+        let plan = include_str!("shaders/rt_hit_plan.wgsl").replace("\r\n", "\n");
+        assert!(plan.contains("all += l.beam;\n        d.lamps += l.ambiance;"), "{plan}");
+        assert_eq!(plan.matches("lamp_light(i, hit, s.normal, pbr).beam;").count(), 2, "{plan}");
+        let ray = crate::blend_tests::shader_function(&light_src, "lamp_ray", &[]);
+        assert!(
+            ray.contains("select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;"),
+            "{ray}"
+        );
+        let lit = crate::blend_tests::shader_function(&light_src, "projector_light", &[]);
+        for part in [
+            "let tc = lt.beam * vec4<f32>(p, 1.0);",
+            "let nl = dot(n, normalize(lt.apex.xyz - p));",
+            "return LampLight(vec3<f32>(0.0), amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25);",
+            "return LampLight(beam * nl / 3.25, vec3<f32>(0.0));",
+            "return LampLight(beam * nl / PI, amb * amb_da * nl / PI);",
+        ] {
+            assert!(lit.contains(part), "{part}: {lit}");
+        }
         // a point light: none of them
         assert_eq!(listed[1].source[1], 0.0);
         assert_eq!((listed[1].beam, listed[1].apex), ([[0.0; 4]; 4], [0.0; 4]));
+        assert_eq!((listed[1].aim, listed[1].image, listed[1].turn), ([0.0; 4], [0.0; 4], [0.0; 4]));
         // projector shadows off: listed in its place, never drawn
         let off = crate::RtTuning {
             projectors: false,
@@ -13631,12 +14031,84 @@ fn rule(v: vec4<f32>) -> f32 {{
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), off);
         assert_eq!([listed[0].source[1], listed[1].source[1]], [2.0, 0.0]);
-        // as many lights as cast traced shadows, one at least, 64 at most
+        // how far it turned since last frame: its light sweeps that much a
+        // metre from it, though it stays where it is
+        let turned = Projector::new(
+            at,
+            glam::Quat::from_rotation_x(0.1),
+            glam::Vec3::splat(0.5),
+            10.0,
+            glam::Vec3::new(1.0, 0.0, 0.0),
+            0,
+        );
+        let mut places = HashMap::new();
+        traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+        let next = traced_lights(&[light(Some(turned))], &mut places, crate::RtTuning::default());
+        assert_eq!(next[0].source[2], 0.0);
+        assert!((next[0].turn[0] - 0.1).abs() < 1e-3, "{:?}", next[0].turn);
+        assert!(next[0].turn[1].abs() < 1e-6, "{:?}", next[0].turn);
+        // turned about its own direction, its image goes round while its
+        // direction stays; past a quarter turn it has wholly changed
+        for (by, rolled) in [(0.1, 0.1f32.sin()), (2.0, 1.0)] {
+            let spun = Projector::new(
+                at,
+                glam::Quat::from_rotation_z(by),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+            let next = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(next[0].turn[0].abs() < 1e-6, "{:?}", next[0].turn);
+            assert!((next[0].turn[1] - rolled).abs() < 1e-5, "{by}: {:?}", next[0].turn);
+            let still = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(still[0].turn[1].abs() < 1e-6, "{:?}", still[0].turn);
+        }
+        // standing still at any angle, it has not moved at all
+        for i in 0..64 {
+            let a = i as f32 * 0.37;
+            let askew = Projector::new(
+                at,
+                glam::Quat::from_euler(glam::EulerRot::XYZ, a, 1.7 * a, 0.6 * a),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            let still = traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            assert!(!still[0].moved(), "{a}: {:?}", still[0].turn);
+        }
+        // where a ray landed counts a projector inside its beam alone, where
+        // the bounce arrives wherever the beam lands (rt_gi.wgsl)
+        let gi_src = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi_src.contains("lamps_fresh(was.hit, true, ") && gi_src.contains("lamps_fresh(world, false, "));
+        let step = crate::blend_tests::shader_function(&gi_src, "lamp_step", &[]);
+        assert!(step.contains("if (hit && (tc.z < 0.0 ||"), "{step}");
+        assert!(
+            step.contains("return lt.source.z + lt.turn.x * length(d) + lt.turn.y * off;"),
+            "{step}"
+        );
+        assert!(
+            step.contains("let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);"),
+            "{step}"
+        );
+        // every light lights the hits, and as many cast the view's traced
+        // shadows as Preferences ask, one at least, 64 at most
         let few = crate::RtTuning {
             lamps: 1,
             ..crate::RtTuning::default()
         };
-        assert_eq!(traced_lights(&[light(None), light(None)], &mut HashMap::new(), few).len(), 1);
+        let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
+        assert_eq!(all.len(), 2);
+        let mut casters = crate::lamp_casters::LampCasters::default();
+        casters.still(2, traced_count(few));
+        assert!(shadow_casters(&all, &casters) == all[..1]);
+        let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
+        assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);
         for (lamps, count) in [(0, 1), (8, 8), (64, MAX_TRACED_LIGHTS), (500, MAX_TRACED_LIGHTS)] {
             assert_eq!(
                 traced_count(crate::RtTuning {
@@ -13668,6 +14140,52 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!([listed[0].apex[3], listed[1].apex[3]], [0.5, 0.0]);
         // where they aim is the same
         assert_eq!(listed[0].apex[..3], listed[1].apex[..3]);
+    }
+
+    /// A softbox's size is no motion, and turning one leaves its size: each
+    /// has its own place in what the shaders read.
+    #[test]
+    fn rt_shadows_a_softbox_that_turns_keeps_its_size() {
+        use crate::types::{PointLight, Projector};
+        let at = glam::Vec3::new(3.0, 4.0, 5.0);
+        let light = |rotation: glam::Quat| PointLight {
+            position: at,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: Some(Projector {
+                light_radius: 0.5,
+                ..Projector::new(at, rotation, glam::Vec3::splat(0.5), 10.0, glam::Vec3::new(1.0, 0.0, 0.0), 0)
+            }),
+            source_radius: 0.4,
+            source_id: 3,
+        };
+        let rest = glam::Quat::IDENTITY;
+        let mut places = HashMap::new();
+        let mut frame = |rotation| traced_lights(&[light(rotation)], &mut places, crate::RtTuning::default())[0];
+        frame(rest);
+        // still: its size alone
+        let still = frame(rest);
+        assert_eq!((still.apex[3], still.turn), (0.5, [0.0; 4]));
+        assert!(!still.moved());
+        // turned about its own direction, then aside
+        let rolled = frame(glam::Quat::from_rotation_z(0.1));
+        assert_eq!(rolled.apex[3], 0.5);
+        assert!(
+            rolled.turn[0].abs() < 1e-6 && (rolled.turn[1] - 0.1f32.sin()).abs() < 1e-5,
+            "{:?}",
+            rolled.turn
+        );
+        assert!(rolled.moved());
+        frame(rest);
+        let mut aside = frame(glam::Quat::from_rotation_x(0.1));
+        assert_eq!(aside.apex[3], 0.5);
+        assert!((aside.turn[0] - 0.1).abs() < 1e-3, "{:?}", aside.turn);
+        assert!(aside.moved());
+        // between two rounds of a photo it stands still, its size kept
+        aside.hold();
+        assert!(!aside.moved());
+        assert_eq!(aside.apex[3], 0.5);
     }
 
     #[test]

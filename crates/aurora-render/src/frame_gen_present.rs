@@ -1219,10 +1219,8 @@ impl Pacer {
             self.in_flight.push_back((job.frame, copy.or(generated_copy)));
             self.release();
             self.log();
-            // (a copy Metal ended with an error: nothing of it is shown,
-            // and the render thread, which finds this thread ended, has the
-            // window present its own frames, `FrameGen::present_target`)
-            #[cfg(target_os = "macos")]
+            // A failed Metal copy or an interrupted Vulkan presentation:
+            // let the render thread take the window back.
             if self.raw.as_mut().is_some_and(|raw| raw.failed()) {
                 break;
             }
@@ -1396,11 +1394,83 @@ mod raw {
 
     /// A copy submitted on the second queue, to check later without
     /// blocking.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) struct Copy {
         image: usize,
         uses: u64,
         generation: u64,
+    }
+
+    /// One successful acquire owes one present or a swapchain retirement.
+    /// A failed step leaves its obligations here, including the independent
+    /// WSI fence signal or a copy already reading the offscreen texture.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum Acquisition {
+        #[default]
+        Idle,
+        Waiting(u32),
+        Available(u32),
+        Submitted(Copy),
+    }
+
+    /// Whether a present that failed with `error` was enqueued all the same,
+    /// and only refused by the presentation engine: its semaphore wait runs
+    /// and its image is given back, as after any present (Vulkan
+    /// specification, `vkQueuePresentKHR`). A window resized or moved to
+    /// another screen gives these. Short of memory nothing was enqueued.
+    fn rejected(error: vk::Result) -> bool {
+        matches!(
+            error,
+            vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR | vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+        )
+    }
+
+    impl Acquisition {
+        /// The copy submitted, and whether its present was `rejected`: the
+        /// swapchain is then to be made again, with nothing owed.
+        fn present(
+            &mut self,
+            acquire: impl FnOnce() -> Result<u32, vk::Result>,
+            wait: impl FnOnce() -> Result<(), vk::Result>,
+            submit: impl FnOnce(u32) -> Result<(Copy, vk::Semaphore), vk::Result>,
+            present: impl FnOnce(u32, vk::Semaphore) -> Result<bool, vk::Result>,
+        ) -> Result<(Copy, bool), vk::Result> {
+            // A generated frame can fail just before its real frame.
+            // Never reset a pending fence or acquire a second image.
+            if *self != Self::Idle {
+                return Err(vk::Result::ERROR_OUT_OF_DATE_KHR);
+            }
+            let index = acquire()?;
+            *self = Self::Waiting(index);
+            wait()?;
+            *self = Self::Available(index);
+            let (copy, signal) = submit(index)?;
+            *self = Self::Submitted(copy);
+            let outdated = match present(index, signal) {
+                Ok(_) => false,
+                Err(e) if rejected(e) => true,
+                Err(e) => return Err(e),
+            };
+            *self = Self::Idle;
+            Ok((copy, outdated))
+        }
+
+        fn reconfigure(self, error: vk::Result) -> bool {
+            error != vk::Result::ERROR_DEVICE_LOST && (self != Self::Idle || rejected(error))
+        }
+
+        // An acquire signal is not submitted on our queue. Queue idle
+        // alone cannot make this fence safe to destroy.
+        fn signal_settled(self, wait: impl FnOnce() -> Result<(), vk::Result>) -> bool {
+            !matches!(self, Self::Waiting(_)) || matches!(wait(), Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST))
+        }
+
+        fn submitted(self) -> Option<Copy> {
+            match self {
+                Self::Submitted(copy) => Some(copy),
+                _ => None,
+            }
+        }
     }
 
     pub(super) struct RawPresent {
@@ -1409,6 +1479,7 @@ mod raw {
         queue: vk::Queue,
         pool: vk::CommandPool,
         acquired: vk::Fence,
+        acquisition: Acquisition,
         surface: Arc<wgpu::Surface<'static>>,
         size: (u32, u32),
         /// How long an image is waited for (`acquire_timeout`).
@@ -1444,6 +1515,47 @@ mod raw {
     /// theirs until it is idle, and a presenter made meanwhile goes
     /// without it (wgpu's queue).
     static ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// What `AURORA_FG_PRESENT_FAULT` makes of a present on the second queue.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Fault {
+        /// Presented, then said out of date.
+        Outdated,
+        /// Its image acquired, then not free in time.
+        Timeout,
+    }
+
+    /// `AURORA_FG_PRESENT_FAULT=outdated:300,timeout:900`: what the 300th
+    /// and the 900th presents on the second queue since the start meet
+    /// (testing: a driver gives neither on demand).
+    fn faults(text: &str) -> Vec<(u64, Fault)> {
+        text.split(',')
+            .filter_map(|part| {
+                let (kind, at) = part.trim().split_once(':')?;
+                let fault = match kind {
+                    "outdated" => Fault::Outdated,
+                    "timeout" => Fault::Timeout,
+                    _ => return None,
+                };
+                Some((at.parse().ok()?, fault))
+            })
+            .collect()
+    }
+
+    /// The fault of the present about to be made, which it counts.
+    fn next_fault() -> Option<Fault> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static FAULTS: std::sync::OnceLock<Vec<(u64, Fault)>> = std::sync::OnceLock::new();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let faults = FAULTS.get_or_init(|| faults(&std::env::var("AURORA_FG_PRESENT_FAULT").unwrap_or_default()));
+        if faults.is_empty() {
+            return None;
+        }
+        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        let fault = faults.iter().find(|&&(at, _)| at == n).map(|&(_, fault)| fault)?;
+        log::warn!("AURORA_FG_PRESENT_FAULT: present {n} on the second queue made to fail ({fault:?})");
+        Some(fault)
+    }
 
     /// `AURORA_FG_END_APART=1`: every end is waited for apart (testing).
     fn end_apart() -> bool {
@@ -1509,6 +1621,7 @@ mod raw {
                 queue,
                 pool,
                 acquired,
+                acquisition: Acquisition::Idle,
                 surface,
                 size,
                 acquire_timeout_ns: super::acquire_timeout(present_mode).as_nanos() as u64,
@@ -1589,11 +1702,11 @@ mod raw {
 
         /// One frame copied to a swapchain image and presented on the second
         /// queue; the fence of its copy. Nothing once the device is `lost`
-        /// (#6718: AMD's driver faulted in the barrier below, recorded after
+        /// (#6718: AMD's driver faulted in the copy barrier, recorded after
         /// a loss).
         pub(super) fn show(&mut self, generated: bool, slot: usize, lost: &crate::device_lost::DeviceLost) -> Option<Copy> {
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-            if lost.get() || crate::present::main_size() != self.size {
+            if self.failed() || lost.get() || crate::present::main_size() != self.size {
                 return None;
             }
             if crate::present::main_recreations() != self.recreations && !self.fetch_swapchain() {
@@ -1601,64 +1714,109 @@ mod raw {
             }
             let src = if generated { self.composed[slot] } else { self.reals[slot] };
             let d = &self.device;
-            // SAFETY: every handle is this device's and alive; the source
-            // image was left in TRANSFER_SRC_OPTIMAL by wgpu, whose queue is
-            // through it (the pacing thread waited); the command buffer and
-            // its image are free once its fence signalled.
             let t = std::time::Instant::now();
-            unsafe {
-                d.reset_fences(&[self.acquired]).ok()?;
-                let index = match self.swapchain_fn.acquire_next_image(
-                    self.swapchain,
-                    self.acquire_timeout_ns,
-                    vk::Semaphore::null(),
-                    self.acquired,
-                ) {
-                    Ok((index, _)) => index,
-                    Err(e) => {
-                        // (a minimised and restored window, another screen:
-                        // the render thread configures it again)
-                        if e == vk::Result::ERROR_OUT_OF_DATE_KHR {
-                            crate::present::main_outdated();
+            let fault = next_fault();
+            // SAFETY: the swapchain lock excludes reconfiguration throughout.
+            // Only an idle acquisition may reset the fence. An interrupted
+            // one retires the presenter with its synchronization objects.
+            let result = unsafe {
+                self.acquisition.present(
+                    || {
+                        d.reset_fences(&[self.acquired])?;
+                        self.swapchain_fn
+                            .acquire_next_image(self.swapchain, self.acquire_timeout_ns, vk::Semaphore::null(), self.acquired)
+                            .map(|(index, _)| index)
+                    },
+                    || match fault {
+                        Some(Fault::Timeout) => Err(vk::Result::TIMEOUT),
+                        _ => d.wait_for_fences(&[self.acquired], true, 1_000_000_000),
+                    },
+                    |index| {
+                        let p = self.images.get_mut(index as usize).ok_or(vk::Result::ERROR_OUT_OF_DATE_KHR)?;
+                        d.wait_for_fences(&[p.fence], true, 1_000_000_000)?;
+                        self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
+                        // Both fences can signal even after a loss (#6718).
+                        if lost.get() {
+                            return Err(vk::Result::ERROR_DEVICE_LOST);
                         }
-                        if !self.logged {
-                            log::warn!("frame gen: no swapchain image ({e:?})");
-                            self.logged = true;
+                        // Advance only once the previous copy is through.
+                        // Its token remains complete even if submission fails.
+                        p.uses += 1;
+                        p.record(d, src, self.size)?;
+                        let commands = [p.command];
+                        let signal = [p.rendered];
+                        d.reset_fences(&[p.fence])?;
+                        d.queue_submit(
+                            self.queue,
+                            &[vk::SubmitInfo::default().command_buffers(&commands).signal_semaphores(&signal)],
+                            p.fence,
+                        )?;
+                        Ok((
+                            Copy {
+                                image: index as usize,
+                                uses: p.uses,
+                                generation: self.generation,
+                            },
+                            p.rendered,
+                        ))
+                    },
+                    |index, rendered| {
+                        let _apart = crate::present_apart::showing();
+                        let presented = self.swapchain_fn.queue_present(
+                            self.queue,
+                            &vk::PresentInfoKHR::default()
+                                .wait_semaphores(&[rendered])
+                                .swapchains(&[self.swapchain])
+                                .image_indices(&[index]),
+                        );
+                        match fault {
+                            Some(Fault::Outdated) => presented.and(Err(vk::Result::ERROR_OUT_OF_DATE_KHR)),
+                            _ => presented,
                         }
-                        return None;
-                    }
-                };
-                // An acquired image is always seen through: given up here,
-                // it would never be presented, one image fewer until the
-                // swapchain is made again (all of them, in time). Both
-                // signal once the image and our last copy into it are free.
-                let free = d.wait_for_fences(&[self.acquired], true, 1_000_000_000);
-                let generation = self.generation;
-                let p = self.images.get_mut(index as usize)?;
-                let free = free.and_then(|()| d.wait_for_fences(&[p.fence], true, 1_000_000_000));
-                if let Err(e) = free {
-                    // (a lost device: nothing more is presented anyway)
-                    log::warn!("frame gen: swapchain image {index} not free ({e:?})");
-                    return None;
-                }
-                // (counted once the last copy into it is through: counted
-                // before, a copy still queued read as through, `finished`,
-                // and its frame's images went back to the render thread)
-                p.uses += 1;
-                self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
-                // (read again: the waits above can last seconds, and fences
-                // that signalled before a loss still pass them. The image
-                // acquired is not presented, nothing more is on that device)
-                if lost.get() {
-                    return None;
-                }
-                d.reset_fences(&[p.fence]).ok()?;
-                d.reset_command_buffer(p.command, vk::CommandBufferResetFlags::empty()).ok()?;
-                d.begin_command_buffer(
-                    p.command,
-                    &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    },
                 )
-                .ok()?;
+            };
+            match result {
+                Ok((copy, outdated)) => {
+                    if outdated {
+                        crate::present::main_outdated();
+                    }
+                    Some(copy)
+                }
+                Err(e) => {
+                    if e == vk::Result::ERROR_DEVICE_LOST && !lost.get() {
+                        lost.set_by("wait");
+                    }
+                    if self.acquisition.reconfigure(e) {
+                        // The renderer owns the swapchain. Retire it there,
+                        // including when we cannot submit or present an image.
+                        crate::present::main_outdated();
+                    }
+                    if self.failed() || !self.logged {
+                        log::warn!("frame gen: Vulkan presentation interrupted at {:?} ({e:?})", self.acquisition);
+                        self.logged = true;
+                    }
+                    self.acquisition.submitted()
+                }
+            }
+        }
+
+        pub(super) fn failed(&self) -> bool {
+            self.acquisition != Acquisition::Idle
+        }
+    }
+
+    impl PerImage {
+        /// SAFETY: the image is available and its previous copy is through.
+        /// wgpu finished writing `src` and left it in TRANSFER_SRC_OPTIMAL.
+        unsafe fn record(&self, d: &ash::Device, src: vk::Image, size: (u32, u32)) -> Result<(), vk::Result> {
+            // SAFETY: the command buffer and images meet the contract above.
+            unsafe {
+                d.reset_command_buffer(self.command, vk::CommandBufferResetFlags::empty())?;
+                d.begin_command_buffer(
+                    self.command,
+                    &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
                 let range = vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .level_count(1)
@@ -1670,7 +1828,7 @@ mod raw {
                         .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .image(p.image)
+                        .image(self.image)
                         .subresource_range(range),
                     // wgpu's writes, seen by this queue's copy
                     vk::ImageMemoryBarrier::default()
@@ -1684,7 +1842,7 @@ mod raw {
                         .subresource_range(range),
                 ];
                 d.cmd_pipeline_barrier(
-                    p.command,
+                    self.command,
                     vk::PipelineStageFlags::ALL_COMMANDS,
                     vk::PipelineStageFlags::TRANSFER,
                     vk::DependencyFlags::empty(),
@@ -1696,17 +1854,17 @@ mod raw {
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .layer_count(1);
                 d.cmd_copy_image(
-                    p.command,
+                    self.command,
                     src,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    p.image,
+                    self.image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &[vk::ImageCopy::default()
                         .src_subresource(layers)
                         .dst_subresource(layers)
                         .extent(vk::Extent3D {
-                            width: self.size.0,
-                            height: self.size.1,
+                            width: size.0,
+                            height: size.1,
                             depth: 1,
                         })],
                 );
@@ -1716,10 +1874,10 @@ mod raw {
                     .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(p.image)
+                    .image(self.image)
                     .subresource_range(range)];
                 d.cmd_pipeline_barrier(
-                    p.command,
+                    self.command,
                     vk::PipelineStageFlags::TRANSFER,
                     vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                     vk::DependencyFlags::empty(),
@@ -1727,37 +1885,12 @@ mod raw {
                     &[],
                     &after,
                 );
-                d.end_command_buffer(p.command).ok()?;
-                let commands = [p.command];
-                let signal = [p.rendered];
-                d.queue_submit(
-                    self.queue,
-                    &[vk::SubmitInfo::default().command_buffers(&commands).signal_semaphores(&signal)],
-                    p.fence,
-                )
-                .ok()?;
-                let swapchains = [self.swapchain];
-                let indices = [index];
-                let apart = crate::present_apart::showing();
-                let presented = self.swapchain_fn.queue_present(
-                    self.queue,
-                    &vk::PresentInfoKHR::default()
-                        .wait_semaphores(&signal)
-                        .swapchains(&swapchains)
-                        .image_indices(&indices),
-                );
-                drop(apart);
-                if presented == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
-                    crate::present::main_outdated();
-                }
-                Some(Copy {
-                    image: index as usize,
-                    uses: p.uses,
-                    generation,
-                })
+                d.end_command_buffer(self.command)
             }
         }
+    }
 
+    impl RawPresent {
         /// Whether the copy is through, without blocking.
         pub(super) fn finished(&self, copy: &Copy) -> bool {
             if copy.generation != self.generation {
@@ -1766,11 +1899,15 @@ mod raw {
             let Some(p) = self.images.get(copy.image) else {
                 return true;
             };
-            // SAFETY: the fence is this device's.
-            p.uses != copy.uses || unsafe { self.device.get_fence_status(p.fence) }.unwrap_or(true)
+            // A failed status query is not proof of completion.
+            p.uses != copy.uses
+                || matches!(
+                    // SAFETY: the fence belongs to this live device.
+                    unsafe { self.device.get_fence_status(p.fence) },
+                    Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST)
+                )
         }
 
-        /// Until the copy is through.
         /// Whether the copy is through, waited for up to a second.
         pub(super) fn wait(&mut self, copy: &Copy) -> bool {
             if self.finished(copy) {
@@ -1783,6 +1920,19 @@ mod raw {
             });
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
             through
+        }
+
+        /// On the retirement worker only. A copy token is issued only
+        /// after a successful submit. A reset fence with no submission
+        /// must never be waited for here.
+        fn ready_to_destroy(&self, last: Option<Copy>) -> bool {
+            // SAFETY: this worker alone uses the fences, keeping both
+            // the device and the outstanding copies' resources alive.
+            let wait = |fence| unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) };
+            self.acquisition.signal_settled(|| wait(self.acquired))
+                && last.is_none_or(|copy| {
+                    self.finished(&copy) || matches!(wait(self.images[copy.image].fence), Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST))
+                })
         }
 
         /// The presenter ended: its objects go once the second queue is
@@ -1800,15 +1950,19 @@ mod raw {
         /// (`ENDING`).
         pub(super) fn retire(mut self, last: Option<Copy>) {
             use std::sync::atomic::Ordering;
-            let through = last.is_none_or(|copy| {
-                self.wait(&copy);
-                self.finished(&copy)
-            });
-            if through && !end_apart() {
-                return;
-            }
-            if !through {
-                log::warn!("frame gen: a copy is still queued on the second queue, its end is waited for apart");
+            // After an interrupted presentation even the acquire signal
+            // can be pending. Move all remaining waits off the join path.
+            if !self.failed() {
+                let through = last.is_none_or(|copy| {
+                    self.wait(&copy);
+                    self.finished(&copy)
+                });
+                if through && !end_apart() {
+                    return;
+                }
+                if !through {
+                    log::warn!("frame gen: a copy is still queued on the second queue, its end is waited for apart");
+                }
             }
             ENDING.fetch_add(1, Ordering::AcqRel);
             // handed over once the thread runs: moved into its closure, a
@@ -1817,13 +1971,24 @@ mod raw {
             let (hand, taken) = std::sync::mpsc::sync_channel::<RawPresent>(1);
             let ended = std::thread::Builder::new().name("frame gen end".into()).spawn(move || {
                 if let Ok(raw) = taken.recv() {
+                    if !raw.ready_to_destroy(last) {
+                        log::warn!("frame gen: fence completion still uncertain, keeping the presenter");
+                        std::mem::forget(raw);
+                        return;
+                    }
+                    // wgpu-hal waits on the entire device during a surface
+                    // reconfiguration. Serialize that with the final queue
+                    // drain, never holding the lock across the fence waits.
+                    let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
                     drop(raw);
                 }
                 ENDING.fetch_sub(1, Ordering::AcqRel);
             });
             match ended {
                 Ok(_) => {
-                    let _ = hand.send(self);
+                    if let Err(e) = hand.send(self) {
+                        std::mem::forget(e.0);
+                    }
                 }
                 // (kept even with the last copy through: its fence says
                 // nothing of the present queued after it)
@@ -1844,6 +2009,134 @@ mod raw {
                 self.device.destroy_fence(self.acquired, None);
                 self.device.destroy_command_pool(self.pool, None);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const COPY: Copy = Copy {
+            image: 2,
+            uses: 7,
+            generation: 1,
+        };
+
+        fn retry(state: &mut Acquisition) -> Result<(Copy, bool), vk::Result> {
+            state.present(
+                || Ok(2),
+                || Ok(()),
+                |index| {
+                    assert_eq!(index, 2);
+                    Ok((COPY, vk::Semaphore::null()))
+                },
+                |index, _| {
+                    assert_eq!(index, 2);
+                    Ok(true) // SUBOPTIMAL still presented
+                },
+            )
+        }
+
+        fn cannot_reacquire(state: &mut Acquisition) {
+            let before = *state;
+            let result = state.present(
+                || panic!("reset of the acquire fence"),
+                || unreachable!(),
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+            );
+            assert_eq!(result, Err(vk::Result::ERROR_OUT_OF_DATE_KHR));
+            assert_eq!(*state, before);
+        }
+
+        #[test]
+        fn timeout_before_an_image_needs_no_retirement() {
+            let mut state = Acquisition::Idle;
+            let result = state.present(
+                || Err(vk::Result::TIMEOUT),
+                || unreachable!(),
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+            );
+            assert_eq!(result, Err(vk::Result::TIMEOUT));
+            assert!(!state.reconfigure(vk::Result::TIMEOUT));
+            assert!(state.reconfigure(vk::Result::ERROR_OUT_OF_DATE_KHR));
+            assert_eq!(retry(&mut state), Ok((COPY, false)));
+            assert_eq!(state, Acquisition::Idle);
+        }
+
+        #[test]
+        fn late_acquire_signal_is_waited_before_destroying_the_fence() {
+            let mut state = Acquisition::Idle;
+            let result = state.present(|| Ok(2), || Err(vk::Result::TIMEOUT), |_| unreachable!(), |_, _| unreachable!());
+            assert_eq!(result, Err(vk::Result::TIMEOUT));
+            assert_eq!(state, Acquisition::Waiting(2));
+            assert!(state.reconfigure(vk::Result::TIMEOUT));
+            cannot_reacquire(&mut state);
+            assert!(!state.signal_settled(|| Err(vk::Result::TIMEOUT)));
+            assert!(!state.signal_settled(|| Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)));
+            assert!(state.signal_settled(|| Ok(())));
+            assert!(state.signal_settled(|| Err(vk::Result::ERROR_DEVICE_LOST)));
+            // Resize/recovery starts with a fresh swapchain and fence.
+            let mut next = Acquisition::Idle;
+            assert_eq!(retry(&mut next), Ok((COPY, false)));
+            cannot_reacquire(&mut state);
+        }
+
+        #[test]
+        fn prior_copy_timeout_or_refused_submission_retires_the_image_without_a_new_copy() {
+            for error in [
+                vk::Result::TIMEOUT,
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+                vk::Result::ERROR_DEVICE_LOST,
+            ] {
+                let mut state = Acquisition::Idle;
+                let result = state.present(|| Ok(2), || Ok(()), |_| Err(error), |_, _| unreachable!());
+                assert_eq!(result, Err(error));
+                assert_eq!(state, Acquisition::Available(2));
+                assert!(state.signal_settled(|| panic!("the acquire fence was already signalled")));
+                assert_eq!(state.submitted(), None);
+                assert_eq!(state.reconfigure(error), error != vk::Result::ERROR_DEVICE_LOST);
+                cannot_reacquire(&mut state);
+            }
+        }
+
+        #[test]
+        fn a_present_never_enqueued_keeps_the_submitted_copy_until_retirement() {
+            let mut state = Acquisition::Idle;
+            let result = state.present(
+                || Ok(2),
+                || Ok(()),
+                |_| Ok((COPY, vk::Semaphore::null())),
+                |_, _| Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
+            );
+            assert_eq!(result, Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+            assert_eq!(state.submitted(), Some(COPY));
+            assert!(state.reconfigure(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+            cannot_reacquire(&mut state);
+        }
+
+        #[test]
+        fn a_rejected_present_gave_its_image_back() {
+            for error in [
+                vk::Result::ERROR_OUT_OF_DATE_KHR,
+                vk::Result::ERROR_SURFACE_LOST_KHR,
+                vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT,
+            ] {
+                let mut state = Acquisition::Idle;
+                let result = state.present(|| Ok(2), || Ok(()), |_| Ok((COPY, vk::Semaphore::null())), |_, _| Err(error));
+                assert_eq!(result, Ok((COPY, true)), "{error:?}: shown by nobody, but through");
+                assert_eq!(state, Acquisition::Idle, "{error:?}");
+                assert!(state.reconfigure(error), "the same from the acquire");
+                assert_eq!(retry(&mut state), Ok((COPY, false)));
+            }
+        }
+
+        #[test]
+        fn the_faults_asked_for_are_read() {
+            assert_eq!(faults("outdated:300, timeout:900"), [(300, Fault::Outdated), (900, Fault::Timeout)]);
+            assert_eq!(faults("lost:3,outdated,timeout:x,timeout:7"), [(7, Fault::Timeout)]);
+            assert_eq!(faults(""), []);
         }
     }
 }

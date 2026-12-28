@@ -194,6 +194,8 @@ pub struct Record<'a> {
     pub recording: Option<f64>,
     /// The encoder is finishing the last film's file.
     pub finishing: bool,
+    /// The last recording stopped by itself, the video memory short.
+    pub out_of_memory: bool,
     /// The last film: its file, or why it could not be written.
     pub last: Option<Result<&'a std::path::Path, &'a str>>,
     pub render: super::director_output::RenderState,
