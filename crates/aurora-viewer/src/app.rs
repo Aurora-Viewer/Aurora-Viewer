@@ -30183,9 +30183,8 @@ impl ApplicationHandler for App {
                         // editor would close, or ask to), and no window closes
                         // behind the open one: decided as the key arrives, a
                         // close pressed before it opened still counts
-                        let closes_window = mods.ctrl
-                            && !mods.alt
-                            && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W);
+                        let closes_window =
+                            mods.ctrl && !mods.alt && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W);
                         if pressed
                             && (closes_window || code == KeyCode::Escape && !self.command_search.is_open())
                             && let Some(g) = self.gfx.as_mut()
