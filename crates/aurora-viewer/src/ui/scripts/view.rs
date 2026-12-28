@@ -1243,8 +1243,9 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // one dropdown reading the current view when the row is too
     // narrow for both) and the read-only lock.
     let gap_x = ui.spacing().item_spacing.x;
-    let edge_pad = 8.0;
     let lock_applies = e.loaded && !e.can_edit;
+    let edge_pad = if lock_applies { 8.0 } else { 0.0 };
+    let left_pad = 8.0;
     let lock_w = if lock_applies { 18.0 } else { 0.0 };
     let switch_applies = view_switch_applies(e, settings);
     let source_word = aurora_i18n::tr!("script-tab-source");
@@ -1260,7 +1261,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // The tightest room the path plans with: the script name's icon
     // and at least 48pt of its text.
     let min_name_step_w = 2.0 * PATH_PAD + 12.0 + 4.0 + 48.0;
-    let use_both = switch_applies && row.width() - 2.0 * edge_pad - right_total(both_w) - gap_x >= min_name_step_w;
+    let use_both = switch_applies && row.width() - left_pad - edge_pad - right_total(both_w) - gap_x >= min_name_step_w;
     let switch_w = if !switch_applies {
         0.0
     } else if use_both {
@@ -1269,7 +1270,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         dropdown_w
     };
     let right_w = right_total(switch_w);
-    let path_avail = (row.width() - 2.0 * edge_pad - right_w - if right_w > 0.0 { gap_x } else { 0.0 }).max(0.0);
+    let path_avail = (row.width() - left_pad - edge_pad - right_w - if right_w > 0.0 { gap_x } else { 0.0 }).max(0.0);
 
     // Plan the path against what the right end left: the innermost
     // blocks that fit whole, the dropped outer ones under the "…"
@@ -2939,10 +2940,7 @@ fn console_panel(
     };
     for offset in [-21.0, -14.0, -7.0, 0.0, 7.0, 14.0, 21.0] {
         let center = row.center() + egui::vec2(offset, 0.0);
-        ui.painter().line_segment(
-            [center - egui::vec2(2.0, 0.0), center + egui::vec2(2.0, 0.0)],
-            egui::Stroke::new(2.0, grip_color),
-        );
+        ui.painter().circle_filled(center, 1.0, grip_color);
     }
     let delta = ui.input(|input| input.pointer.delta().y);
     if handle_resp.dragged() && delta != 0.0 {
