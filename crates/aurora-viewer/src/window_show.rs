@@ -428,10 +428,10 @@ mod tests {
         false
     }
 
-    /// Whether Windows shows windows here at all: `plain`, just shown with a
-    /// plain call and none of ours, is visible. A CI runner that runs as a
-    /// service has no desktop: every window stays hidden there, and one coming
-    /// back from the taskbar counts as active whatever was asked.
+    /// Whether Windows shows windows here at all: whether `plain`, just shown
+    /// by Windows' own call and none of our functions, is visible. In the
+    /// session of a service (a CI runner) it stays hidden, so the tests below
+    /// have nothing to look at.
     fn shows_windows(plain: HWND) -> bool {
         // SAFETY: a read-only query on a window of this thread.
         let shows = unsafe { IsWindowVisible(plain) != 0 };
