@@ -72,7 +72,7 @@ impl Projection {
                 let item = &inv.items[i];
                 !item.is_folder
                     && filters.matches(item)
-                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter))
+                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter, false))
             })
             .collect();
         // The key function runs once per item, not once per comparison.
@@ -575,7 +575,7 @@ fn item_row(
             }
             if item.asset_type == AT_LSL_TEXT {
                 menu::separator(ui, p);
-                let on = running.map(|r| r.0).unwrap_or(true);
+                let on = tool.script_running_for_menu(object_id, item.item_id);
                 let (icon, label) = if on {
                     ("player-stop-filled", aurora_i18n::tr!("common-stop"))
                 } else {

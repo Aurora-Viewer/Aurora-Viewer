@@ -403,6 +403,7 @@ impl View {
 /// photo's own pixels.
 pub fn lens(s: &Settings, focus: f32, view: View, debug: bool) -> aurora_render::DepthOfField {
     let focal = focal_length_at(s, view.camera_fov_y);
+    let pixel = view.height as f32 / view.window_rows.max(1.0);
     aurora_render::DepthOfField {
         coc_scale: coc_scale(focal, s.f_number, focus, view.fov_y, view.height),
         focus,
@@ -410,7 +411,9 @@ pub fn lens(s: &Settings, focus: f32, view: View, debug: bool) -> aurora_render:
         // FIRE-13989: the same blur in an image of any size (the largest
         // circle is in window pixels: as many times larger as the photo
         // has pixels for each of the window's rows it covers)
-        max_coc: s.max_coc * view.height as f32 / view.window_rows.max(1.0),
+        max_coc: s.max_coc * pixel,
+        // (a preview smaller than the window has no finer cutoff)
+        pixel: pixel.max(1.0),
         samples: s.samples(),
         debug,
         peaking: None,
@@ -484,6 +487,20 @@ mod tests {
         let photo = View::photo(fov, (1920, 1080), 1920.0 / 1080.0, 4320);
         assert!((lens(&s, 5.0, photo, false).max_coc - 40.0).abs() < 1e-4);
         assert_eq!(lens(&s, 5.0, window, false).samples, 61);
+    }
+
+    #[test]
+    fn the_smallest_blur_drawn_is_told_in_the_windows_pixels() {
+        let s = Settings::default();
+        let fov = 60f32.to_radians();
+        assert_eq!(lens(&s, 5.0, View::window(fov, 1362), false).pixel, 1.0);
+        // a 4K photo of a 2559 x 1362 window, drawn at twice its size
+        let photo = View::photo(fov, (2559, 1362), 3840.0 / 2054.0, 4108);
+        let pixel = lens(&s, 5.0, photo, false).pixel;
+        assert!((pixel - 7680.0 / 2559.0).abs() < 0.02, "{pixel}");
+        // the photo window's preview, smaller than the view
+        let preview = View::photo(fov, (2559, 1362), 3840.0 / 2054.0, 342);
+        assert_eq!(lens(&s, 5.0, preview, false).pixel, 1.0);
     }
 
     /// The blur of a point, as a share of the image's height.

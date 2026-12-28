@@ -646,6 +646,11 @@ pub struct CameraShot {
     /// those there are alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Vec<crate::snapshot::placed_lights::PlacedLight>>,
+    /// "Only studio lights" as it was, kept with the studio lights. None:
+    /// saved without any, or before the switch: applied, it leaves the
+    /// switch alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_only: Option<bool>,
 }
 
 fn avatar_anchor() -> Option<super::presets::Anchor> {
@@ -665,6 +670,7 @@ impl CameraShot {
             looks: None,
             light: None,
             placed: None,
+            placed_only: None,
         }
     }
 
