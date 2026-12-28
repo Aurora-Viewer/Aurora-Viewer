@@ -24,7 +24,11 @@ use aurora_assets::{
     import_sound,
 };
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Component, Path},
+};
 
 mod folder;
 pub(crate) mod lods;
@@ -77,19 +81,37 @@ pub(super) fn recording<T>(reads: impl FnOnce() -> T) -> (T, local::Stamp) {
     (result, stamps)
 }
 
+/// The name `canonicalize` gives a missing file once it is there: the links on
+/// its way followed (at most `links`), the folders not there yet taken as
+/// plain ones, a prefix on Windows.
+fn once_there(path: &Path, links: u8) -> Option<PathBuf> {
+    let (folder, mut found) = path.ancestors().find_map(|folder| Some((folder, folder.canonicalize().ok()?)))?;
+    for part in path.strip_prefix(folder).ok()?.components() {
+        match part {
+            Component::ParentDir => {
+                found.pop();
+            }
+            Component::Normal(name) => {
+                let named = found.join(name);
+                found = match named.read_link() {
+                    Ok(target) if links > 0 => once_there(&found.join(target), links - 1)?,
+                    _ => named,
+                };
+            }
+            _ => {}
+        }
+    }
+    Some(found)
+}
+
 /// Keeps `path` as not there, for the recording under way: another file is
-/// read in its place. Also under the name it has once it is there
-/// (`canonicalize`: the links of its folders followed, a prefix on Windows).
+/// read in its place, or none. Also under the name it has once it is there.
 fn note_missing(path: &Path) {
     READS.with(|stamps| {
         // (the disk is asked for a recording only: `watch_paths` comes here
         // from the frame loop too)
         if let Some(stamps) = stamps.borrow_mut().as_mut() {
-            let resolved = path
-                .ancestors()
-                .skip(1)
-                .find_map(|folder| Some(folder.canonicalize().ok()?.join(path.strip_prefix(folder).ok()?)));
-            for path in resolved.into_iter().chain([path.to_owned()]) {
+            for path in once_there(path, 8).into_iter().chain([path.to_owned()]) {
                 if !stamps.iter().any(|(seen, _)| *seen == path) {
                     stamps.push((path, None));
                 }
@@ -2926,7 +2948,15 @@ mod tests {
         let dae = root.join("mesh.dae");
         let full = own.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
         let link = format!("file://{}{full}", if cfg!(windows) { "/" } else { "" });
-        for uri in ["own.png".to_owned(), full, link] {
+        // (by a folder that is not there yet either, and by a link to it)
+        let by_folder = "new/../own.png".to_owned();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("own.png", root.join("link.png")).expect("link");
+        #[cfg(unix)]
+        let by_link = Some("link.png".to_owned());
+        #[cfg(not(unix))]
+        let by_link = None;
+        for uri in ["own.png".to_owned(), full, link, by_folder].into_iter().chain(by_link) {
             let scene = aurora_assets::import_mesh::Scene {
                 source_uris: vec![uri.clone()],
                 ..Default::default()
@@ -2949,7 +2979,9 @@ mod tests {
                 std::fs::remove_file(&beside).expect("gone again");
             }
             assert_eq!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: nothing to load yet");
+            std::fs::create_dir(root.join("new")).expect("folder");
             std::fs::copy(root.join("texture-demo.png"), &own).expect("back");
+            assert_eq!(collada_image_path(&root, &uri).expect("back"), own, "{uri}");
             std::fs::File::options()
                 .write(true)
                 .open(&own)
@@ -2957,6 +2989,7 @@ mod tests {
                 .expect("saved an hour ago");
             assert_ne!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: loaded again");
             std::fs::remove_file(&own).expect("gone again");
+            std::fs::remove_dir(root.join("new")).expect("gone again");
         }
     }
     /// The same on Linux and macOS, where the root's slash belongs to the path.

@@ -1589,6 +1589,8 @@ fn stopping_ends_a_reply_the_addon_does_not_read() {
     live.stop();
     // (the reply alone would still wait for the add-on, up to 2 s)
     assert!(live.close_for_exit(Duration::from_secs(1)));
+    // (that limit, reached before the stop, would have left its error)
+    assert!(shared.status.lock().error.is_none(), "ended by the stop");
 }
 
 /// A listener that does not end (a large snapshot, a blocked reply) holds
