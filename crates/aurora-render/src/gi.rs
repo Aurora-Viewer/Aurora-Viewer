@@ -79,6 +79,11 @@ pub const BACKFACE_RATIO: f32 = 0.25;
 /// this radius in spacings (the paper's 0.45, so that two probes never
 /// cross).
 pub const MAX_OFFSET: f32 = 0.45;
+/// The updates after which a probe has settled: it no longer goes back
+/// towards its grid point. Beside an object it went back until it was too
+/// near again, was pushed away, and so on without end, and what its light
+/// reaches flickered at each push (the foot of a cube, about once a second).
+pub const SETTLED: u32 = 32;
 /// A ray's `w`: its hit's distance on a face's front, minus this share of
 /// it on a face's back, [`MISS`] for no hit.
 pub const BACK_SCALE: f32 = 0.2;
@@ -122,7 +127,7 @@ fn constants() -> String {
          const GI_MAX_HYSTERESIS: f32 = {:?};\nconst GI_DEPTH_SHARPNESS: f32 = {:?};\n\
          const GI_FIXED_RAYS: u32 = {}u;\nconst GI_MIN_FRONT: f32 = {:?};\nconst GI_BACKFACE_RATIO: f32 = {:?};\n\
          const GI_MAX_OFFSET: f32 = {:?};\nconst GI_BACK_SCALE: f32 = {:?};\nconst GI_MISS: f32 = {:e};\n\
-         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\n",
+         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\nconst GI_SETTLED: u32 = {}u;\n",
         CASCADES,
         RAYS,
         IRR_INTERIOR,
@@ -138,7 +143,8 @@ fn constants() -> String {
         BACK_SCALE,
         MISS,
         CHANGE,
-        JUMP
+        JUMP,
+        SETTLED
     )
 }
 
@@ -336,8 +342,11 @@ pub fn ray_dir(i: u32, rotation: &Mat3) -> Vec3 {
 /// from the 2021 paper's section 4.1: inside, out through the nearest back
 /// face; too near a front face, towards the farthest one unless it lies the
 /// same way; far from everything, back towards its grid point; never past
-/// [`MAX_OFFSET`].
-pub fn relocate(offset: Vec3, w: &[f32], spacing: f32) -> (Vec3, bool) {
+/// [`MAX_OFFSET`]. RTXGI's never come to rest beside some objects: once
+/// `settled` ([`SETTLED`]), a probe only moves out of a wall, or from a
+/// face in a way that takes it further from its grid point, which
+/// [`MAX_OFFSET`] ends.
+pub fn relocate(offset: Vec3, w: &[f32], spacing: f32, settled: bool) -> (Vec3, bool) {
     let far = 1.0e6;
     let mut backfaces = 0u32;
     let mut closest_back = (far, Vec3::ZERO);
@@ -366,11 +375,14 @@ pub fn relocate(offset: Vec3, w: &[f32], spacing: f32) -> (Vec3, bool) {
     let full = if inside {
         offset + closest_back.1 * (closest_back.0 + min_front * 0.5)
     } else if closest_front.0 < min_front {
-        if closest_front.1.dot(farthest_front.1) <= 0.0 {
+        let outward = !settled || farthest_front.1.dot(offset) >= 0.0;
+        if outward && closest_front.1.dot(farthest_front.1) <= 0.0 {
             offset + farthest_front.1 * farthest_front.0.min(0.25 * spacing)
         } else {
             offset
         }
+    } else if settled {
+        offset
     } else {
         let len = offset.length();
         let back = (closest_front.0 - min_front).min(len);
