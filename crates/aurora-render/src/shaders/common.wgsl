@@ -196,6 +196,9 @@ struct Frame {
     // `light_projectors` (x: lights 0..31, y: lights 32..63)
     projectors: array<ProjectorLight, 64>,
     light_projectors: vec4<u32>,
+    // the share of its shadow light i casts in the traced share, four to an
+    // element (lamp_casters.rs); read with LOCAL_TRACED only
+    light_casts: array<vec4<f32>, 16>,
     // shadow maps of the projectors within the configured budget: world to the
     // clip space of each, its light (-1: none), and what it leaves unlit
     // of its shadows (1 - fade)
@@ -2277,9 +2280,9 @@ const BLEND_SCREEN_DEPTH: u32 = 0x10000u;
 const SPECULAR_AA: u32 = 0x8000u;
 // The point lights' share is traced (common.wgsl `local_share`).
 const LOCAL_TRACED: u32 = 0x1000000u;
-// With it: how many of the frame's first lights the share is of, less one,
-// in these bits (Preferences' lamps, 1 to 64, rt_shadows.rs `traced_count`;
-// the others are not shadowed), and whether the projectors' beams take it
+// With it: how many of the frame's first lights hold those the share is of,
+// less one, in these bits (lamp_casters.rs `listed`; `light_cast` tells which
+// of them, and the others are not shadowed), and whether the projectors' beams take it
 // (`projector_at`). The bits above LOCAL_TRACED: those below are flags
 // (types.rs `the_flags_of_the_light_mode_word_share_no_bit`).
 const TRACED_LIGHTS_SHIFT: u32 = 25u;
@@ -2742,6 +2745,60 @@ fn contact_visibility(frag: vec2<f32>) -> f32 {
     return 1.0 - textureLoad(contact_tex, p, 0).r;
 }
 
+// The light the contact shadows leave at a pixel of the main view whose
+// shadow map lets `light` through: the darker of the two.
+//
+// Where the caster is further than a contact, or the march's ray passed
+// further behind it than its shell, the mask only holds a guess
+// (contact_shadows.wgsl `caster_guess`), and the map settles it. The map is
+// coarse: under a foot its filter, up to six texels wide, is half open where
+// the ground is in full shade, and the shadow began a few centimetres away
+// from the foot. Where the ray would have gone through the caster (`.b`) a
+// map a fifth dark is in the shade, where it went by behind it (`.a`) a map
+// over half dark; and where the map is lit there is no shadow, as beside a
+// thin thing.
+fn contact_light(light: f32, n: vec3<f32>, frag: vec2<f32>) -> f32 {
+    if (!SHADOW_PATH || !SCREEN_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
+        return light;
+    }
+    let p = vec2<i32>(frag);
+    let size = vec2<i32>(textureDimensions(contact_tex));
+    if (any(p < vec2<i32>(0)) || any(p >= size)) {
+        return light;
+    }
+    let mask = textureLoad(contact_tex, p, 0);
+    let dark = 1.0 - light;
+    let guess = max(mask.b * smoothstep(0.02, 0.2, dark), mask.a * smoothstep(0.05, 0.6, dark));
+    let shade = max(mask.r, guess);
+    return min(light, 1.0 - shade * contact_share * contact_facing(n));
+}
+
+// How much of the contact shadow a surface takes where the light grazes it:
+// all on a flat one and on a round one that faces the light, less and less
+// over the last CONTACT_GRAZE (the sine of the light's height over the
+// surface, 14 degrees) before a round one turns from it.
+//
+// The contact shadows are told face by face: the faces of a mesh turned from
+// the light take none (contact_shadows.wgsl `turned_from_light`), the ones
+// beside them do. The mesh's smooth normal lights both alike, so the edge of
+// a shadow there followed the triangles of a body or of its clothes in steps
+// (grid report of 2026-12-27). By the smooth normal it is gone before the
+// first face turns. A flat surface (the ground under a low sun) has no such
+// faces and keeps all of it.
+//
+// `n` is the shading's normal: the smooth one is the mesh's as it is stored,
+// away from the eye on the inside of a double-sided cape or skirt, whose
+// light goes by the side seen (object.wgsl `eval_material_base`).
+const CONTACT_GRAZE: f32 = 0.25;
+
+fn contact_facing(n: vec3<f32>) -> f32 {
+    if (dot(shadow_smooth, shadow_smooth) < 0.5) {
+        return 1.0;
+    }
+    let height = dot(shadow_smooth * sign(dot(shadow_smooth, n)), frame.sun_dir.xyz);
+    return mix(smoothstep(0.0, CONTACT_GRAZE, height), 1.0, shadow_flat);
+}
+
 // What arrives of the point lights' and the projectors' red, green and
 // blue at a pixel of the main view: the traced lights' tint (rt_lights.wgsl, `.gba` of the traced
 // mask). 1 elsewhere: other views, without the traced lights.
@@ -2794,16 +2851,20 @@ fn traced_mode(bits: u32) -> bool {
     return TRACE_PATH && (frame_light_mode_w() & bits) != 0u;
 }
 
-// Whether light `i` of the frame is one the traced share is of.
-fn light_traced(i: i32) -> bool {
-    return u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
+// How much of its shadow light `i` of the frame casts in the traced share: 0
+// for a light the share is not of, less than 1 while its shadow comes or goes
+// (lamp_casters.rs). The tracer weighs the light by as much (rt_shadows.rs
+// `shadow_casters`), so the two add up to the light's own.
+fn light_cast(i: i32) -> f32 {
+    let listed = u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
+    return select(0.0, frame.light_casts[i >> 2u][i & 3], listed);
 }
 
 // Point light `i` of the frame with its colour times `share` (local_share),
-// if the share is of it.
+// by as much as the share is of it.
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     var lt = frame.lights[i];
-    let s = select(vec3<f32>(1.0), share, light_traced(i));
+    let s = mix(vec3<f32>(1.0), share, light_cast(i));
     lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * s, lt.color_falloff.w);
     return lt;
 }
@@ -2928,7 +2989,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         return s;
     }
     if (contact_share > 0.0) {
-        s = min(s, mix(1.0, contact_visibility(frag), contact_share));
+        s = contact_light(s, n, frag);
     }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide
     // under N.L: `classic_shadowed` and `ll_classic_pbr` lift it there)
@@ -3666,10 +3727,13 @@ fn normal_map_occlusion(n: vec3<f32>, nm: vec3<f32>, p: vec3<f32>, view_z: f32) 
     if (!SCREEN_PATH || frame_misc().x < 0.5 || frame_misc().x > 1.5 || in_reflection_pass()) {
         return 0.0;
     }
-    // surface offset of one pixel right and of one pixel down (in the plane
-    // of `n`: an interpolated normal is not a tilt)
-    let dp1 = dpdx(p);
-    let dp2 = dpdy(p);
+    return normal_map_occlusion_of(n, nm, dpdx(p), dpdy(p), view_z);
+}
+
+// `normal_map_occlusion` with the surface's offsets of one pixel right and of
+// one pixel down given.
+fn normal_map_occlusion_of(n: vec3<f32>, nm: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, view_z: f32) -> f32 {
+    // (in the plane of `n`: an interpolated normal is not a tilt)
     let jx = dp1 - n * dot(dp1, n);
     let jy = dp2 - n * dot(dp2, n);
     // height gained above the tilted plane per pixel, in the direction that
@@ -4072,7 +4136,7 @@ fn softbox_prepare(world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>, mirrored
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let light = frame.projectors[i].params.z;
         let slot = frame.projectors[i].tex.y;
-        if (light <= 0.0 || slot == 0u || (traced && light_traced(i))) {
+        if (light <= 0.0 || slot == 0u || (traced && light_cast(i) >= 1.0)) {
             continue;
         }
         // out of reach, or beside the beam (a little more than it, since the
@@ -4210,14 +4274,20 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     let c = projector_diffuse(slot, uv, clamp((l_dist - pj.origin.w) / pj.dir.w, 0.0, 1.0));
     // the beam is shadowed, the ambiance is not (spotLightF): by the traced
     // lights' tint where it is traced (rt_lights.wgsl, which draws the
-    // projectors with the point lights), by its shadow map elsewhere
+    // projectors with the point lights), by its shadow map elsewhere, by
+    // both while its traced shadow comes or goes (`light_cast`)
+    var traced = 0.0;
+    if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u) {
+        traced = light_cast(i);
+    }
     var beam = vec3<f32>(1.0);
-    if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u && light_traced(i)) {
-        beam = local_share(frag);
-        at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
-    } else {
+    if (traced < 1.0) {
         at.shadow = projector_shadow(i, world_pos, n);
         beam = vec3<f32>(at.shadow);
+    }
+    if (traced > 0.0) {
+        beam = mix(beam, local_share(frag), traced);
+        at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     at.color = lt.color_falloff.rgb * c.rgb * c.a * beam;
     at.ambiance = pj.params.y;

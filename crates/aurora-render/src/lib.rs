@@ -176,6 +176,7 @@ mod host_memory;
 mod host_pool;
 pub mod hud;
 mod label_depth;
+mod lamp_casters;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -230,6 +231,7 @@ mod rt_shadows;
 pub mod second_view;
 mod selection;
 mod setup_work;
+mod shade_once;
 mod shader_paths;
 pub mod shader_prune;
 pub mod shader_reload;

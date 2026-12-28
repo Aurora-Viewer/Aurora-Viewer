@@ -149,6 +149,9 @@ pub const SHADOW_SIZE: u32 = 1024;
 /// How far around a probe the surfaces of its capture are shadowed (m):
 /// RenderReflectionProbeDrawDistance.
 pub const SHADOW_RANGE: f32 = 64.0;
+/// The radius under which an object casts nothing there (m): half a texel of
+/// the map (cull.wgsl).
+pub const CASTER_MIN: f32 = SHADOW_RANGE / SHADOW_SIZE as f32;
 
 /// The sun's view of the place around a probe, for its capture
 /// (display_cube_face calls generateSunShadow for every cube face; the sun and

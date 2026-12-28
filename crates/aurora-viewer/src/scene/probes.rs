@@ -756,6 +756,8 @@ impl ProbeManager {
             enabled: self.default_complete,
             probes: list,
             capture,
+            // (`Scene::probe_lights`)
+            lights: Vec::new(),
             split,
         }
     }

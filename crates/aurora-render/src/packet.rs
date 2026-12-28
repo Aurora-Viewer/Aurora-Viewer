@@ -337,6 +337,7 @@ mod tests {
             photo: (width, height),
             cube: None,
             id: 0,
+            preview: false,
         };
         assert!(draws_capture(Some(&Capture::Snapshot(spec(64, 32))), false));
         assert!(draws_capture(Some(&Capture::Film(1, Some(spec(64, 32)), None)), false));

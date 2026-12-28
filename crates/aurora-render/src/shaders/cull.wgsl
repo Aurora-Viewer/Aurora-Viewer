@@ -38,6 +38,8 @@
 const BINS: u32 = 31u;
 const BIN_WATER_EXCLUSION: u32 = 29u;
 const BIN_PROBE_SHADOW: u32 = 30u;
+// Radius of the smallest caster of that map (m, probes.rs).
+const PROBE_CASTER_MIN: f32 = 0.0625;
 const MAIN_BINS: u32 = 4u;
 const BIN_SHADOW: u32 = 4u;
 const BIN_REFL_WATER: u32 = 7u;
@@ -59,6 +61,8 @@ const COUNT_PRE2: u32 = 38u;
 const COUNT_CLAMPED: u32 = 51u;
 // profile (F_SHADOW_STATS): triangles drawn into the probe capture
 const COUNT_PROBE_TRIS: u32 = 52u;
+// triangles of the main draws the occlusion hides
+const COUNT_HIDDEN_TRIS: u32 = 59u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
 const COUNT_SHADOW: u32 = 42u;
@@ -237,7 +241,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 59>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 60>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;
@@ -530,17 +534,21 @@ fn face_mask(i: u32) -> u32 {
     // a capture measures from its probe, not from the camera
     let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
         && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
+    // the capture's shadow map too: what its sun meets on the way casts,
+    // wherever the camera is, down to half a texel of the map
+    let probe_caster = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE_SHADOW) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+        && r >= PROBE_CASTER_MIN && in_cascade(frame.probe_shadow, c, r);
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
-    if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters) {
         return 0u;
     }
     // tiny objects far away (small object culling)
     let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
-    if (!large && !captured) {
+    if (!large && !captured && !probe_caster) {
         return 0u;
     }
     let in_view = viewed && large && gone < EDGE_GONE;
@@ -588,11 +596,7 @@ fn face_mask(i: u32) -> u32 {
             }
         }
     }
-    // casters of the shadow map of the probe being captured: what the capture
-    // draws, around the probe and not the camera
-    if (reflects && (fl & F_PROBE_SHADOW) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
-        && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u)
-        && in_cascade(frame.probe_shadow, c, r)) {
+    if (probe_caster && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u)) {
         m |= 1u << BIN_PROBE_SHADOW;
     }
     // casters of the projectors' shadow maps, all drawn with the alpha test
@@ -858,5 +862,6 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     }
     if (!vis) {
         atomicAdd(&counts[COUNT_HIDDEN], 1u);
+        atomicAdd(&counts[COUNT_HIDDEN_TRIS], args[a] / 3u);
     }
 }

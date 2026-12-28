@@ -1389,6 +1389,8 @@ pub struct Scene {
     /// Texture each projector of the frame's light list holds (object
     /// index: texture, slot), see `lights.rs`.
     light_textures: HashMap<usize, (Uuid, u32)>,
+    /// The lights of the reflection probes' captures (`lights.rs`).
+    probe_lights: lights::ProbeLights,
     /// The light list's working buffers, empty between frames: the list is
     /// built in their room instead of new ones each frame (`lights.rs`).
     light_scratch: lights::Scratch,
@@ -2097,28 +2099,17 @@ fn tex_anim_record(
     o: &Object,
     fi: usize,
     tf: &TextureFace,
-    pbr: bool,
     clock: aurora_render::tex_anim::AnimClock,
 ) -> Option<aurora_render::tex_anim::RecordAnim> {
-    use aurora_render::tex_anim::{TexAnimParams, TexXform, record_anim};
+    use aurora_render::tex_anim::{TexXform, record_anim};
     let ta = o.tex_anim?;
-    if !tex_anim_targets(ta.face, fi) {
+    // At rate 0 the frame is in the texture entry already
+    // (`Object::bake_still_frame`), which PBR faces ignore: they show no
+    // animation.
+    if !tex_anim_targets(ta.face, fi) || crate::world::objects::is_still_frame(&ta) {
         return None;
     }
-    // At rate 0 Firestorm bakes the first frame into the texture entry
-    // (LLVOVolume::animateTextures setTEOffset / setTEScale / setTERotation),
-    // which PBR faces ignore: they show no animation.
-    if pbr && ta.rate == 0.0 {
-        return None;
-    }
-    let params = TexAnimParams {
-        mode: ta.mode,
-        size_x: ta.size_x,
-        size_y: ta.size_y,
-        start: ta.start,
-        length: ta.length,
-        rate: ta.rate,
-    };
+    let params = crate::world::objects::tex_anim_params(&ta);
     let te = TexXform {
         rot: tf.rotation,
         scale: [tf.scale_s, tf.scale_t],
@@ -2224,6 +2215,16 @@ fn stacked_layer_rank(pass: Pass, te_index: u8) -> u32 {
     } else {
         0
     }
+}
+
+/// Transform (repeats and offsets, rotation) of a legacy normal or specular
+/// map on a face whose texture animation is a still frame: the diffuse
+/// map's, unless its own is the identity, which moves nothing
+/// (LLFace::getGeometryVolume, `tex_anim` and XFORM_BLINNPHONG_NORMAL /
+/// _SPECULAR, indra/newview/llface.cpp).
+fn still_frame_map(own: ([f32; 4], f32), diffuse: ([f32; 4], f32)) -> ([f32; 4], f32) {
+    let identity = own.0 == [1.0, 1.0, 0.0, 0.0] && own.1.sin_cos() == (0.0, 1.0);
+    if identity { own } else { diffuse }
 }
 
 /// Whether a texture animation set on `anim_face` (-1 = ALL_SIDES) moves
@@ -2603,6 +2604,7 @@ impl Scene {
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
+            probe_lights: Default::default(),
             light_scratch: Default::default(),
             spot_shadows: Default::default(),
             world_lights: None,
@@ -3728,6 +3730,9 @@ impl Scene {
         self.physics_shapes.clear(renderer);
         self.land_overlays.clear(renderer);
         self.particles.clear(&mut self.textures);
+        for id in self.probe_lights.take_textures() {
+            self.textures.release(&id);
+        }
         // (our avatar is a first appearance again at the next login)
         self.loading = Default::default();
         self.last_origin = None;
@@ -5936,8 +5941,16 @@ impl Scene {
                             .textures
                             .acquire_map(renderer, lm.specular_map, TexSource::Asset, ReadAs::Shine);
                     }
-                    rec.mat_uv = lm.normal_st;
-                    rec.spec_uv = lm.specular_st;
+                    let (mut normal, mut specular) = ((lm.normal_st, lm.normal_rot), (lm.specular_st, lm.specular_rot));
+                    if o.tex_anim
+                        .is_some_and(|a| tex_anim_targets(a.face, fi) && crate::world::objects::is_still_frame(&a))
+                    {
+                        let diffuse = (rec.uv_st, rec.params[0]);
+                        normal = still_frame_map(normal, diffuse);
+                        specular = still_frame_map(specular, diffuse);
+                    }
+                    rec.mat_uv = normal.0;
+                    rec.spec_uv = specular.0;
                     // without a specular map the material's specular color, exponent
                     // and environment are ignored: the face's shininess (none / low /
                     // medium / high) stands for all three (LLVolumeGeometryManager)
@@ -5953,7 +5966,7 @@ impl Scene {
                             lm.env_intensity as f32 / 255.0,
                         )
                     };
-                    rec.legacy = [lm.normal_rot, lm.specular_rot, gloss, env];
+                    rec.legacy = [normal.1, specular.1, gloss, env];
                     legacy_glare = gloss > 0.0 || env > 0.0;
                     rec.spec_color = [lin(spec_rgb[0]), lin(spec_rgb[1]), lin(spec_rgb[2]), 1.0];
                     rec.params[3] = lm.alpha_cutoff as f32 / 255.0;
@@ -6036,9 +6049,8 @@ impl Scene {
                 rec.flags[2] = binds;
             }
             // texture animation: written once, evaluated by the vertex shaders
-            let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
-                && let Some(a) = tex_anim_record(o, fi, &tf, pbr, renderer.anim_clock())
+                && let Some(a) = tex_anim_record(o, fi, &tf, renderer.anim_clock())
             {
                 rec.flags[0] |= flags::TEX_ANIM;
                 rec.flags[3] = a.packed;
@@ -7434,6 +7446,7 @@ impl Scene {
             refl: Vec<ShadowCaster>,
             refl_blend: Vec<blend_order::BlendEntry>,
             probe: Vec<ShadowCaster>,
+            probe_blend: Vec<ShadowCaster>,
             visible: usize,
             usage: Vec<(Uuid, f32, bool, FaceOwner)>,
         }
@@ -7469,6 +7482,7 @@ impl Scene {
             refl: Vec::new(),
             refl_blend: Vec::new(),
             probe: Vec::new(),
+            probe_blend: Vec::new(),
             visible: 0,
             usage: Vec::new(),
         };
@@ -7782,6 +7796,15 @@ impl Scene {
                             l.probe.push(c);
                         }
                     }
+                    if probes && pass == Pass::Blend && blend_casts && avatar.is_none() && g.skeleton_owner.is_none() {
+                        l.probe_blend.push(ShadowCaster {
+                            cmd,
+                            center: sc,
+                            radius: sr,
+                            alpha: true,
+                            two_sided: f.two_sided,
+                        });
+                    }
                 }
                 // the mirror's blended faces, in view or not (the CPU lists
                 // hold every blended face, GPU culling or not: `is_special`)
@@ -7913,6 +7936,7 @@ impl Scene {
             a.refl.append(&mut b.refl);
             a.refl_blend.append(&mut b.refl_blend);
             a.probe.append(&mut b.probe);
+            a.probe_blend.append(&mut b.probe_blend);
             a.visible += b.visible;
             a.usage.append(&mut b.usage);
         }
@@ -7957,6 +7981,7 @@ impl Scene {
         );
         self.lists.blend_depth = blend_order::sort(&mut self.blend_tmp, blend_order::rigged_apart());
         self.lists.blend_depth_mode = blend_order::depth_mode();
+        self.lists.blend_exact_held = blend_order::exact_held();
         self.lists.blend_precision = blend_order::precision();
         if self.lists.blend_depth_mode == aurora_render::RiggedBlendDepth::Exact {
             blend_order::nearest_first(&mut self.blend_tmp, self.lists.blend_depth);
@@ -7991,6 +8016,7 @@ impl Scene {
         self.lists.reflection_blend_rigged = blend_order::sort(&mut refl_blend, true);
         self.lists.reflection_blend = refl_blend.iter().map(|e| e.cmd).collect();
         self.lists.probe = result.probe;
+        self.lists.probe_blend = result.probe_blend;
         self.lists.glow = result.glow;
         self.lists.select_faces = result.select_faces;
         self.lists.select_pattern = result.select_pattern;
@@ -10091,6 +10117,40 @@ mod tests {
         // A face the object does not have (face 2 on a one-face mesh)
         // animates nothing: face 0 stays still, as in the Legacy Viewer.
         assert!((0..1).all(|fi| !tex_anim_targets(2, fi)));
+    }
+
+    #[test]
+    fn a_still_frame_is_drawn_from_the_texture_entry_alone() {
+        let clock = aurora_render::tex_anim::AnimClock::new(Instant::now());
+        let mut world = World::new(Arc::new(avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world
+            .objects
+            .index_of(&crate::world::objects::ObjKey {
+                region: crate::demo::HANDLE,
+                local_id: 101,
+            })
+            .expect("a demo prim");
+        let o = world.objects.get_mut_untracked(idx).expect("a demo prim");
+        for (rate, animated) in [(0.0, false), (f32::NAN, false), (1.0, true)] {
+            o.tex_anim = Some(aurora_net::objects::TextureAnim {
+                mode: 1,
+                face: -1,
+                size_x: 4,
+                size_y: 4,
+                rate,
+                ..Default::default()
+            });
+            assert_eq!(tex_anim_record(o, 0, &TextureFace::default(), clock).is_some(), animated);
+        }
+        // its relief follows the texture, but for a map left as it is
+        let diffuse = ([0.25, 0.25, 0.125, -0.125], 0.5);
+        assert_eq!(still_frame_map(([0.25, 0.25, -0.375, 0.375], 0.0), diffuse), diffuse);
+        assert_eq!(still_frame_map(([1.0, 1.0, 0.0, 0.0], 0.25), diffuse), diffuse);
+        let plain = ([1.0, 1.0, 0.0, 0.0], 0.0);
+        assert_eq!(still_frame_map(plain, diffuse), plain);
     }
 
     #[test]

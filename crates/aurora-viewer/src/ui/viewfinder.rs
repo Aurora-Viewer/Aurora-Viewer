@@ -106,12 +106,16 @@ pub struct Viewfinder {
     /// Until when the line said last (`say`) keeps the top over a work in
     /// progress (`busy`).
     said_until: f64,
+    /// For how many seconds that line is shown, again when it comes back
+    /// from under a refusal (`unsay`).
+    said_for: f64,
     /// The line says a work in progress (`busy`).
     progress: bool,
     /// The refusal on the line (`say_refusal`), and what comes back once it
     /// ends: the line it covered, or an outcome that came meanwhile
-    /// (`say_outcome`). Out of date once the line says something else.
-    covered: Option<(String, Option<(String, bool)>)>,
+    /// (`say_outcome`), with the seconds it is shown for. Out of date once
+    /// the line says something else.
+    covered: Option<(String, Option<(String, bool, f64)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
     /// The dock's columns this frame (`columns_on`).
@@ -183,6 +187,9 @@ pub struct Frame<'a> {
     /// The last photo's picture, for its card.
     pub review: Option<&'a egui::TextureHandle>,
     pub first_person: bool,
+    /// Mouselook, at the eyes or over the shoulder: the camera pad looks
+    /// around, and cannot slide.
+    pub mouselook: bool,
     /// Preferences allow the first person view (EnableMouselook).
     pub first_person_allowed: bool,
     pub free_camera: bool,
@@ -579,6 +586,9 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
     if on { yes } else { no }
 }
 
+/// How long a line said stays at the top, in seconds.
+const SAID_FOR: f64 = 2.6;
+
 impl Viewfinder {
     /// The main region is at `origin` now: the points in focus stay where
     /// they are in the world, in its metres. True when it changed (a border
@@ -601,9 +611,15 @@ impl Viewfinder {
 
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
-        let until = now + 2.6;
-        self.message = Some((text.into(), error, until));
+        self.say_for(text.into(), error, now, SAID_FOR);
+    }
+
+    /// The same for `seconds`.
+    fn say_for(&mut self, text: String, error: bool, now: f64, seconds: f64) {
+        let until = now + seconds;
+        self.message = Some((text, error, until));
         self.said_until = until;
+        self.said_for = seconds;
         self.progress = false;
     }
 
@@ -615,9 +631,10 @@ impl Viewfinder {
     pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
         let text = text.into();
         match self.under_refusal() {
-            Some(line) => *line = Some((text, false)),
+            Some(line) => *line = Some((text, false, SAID_FOR)),
             None => {
                 self.message = Some((text, false, now + seconds));
+                self.said_for = SAID_FOR;
                 self.progress = false;
             }
         }
@@ -629,10 +646,11 @@ impl Viewfinder {
     /// one covered (as `Snapshots::say_refusal`).
     pub fn say_refusal(&mut self, text: &str, now: f64) {
         let shown = !self.progress && self.message.as_ref().is_some_and(|(_, _, until)| now < *until);
+        let seconds = self.said_for;
         let line = match self.under_refusal() {
             Some(line) => line.take(),
             // (a work in progress is written again by itself)
-            None if shown => self.message.take().map(|(text, error, _)| (text, error)),
+            None if shown => self.message.take().map(|(text, error, _)| (text, error, seconds)),
             None => None,
         };
         self.say(text, false, now);
@@ -642,14 +660,26 @@ impl Viewfinder {
     /// An outcome that does not put away a refusal still on the line: it
     /// comes once the refusal ends.
     pub fn say_outcome(&mut self, text: &str, error: bool, now: f64) {
+        self.say_outcome_for(text, error, now, SAID_FOR);
+    }
+
+    /// The same for `seconds`, counted from the refusal's end under one.
+    fn say_outcome_for(&mut self, text: &str, error: bool, now: f64, seconds: f64) {
         match self.under_refusal() {
-            Some(line) => *line = Some((text.to_owned(), error)),
-            None => self.say(text, error, now),
+            Some(line) => *line = Some((text.to_owned(), error, seconds)),
+            None => self.say_for(text.to_owned(), error, now, seconds),
         }
     }
 
+    /// What the photo just taken lacks, for `seconds`: read before the
+    /// progress of its saving comes (unlike `note`). A refusal still on the
+    /// line stays, as with `say_outcome`.
+    pub fn say_lacking(&mut self, text: &str, now: f64, seconds: f64) {
+        self.say_outcome_for(text, false, now, seconds);
+    }
+
     /// What waits under the refusal the line says, if it says one.
-    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool)>> {
+    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool, f64)>> {
         let said = self.message.as_ref().map(|(text, _, _)| text);
         self.covered
             .as_mut()
@@ -704,8 +734,8 @@ impl Viewfinder {
         let line = self.under_refusal().and_then(Option::take);
         self.message = None;
         self.said_until = now;
-        if let Some((text, error)) = line {
-            self.say(text, error, now);
+        if let Some((text, error, seconds)) = line {
+            self.say_for(text, error, now, seconds);
         }
     }
 

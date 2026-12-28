@@ -674,6 +674,13 @@ Before each significant commit, and always before the PR:
   new tests again for this before the PR, and those of a PR you review.
   `AURORA_SYSTEM_LANGUAGE=fr` runs the tests in French on any PC
   ([docs/TESTING.md](docs/TESTING.md)).
+- **A test that needs a desktop goes in a module named `desktop_tests`**,
+  outside `ui::`: one that shows a real window, or reads which window is in
+  front or active. The team's Windows runner is a service, where Windows
+  shows no window: the queue's French pass, which may run there, leaves
+  these modules out, and its "rest" part runs them on GitHub's runner. They
+  hold no text. Never make such a test end early where there is no desktop:
+  it would count as passed.
 - **A helper generic over a closure is a thin shell.** Every closure is a
   type of its own, and the compiler copies a generic function, with the
   generic code it calls, once per closure it is given: in December 2026,
@@ -976,6 +983,10 @@ change to the interface:
 
    A PR with no effect on the viewer (documentation, CI, scripts) skips this
    step: simply tell the human what is going to change.
+
+   The PR's description says what the human tried, or why there was nothing
+   to try (section 9, "Tests"): a PR that says neither is not reviewed,
+   whoever wrote it. Never write that a test took place when it did not.
 6. **Warn if something is left**: if a part is not finished, tell the human
    and ask whether they want a PR now or prefer to wait.
 7. **Open the PR** (section 9) — one PR per finished and validated task,
@@ -1068,8 +1079,10 @@ in English and must be **readable by a human in two minutes**:
   applicable.` for a change a tester can't see: docs, CI, scripts, a
   refactor). Aurora Hub shows these steps to the QA on its Test bench.
 - **Screenshots**: demo mode images (section 12).
-- **Tests**: `check.ps1`, demo scenarios, human validation (date and what
-  was tested).
+- **Tests**: `check.ps1`, demo scenarios, and the `Validated by the human`
+  line, ticked: the date, demo mode or the grid, what was tried and seen.
+  `not applicable` for a PR with no effect on the viewer; `needs hardware I
+  do not have: <which>` when only that hardware can test it.
 - **Limits and follow-up**: what is not done, the AV issue of the task and
   the AV issues added for what is left.
 
@@ -1085,7 +1098,14 @@ closes or refers to an issue, or one of its steps has no `Expect:` line
 result:` count, and `Not applicable.` is enough for a change a tester can't
 see; a PR opened before 2026-12-09, UTC, is not asked for it), it posts a
 comment opening with `## Changes requested` and the `needs-description`
-label; both go away once the description is edited. Check your draft before
+label; both go away once the description is edited.
+
+Once the description is complete, the same workflow reads the `Validated by
+the human` line. When it does not say that a person tried the change in a
+viewer (box left empty, "pending", no date, nothing about what was tried), it
+posts a second kind of `## Changes requested` comment and the
+`needs-viewer-test` label, which go away in the same way. PRs opened before
+2026-12-30, UTC, are not asked for it. Check your draft for both before
 `gh pr create`:
 
 ```powershell
@@ -1119,6 +1139,13 @@ Labels (created by `scripts/setup-labels.ps1`):
   completes the description first. An outside contributor's PR that still
   carries it 3 days after the workflow's comment is closed by the
   workflow's daily sweep; the team's PRs never are.
+- **`needs-viewer-test`**, set and removed by the same workflow (above),
+  never by hand. Do not review a PR that carries it: its author tries the
+  change first. An outside contributor's PR that still carries it 7 days
+  after the workflow's comment is closed by the daily sweep, and can be
+  reopened once tried; the team's PRs never are. A draft or a PR on hold is
+  not asked, and its 7 days start again afterwards. When someone else tried
+  it (a volunteer, a maintainer), the line says who.
 - **`waiting-for-slot`**, set and removed by the Review slots workflow:
   an outside contributor has at most 10 PRs in review, the others carry
   this label and come back on their own, oldest first, when a slot frees
@@ -1300,9 +1327,11 @@ Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
 in `.scratch/`, never committed: the review lives in the PR comment, not in
 the repository. **Someone else's PR** is reviewed only once its description
-is complete (no `needs-description` label) and its PR CI is green: an
-outside contributor's CI waits for a maintainer's "Approve and run", so ask
-your human to approve it, and do not read the code before. When you ask the
+is complete and says that a person tried it in a viewer, or why it needs no
+test (no `needs-description` nor `needs-viewer-test` label), and its PR CI is
+green: an outside contributor's CI waits for a maintainer's "Approve and
+run", so ask your human to approve it, and do not read the code before. When
+you ask the
 author of someone else's PR for changes,
 open that comment with `## Changes requested`: the PR tracking of
 `aurora-tools.cmd` lists the PR as waiting on its author until a new
