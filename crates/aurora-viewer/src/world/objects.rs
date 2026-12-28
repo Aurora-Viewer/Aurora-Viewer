@@ -992,18 +992,24 @@ pub struct ObjectStore {
 /// is current again as soon as it thaws.
 struct HeldPoses {
     at: Instant,
-    poses: HashMap<ObjKey, HeldPose>,
+    /// By UUID: the region may give an object another number meanwhile, and
+    /// its old number to another one.
+    poses: HashMap<Uuid, HeldPose>,
     /// The objects we move ourselves meanwhile (the photo mode's Edit): they
     /// show where we put them, each time, and are held no more.
-    ours: HashSet<ObjKey>,
+    ours: HashSet<Uuid>,
 }
 
 /// An object's place when the world froze, in its parent's coordinates.
 #[derive(Debug, Clone, Copy)]
 struct HeldPose {
+    /// The region its coordinates are of.
+    region: RegionHandle,
     /// The parent it was drawn in: seated or unseated since, the pose
     /// means nothing in the new frame and the object goes where it is.
     parent_id: u32,
+    /// Its UUID, when it is known: the region may number it again.
+    parent: Option<Uuid>,
     pose: (Vec3, Quat),
 }
 
@@ -1123,9 +1129,11 @@ impl ObjectStore {
             if o.has_motion() && !self.worn_on_hud(idx) {
                 let pose = o.predicted(at, self.motion_time(o.key.region));
                 poses.insert(
-                    o.key,
+                    o.full_id,
                     HeldPose {
+                        region: o.key.region,
                         parent_id: o.parent_id,
+                        parent: self.parent_uuid(o),
                         pose,
                     },
                 );
@@ -1133,8 +1141,13 @@ impl ObjectStore {
         }
         for (key, pose) in extra {
             if let Some(o) = self.index_of(&key).and_then(|idx| self.get(idx)) {
-                let parent_id = o.parent_id;
-                poses.insert(key, HeldPose { parent_id, pose });
+                let held = HeldPose {
+                    region: key.region,
+                    parent_id: o.parent_id,
+                    parent: self.parent_uuid(o),
+                    pose,
+                };
+                poses.insert(o.full_id, held);
             }
         }
         log::info!("world frozen: {} moving objects held", poses.len());
@@ -1151,8 +1164,8 @@ impl ObjectStore {
         let Some(held) = self.held.take() else {
             return;
         };
-        for key in held.poses.keys() {
-            if let Some(&idx) = self.by_key.get(key) {
+        for id in held.poses.keys() {
+            if let Some(&idx) = self.by_uuid.get(id) {
                 if let Some(o) = self.get_mut_untracked(idx)
                     && o.correction.is_some_and(|c| c.drawable.is_some())
                 {
@@ -1172,8 +1185,16 @@ impl ObjectStore {
 
     /// The place `o` is held at while the world is frozen.
     pub fn held_pose(&self, o: &Object) -> Option<(Vec3, Quat)> {
-        let held = self.held.as_ref()?.poses.get(&o.key)?;
-        (held.parent_id == o.parent_id).then_some(held.pose)
+        let held = self.held.as_ref()?.poses.get(&o.full_id)?;
+        let same_parent = match held.parent {
+            Some(id) => self.parent_uuid(o) == Some(id),
+            None => held.parent_id == o.parent_id,
+        };
+        (held.region == o.key.region && same_parent).then_some(held.pose)
+    }
+
+    fn parent_uuid(&self, o: &Object) -> Option<Uuid> {
+        self.parent_of(o).and_then(|idx| self.get(idx)).map(|o| o.full_id)
     }
 
     /// A report is about to change `idx` while the world is frozen: the
@@ -1185,48 +1206,78 @@ impl ObjectStore {
         let Some(o) = self.get(idx) else {
             return;
         };
-        if self
-            .held
-            .as_ref()
-            .is_some_and(|h| h.poses.contains_key(&o.key) || h.ours.contains(&o.key))
-            || self.worn_on_hud(idx)
-        {
+        let id = o.full_id;
+        // (one that crossed a border is held again, in its new coordinates)
+        let held_here = |h: &HeldPoses| h.poses.get(&id).is_some_and(|p| p.region == o.key.region);
+        if self.held.as_ref().is_some_and(|h| held_here(h) || h.ours.contains(&id)) || self.worn_on_hud(idx) {
             return;
         }
-        let (key, parent_id) = (o.key, o.parent_id);
-        let pose = o.predicted(at, self.motion_time(o.key.region));
+        let pose = HeldPose {
+            region: o.key.region,
+            parent_id: o.parent_id,
+            parent: self.parent_uuid(o),
+            pose: o.predicted(at, self.motion_time(o.key.region)),
+        };
         if let Some(held) = &mut self.held {
-            held.poses.insert(key, HeldPose { parent_id, pose });
+            held.poses.insert(id, pose);
         }
     }
 
-    /// We move `key` ourselves: a frozen world shows it from now on.
-    fn let_go(&mut self, key: ObjKey) {
-        if let Some(held) = &mut self.held {
-            held.poses.remove(&key);
-            held.ours.insert(key);
+    /// The build tools gave `idx` a new place, from the first step of a drag
+    /// on: a frozen world shows it there, with nothing left to fade of an
+    /// earlier report.
+    pub fn show_local_edit(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        if let Some(o) = self.get_mut(idx) {
+            o.correction = None;
+            o.scale_correction = None;
+        }
+        self.let_go(idx);
+    }
+
+    /// The build tools gave `idx` a new place in its parent, to follow what
+    /// they do to its root: where a frozen world holds it, still.
+    pub fn hold_at(&mut self, idx: usize, position: Vec3, rotation: Option<Quat>) {
+        let id = self.get(idx).map(|o| o.full_id);
+        if let (Some(held), Some(id)) = (&mut self.held, id)
+            && let Some(held) = held.poses.get_mut(&id)
+        {
+            held.pose = (position, rotation.unwrap_or(held.pose.1));
+        }
+    }
+
+    /// We move `idx` ourselves: a frozen world shows it from now on.
+    fn let_go(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        let id = self.get(idx).map(|o| o.full_id);
+        if let (Some(held), Some(id)) = (&mut self.held, id) {
+            held.poses.remove(&id);
+            held.ours.insert(id);
         }
     }
 
     /// `let_go`, its linked prims too.
-    fn let_go_family(&mut self, key: ObjKey) {
+    fn let_go_family(&mut self, idx: usize) {
         if self.held.is_none() {
             return;
         }
-        self.let_go(key);
-        for c in self.children.get(&key).cloned().unwrap_or_default() {
-            if let Some(child) = self.get(c).map(|o| o.key) {
-                self.let_go(child);
-            }
+        self.let_go(idx);
+        let key = self.get(idx).map(|o| o.key);
+        for c in key.and_then(|key| self.children.get(&key)).cloned().unwrap_or_default() {
+            self.let_go(c);
         }
     }
 
     /// We undid or redid an edit of these: a frozen world shows it.
     pub fn note_undone(&mut self, region: RegionHandle, ids: &[Uuid]) {
         for id in ids {
-            let key = self.index_of_uuid(id).and_then(|idx| self.get(idx)).map(|o| o.key);
-            if let Some(key) = key.filter(|key| key.region == region) {
-                self.let_go_family(key);
+            let here = |idx: &usize| self.get(*idx).is_some_and(|o| o.key.region == region);
+            if let Some(idx) = self.index_of_uuid(id).filter(here) {
+                self.let_go_family(idx);
             }
         }
     }
@@ -1247,12 +1298,14 @@ impl ObjectStore {
                 scale: u.scale,
             };
             self.sent_edits.note(key, sent, now);
-            if u.linked && u.scale.is_none() {
-                self.let_go(key);
-            } else {
-                // (stretched, or the root moved alone: its prims are given
-                // new places in it)
-                self.let_go_family(key);
+            if let Some(idx) = self.index_of(&key) {
+                if u.linked && u.scale.is_none() {
+                    self.let_go(idx);
+                } else {
+                    // (stretched, or the root moved alone: its prims are given
+                    // new places in it)
+                    self.let_go_family(idx);
+                }
             }
             if !(u.linked && u.scale.is_some()) {
                 continue;
@@ -4193,6 +4246,65 @@ mod tests {
             s.apply_terse(child, &terse(11, place, Vec3::ZERO));
             assert!(s.held_pose(s.get(child).expect("child")).is_none(), "move {x}");
             near(s.predicted(s.get(child).expect("child"), at + Duration::from_secs(5)).0, place);
+        }
+    }
+
+    /// The region gives an object another number (a restart, a crossing):
+    /// what we moved stays ours, and what was held stays where it was, not
+    /// the objects that take their old numbers.
+    #[test]
+    fn in_a_frozen_world_a_new_number_changes_nothing() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let door = s.upsert(1, update(20, PRIM, ""));
+        let at = Instant::now();
+        let later = at + Duration::from_secs(5);
+        let drawn = |s: &ObjectStore, idx: usize| s.predicted(s.get(idx).expect("object"), later).0;
+        s.hold_poses(at, []);
+        s.get_mut(chair).expect("chair").position = Vec3::X;
+        let moved = TransformUpdate {
+            local_id: 10,
+            position: Some(Vec3::X),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        s.note_sent_transforms(1, &[moved], at);
+        s.apply_terse(door, &terse(20, Vec3::Z, Vec3::ZERO));
+        for (idx, new, id, place) in [(chair, 110, 10, Vec3::X), (door, 120, 20, Vec3::Z)] {
+            let mut renumbered = update(new, PRIM, "");
+            renumbered.full_id = Uuid::from_u128(id);
+            renumbered.position = place;
+            assert_eq!(s.upsert(1, renumbered), idx, "the same object");
+        }
+        s.apply_terse(chair, &terse(110, Vec3::X * 2.0, Vec3::ZERO));
+        // (held no more: it glides to its place, frame after frame)
+        let moved = s.get(chair).expect("chair");
+        assert_eq!(moved.position, Vec3::X * 2.0);
+        assert!(s.held_pose(moved).is_none(), "still ours");
+        s.apply_terse(door, &terse(120, Vec3::Z * 2.0, Vec3::ZERO));
+        near(drawn(&s, door), Vec3::ZERO);
+        // a held part of a linkset whose root is numbered again
+        let root = s.upsert(1, update(30, PRIM, ""));
+        let mut part = update(31, PRIM, "");
+        part.parent_id = 30;
+        let part = s.upsert(1, part);
+        s.apply_terse(part, &terse(31, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, part), Vec3::ZERO);
+        let mut renumbered = update(130, PRIM, "");
+        renumbered.full_id = Uuid::from_u128(30);
+        assert_eq!(s.upsert(1, renumbered), root);
+        near(drawn(&s, part), Vec3::ZERO);
+        // two others take the old numbers
+        for (number, id) in [(10, 91), (20, 92)] {
+            let mut other = update(number, PRIM, "");
+            other.full_id = Uuid::from_u128(id);
+            other.position = Vec3::Y;
+            let other = s.upsert(1, other);
+            near(drawn(&s, other), Vec3::Y);
+            s.apply_terse(other, &terse(number, Vec3::Y * 3.0, Vec3::ZERO));
+            near(drawn(&s, other), Vec3::Y);
         }
     }
 

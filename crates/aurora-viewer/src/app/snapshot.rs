@@ -247,8 +247,8 @@ impl Job {
 
     /// Drawn again from its first part, in `tiles`: a new instant, so the
     /// whole photo's depth is drawn again before them.
-    fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
-        self.context = ContextPass::plan(self.size, tiles.len(), occlusion);
+    fn restart(&mut self, tiles: Vec<TilePass>, whole: bool) {
+        self.context = ContextPass::plan(self.size, tiles.len(), whole);
         self.tiles = tiles;
         self.next = 0;
         self.pixels = Vec::new();
@@ -852,7 +852,7 @@ struct DemoPhoto {
     /// viewfinder…), the setting itself left alone.
     style: Option<crate::settings::PhotoWindowStyle>,
     /// AURORA_DEMO_SNAPSHOT=viewfinder[-essential|-hidden][-menu|-help|
-    /// -drawer][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
+    /// -drawer][-pano][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
     /// viewfinder, its display, a panel open, its focus mode, and the own
     /// avatar focused (then the photo taken, or the others in view added)
     /// at AURORA_DEMO_SNAPSHOT_FRAME.
@@ -875,6 +875,8 @@ struct DemoViewfinder {
     drawer: bool,
     /// The drawer's tab.
     tab: crate::ui::snapshot::Tab,
+    /// The 360° format.
+    pano: bool,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -1190,7 +1192,7 @@ impl App {
         // gaming mode ends for a photo, its textures load again, #4155)
         let paused = textures.drawing_paused() || textures.wants_dropped();
         let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
-        let occlusion = self.photo_ambient_occlusion() > 0;
+        let whole = self.photo_needs_context();
         let (per_pixel, _) = self.photo_pixel_cost(renderer);
         // (again for each step: Ray Reconstruction can be refused on the way)
         let asks = self.snapshots.job.as_ref().is_some_and(|job| !job.asked);
@@ -1230,7 +1232,7 @@ impl App {
                     job.next = 0;
                     job.pixels = Vec::new();
                     job.hold = None;
-                    job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
+                    job.context = ContextPass::plan(job.size, job.tiles.len(), whole);
                     job.note_wait(per_pixel, &s.gpu_cost);
                     job.first = true;
                     return None;
@@ -1362,7 +1364,7 @@ impl App {
             return;
         };
         // (for a photo drawn again, read before the job is borrowed)
-        let occlusion = self.photo_ambient_occlusion() > 0;
+        let whole = self.photo_needs_context();
         let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
             return;
         };
@@ -1427,7 +1429,7 @@ impl App {
             );
             if let Some(job) = self.snapshots.job.as_mut() {
                 job.noted.again += 1;
-                job.restart(tiles, occlusion);
+                job.restart(tiles, whole);
             }
             return;
         }
@@ -1873,8 +1875,8 @@ impl App {
                 }
             );
         }
-        // (with the ambient occlusion on: GTAO may be forced over its method)
-        let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
+        // (for the ambient occlusion and the local exposure, `photo_needs_context`)
+        let context = ContextPass::plan(size, tiles.len(), self.photo_needs_context());
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
@@ -4001,6 +4003,13 @@ LUT_3D_SIZE {n}
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
     }
 
+    /// Whether a photo in tiles draws the whole of it first, small: for the
+    /// ambient occlusion (GTAO may be forced over its method) and for the
+    /// local exposure, which measures the whole picture.
+    fn photo_needs_context(&self) -> bool {
+        self.photo_ambient_occlusion() > 0 || (self.settings.hdr_emissive && self.settings.local_exposure_now().on)
+    }
+
     /// The render settings with the photo's levels (`snapshot::light::render_settings`).
     pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
         snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
@@ -4393,6 +4402,7 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    pano: has("pano"),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -4568,6 +4578,7 @@ LUT_3D_SIZE {n}
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
+                self.snapshots.ui.set_pano(v.pano);
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;

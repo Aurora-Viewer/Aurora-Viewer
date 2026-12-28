@@ -1283,9 +1283,12 @@ pub struct InventoryUi {
     /// Its last tab went to another window: the window closes.
     tabs_emptied: bool,
     /// In the split view (the dual-panel layout), the folder the other
-    /// pane's explorer shows: each pane is an explorer at any width, and
-    /// the menus offer Copy / Move to it.
+    /// pane's explorer shows: the menus offer Copy / Move to it.
     other_pane: Option<Uuid>,
+    /// A pane of the split view, whatever the other one lists: it is an
+    /// explorer at any width, and its search stays in the folder it shows
+    /// (`search_root`).
+    split: bool,
     /// The breadcrumb while a path is typed in it (`aurora::breadcrumb`).
     path_edit: Option<aurora::PathEdit>,
     counts: aurora::Counts,
@@ -3698,6 +3701,21 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
     }
 }
 
+/// Where a typed search looks: under `root`, or, in a pane of the split
+/// view's explorer, under the folder the pane shows. A word found only
+/// elsewhere then lists nothing, and the pane stays where it is, as each
+/// pane of a dual-panel file manager. What is not a typed word (Recent,
+/// Worn, an item's links) keeps the whole inventory.
+fn search_root(inv: &Inventory, st: &InventoryUi, root: Uuid) -> Uuid {
+    let explorer = st.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact);
+    let typed = !st.search.trim().is_empty() && st.links_filter.is_none();
+    if !st.split || !explorer || !typed || st.tab != 0 || !inv.folders.contains_key(&st.browse) {
+        return root;
+    }
+
+    st.browse
+}
+
 /// The root of the tab shown and whether its list is the result tree (a
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
@@ -3714,6 +3732,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
         inv.root
     };
     let filtered = st.result_view();
+    let root = search_root(inv, st, root);
     if root.is_nil() {
         st.fetch_all = false;
         st.view.results.clear();
@@ -4422,7 +4441,9 @@ pub fn show(
         .as_deref()
         .filter(|dual| !classic && shows_folder(dual))
         .map(|dual| dual.browse);
+    st.split = dual.is_some() && !classic;
     if let Some(dual) = dual.as_deref_mut() {
+        dual.split = !classic;
         dual.other_pane = (!classic && shows_folder(st)).then_some(st.browse);
         if !classic {
             clipboard::split_tab(ctx, st, dual);
@@ -8520,6 +8541,90 @@ mod tests {
         assert_eq!(dual_tab, 2, "the right pane responds to its tab click");
         assert_eq!(primary_tab, 2, "clicking the right pane leaves the left tab unchanged");
         let _ = painted(&texts, &recent);
+    }
+
+    /// At the dual panel's default width each pane is under the explorer's
+    /// medium width. A pane listing results leaves the other one an explorer:
+    /// as the narrow tree, it would search the whole inventory.
+    #[test]
+    fn both_split_panes_search_the_folder_they_show() {
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let (folder, note) = (Uuid::from_u128(8001), Uuid::from_u128(8103));
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::default();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory = tests::view_inventory(false);
+        assert_ne!(world.inventory.items[&note].parent, folder, "the note is outside the folder");
+        let word = world.inventory.items[&note].name.to_string();
+        // the same name in the folder: what the search has to list
+        let twin = aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(8199),
+            parent: folder,
+            ..world.inventory.items[&note].clone()
+        };
+        let found = twin.id;
+        assert!(!world.inventory.items.contains_key(&found));
+        world.inventory.add_items(vec![twin]);
+        let mut left = InventoryUi {
+            browse: folder,
+            ..Default::default()
+        };
+        let mut right = InventoryUi {
+            browse: folder,
+            ..InventoryUi::dual_pane()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let images = std::collections::HashMap::new();
+        let scripts = Default::default();
+
+        for (step, left_word, right_word) in [
+            ("nothing typed", "", ""),
+            ("typed on the left", word.as_str(), ""),
+            ("typed on both sides", word.as_str(), word.as_str()),
+        ] {
+            left.search = left_word.to_owned();
+            right.search = right_word.to_owned();
+            for _ in 0..6 {
+                frames.run(Vec::new(), |ui| {
+                    let _ = show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &mut world,
+                        &mut left,
+                        Some(&mut right),
+                        &mut prefs,
+                        &mut true,
+                        false,
+                        &images,
+                        &Default::default(),
+                        &Default::default(),
+                        &scripts,
+                        false,
+                    );
+                });
+            }
+
+            for (side, pane) in [("left", &left), ("right", &right)] {
+                assert!(
+                    pane.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact),
+                    "{step}: the {side} pane stays an explorer"
+                );
+                assert!(
+                    !pane.view.results.contains(&note),
+                    "{step}: the {side} pane searches its folder only"
+                );
+                assert_eq!(
+                    pane.view.results.contains(&found),
+                    !pane.search.is_empty(),
+                    "{step}: the {side} pane lists its folder's matches"
+                );
+            }
+        }
     }
 
     /// The dual-panel button of the main window, in both styles, asks the

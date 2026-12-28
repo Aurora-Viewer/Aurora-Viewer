@@ -435,6 +435,8 @@ struct PostU {
     ripple: [[f32; 4]; 2],
     /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
     sharpen_step: [f32; 4],
+    /// x: 1 with the local exposure, y its strength, z the shadows'.
+    local_exposure: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -707,14 +709,17 @@ impl Smaa {
     }
 }
 
-/// The irradiance pass of LLReflectionMapManager: direct light only, without
-/// the sky ambient (LLSettingsVOSky::applySpecial) nor the hemisphere colours
-/// the surfaces of a sky with a probe ambiance take it from (shade_pbr); no
+/// The irradiance pass of LLReflectionMapManager: direct light, without the
+/// sky's ambient colour (LLSettingsVOSky::applySpecial) nor the hemisphere
+/// colours the surfaces of a sky with a probe ambiance take it from
+/// (shade_pbr), which keep the cloud cover's share of it alone
+/// (`cloud_ambient`, probes.rs; 0 leaves them none); no
 /// clouds (LLDrawPoolWLSky::renderDeferred); the sky's blue_horizon and
 /// blue_density at their HSL lightness (RenderDesaturateIrradiance,
 /// draw_color), so that the sky does not tint the world's ambient blue; the
 /// `lights` local lights times `light_scale` (mLightScale).
-fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize) {
+fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize, cloud_ambient: f32) {
+    u.curvature[3] = cloud_ambient;
     let lightness = |c: [f32; 4]| {
         let l = (c[0].max(c[1]).max(c[2]) + c[0].min(c[1]).min(c[2])) * 0.5;
         [l, l, l, c[3]]
@@ -2003,6 +2008,9 @@ struct Pipelines {
     refl_terrain: wgpu::RenderPipeline,
     refl_terrain_pbr: wgpu::RenderPipeline,
     refl_obj: wgpu::RenderPipeline,
+    /// Those four for the probes' irradiance capture, whose alpha holds the
+    /// sky's part of each texel (common.wgsl `CAPTURE_SKY_ALPHA`).
+    refl_irradiance: [wgpu::RenderPipeline; 4],
     /// The mirror's blended faces (`fs_reflect_blend`): the rigged ones
     /// writing depth, then the others reading it.
     refl_blend_rigged: wgpu::RenderPipeline,
@@ -2143,6 +2151,8 @@ struct GpuTimer {
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
     last_bloom: Option<f32>,
+    /// The automatic exposure's dispatch, then the local exposure's (ms).
+    last_exposure: Option<[f32; 2]>,
     /// Last times of the rest of the effects (ms), in [`GPU_EFFECT_PARTS`]
     /// order.
     last_effects: Option<[f32; 4]>,
@@ -2245,7 +2255,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 50;
+const GPU_MARKS: u32 = 53;
 /// Where a frame's span timestamps (gpu_outside.rs) are in its readback
 /// buffer: after the frame's timestamps and frame generation's two.
 const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
@@ -2382,6 +2392,12 @@ const MARK_SNOW_END: u32 = 48;
 const MARK_PROBE_SHADOW_END: u32 = 49;
 const MARK_PROBE_RADIANCE_END: u32 = 50;
 const MARK_PROBE_IRRADIANCE_END: u32 = 51;
+/// Around the automatic exposure's dispatch (exposure.rs), then after the
+/// local exposure's (local_exposure.rs; an empty span while it is off); part
+/// of the post.
+const MARK_EXPOSURE_BEGIN: u32 = 52;
+const MARK_EXPOSURE_END: u32 = 53;
+const MARK_LOCAL_EXPOSURE_END: u32 = 54;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -2480,6 +2496,9 @@ const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
     MARK_ST_ACCUM_END,
     MARK_ST_COMPOSITE_END,
     MARK_SCENE_END,
+    MARK_EXPOSURE_BEGIN,
+    MARK_EXPOSURE_END,
+    MARK_LOCAL_EXPOSURE_END,
     MARK_BLOOM_BEGIN,
     MARK_BLOOM_END,
     1,
@@ -2627,6 +2646,7 @@ impl GpuTimer {
             last_far: None,
             last_soft: None,
             last_bloom: None,
+            last_exposure: None,
             st_sum: [0.0; 4],
             st_n: 0,
             last_st: None,
@@ -2700,6 +2720,10 @@ impl GpuTimer {
                             self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
+                            self.last_exposure = Some([
+                                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
+                                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
+                            ]);
                             self.last_st = None;
                             if self.slot_st[slot].get() {
                                 let parts = [
@@ -3509,6 +3533,7 @@ pub(crate) struct Backend {
     bloom: crate::bloom::Bloom,
     /// The automatic exposure of skies that are not classic (exposure.rs).
     exposure: crate::exposure::Exposure,
+    local_exposure: crate::local_exposure::LocalExposure,
     /// The photo viewfinder's luminance histogram (histogram.rs).
     histogram: crate::histogram::Histogram,
     /// The small pictures of the view asked for (thumbnail.rs).
@@ -8087,6 +8112,7 @@ impl Backend {
         }
         let mut exposure = crate::exposure::Exposure::new(&device);
         exposure.bind(&device, &targets.color, &targets.depth_ss, &glow.views[1]);
+        let local_exposure = crate::local_exposure::LocalExposure::new(&device, exposure.state());
         let mut histogram = crate::histogram::Histogram::new(&device);
         histogram.bind(&device, &targets.color);
         lost_at_start(&lost, &surface)?;
@@ -8296,6 +8322,7 @@ impl Backend {
             blend_ao_depth: true,
             bloom,
             exposure,
+            local_exposure,
             histogram,
             thumbnails: crate::thumbnail::Thumbnails::new(),
             water_shore,
@@ -10352,6 +10379,31 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("reflection objects", "vs_main", "fs_reflect")
         });
+        let sky_alpha = [("CAPTURE_SKY_ALPHA", 1.0)];
+        let sky_alpha_late = [sky_alpha[0], reflect_late[0]];
+        let irradiance = |label: &'static str, vs: &'static str, fs: &'static str| PipeDesc {
+            constants: &sky_alpha,
+            vb: Vb::Mesh,
+            cull: None,
+            samples: 1,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base(label, vs, fs)
+        };
+        let refl_irradiance = [
+            pipe(PipeDesc {
+                vb: Vb::None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                ..irradiance("irradiance sky", "vs_sky", "fs_sky")
+            }),
+            pipe(irradiance("irradiance terrain", "vs_terrain", "fs_terrain")),
+            pipe(irradiance("irradiance terrain pbr", "vs_terrain_pbr", "fs_terrain_pbr")),
+            pipe(PipeDesc {
+                constants: &sky_alpha_late,
+                ..irradiance("irradiance objects", "vs_main", "fs_reflect")
+            }),
+        ];
         // the mirror's blended faces, as the main view's with
         // `RiggedBlendDepth::Write` (the Legacy Viewer's rule): the rigged
         // write their depth from 1/255 as they are drawn, the others only
@@ -10658,6 +10710,7 @@ impl Backend {
             refl_terrain: refl_terrain.resolve(&mut done),
             refl_terrain_pbr: refl_terrain_pbr.resolve(&mut done),
             refl_obj: refl_obj.resolve(&mut done),
+            refl_irradiance: refl_irradiance.map(|p| p.resolve(&mut done)),
             refl_blend_rigged: refl_blend_rigged.resolve(&mut done),
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
@@ -14584,7 +14637,9 @@ impl Backend {
         u.sky_ll = [ll_mode, s.distance_multiplier, if pbr_occlusion_now() { 1.0 } else { 0.0 }, 0.0];
         // w: colored sky ambient (common.wgsl colored_sky_ambient)
         u.sky_obj_light = s.object_sunlight.extend(if s.colored_ambient { 1.0 } else { 0.0 }).to_array();
-        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 0.0];
+        // w: common.wgsl `traced_ambient`, all of it without the traced
+        // indirect light
+        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 1.0];
         u.sky_optics_tex = [s.rainbow_texture, s.halo_texture, 0, 0];
         u.sky_stars = s.stars.uniform();
         u.sky_star_pass = [0.0; 4];
@@ -15338,6 +15393,7 @@ impl Backend {
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
+            p.params.film_dt = None;
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
@@ -15501,6 +15557,22 @@ impl Backend {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
+        }
+        // another place than the last frame's: each view that is there takes its
+        // level at once, whichever of them this frame draws
+        if packet.params.exposure_cut {
+            self.local_exposure.cut();
+            if let Some(second) = &mut self.second {
+                second.backend.local_exposure.cut();
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if packet.params.exposure_cut
+            && let Some(world) = &mut self.xr_world
+        {
+            for eye in &mut world.backends {
+                eye.local_exposure.cut();
+            }
         }
         // a lost device draws nothing until the app replaces the renderer
         // (app/gpu_recovery.rs): the frame goes to `render_view`, which
@@ -17489,7 +17561,14 @@ impl Backend {
             main.light_sets.mode[3] |= 0x100;
         }
         if rt_gi_now {
+            // (common.wgsl `traced_ambient`, `traced_bounced`; without the
+            // probes `screen_sky` is 1, and the ambient whole)
+            main.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
             main.light_sets.mode[3] |= 0x200;
+            // (common.wgsl TRACED_LARGER)
+            if self.settings.rt_tuning.larger_bounce {
+                main.light_sets.mode[3] |= 0x20000;
+            }
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
@@ -17599,7 +17678,8 @@ impl Backend {
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
-        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        let clouds_read = crate::probes::clouds_read(self.settings.probe_cloud_ambient, f.probes.enabled, probe_list.len());
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], clouds_read);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -17746,6 +17826,8 @@ impl Backend {
             // plane the place is the mirror's own panel)
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (the mirror shows the room's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 let side = if n.dot(f.camera_pos - m.point) < 0.0 { -n } else { n };
                 gi_points[1] = Some(m.point + side * 0.5);
             }
@@ -17808,6 +17890,8 @@ impl Backend {
             u.light_sets.mode[2] |= radiance_bits | crate::probes::capture_lighting::DOME;
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (a capture takes the place's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 gi_points[0] = Some(c.origin);
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
@@ -17838,7 +17922,12 @@ impl Backend {
                 self.probe_irr_faces = 0;
             }
             if irr_capture && c.pass.irradiance() {
-                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
+                let cloud_ambient = if self.settings.probe_cloud_ambient {
+                    crate::probes::cloud_ambient(f.sky.cloud_shadow)
+                } else {
+                    0.0
+                };
+                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS), cloud_ambient);
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
@@ -17971,6 +18060,14 @@ impl Backend {
             || self.taa.as_ref().is_some_and(|t| t.metalfx.is_some());
         let cas = hdr && (dlss_on || !matches!(self.settings.aa, AntiAliasing::Fsr(_)));
         let (post_sharpen, mut upscale_sharpen) = crate::rlva::resolution::sharpening(f.sharpen, cas, spatial_upscale);
+        let local = self.settings.local_exposure;
+        let local_frame = crate::local_exposure::LocalFrame::of(crate::local_exposure::Drawn {
+            on: local.on && hdr && !f.sky.no_post,
+            photo: snapshot.is_some() && f.film_dt.is_none(),
+            tile: f.photo_tile != Mat4::IDENTITY,
+            measured: f.photo_context == crate::types::PhotoContext::Use,
+            partial: f.cutout || snapshot.is_some_and(|s| s.cube.is_some()),
+        });
         let mut post = PostU {
             exposure: if hdr { f.exposure } else { 1.0 },
             // SMAA works on a gamma-encoded 8-bit image
@@ -18047,6 +18144,7 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
+            local_exposure: [if local_frame.applied() { 1.0 } else { 0.0 }, local.strength, local.shadows, 0.0],
             sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
@@ -20126,6 +20224,8 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                larger_bounce: self.settings.rt_tuning.larger_bounce,
+                traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
             };
@@ -20619,15 +20719,21 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let p = &self.pipelines;
+                let [sky, terrain, terrain_pbr, objects] = if end == MARK_PROBE_IRRADIANCE_END {
+                    p.refl_irradiance.each_ref()
+                } else {
+                    [&p.refl_sky, &p.refl_terrain, &p.refl_terrain_pbr, &p.refl_obj]
+                };
                 bind_mesh(&mut pass, group);
-                pass.set_pipeline(&self.pipelines.refl_sky);
+                pass.set_pipeline(sky);
                 pass.draw(0..3, 0..1);
                 // the default probe sees sky, terrain and water only
-                draw(&mut pass, &self.pipelines.refl_terrain, rg.refl_terrain_probe);
-                draw(&mut pass, &self.pipelines.refl_terrain_pbr, rg.refl_terrain_pbr_probe);
+                draw(&mut pass, terrain, rg.refl_terrain_probe);
+                draw(&mut pass, terrain_pbr, rg.refl_terrain_pbr_probe);
                 if !c.sky_only {
-                    draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
-                    draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
+                    draw(&mut pass, objects, rg.probe);
+                    draw_bin(&mut pass, Some(objects), BIN_PROBE, BIN_PROBE);
                 }
                 drop(pass);
                 mark(&mut encoder, end);
@@ -21497,6 +21603,8 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        larger_bounce: self.settings.rt_tuning.larger_bounce,
+                        traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                     };
@@ -22726,7 +22834,8 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
-        self.exposure.encode(
+        mark(&mut encoder, MARK_EXPOSURE_BEGIN);
+        let eased = self.exposure.encode(
             &self.queue,
             &mut encoder,
             &crate::exposure::FrameExposure {
@@ -22737,13 +22846,32 @@ impl Backend {
                 // (a cut-out photo's empty background would raise it: the
                 // subject keeps the exposure the whole scene gave it;
                 // without HDR there is none to keep)
-                hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
+                // (a film's own frame measures itself; the window's frames
+                // between them would drag it along their clock)
+                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout)
+                    && self.settings.hdr,
+                film_dt: f.film_dt,
+                steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
         );
+        mark(&mut encoder, MARK_EXPOSURE_END);
+        // ---- local exposure, from the image the tone mapping reads, before
+        // its motion blur (the depth of field is in it)
+        self.local_exposure.encode(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            post_src,
+            self.exposure.state(),
+            local_frame,
+            &eased,
+            f.photo_job.is_some(),
+        );
+        mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
             && snapshot.is_none()
@@ -22939,6 +23067,7 @@ impl Backend {
                 Some(st) => (&st.ldr, &self.smaa.post_ldr, None, ts),
                 None => (post_target, &self.pipelines.post, ts, None),
             };
+            let post_group = self.bloom.post_group(&self.device, self.local_exposure.views(local_frame));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("post"),
@@ -22958,7 +23087,7 @@ impl Backend {
                 });
                 pass.set_pipeline(post_pipe);
                 pass.set_bind_group(0, post_bg, &[]);
-                pass.set_bind_group(1, self.bloom.post_bg(), &[]);
+                pass.set_bind_group(1, &post_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             if let Some(st) = &self.smaa_targets {
@@ -24418,6 +24547,7 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
+        stats.gpu_exposure = self.timer.as_ref().and_then(|t| t.last_exposure);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
@@ -24911,6 +25041,23 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             ..Default::default()
         });
         let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        // (the local exposure, off)
+        let grid = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let draw = |scale: u32, step: u32, strength: f32| {
             let params = PostU {
                 exposure: 1.0,
@@ -24939,7 +25086,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                             resource: wgpu::BindingResource::Sampler(&sampler),
                         },
                     ],
-                    _ => vec![image(0, &bloom)],
+                    _ => vec![image(0, &bloom), image(1, &grid), image(2, &bloom)],
                 },
             )
         };
@@ -25984,6 +26131,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             inside(part, GpuElement::Effects);
         }
         inside(&[(MARK_BLOOM_BEGIN, MARK_BLOOM_END)], GpuElement::Post);
+        inside(&[(MARK_EXPOSURE_BEGIN, MARK_LOCAL_EXPOSURE_END)], GpuElement::Post);
     }
 
     #[test]
@@ -26161,7 +26309,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
-    fn the_irradiance_pass_has_no_ambient_and_scales_the_local_lights() {
+    fn the_irradiance_pass_keeps_the_clouds_ambient_alone_and_scales_the_local_lights() {
         let mut u: Box<FrameU> = bytemuck::zeroed_box();
         u.sky_ambient = [0.5, 0.5, 0.5, 0.7];
         u.sky_zenith = [0.4, 0.4, 0.4, 1.0];
@@ -26172,7 +26320,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         u.sun_color = [3.0, 3.0, 3.0, 1.0];
         u.lights[0].color_falloff = [1.0, 0.5, 0.25, 0.75];
         u.lights[1].color_falloff = [1.0, 1.0, 1.0, 0.5];
-        irradiance_pass_uniforms(&mut u, 0.1, 1);
+        irradiance_pass_uniforms(&mut u, 0.1, 1, 0.25);
+        assert_eq!(u.curvature, [0.0, 0.0, 0.0, 0.25]);
         // no ambient, whichever way the shaders read it (w is not a light)
         assert_eq!(u.sky_ambient, [0.0, 0.0, 0.0, 0.7]);
         assert_eq!(u.sky_zenith, [0.0, 0.0, 0.0, 1.0]);
