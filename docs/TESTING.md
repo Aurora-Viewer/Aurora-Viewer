@@ -58,6 +58,11 @@ cargo test --workspace --bin aurora-viewer
 Remove-Item Env:AURORA_SYSTEM_LANGUAGE
 ```
 
+The French pass leaves out what cannot run on the team's Windows runner, a
+service: the modules named `desktop_tests` (tests on real windows, which a
+service's session never shows) and the tests of the `secondlife://` pipe. The
+queue runs both in English, on GitHub's runner.
+
 **Keyboard focus**: in demo mode, `AURORA_DEMO_OPTIONS=1` opens Preferences.
 Click its search field, then use Tab and Shift+Tab: the focused field,
 navigation entry, button or switch has a contrasting outline. Enter and
@@ -776,7 +781,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or the Avatar Studio's window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or the Avatar Studio's window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1188,6 +1193,11 @@ arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
 turns it 30° clockwise seen from the light and blurs it a little, as much near
 as far; `texture-blurred` blurs it as much as the slider does.
+`gobo` projects the window that comes with the viewer (eight panes, as wide as
+they are tall) on the same wall, `gobo-<name>` another of its gobos by its
+English name in `snapshot/gobos.rs` (`gobo-sharp-circle`, `gobo-window-blinds`,
+`gobo-dappled-leaves`…); `:picker` opens the picker on the Gobos tab, where the
+one chosen is framed.
 `:picker` opens the texture picker over the page: "Arched window (light)" is
 chosen, "Arched window (light, no copy)" is greyed out, and there is no
 Default, Blank nor UUID.
@@ -1622,6 +1632,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
+| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm]` | Filters or runs a result in Command Search, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2473,6 +2484,37 @@ when unfocused") is ignored during a screenshot.
   menu state: a walked chord must never open a context menu, and an ordinary
   subsequent right click must still work. Interactive objects, HUDs, media,
   build tools, modified clicks and ground double-click actions retain priority.
+- **`AURORA_DEMO_COMMAND_SEARCH=<query>[,run]`** opens the palette at frame 620
+  and types the query at 630. Capture frame 640 to inspect the results and
+  focus. With `AURORA_DEMO_COMMAND_SEARCH=world map,run` in English, Enter at
+  frame 650 opens World Map and closes the palette. Capture frame 700.
+  Other English queries are `preferences privacy,run`, `library,run`,
+  `Aurora Lagoon`, and `show on map Aurora Lagoon,run`. Use
+  `AURORA_DEMO_PLACES=favorites:links` for the saved place link fixture and
+  leave `AURORA_DEMO_INVENTORY` unset. `Aurora Lagoon,confirm` uses Enter and
+  opens the existing teleport confirmation even with "Ask before teleporting" (`confirm_teleports`) off.
+  For before/after profiling with `AURORA_PROFILE=1`, use `off` (disabled),
+  `closed` (enabled with the palette closed), or a broad query such as `e`
+  (open with results). These modes do not save the preference. Command Search
+  is enabled by default, including when loading older settings without this
+  field. An explicitly saved disabled choice is preserved.
+  The toolbar command `command_search` (Customize interface, "Command
+  Search") opens the palette without a keyboard; a click on it while the
+  palette is open only closes it, and so does a key given to that button.
+  "Enable Command Search" turns the shortcut off, not the button. The palette does not open while the
+  interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
+  The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
+  gives it its own opacity for the run (Preferences › Appearance › Skin,
+  "Override Command Search's opacity"), while the other menus keep theirs.
+  Sky environment, Water environment and Day/Night also search the Environment
+  selector's presets. After its background inventory scan completes, search a
+  preset name and press Enter. Check the local sky, water or cycle changes and
+  that environment restrictions prevent selection.
+  Check also: `avatars` then Enter opens Preferences, Avatars and `appearance`
+  the Appearance window (no switch of Rendering types is run by its name);
+  `log` then Enter opens the exit dialog and `teleport home` then Enter asks
+  under "Ask before teleporting"; with many landmarks or presets their
+  sub-menus scroll and "Show on map" stays reachable.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the
@@ -2895,6 +2937,12 @@ map is the built-in Transparent texture: Alpha mode is enabled and shows
 Alpha blending. Repeat with `AURORA_DEMO_BUILD_STYLE=legacy` and without it.
 A transparency above 0 still shows Alpha blending and greys the combo; an
 opaque texture still greys it.
+`texture:bp-pictures` is the Blinn-Phong tab with pictures to choose from in
+the inventory's root: "Automatic: blend" and "Automatic: mask" have an alpha
+channel, "Light wood" has none. The demo stores the Blinn-Phong materials it is
+sent, as a region does, so a face is drawn with the mode the tab shows. With
+`AURORA_DEMO_BUILD=move,object:118`: Normal, one step of Scale, then Diffuse,
+"Automatic: mask", OK. Alpha mode reads Alpha blending and the holes show.
 On General, click the object in the world, then the blank stretch in the
 label column to the left of the Name field: the whole name is selected and
 the next letters replace it. Click into Description, click the world, then
@@ -9101,7 +9149,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
 | `AURORA_DEMO_SCROLL_BARS=<choices>` | Scroll bar choices for this run (Preferences › Accessibility › Scrolling), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>,teal:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
-| `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
+| `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…,command_search:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
 | `AURORA_DEMO_PERF=compact`, `full`, `network` or `monitor-<section>` | Opens the Performance window: compact, the resource monitor, or one of its sections |
 | `AURORA_DEMO_AUTOTUNE=1\|slow\|once` | The target frame rate (Autotune) running: on the real frames, or on a simulated heavy scene (with `AURORA_DEMO_CROWD=20`), with or without "Continuous" |

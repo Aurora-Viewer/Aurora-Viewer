@@ -122,13 +122,15 @@ pub enum LightTexture {
     Item(Uuid),
     /// An image of this PC (`World::local_assets`).
     Local(Uuid),
+    /// A gobo built into the viewer.
+    Gobo(super::gobos::Gobo),
 }
 
 impl LightTexture {
     /// Whether a camera preset keeps it: not an image of this PC, a file that
     /// changes, moves, or leaves the list.
     pub fn lasts(&self) -> bool {
-        matches!(self, LightTexture::Item(_))
+        !matches!(self, LightTexture::Local(_))
     }
 }
 
@@ -760,6 +762,25 @@ mod tests {
         }
         assert_eq!((lights.lights.len(), lights.selected), (0, None));
         assert!(lights.current().is_none());
+    }
+
+    /// A gobo of a newer viewer, unknown here: the light keeps its beam.
+    #[test]
+    fn a_gobo_is_read_by_its_name_and_an_unknown_one_is_no_texture() {
+        use crate::snapshot::gobos::Gobo;
+        let light = PlacedLight {
+            kind: Kind::Spot,
+            texture: Some(LightTexture::Gobo(Gobo::Window)),
+            position: EYE,
+            target: SUBJECT,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&light).unwrap();
+        assert!(text.contains(r#"{"Gobo":"Window"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PlacedLight>(&text).unwrap(), light);
+        let newer = text.replace(r#""Window""#, r#""Lighthouse""#);
+        let read = serde_json::from_str::<PlacedLight>(&newer).unwrap();
+        assert_eq!(read, PlacedLight { texture: None, ..light });
     }
 
     #[test]
