@@ -30180,16 +30180,24 @@ impl ApplicationHandler for App {
                     if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
                         // the Escape that dismissed the palette is not also the
                         // window's below it on the next frame (the shape
-                        // editor would close, or ask to), and no window closes
-                        // behind the open one: decided as the key arrives, a
-                        // close pressed before it opened still counts
-                        let closes_window =
-                            mods.ctrl && !mods.alt && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W);
+                        // editor would close, or ask to)
                         if pressed
-                            && (closes_window || code == KeyCode::Escape && !self.command_search.is_open())
+                            && code == KeyCode::Escape
+                            && !self.command_search.is_open()
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);
+                        }
+                        // nor does a window close behind the open palette:
+                        // Ctrl+W stays the query's, which deletes a word with
+                        // it. Decided as the key arrives, so a close pressed
+                        // before it opened still counts
+                        if pressed
+                            && mods.ctrl
+                            && !mods.alt
+                            && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W)
+                        {
+                            ui::close_key::leave_keys(&self.egui_ctx);
                         }
                         return;
                     }

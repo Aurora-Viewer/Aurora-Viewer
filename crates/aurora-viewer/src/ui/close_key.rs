@@ -130,6 +130,17 @@ fn state_id() -> Id {
     Id::unique("close_key_state")
 }
 
+fn typed_id() -> Id {
+    Id::unique("close_key_typed")
+}
+
+/// This frame's Ctrl+W or Ctrl+Shift+W is a text field's (the open Command
+/// Search's query, where it deletes a word): [`begin`] closes nothing for it
+/// and leaves the event.
+pub fn leave_keys(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(typed_id(), true));
+}
+
 /// The window `id` is drawn this frame: Ctrl+W can close it on the next,
 /// and Ctrl+Shift+W closes it with the others.
 pub fn shown(ctx: &egui::Context, id: Id) {
@@ -269,6 +280,7 @@ pub fn begin(ctx: &egui::Context) {
     active.retain(|id, _| shown.iter().any(|(other, _)| other == id) || prompts.iter().any(|(other, _, _)| other == id));
     prompt_rects.retain(|id, _| prompts.iter().any(|(other, _, _)| other == id));
     note_presses(ctx, &mut state);
+    let typed = ctx.data_mut(|d| d.remove_temp::<bool>(typed_id())).unwrap_or(false);
     // back to front: a window's own layer, Middle, or Foreground over the
     // photo viewfinder (the poser)
     let windows: Vec<Id> = ctx.memory(|m| {
@@ -293,10 +305,10 @@ pub fn begin(ctx: &egui::Context) {
                 Some(id) => state.target = Some((id, frame)),
                 None => state.all = any,
             }
-        } else if pressed_alone(ctx, egui::Key::W, shift) && any {
+        } else if !typed && pressed_alone(ctx, egui::Key::W, shift) && any {
             ctx.input_mut(|i| i.consume_key(shift, egui::Key::W));
             state.all = true;
-        } else if pressed_alone(ctx, egui::Key::W, egui::Modifiers::COMMAND) {
+        } else if !typed && pressed_alone(ctx, egui::Key::W, egui::Modifiers::COMMAND) {
             // The one the user opened or pressed in last, not what opened
             // on its own since: a script prompt, a permission question or a
             // window that came up while they worked elsewhere (#6032).
