@@ -1632,6 +1632,38 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
     return mix(color,glow,line*0.6);
 }
 
+// The picture under the water at `uv`, whose depth `depth` was read from one
+// pixel. The filter mixes four: at the edge of a seabed with nothing behind
+// it, one of them can be the bare sky, which the water then took for seabed
+// and laid no fog over: a dotted line of bright pixels along the region's
+// edge. There one pixel is read, a step from the edge on the depth's own
+// side, since with multisampling the edge's own pixel holds both.
+fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let last = size - vec2<i32>(1);
+    let at = uv * vec2<f32>(size);
+    let corner = vec2<i32>(floor(at - 0.5));
+    var edge = false;
+    for (var i = 0; i < 4; i++) {
+        let beside = textureLoad(depth_tex, clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last), 0);
+        edge = edge || (beside > 0.0) != (depth > 0.0);
+    }
+    if (!edge) {
+        return textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+    }
+    let own = clamp(vec2<i32>(at), vec2<i32>(0), last);
+    var inward = vec2<f32>(0.0);
+    for (var i = 0; i < 9; i++) {
+        let way = vec2<i32>(i % 3, i / 3) - vec2<i32>(1);
+        let beside = textureLoad(depth_tex, clamp(own + way, vec2<i32>(0), last), 0);
+        if ((beside > 0.0) == (depth > 0.0)) {
+            inward += vec2<f32>(way);
+        }
+    }
+    let far = max(max(abs(inward.x), abs(inward.y)), 1.0);
+    return textureLoad(scene_tex, clamp(own + vec2<i32>(round(inward / far)), vec2<i32>(0), last), 0).rgb;
+}
+
 // The sun glint under which its shadow is not looked up (water_pixel):
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
@@ -1722,25 +1754,6 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
     if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
-}
-
-// The picture under the water at `uv`, whose depth `depth` was read from one
-// pixel. The filter mixes four: at the edge of a seabed with nothing behind
-// it, one of them can be the bare sky, which the water then took for seabed
-// and laid no fog over, a dotted line of bright pixels along the region's
-// edge. There the picture comes from the depth's own pixel.
-fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(depth_tex));
-    let last = size - vec2<i32>(1);
-    let at = uv * vec2<f32>(size);
-    let corner = vec2<i32>(floor(at - 0.5));
-    for (var i = 0; i < 4; i++) {
-        let beside = textureLoad(depth_tex, clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last), 0);
-        if ((beside > 0.0) != (depth > 0.0)) {
-            return textureLoad(scene_tex, clamp(vec2<i32>(at), vec2<i32>(0), last), 0).rgb;
-        }
-    }
-    return textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
 }
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
