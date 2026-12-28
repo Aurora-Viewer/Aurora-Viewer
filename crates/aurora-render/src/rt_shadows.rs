@@ -6841,6 +6841,8 @@ impl Reflect {
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
                 texture_entry(26, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6866,6 +6868,8 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -9380,6 +9384,7 @@ impl RtShadows {
         normals: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene_copy: &wgpu::TextureView,
+        ao: Option<&wgpu::TextureView>,
         scene: &crate::packet::SceneGpu,
         probes: &crate::probes::Probes,
         still: bool,
@@ -9428,6 +9433,7 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        let shown_light = t.gi.as_ref().map(|g| &g.result);
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
@@ -9483,7 +9489,12 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, if light.larger_bounce { 1.0 } else { 0.0 }, 0.0, 0.0],
+            indirect: [
+                light.indirect_strength,
+                if light.larger_bounce { 1.0 } else { 0.0 },
+                if ao.is_some() { 1.0 } else { 0.0 },
+                if shown_light.is_some() { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -9539,6 +9550,8 @@ impl RtShadows {
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
                 view(26, &rt.sharp[read]),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9565,6 +9578,8 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
             ],
         });
         let timer = r.timer.as_ref();
@@ -11306,7 +11321,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // (as its callers give it, for the three models: a reflection weighs
         // it against the probes' with its share taken, as the view does)
         assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
-        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("(occlusion * params.indirect.x * bounced_share(params.lit));"));
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("bounce * (occlusion * bounced_share(params.lit));"));
         // the indirect light's hits and the probes': the sky's ambient that
         // arrives
         let hit = norm(include_str!("shaders/gi_hit.wgsl"));
@@ -11351,7 +11366,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         );
         // a reflection's hit: as the view shows the face
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
-        assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
+        assert!(reflect.contains("var sky = gi_sky_share(r);"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
         assert!(reflect.contains("ambient.rgb * open, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
@@ -11557,7 +11573,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
         // the composite's cover is the hit, not the distance kept with it
         let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
-        assert!(ssr.contains("let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);"));
+        assert!(ssr.contains("let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);"));
         let rust = include_str!("rt_shadows.rs");
         for line in [
             "texture_entry(26, unfiltered),",
@@ -11571,6 +11587,32 @@ fn rule(v: vec4<f32>) -> f32 {{
         let renderer = include_str!("renderer.rs");
         assert!(renderer.contains("traced.map_or(black, |t| &t.sharp[which]),"));
         assert!(renderer.contains("self.rt.as_ref().map_or(0, |rt| rt.mirror_written())"));
+    }
+
+    /// A hit the view does not show takes the light and the occlusion the
+    /// view gives the same face beside it: shaded by the volume alone, it
+    /// drew the outline of what hides it on the wall a mirror shows. Both
+    /// passes of the reflections are given the two images.
+    #[test]
+    fn a_hidden_hit_is_lit_as_the_same_face_in_view_beside_it() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "@group(0) @binding(27) var shown_light: texture_2d<f32>;",
+            "@group(0) @binding(28) var shown_ao: texture_2d<f32>;",
+            "let shown = beside(hit, s.normal);",
+            "bounce = mix(bounce, shown.light.rgb, lit_there);",
+            "sky = mix(sky, shown.light.a, lit_there);",
+            "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        let rust = include_str!("rt_shadows.rs");
+        let rust = &rust[..rust.find("mod tests {").expect("the tests")];
+        for line in ["view(27, shown_light.unwrap_or(black)),", "view(28, ao.unwrap_or(black)),"] {
+            assert_eq!(rust.matches(line).count(), 2, "{line}");
+        }
+        // a mirror seen in a mirror is as whole as the first one
+        assert!(shader.contains("let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);"));
     }
 
     // The traced shaders read a draw record as plain vec4s, each part by its

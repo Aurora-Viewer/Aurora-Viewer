@@ -120,6 +120,12 @@ fn gloss_share(roughness: f32) -> f32 {
 // as a share of the lit colour (the scene copy's): what the
 // G-buffer does not tell (a material's own occlusion) can only make that
 // share too large, which a share of 1 bounds, the plain mix of before.
+// What a mirror ray met takes the reflection whole, as the Second Life
+// viewer's screen-space reflections do from a glossiness of 0.9
+// (reflectionProbeF.glsl `doProbeSample`: `mix(glossenv, ssr.rgb, ssr.a)`).
+// Aurora's own weight of (1 - 2 x roughness)², SSR's (`reflection_weight`),
+// left at least 12 % of the probes' to the smoothest mirror, whose roughness
+// is held at 0.03: in a dim room, the clouds of the bright sky outside.
 @fragment
 fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
@@ -132,9 +138,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     }
     let sharp = textureLoad(rt_reflect_tex, px, 0);
     let gloss = textureLoad(rt_gloss_tex, px, 0);
-    let smooth_k = clamp(1.0 - roughness * 2.0, 0.0, 1.0);
     // (a hit's alpha is 1 and more: rt_reflect.wgsl keeps its distance there)
-    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);
+    let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);
     let k_gloss = gloss_share(roughness);
     let traced = k_sharp + k_gloss * gloss.a;
     if (traced <= 0.0) {

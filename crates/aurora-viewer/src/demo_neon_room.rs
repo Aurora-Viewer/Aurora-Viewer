@@ -26,6 +26,9 @@
 //! blended face is drawn into a probe's capture: the walls beside the pane
 //! read as in `closed`).
 //!
+//! `colours`: walled up, the neons plain, and a red lamp and a blue one before
+//! the east wall, as two globes in a resident's room.
+//!
 //! AURORA_DEMO_NEON_LOOK=<degrees> turns the avatar's start, and the camera
 //! behind it: 0 east (the pink strip), 90 north (the red wall), 270 south
 //! (the doorway).
@@ -45,6 +48,11 @@
 //! facets several pixels wide, as a hammered rim seen from near; `rods`: the
 //! avatar faces the east wall, the rods to its left, one, two and five
 //! pixels wide from there.
+//!
+//! AURORA_DEMO_NEON_MIRROR=1 hangs, in any of them, a flat polished metal
+//! panel on the south wall, a resident's mirror: it must show the room as
+//! light as the room is, nothing of the sky outside and no outline of what
+//! hides the reflected wall from the camera.
 
 use super::{height, prim, shape, te};
 use aurora_net::objects::ObjectUpdate;
@@ -62,7 +70,7 @@ pub const NEON: [Uuid; 2] = [
     Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0061),
 ];
 /// Local ids taken by `objects` (the open room takes one less).
-pub const COUNT: u32 = 20;
+pub const COUNT: u32 = 21;
 /// The grain panels of AURORA_DEMO_GLITTER: a metal at a roughness of 0.05,
 /// 0.12 and 0.3 (rt_reflect.wgsl: the mirror ray, the fade between the two
 /// and the glossy rays), then a dark non-metal at 0.05.
@@ -91,6 +99,8 @@ const PEBBLE: u32 = 512;
 const PEBBLE_CELL: u32 = 16;
 /// Local ids taken by `glitter_objects`.
 pub const GLITTER_COUNT: u32 = 8;
+/// AURORA_DEMO_NEON_MIRROR's panel: a metal, metallic 1 and roughness 0.
+pub const MIRROR: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0068);
 
 /// The room's center on the ground, its length along X, width along Y and
 /// height (m).
@@ -133,6 +143,8 @@ pub enum Variant {
     Glass,
     /// `lamps`: `Dark` with more lamps than the shaders hold.
     Lamps,
+    /// `colours`: `Dark` with a red lamp and a blue one by the east wall.
+    Colours,
 }
 
 impl Variant {
@@ -145,6 +157,7 @@ impl Variant {
             "projector" => Some(Self::Projector),
             "glass" => Some(Self::Glass),
             "lamps" => Some(Self::Lamps),
+            "colours" => Some(Self::Colours),
             _ => None,
         }
     }
@@ -208,6 +221,13 @@ fn glitter() -> bool {
     glitter_variant().is_some()
 }
 
+/// AURORA_DEMO_NEON_MIRROR=1, in the room.
+fn mirror() -> bool {
+    static MIRROR: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| enabled() && std::env::var("AURORA_DEMO_NEON_MIRROR").is_ok_and(|v| v.trim() == "1"));
+    *MIRROR
+}
+
 /// Local ids the room takes.
 pub fn count() -> u32 {
     let lamps = if variant() == Some(Variant::Lamps) {
@@ -215,7 +235,7 @@ pub fn count() -> u32 {
     } else {
         0
     };
-    COUNT + lamps + if glitter() { GLITTER_COUNT } else { 0 }
+    COUNT + lamps + if glitter() { GLITTER_COUNT } else { 0 } + u32::from(mirror())
 }
 
 /// The room's floor level: a metre over the ground at its center, clear of
@@ -364,6 +384,18 @@ pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     list
 }
 
+/// The material of AURORA_DEMO_NEON_MIRROR.
+pub fn mirror_material() -> (Uuid, aurora_assets::PbrMaterial) {
+    (
+        MIRROR,
+        aurora_assets::PbrMaterial {
+            metallic_factor: 1.0,
+            roughness_factor: 0.0,
+            ..Default::default()
+        },
+    )
+}
+
 /// Whether `id` is one of the panels' normal maps: they take a mip chain, as
 /// every texture of the grid has (without one a map is read at its full
 /// size from any distance, and its grain is harsher than any on the grid).
@@ -493,6 +525,10 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
     }
     if glitter() {
         objects.extend(glitter_objects(next));
+        next += GLITTER_COUNT;
+    }
+    if mirror() {
+        objects.push(mirror_object(next));
     }
     // (made here, with the demo's world and before its first frame:
     // demo.rs `events`, from the app's start)
@@ -500,6 +536,24 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
         pebble_map();
     }
     objects
+}
+
+/// AURORA_DEMO_NEON_MIRROR: the panel on the south wall, far enough from the
+/// start for the wall it mirrors to be straight in view too.
+fn mirror_object(id: u32) -> ObjectUpdate {
+    prim(
+        id,
+        at(1.7, -WIDTH * 0.5 + 0.13, 1.5),
+        Quat::IDENTITY,
+        Vec3::new(2.4, 0.04, 2.4),
+        shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+        te([1.0; 4], 0, false, 0.0),
+        ExtraParams {
+            render_materials: (0..6).map(|f| (f, MIRROR)).collect(),
+            ..Default::default()
+        },
+        "",
+    )
 }
 
 /// AURORA_DEMO_GLITTER: the panels on the south wall, the rods before the
@@ -618,7 +672,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     // (`dark`: plain dark faces, sending nothing; `board`: fullbright white)
     let neon = |id, pos, scale, shape, mat| {
         let board = variant == Variant::Board;
-        let lit = !matches!(variant, Variant::Dark | Variant::Projector | Variant::Lamps) && !board;
+        let lit = !matches!(variant, Variant::Dark | Variant::Projector | Variant::Lamps | Variant::Colours) && !board;
         prim(
             id,
             pos,
@@ -701,6 +755,30 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
             },
             "",
         ));
+    }
+    // `colours`: two glowing globes, each a lamp that reaches most of the room
+    if variant == Variant::Colours {
+        for (y, color) in [(1.4, [1.0, 0.02, 0.02, 1.0]), (-1.4, [0.02, 0.08, 1.0, 1.0])] {
+            objects.push(prim(
+                id,
+                at(hl - 0.5, y, 1.7),
+                Quat::IDENTITY,
+                Vec3::splat(0.3),
+                sphere,
+                te(color, 0, true, 0.0),
+                ExtraParams {
+                    light: Some(LightParams {
+                        color,
+                        radius: 6.0,
+                        cutoff: 0.0,
+                        falloff: 0.5,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            ));
+            id += 1;
+        }
     }
     // `glass`: a pane of blended glass across the room, between the avatar
     // and the east wall
@@ -798,17 +876,29 @@ mod tests {
             Variant::Projector,
             Variant::Glass,
             Variant::Lamps,
+            Variant::Colours,
         ] {
             let objects = objects_of(1, variant);
-            // the walled-up doorway, then the projector or the pane, take the
-            // last ids
-            let last = matches!(variant, Variant::Projector | Variant::Glass);
-            let fewer = u32::from(variant == Variant::Open) + u32::from(!last);
+            // the walled-up doorway, then the projector, the pane or the two
+            // globes, take the last ids
+            let fewer = match variant {
+                Variant::Open => 3,
+                Variant::Projector | Variant::Glass => 1,
+                Variant::Colours => 0,
+                _ => 2,
+            };
             assert_eq!(objects.len() as u32, COUNT - fewer);
-            // one light, the projector's, turned to the red wall
+            // the projector's light, turned to the red wall, or the globes'
             let lights: Vec<_> = objects.iter().filter(|o| o.extra.light.is_some()).collect();
-            assert_eq!(lights.len(), usize::from(variant == Variant::Projector));
-            for light in lights {
+            assert_eq!(
+                lights.len(),
+                match variant {
+                    Variant::Projector => 1,
+                    Variant::Colours => 2,
+                    _ => 0,
+                }
+            );
+            for light in lights.iter().filter(|_| variant == Variant::Projector) {
                 assert!(light.extra.light_image.is_some());
                 assert!((light.rotation * Vec3::NEG_Z).dot(Vec3::Y) > 0.99);
             }
@@ -826,9 +916,13 @@ mod tests {
             assert_eq!(blended.len(), usize::from(variant == Variant::Glass));
             // the neons send light but in the dark room
             let emissive = objects.iter().filter(|o| !o.extra.render_materials.is_empty()).count();
-            let plain = matches!(variant, Variant::Dark | Variant::Board | Variant::Projector | Variant::Lamps);
+            let plain = matches!(
+                variant,
+                Variant::Dark | Variant::Board | Variant::Projector | Variant::Lamps | Variant::Colours
+            );
             assert_eq!(emissive, if plain { 0 } else { 2 });
-            // `board`: the same two faces fullbright, sending their own colour
+            // `board`: the same two faces fullbright, sending their own
+            // colour; `colours`: its two globes
             let fullbright = objects
                 .iter()
                 .filter(|o| {
@@ -837,7 +931,8 @@ mod tests {
                         .is_some_and(|t| t.faces[0].bump_shiny_fullbright & 0x20 != 0)
                 })
                 .count();
-            assert_eq!(fullbright, if variant == Variant::Board { 2 } else { 0 });
+            let bright = matches!(variant, Variant::Board | Variant::Colours);
+            assert_eq!(fullbright, if bright { 2 } else { 0 });
         }
         // turned to the side: the same prim, its beam level still
         let aside = turned(1, 0.5).expect("the projector");
@@ -846,7 +941,18 @@ mod tests {
         assert!((beam.dot(Vec3::Y) - 0.5f32.cos()).abs() < 1e-4 && beam.z.abs() < 1e-4, "{beam}");
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
         assert_eq!(Variant::parse("glass"), Some(Variant::Glass));
+        assert_eq!(Variant::parse("colours"), Some(Variant::Colours));
         assert_eq!(Variant::parse("0"), None);
+        // the mirror: a polished metal panel flat against the south wall,
+        // whole inside the room
+        let mirror = mirror_object(40);
+        let from = mirror.position - at(0.0, 0.0, 0.0);
+        assert!(from.y - mirror.scale.y * 0.5 > -WIDTH * 0.5 && from.y < -WIDTH * 0.5 + 0.2);
+        assert!(from.x.abs() + mirror.scale.x * 0.5 < LENGTH * 0.5);
+        assert!(from.z - mirror.scale.z * 0.5 > 0.0 && from.z + mirror.scale.z * 0.5 < HEIGHT);
+        assert!(mirror.extra.render_materials.iter().all(|(_, id)| *id == MIRROR));
+        let (id, material) = mirror_material();
+        assert_eq!((id, material.metallic_factor, material.roughness_factor), (MIRROR, 1.0, 0.0));
         let (pos, look) = start();
         let (hl, hw) = (LENGTH * 0.5, WIDTH * 0.5);
         // inside the walls, under the roof, facing east

@@ -78,7 +78,9 @@ struct Params {
     changes: vec4<f32>,
     // x: the indirect light's strength, as the view's pixels take it
     // (Indirect light intensity: rt_gi.wgsl `half.z`), y: 1 where they take
-    // the larger of that light and the probes' (RtTuning::larger_bounce).
+    // the larger of that light and the probes' (RtTuning::larger_bounce),
+    // z: 1 when `shown_ao` holds the view's occlusion, w: 1 when
+    // `shown_light` holds its traced indirect light.
     indirect: vec4<f32>,
 };
 
@@ -124,6 +126,12 @@ struct Params {
 // `cs_reflect`: last frame's mirror reflection (`out_tex` then), rgb, and in
 // a its surface's distance from that frame's eye plus 1, 0 without a hit
 @group(0) @binding(26) var kept_tex: texture_2d<f32>;
+// what the view's pixels take this frame, for the hits beside them
+// (`beside`): the traced indirect light (common.wgsl `il_tex`: rgb the
+// bounced light at the user's strength, a the sky's share) and the ambient
+// occlusion in r (`ao_tex`)
+@group(0) @binding(27) var shown_light: texture_2d<f32>;
+@group(0) @binding(28) var shown_ao: texture_2d<f32>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -247,7 +255,7 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // others rt_light.wgsl's diffuse and what they mirror. A PBR face, by its
 // packed map (`pbr_orm`): less a metal's diffuse, which has none, and the
 // Fresnel share of common.wgsl `shade_pbr`, a mirror's as far as ssr.wgsl
-// `reflection_weight` and `traced_share` make it one, the rest of it the
+// `traced_share` makes it one, the rest of it the
 // probes' reflection there; the material's occlusion dims its ambient and
 // what it mirrors, as `shade_pbr`'s `mat_ao`. The ambient is the probes'
 // too (rt_probes.wgsl), as the shading's: inside a room neither is the open
@@ -255,6 +263,75 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // `legacy_light`'s glossy environment and its environment (applyGlossEnv,
 // applyLegacyEnv), which dims the face as it covers it; a face with neither
 // mirrors nothing, as it is drawn.
+// What the view shows of a hit's own face right beside it: its indirect
+// light and its occlusion there, as the screen's pixels take them, and how
+// near it is (`sure`, 0 where the view shows none of that face).
+struct Beside {
+    light: vec4<f32>,
+    open: f32,
+    sure: f32,
+}
+
+// The directions and the rings of the search, the first ring's radius as a
+// share of the screen's height and each ring's over the one before it.
+const BESIDE_WAYS: u32 = 12u;
+const BESIDE_RINGS: u32 = 9u;
+const BESIDE_FIRST: f32 = 0.004;
+const BESIDE_STEP: f32 = 1.75;
+
+// A mirror shows what stands between the camera and a wall, and the wall
+// behind it, which the camera does not see: lit by the volume alone, with no
+// occlusion, that part was paler in the corners and dimmer elsewhere than the
+// wall around it, in the outline of what hides it. That light changes slowly
+// along a face, and the part of it in view has it already: rings of pixels
+// around the hit's place on the screen, those that show the same plane,
+// weighed by how near they are, so that the two agree at the outline. Far
+// from any of them the volume's own takes over.
+fn beside(p: vec3<f32>, n: vec3<f32>) -> Beside {
+    let clip = params.clip_from_world * vec4<f32>(p, 1.0);
+    if (clip.w <= 0.0) {
+        return Beside(vec4<f32>(0.0), 1.0, 0.0);
+    }
+    let centre = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy;
+    let to_light = vec2<f32>(textureDimensions(shown_light)) * params.screen.zw;
+    let to_ao = vec2<f32>(textureDimensions(shown_ao)) * params.screen.zw;
+    var light = vec4<f32>(0.0);
+    var open = 0.0;
+    var sum = 0.0;
+    var radius = BESIDE_FIRST * params.screen.y;
+    for (var ring = 0u; ring < BESIDE_RINGS; ring++) {
+        for (var way = 0u; way < BESIDE_WAYS; way++) {
+            // (every other ring turned half a step)
+            let turn = (f32(way) + 0.5 * f32(ring & 1u)) * (2.0 * PI / f32(BESIDE_WAYS));
+            let at = centre + vec2<f32>(cos(turn), sin(turn)) * radius;
+            if (any(at < vec2<f32>(0.0)) || any(at >= params.screen.xy)) {
+                continue;
+            }
+            let px = vec2<i32>(at);
+            let d = textureLoad(depth_tex, px, 0);
+            if (d <= 0.0) {
+                continue;
+            }
+            let shown = unproject(px, d);
+            let off = shown - p;
+            if (abs(dot(off, n)) > 0.02 + 0.002 * distance(shown, params.camera.xyz)
+                || dot(oct_decode(textureLoad(gbuf_tex, px, 0).xy), n) < 0.9) {
+                continue;
+            }
+            let w = 1.0 / (dot(off, off) + 0.02);
+            light += textureLoad(shown_light, vec2<i32>(at * to_light), 0) * w;
+            open += textureLoad(shown_ao, vec2<i32>(at * to_ao), 0).r * w;
+            sum += w;
+        }
+        radius *= BESIDE_STEP;
+    }
+    if (sum <= 0.0) {
+        return Beside(vec4<f32>(0.0), 1.0, 0.0);
+    }
+    // (half at a pixel 2 m away)
+    return Beside(light / sum, open / sum, sum / (sum + 0.25));
+}
+
 // The diffuse colour a hit sends back, lit as the view's pixels are
 // (rt_light.wgsl `hit_diffuse`): a reflected face the view does not show
 // must look as the same face does once it shows, or its reflection changes
@@ -269,15 +346,26 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // the user gives that light: what it has over the probes' own bounce of the
 // same lamps, as the screen's pixels take it (common.wgsl
 // `ambient_with_bounce`). A classic sky's ambient is no probe's, so all of
-// it there. `occlusion`: the material's, on its ambient (`shade_pbr`'s
-// `mat_ao`).
+// it there. Where the view shows the same face beside the hit, its light
+// and its occlusion there stand for the volume's (`beside`). `material`: the
+// material's occlusion, on its ambient (`shade_pbr`'s `mat_ao`).
 // `ray`: from where the reflected ray left to the hit.
-fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
+fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
-    let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;
+    var sky = gi_sky_share(r);
+    var bounce = gi_bounced(r) * params.indirect.x;
+    var occlusion = material;
+    if (params.indirect.z + params.indirect.w > 0.0) {
+        let shown = beside(hit, s.normal);
+        let lit_there = shown.sure * params.indirect.w;
+        sky = mix(sky, shown.light.a, lit_there);
+        bounce = mix(bounce, shown.light.rgb, lit_there);
+        occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);
+    }
+    let open = sky_reach(params.lit, sky) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
     let ambient = ambient_at(params.lit, hit, s.normal);
-    var around = gi_bounced(r) * (occlusion * params.indirect.x * bounced_share(params.lit));
+    var around = bounce * (occlusion * bounced_share(params.lit));
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
         let lit = ambient.lit * open;
         around = larger_of(lit, around, base) - lit;
@@ -320,8 +408,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         }
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
-        let gloss = clamp(1.0 - 2.0 * roughness, 0.0, 1.0);
-        let sharp = gloss * gloss * (1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness));
+        let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);
         let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
         return Sent(diffuse + blurred + glow_lit, fresnel * sharp);
     }

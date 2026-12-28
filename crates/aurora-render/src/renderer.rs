@@ -21624,6 +21624,12 @@ impl Backend {
         let rt_reflect = rt_reflect
             && match (&mut self.rt, &self.targets.rt, &self.targets.gbuf) {
                 (Some(rt), Some(t), Some(gbuf)) if rt.reflects() => {
+                    // (the occlusion the view's shading read this frame)
+                    let shown_ao = if self.targets.gtao_shown {
+                        self.targets.gtao.as_ref().map(|g| &g.result)
+                    } else {
+                        self.targets.ao.as_ref().map(|a| &a.1)
+                    };
                     let light = crate::rt_shadows::TraceLight {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
@@ -21660,6 +21666,7 @@ impl Backend {
                         ),
                         &self.dummies.black,
                         &self.targets.scene_copy,
+                        shown_ao,
                         &scene,
                         &self.probes,
                         rt_still,
