@@ -8,15 +8,18 @@
 //! its mapping begun after the submit, and the pixels handed back with a
 //! later frame's result once the GPU is done (`FrameResult::films`), in the
 //! order they were asked. The buffers are kept in a small ring and used
-//! again: a film's frames all have one size.
+//! again: a film's frames all have one size. A live film's are all made with
+//! its first frame, and go once it is over (`FilmReads::let_go`).
 //!
-//! The main thread bounds the frames in flight (`Renderer::films_in_flight`):
-//! a film whose encoder or GPU is behind waits, it does not queue frames.
+//! The main thread bounds the frames in flight (`LIVE_FILM_FRAMES`, the
+//! render's own count): a film whose encoder or GPU is behind waits, it does
+//! not queue frames.
 
 use crate::readback::readback_size;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 
 const MAPPING: u8 = 0;
 const MAPPED: u8 = 1;
@@ -25,8 +28,15 @@ const FAILED: u8 = 2;
 /// Readback buffers kept for the next frames of a film.
 const POOL: usize = 4;
 
+/// The frames a live film has on their way at once. One comes back in time
+/// for the third frame of the window after its own, so three of them let every
+/// frame of the window be one of the film's, and two of them two in three:
+/// enough at 24 to 30 frames a second in a window at 60, not at 60. With a
+/// single one a film at 24 repeated every sixth picture there.
+pub const LIVE_FILM_FRAMES: usize = 3;
+
 /// What a film asks of the renderer for one frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FilmRequest {
     /// The caller's number for the frame: its answer carries it.
     pub tag: u64,
@@ -36,10 +46,17 @@ pub struct FilmRequest {
     /// the HUD attachments or not.
     pub size: Option<(u32, u32)>,
     pub huds: bool,
+    /// The first frame of a live film: what an earlier one left waiting is
+    /// not its own (packet.rs `FilmImage::begin`).
+    pub first: bool,
     /// An offline frame drawn as sub-frames over the time its shutter
     /// stays open (shutter.rs): this one's place among them. Only the last
     /// is read back and answered, with their average.
     pub shutter: Option<Shutter>,
+    /// An offline frame: the film's time since the one before it
+    /// (`FrameParams::film_dt`). Kept here, as the request waits for a
+    /// frame the render thread takes, while the film's clock has gone on.
+    pub dt: Option<f32>,
 }
 
 /// A sub-frame of an offline film frame (shutter.rs).
@@ -92,6 +109,11 @@ impl Layout {
     pub fn bytes(&self) -> u64 {
         readback_size(u64::from(self.row) * u64::from(self.height))
     }
+
+    /// A buffer made for one holds the other.
+    fn same_buffer(&self, other: &Layout) -> bool {
+        self.row == other.row && self.height == other.height
+    }
 }
 
 /// The RGBA8 pixels of a mapped readback, without its rows' padding (the
@@ -138,6 +160,10 @@ pub(crate) struct FilmReads {
     /// The frame being drawn carries a film frame.
     this_frame: bool,
     answers: Vec<FilmFrame>,
+    /// When the buffers made for a live film were last used, by it or by a
+    /// render that took them over: they go some time after (`let_go`).
+    /// `None`: a render's own, or none.
+    live: Option<Instant>,
 }
 
 impl FilmReads {
@@ -164,22 +190,57 @@ impl FilmReads {
         self.wanted.is_some()
     }
 
+    /// How many buffers a frame of `layout` makes when none is kept for it,
+    /// one of them its own: all of a live film's with its first frame, so
+    /// that no later one stops to make one.
+    fn to_make(&self, layout: Layout, live: bool) -> usize {
+        if live && !self.pending.iter().any(|p| p.layout.same_buffer(&layout)) {
+            LIVE_FILM_FRAMES
+        } else {
+            1
+        }
+    }
+
+    /// A frame uses the buffers, one of the live film (`live`) or of a
+    /// render. A render of the same size begun right after a live film takes
+    /// its buffers over, and they still go once it is over.
+    fn used(&mut self, live: bool, now: Instant) {
+        self.live = (live || self.live.is_some()).then_some(now);
+    }
+
     /// Copy `texture` (the frame's picture) into a readback buffer; its
-    /// mapping begins with `map`, after the frame's submit.
-    pub fn encode(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, bgra: bool, cutout: bool) {
+    /// mapping begins with `map`, after the frame's submit. `live`: a frame
+    /// of the live film, not of a render.
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        bgra: bool,
+        cutout: bool,
+        live: bool,
+    ) {
         let Some(tag) = self.wanted.take() else {
             return;
         };
+        self.used(live, Instant::now());
         let layout = Layout::new(texture.width(), texture.height(), bgra, cutout);
-        let kept = self.pool.iter().position(|(l, _)| l.row == layout.row && l.height == layout.height);
-        let buffer = match kept {
-            Some(i) => self.pool.swap_remove(i).1,
-            None => device.create_buffer(&wgpu::BufferDescriptor {
+        let make = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("film frame"),
                 size: readback_size(layout.bytes()),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
-            }),
+            })
+        };
+        let buffer = match self.pool.iter().position(|(l, _)| l.same_buffer(&layout)) {
+            Some(kept) => self.pool.swap_remove(kept).1,
+            None => {
+                for _ in 1..self.to_make(layout, live) {
+                    self.pool.push((layout, make()));
+                }
+                make()
+            }
         };
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -249,7 +310,7 @@ impl FilmReads {
                     p.buffer.unmap();
                     if pixels.is_some() {
                         // the next frame of the film takes it again
-                        self.pool.retain(|(l, _)| l.row == p.layout.row && l.height == p.layout.height);
+                        self.pool.retain(|(l, _)| l.same_buffer(&p.layout));
                         if self.pool.len() < POOL {
                             self.pool.push((p.layout, p.buffer));
                         }
@@ -265,6 +326,15 @@ impl FilmReads {
             }
         }
         std::mem::take(&mut self.answers)
+    }
+
+    /// Each frame: the buffers go once the live film is over, none of its
+    /// frames asked for a while (`packet::film_image_goes`).
+    pub fn let_go(&mut self) {
+        if self.pending.is_empty() && self.live.is_some_and(|last| crate::packet::film_image_goes(false, last.elapsed())) {
+            self.live = None;
+            self.pool.clear();
+        }
     }
 }
 
@@ -318,6 +388,108 @@ mod tests {
         assert_eq!(reads.answers(), [FilmFrame { tag: 4, pixels: None }]);
         assert!(reads.answers().is_empty());
         assert!(!reads.busy());
+    }
+
+    #[test]
+    fn a_failed_frame_does_not_wait_for_the_one_before_it() {
+        // two frames of a live film: neither reached its capture
+        let mut reads = FilmReads::default();
+        reads.begin(Some(1));
+        reads.begin(Some(2));
+        reads.end_frame();
+        let tags: Vec<u64> = reads.answers().iter().map(|f| f.tag).collect();
+        assert_eq!(tags, [1, 2]);
+        // (a render keeps its own number of buffers)
+        let layout = Layout::new(3, 2, false, false);
+        assert_eq!((reads.to_make(layout, true), reads.to_make(layout, false)), (LIVE_FILM_FRAMES, 1));
+    }
+
+    #[test]
+    fn a_live_films_buffers_still_go_after_a_render_took_them_over() {
+        let mut reads = FilmReads::default();
+        let t0 = Instant::now();
+        let later = t0 + std::time::Duration::from_secs(1);
+        reads.used(false, t0);
+        assert_eq!(reads.live, None, "a render's own stay, as before");
+        reads.used(true, t0);
+        reads.used(false, later);
+        assert_eq!(reads.live, Some(later));
+    }
+
+    /// The live film's buffers: all made with its first frame, its frames on
+    /// their way at once and answered in their order, and none left once it is
+    /// over.
+    #[test]
+    #[ignore]
+    fn a_live_films_buffers_are_made_with_its_first_frame_and_go_after_it() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let picture = |color: f64| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 5,
+                    height: 3,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: color,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            (texture, encoder)
+        };
+        let mut reads = FilmReads::default();
+        let film_frame = |reads: &mut FilmReads, tag: u64, color: f64| {
+            let (texture, mut encoder) = picture(color);
+            reads.begin(Some(tag));
+            reads.encode(&device, &mut encoder, &texture, false, false, true);
+            queue.submit([encoder.finish()]);
+            reads.map();
+            reads.end_frame();
+        };
+        film_frame(&mut reads, 1, 1.0);
+        assert_eq!((reads.pending.len(), reads.pool.len()), (1, 2), "the others are there already");
+        film_frame(&mut reads, 2, 0.0);
+        film_frame(&mut reads, 3, 1.0);
+        assert_eq!((reads.pending.len(), reads.pool.len()), (3, 0), "no other was made");
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let films = reads.answers();
+        let red: Vec<(u64, u8)> = films.iter().map(|f| (f.tag, f.pixels.as_ref().expect("pixels").2[0])).collect();
+        assert_eq!(red, [(1, 255), (2, 0), (3, 255)]);
+        assert_eq!(reads.pool.len(), LIVE_FILM_FRAMES);
+        // between two frames of the film they stay; once it is over they go
+        reads.let_go();
+        assert_eq!(reads.pool.len(), LIVE_FILM_FRAMES);
+        reads.live = Instant::now().checked_sub(std::time::Duration::from_secs(3));
+        reads.let_go();
+        assert!(reads.pool.is_empty());
     }
 
     #[test]

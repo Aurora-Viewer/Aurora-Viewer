@@ -165,6 +165,10 @@ fn forget_learned() {
     }
 }
 
+/// How winit names a key of the numeric keypad ("Numpad1"), whatever the
+/// interface's language.
+pub const NUMPAD: &str = "Numpad";
+
 fn key_label(k: &str) -> String {
     key_label_on(k, cfg!(target_os = "macos"))
 }
@@ -176,7 +180,7 @@ fn key_label_on(k: &str, mac: bool) -> String {
         "ShiftLeft" | "ShiftRight" => return aurora_i18n::tr!("keybinds-shift").into(),
         _ => {}
     }
-    if !k.starts_with(aurora_i18n::tr!("common-numpad"))
+    if !k.starts_with(NUMPAD)
         && let Some(l) = learned(k)
     {
         return l;
@@ -231,7 +235,7 @@ fn key_label_on(k: &str, mac: bool) -> String {
     if let Some(d) = k.strip_prefix("Digit") {
         return d.into();
     }
-    if let Some(d) = k.strip_prefix(aurora_i18n::tr!("common-numpad")) {
+    if let Some(d) = k.strip_prefix(NUMPAD) {
         return aurora_i18n::tr!("keybinds-numpad-6", d = d.to_string());
     }
     k.into()
@@ -2408,6 +2412,17 @@ mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
 
+    /// The keypad's digits are known by winit's own name, in any language.
+    #[test]
+    fn a_keypad_digit_is_named_apart_from_the_top_rows() {
+        for code in [KeyCode::Numpad0, KeyCode::Numpad1, KeyCode::Numpad9] {
+            let name = format!("{code:?}");
+            assert!(name.starts_with(NUMPAD));
+            assert_ne!(key_label(&name), name, "its raw name");
+            assert_ne!(key_label(&name), name[NUMPAD.len()..], "a top row digit");
+        }
+    }
+
     /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
     /// its hold instead of reaching Close Window or a command key. A HUD
     /// drag key held in a text field keeps repeating there.
@@ -2520,7 +2535,7 @@ mod tests {
             let mut down = HashSet::from([input.clone(), other.clone()]);
             for _ in 0..3 {
                 assert_eq!(
-                    Shortcut::take_native_key(&key, code, ctrl, false, false, &mut down),
+                    Shortcut::take_native_key(&key, code, ctrl, false, false, false, &mut down),
                     Some(Shortcut::History(history))
                 );
                 assert_eq!(down, HashSet::from([other.clone()]));
@@ -2546,7 +2561,10 @@ mod tests {
             },
         ] {
             let mut down = HashSet::from([input.clone()]);
-            assert_eq!(Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, &mut down), None);
+            assert_eq!(
+                Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, false, &mut down),
+                None
+            );
             assert!(down.contains(&input));
         }
         let mut down = HashSet::from([Input::key(KeyCode::KeyZ)]);
@@ -2558,6 +2576,7 @@ mod tests {
                     ctrl: true,
                     ..Default::default()
                 },
+                false,
                 false,
                 false,
                 &mut down,
