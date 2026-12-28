@@ -178,8 +178,7 @@ impl App {
             return;
         }
         if raise && let Some(win) = self.gfx.as_ref().and_then(|g| g.window.as_ref()) {
-            win.set_minimized(false);
-            win.focus_window();
+            crate::window_show::raise(win);
         }
         match request {
             Request::Place(location) if matches!(self.screen, Screen::Login) && !self.login_form.busy => {
