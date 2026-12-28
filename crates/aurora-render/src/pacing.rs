@@ -64,10 +64,11 @@
 //!   news, the queue has drained and the waits are bounded no more: that
 //!   pace is the GPU's or vsync's, which the GPU's own time would not tell
 //!   apart (a 5 ms GPU frame under a 16.7 ms vsync). Nor is it taken for
-//!   less than the last few frames lasted: it is learnt slowly, and right
-//!   after the viewer's quick first frames it was a fraction of a slow
-//!   card's. (Those frames and not the GPU's time, which a large window on
-//!   a small integrated card measured at three quarters of them.)
+//!   less than the last few frames lasted, the middle one of five: it is
+//!   learnt slowly, and right after the viewer's quick first frames it was
+//!   a fraction of a slow card's. (Those frames and not the GPU's time,
+//!   which a large window on a small integrated card measured at three
+//!   quarters of them.)
 //!
 //! The Legacy Viewer reads the input, draws and swaps on one thread
 //! (`LLAppViewer::mainLoop`, indra/newview/llappviewer.cpp): only the
@@ -247,9 +248,10 @@ impl Gate {
     /// drained (a pace that changed as the gate turned) is waited for at
     /// once, as before.
     const DRAIN_FRAMES: u32 = 30;
-    /// The frames whose shortest is the least the pace is taken for as the
-    /// gate turns on: a few, so that a hitch among them does not count.
-    const RECENT: usize = 4;
+    /// The frames whose middle time is the least the pace is taken for as
+    /// the gate turns on: a hitch among them does not count, nor do the two
+    /// quick frames after it, which come while the queue fills again.
+    const RECENT: usize = 5;
 
     pub fn new(always: bool) -> Gate {
         Gate { always, ..Gate::default() }
@@ -296,8 +298,9 @@ impl Gate {
                     // (a pace still learnt from quicker frames, the viewer's
                     // first, ended the waits before the queue had drained,
                     // and it was waited for at once after DRAIN_FRAMES)
-                    let recent = self.recent.iter().copied().fold(f32::INFINITY, f32::min);
-                    self.period = self.period.map(|p| p.max(recent));
+                    let mut recent = self.recent;
+                    recent.sort_by(f32::total_cmp);
+                    self.period = self.period.map(|p| p.max(recent[Self::RECENT / 2]));
                 }
             }
         }
