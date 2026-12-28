@@ -466,7 +466,9 @@ fn a_worth_a_look_fix_needs_its_power() {
             h.frame(vec![]);
         }
         let output = h.frame(vec![]);
-        assert_eq!(Harness::draws(&output, aurora_i18n::tr!("ui-land-m-worth-terrain")), offered);
+        // (by the card's heading: in French, its text is also the option's)
+        let heading = aurora_i18n::tr!("ui-land-m-worth-a-look").to_uppercase();
+        assert_eq!(Harness::draws(&output, &heading), offered);
     }
 }
 
