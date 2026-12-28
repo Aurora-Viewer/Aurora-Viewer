@@ -30196,8 +30196,11 @@ impl ApplicationHandler for App {
                             && mods.ctrl
                             && !mods.alt
                             && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W)
+                            && let Some(g) = self.gfx.as_ref()
                         {
-                            ui::close_key::leave_keys(&self.egui_ctx);
+                            // this press only: egui queued it at `first_event`
+                            let queued = &g.egui_state.egui_input().events;
+                            ui::close_key::leave_press(&self.egui_ctx, &queued[..first_event.min(queued.len())]);
                         }
                         return;
                     }

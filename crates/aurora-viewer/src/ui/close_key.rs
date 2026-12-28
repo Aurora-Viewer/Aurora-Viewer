@@ -134,11 +134,25 @@ fn typed_id() -> Id {
     Id::unique("close_key_typed")
 }
 
-/// This frame's Ctrl+W or Ctrl+Shift+W is a text field's (the open Command
-/// Search's query, where it deletes a word): [`begin`] closes nothing for it
-/// and leaves the event.
-pub fn leave_keys(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(typed_id(), true));
+/// The Ctrl+W or Ctrl+Shift+W that comes after `queued` in this frame's
+/// input is a text field's (the open Command Search's query, where it deletes
+/// a word): [`begin`] closes nothing for that press.
+pub fn leave_press(ctx: &egui::Context, queued: &[egui::Event]) {
+    let nth = queued.iter().filter(|e| is_close_press(e)).count();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<usize>>(typed_id()).push(nth));
+}
+
+fn is_close_press(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.command)
+}
+
+/// [`pressed_alone`] for W, without the presses left to a text field.
+fn pressed_for_windows(ctx: &egui::Context, modifiers: egui::Modifiers, left: &[usize]) -> bool {
+    ctx.input(|i| {
+        i.events.iter().filter(|e| is_close_press(e)).enumerate().any(|(nth, e)| {
+            !left.contains(&nth) && matches!(e, egui::Event::Key { repeat: false, modifiers: m, .. } if m.matches_exact(modifiers))
+        })
+    })
 }
 
 /// The window `id` is drawn this frame: Ctrl+W can close it on the next,
@@ -280,7 +294,7 @@ pub fn begin(ctx: &egui::Context) {
     active.retain(|id, _| shown.iter().any(|(other, _)| other == id) || prompts.iter().any(|(other, _, _)| other == id));
     prompt_rects.retain(|id, _| prompts.iter().any(|(other, _, _)| other == id));
     note_presses(ctx, &mut state);
-    let typed = ctx.data_mut(|d| d.remove_temp::<bool>(typed_id())).unwrap_or(false);
+    let left = ctx.data_mut(|d| d.remove_temp::<Vec<usize>>(typed_id())).unwrap_or_default();
     // back to front: a window's own layer, Middle, or Foreground over the
     // photo viewfinder (the poser)
     let windows: Vec<Id> = ctx.memory(|m| {
@@ -305,10 +319,10 @@ pub fn begin(ctx: &egui::Context) {
                 Some(id) => state.target = Some((id, frame)),
                 None => state.all = any,
             }
-        } else if !typed && pressed_alone(ctx, egui::Key::W, shift) && any {
+        } else if pressed_for_windows(ctx, shift, &left) && any {
             ctx.input_mut(|i| i.consume_key(shift, egui::Key::W));
             state.all = true;
-        } else if !typed && pressed_alone(ctx, egui::Key::W, egui::Modifiers::COMMAND) {
+        } else if pressed_for_windows(ctx, egui::Modifiers::COMMAND, &left) {
             // The one the user opened or pressed in last, not what opened
             // on its own since: a script prompt, a permission question or a
             // window that came up while they worked elsewhere (#6032).
