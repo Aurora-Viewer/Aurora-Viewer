@@ -63,7 +63,9 @@
 //!   faster for a few frames instead of jumping. Once a wait ends on the
 //!   news, the queue has drained and the waits are bounded no more: that
 //!   pace is the GPU's or vsync's, which the GPU's own time would not tell
-//!   apart (a 5 ms GPU frame under a 16.7 ms vsync).
+//!   apart (a 5 ms GPU frame under a 16.7 ms vsync). It is never taken for
+//!   less than the GPU's time: it is learnt slowly, and right after the
+//!   viewer's quick first frames it was a fraction of a slow card's.
 //!
 //! The Legacy Viewer reads the input, draws and swaps on one thread
 //! (`LLAppViewer::mainLoop`, indra/newview/llappviewer.cpp): only the
@@ -307,15 +309,19 @@ impl Gate {
 
     /// While the queue left from the gate being off drains, how long after
     /// its input a frame waits for the GPU at most, on both threads: the
-    /// frames' pace before the gate turned on, and a quarter (module
-    /// comment). None otherwise: the waits end on the news alone. None too
+    /// frames' pace before the gate turned on, the GPU's time for a frame
+    /// at least, and a quarter (module comment). None otherwise: the waits end on the news alone. None too
     /// before that pace is known, and with AURORA_FRAME_PACING=always
     /// (0.8.4's wait, to compare).
     pub fn period_cap(&self) -> Option<Duration> {
         if self.always || self.draining == 0 {
             return None;
         }
-        let p = self.period?;
+        // (the GPU, which sets the pace now, takes that long a frame: a pace
+        // still learnt from quicker frames, the viewer's first, ended every
+        // wait before it began, and the whole queue was waited for at once
+        // after DRAIN_FRAMES)
+        let p = self.period?.max(self.times.map_or(0.0, |[_, _, gpu]| gpu));
         let ms = p + (p * Self::DRAIN).max(Self::DRAIN_MS);
         Duration::try_from_secs_f32(ms / 1000.0).ok()
     }
