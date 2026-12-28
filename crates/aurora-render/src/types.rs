@@ -35,128 +35,24 @@ use crate::HudView;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
-/// 24-byte vertex used by every mesh (prims, meshes, avatars, terrain).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
-pub struct Vertex {
-    pub pos: [f32; 3],
-    /// snorm8 normal; `w` carries extra data: the tangent of an object's
-    /// vertex ([`pack_tangent`]), the handedness of the terrain's frame.
-    pub normal: [i8; 4],
-    pub uv: [f32; 2],
-}
+// Both the geometry workers and the renderer use this exact GPU representation.
+pub use aurora_mesh::vertex::{SkinVertex, Vertex, own_normals, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
 
-impl Vertex {
-    #[inline]
-    pub fn new(pos: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> Vertex {
-        Vertex {
-            pos,
-            normal: [pack_snorm(n[0]), pack_snorm(n[1]), pack_snorm(n[2]), 0],
-            uv,
-        }
-    }
-}
-
-#[inline]
-pub fn pack_snorm(v: f32) -> i8 {
-    if !v.is_finite() {
-        return 0;
-    }
-    // Keep the half step as in pack_skin_weight. Arithmetic right shift
-    // already rounds odd negative values away from zero.
-    let twice = (v.clamp(-1.0, 1.0) * 254.0) as i32;
-    ((twice + i32::from(twice >= 0)) >> 1) as i8
-}
-
-/// Steps of a packed tangent's angle around its normal.
-const TANGENT_STEPS: f32 = 127.0;
-
-#[inline]
-fn tangent_step(angle: f32) -> i32 {
-    // atan2 lies in [-PI, PI]. A single addition wraps a negative
-    // angle. Keep the original division and round the nonnegative
-    // step at the same half threshold as pack_skin_weight.
-    let turn = if angle < 0.0 { angle + std::f32::consts::TAU } else { angle };
-    let twice = (turn / std::f32::consts::TAU * (2.0 * TANGENT_STEPS)) as i32;
-    ((twice + 1) >> 1) % TANGENT_STEPS as i32
-}
-
-/// The normal a vertex shader reads from a snorm8 normal, unit length.
-fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
-    let n = Vec3::new(normal[0] as f32, normal[1] as f32, normal[2] as f32) / 127.0;
-    n.max(Vec3::splat(-1.0)).try_normalize()
-}
-
-/// Two unit axes across `n` (Duff et al. 2017, "Building an Orthonormal
-/// Basis, Revisited"); object.wgsl vertex_tangent builds the same pair.
-fn tangent_basis(n: Vec3) -> (Vec3, Vec3) {
-    let s = if n.z >= 0.0 { 1.0 } else { -1.0 };
-    let a = -1.0 / (s + n.z);
-    let b = n.x * n.y * a;
-    (
-        Vec3::new(1.0 + s * n.x * n.x * a, s * b, -s * n.x),
-        Vec3::new(b, s + n.y * n.y * a, -n.y),
-    )
-}
-
-/// A vertex tangent in one byte, the `w` of the packed `normal`: the
-/// tangent's angle around the normal, in 127 steps (1.4° at most off), and
-/// its handedness as the sign (`hand` < 0: the bitangent is -cross(N, T),
-/// a mirrored texture). 0 is no tangent (normal maps on the per-pixel frame
-/// of perturb_normal). The tangent is taken across the packed normal, the
-/// one the vertex shader reads; the Legacy Viewer's are across theirs
-/// (LLCalculateTangentArray, MikkTSpace), so the vertex keeps its 24 bytes
-/// for what a 16-byte float tangent tells.
-pub fn pack_tangent(normal: [i8; 4], t: [f32; 3], hand: f32) -> i8 {
-    let Some(n) = unpacked_normal(normal) else {
-        return 0;
-    };
-    let t = Vec3::from_array(t);
-    if !t.is_finite() {
-        return 0;
-    }
-    let (b1, b2) = tangent_basis(n);
-    let (x, y) = (t.dot(b1), t.dot(b2));
-    let angle = if x * x + y * y > 1e-12 { y.atan2(x) } else { 0.0 };
-    let code = (tangent_step(angle) + 1) as i8;
-    if hand < 0.0 { -code } else { code }
-}
-
-/// The tangent and handedness of [`pack_tangent`], as object.wgsl
-/// vertex_tangent reads them; `None` without one.
-pub fn unpack_tangent(normal: [i8; 4]) -> Option<(Vec3, f32)> {
-    let code = normal[3].max(-127);
-    if code == 0 {
-        return None;
-    }
-    let n = unpacked_normal(normal)?;
-    let (b1, b2) = tangent_basis(n);
-    let angle = (code.unsigned_abs() - 1) as f32 * (std::f32::consts::TAU / TANGENT_STEPS);
-    Some((b1 * angle.cos() + b2 * angle.sin(), if code < 0 { -1.0 } else { 1.0 }))
-}
-
-/// Per-vertex skinning data (parallel stream): 4 joint indices and 4
-/// normalized 16-bit weights. The Legacy Viewer sends its weights to the
-/// GPU as floats (LLVolumeFace's weight4, objectSkinV.glsl): 8 bits are not
-/// enough there, because bodies that drive long bone position offsets with
-/// very small weights turn each 1/255 step into millimetres of movement and
-/// the surface terraces (#2372). Terrain uses this same stream for its frame
-/// ([`pack_terrain_frame`]); its records never enable skinning.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
-pub struct SkinVertex {
-    /// Mesh joint indices into the record's skin bindings (`flags[2]`).
-    pub joints: [u8; 4],
-    /// Unorm16 weights ([`pack_skin_weight`]), renormalised by the shader.
-    pub weights: [u16; 4],
-}
-
-/// The packed weight of a joint influence, 0.0..=1.0 in 65535 steps.
-pub fn pack_skin_weight(w: f32) -> u16 {
-    // Double the scale exactly so the truncated integer retains the
-    // half-step bit. Rounding the shift then matches f32::round, ties up.
-    let twice = (w.clamp(0.0, 1.0) * (2.0 * 65535.0)) as i32;
-    ((twice + 1) >> 1) as u16
+/// Pack the four influences of a vertex in parallel. Keep the same
+/// half-step rule as [`pack_skin_weight`], including tiny weights.
+#[inline(always)]
+pub fn pack_skin_weights(weights: [f32; 4]) -> [u16; 4] {
+    let v = Vec4::from_array(weights);
+    // An unordered lane maps to zero, matching the scalar integer cast.
+    let twice = Vec4::select(v.cmpgt(Vec4::ZERO), v.min(Vec4::ONE), Vec4::ZERO) * 131070.;
+    // In [2^23, 2^24) adjacent f32 values are consecutive integers.
+    // Adding the bias gives either floor(twice) or its successor.
+    // Move to the successor exactly when we got the floor. The low
+    // 17 bits now hold floor(twice)+1, including 131071 for weight 1.
+    let bias = Vec4::splat(8388608.);
+    let biased = twice + bias;
+    let increment = Vec4::select((biased - bias).cmple(twice), Vec4::ONE, Vec4::ZERO);
+    (biased + increment).to_array().map(|value| (value.to_bits() >> 1) as u16)
 }
 
 /// Terrain has no skeleton: its parallel stream holds octahedral
@@ -248,7 +144,9 @@ pub mod flags {
     /// Procedural Aurora portal surface; uses the ordinary sorted blend/glow.
     pub const PORTAL_EFFECT: u32 = 32768;
     /// Bit of flags[3], above texture animation: world and worn object
-    /// geometry, excluding HUDs and the system avatar's masked body.
+    /// geometry, excluding HUDs and the system avatar's masked body. The
+    /// shadow maps also tell a rigged mesh from that body by it
+    /// (object.wgsl `blend_casts`).
     pub const OBJECT_MASK_PICK: u32 = 1 << 30;
     /// Bit of flags[3], above the texture animation's 24 packed bits.
     /// World faces whose material permits Blend texture alpha only.
@@ -426,7 +324,7 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// z: [`DrawRecord::MARKS`] and a rigged face's product range
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
@@ -502,6 +400,14 @@ impl DrawRecord {
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
     pub const FOLIAGE: u32 = 1;
+    /// Bit of `identity[2]`: the vertices' normals are those of the face's
+    /// own triangles (`own_normals`), so they tell under which angle it is
+    /// seen (object.wgsl `sheet_lead`). Never on a rigged face, whose product
+    /// range is beside it (skin_products.rs).
+    pub const OWN_NORMALS: u32 = 1 << 19;
+    /// What the scene writes in `identity[2]`; the rest is the record
+    /// store's.
+    pub const MARKS: u32 = Self::FOLIAGE | Self::OWN_NORMALS;
 
     pub fn foliage(&self) -> bool {
         self.identity[2] & Self::FOLIAGE != 0
@@ -509,6 +415,10 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    pub fn set_own_normals(&mut self, on: bool) {
+        self.identity[2] = (self.identity[2] & !Self::OWN_NORMALS) | if on { Self::OWN_NORMALS } else { 0 };
     }
 
     /// [`lod_fade_value`] mode of the faces of an object's new level: shown
@@ -1325,6 +1235,11 @@ pub mod particle_flags {
     /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
     /// and does not fade where it lies on a surface.
     pub const RIBBON: u32 = 32;
+    /// A light pillar (Aurora Weather's), with `AXIS`: a bright core in a
+    /// soft halo across its width, brightest where it starts and fading
+    /// toward its top. The colour's alpha is where it starts on its height:
+    /// 0 at its foot (the lamp, the axis's start), 255 at its top.
+    pub const PILLAR: u32 = 64;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1376,6 +1291,29 @@ pub struct Projector {
     /// its near plane, 1 at its reach), as LLPipeline::generateSunShadow
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
+    /// Radius of the light (m): its shadows soften with the distance from
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
+    pub light_radius: f32,
+}
+
+/// The radius of a light whose size, in metres from edge to edge, is `value`
+/// (`AURORA_PROJECTOR_SIZE`): 0.3 to 2 m; 0, no size, for anything that is
+/// not a positive number.
+fn radius_of_size(value: Option<&str>) -> f32 {
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(0.3, 2.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
+fn radius_from_env() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
 }
 
 /// A projector of the frame's light list that casts shadows: Firestorm draws
@@ -1435,6 +1373,7 @@ impl Projector {
             focus: params.y,
             ambiance: params.z,
             texture,
+            light_radius: radius_from_env(),
         }
     }
 }
@@ -1501,6 +1440,18 @@ pub struct SnapshotSpec {
     /// the GPU and answers nothing; the main thread does not wait for it, and
     /// the faces share one set of render targets (equirect.rs).
     pub cube: Option<u8>,
+    /// The photo this frame is of, which its GPU time comes back with
+    /// ([`SnapshotTime`]); 0 where nobody asks.
+    pub id: u32,
+}
+
+/// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapshotTime {
+    /// `SnapshotSpec::id`.
+    pub id: u32,
+    pub size: (u32, u32),
+    pub ms: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2023,9 +1974,20 @@ pub struct RenderSettings {
     /// (blend_exact.rs), in every anti-aliasing mode. Off (the default),
     /// nothing of the method is made, or kept.
     pub oit: bool,
+    /// The photo window is open: the shader paths its photo quality turns on
+    /// stay compiled whether or not a frame uses them
+    /// (`ShaderPaths::kept_for_photo`), in the window's own renderer (not the
+    /// second camera's nor the VR eyes'). It changes nothing drawn.
+    pub photo_paths: bool,
 }
 
 impl RenderSettings {
+    /// `other` asks for the same shadow atlas (`Backend::make_shadows`).
+    pub(crate) fn asks_same_atlas(&self, other: &RenderSettings) -> bool {
+        (self.shadow_resolution, self.shelter_resolution, self.projector_shadow_limit)
+            == (other.shadow_resolution, other.shelter_resolution, other.projector_shadow_limit)
+    }
+
     /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
     /// or the rain; the renderer draws it for Ray Reconstruction's guides
     /// too (renderer.rs, `rr_wanted`).
@@ -2105,6 +2067,7 @@ impl Default for RenderSettings {
             probe_slots: 32,
             occlusion: true,
             oit: false,
+            photo_paths: false,
         }
     }
 }
@@ -2743,6 +2706,11 @@ pub struct FrameParams {
     /// the viewfinder's in a photo. The screen-space effects measured in
     /// pixels (the contact shadows) keep their size in the image with it.
     pub photo_scale: f32,
+    /// How many times its size the photo is drawn, to be reduced once
+    /// complete (the photo quality's supersampling); 1 otherwise. The
+    /// sharpening reads the neighbours of the reduced photo's pixels: one
+    /// pixel apart, the reduction averaged most of it away.
+    pub photo_reduced: u32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
     /// A photo is being drawn in parts (the viewer's photo job, from its
@@ -2800,6 +2768,11 @@ pub struct FrameParams {
     /// None: `water_height` everywhere, as LLVOVoidWater.
     pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
+    /// With `shadows`, the projectors' maps alone: the sun casts none (its
+    /// cascades stay empty), and there are no contact shadows nor anything
+    /// traced. The Avatar Studio's, where only the user's studio lights cast
+    /// shadows and most of the world the ray tracer holds is not drawn.
+    pub projector_shadows_only: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
     /// With soft shadows: the size of the light, 1 = 2.3 degrees across (the
@@ -2897,6 +2870,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -2946,6 +2922,11 @@ pub struct DepthOfField {
     /// Largest circle (pixels of the image; CameraMaxCoF at the window's
     /// height).
     pub max_coc: f32,
+    /// Pixels of the image for each of the window's its rows cover: 1 in
+    /// the window, more in a photo, never less. The circles too small to
+    /// be drawn are told in the window's pixels: told in the image's, a
+    /// photo blurred what its viewfinder had shown sharp.
+    pub pixel: f32,
     /// Samples of the blur's gather.
     pub samples: u32,
     /// Debug: near field red, far field blue, sharp grey.
@@ -3136,12 +3117,14 @@ impl CapturePass {
 /// The shadow pass of a frame, by cascade (near to far).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowStats {
-    /// Casters drawn in each cascade.
+    /// Casters drawn in each cascade, without those left out for being
+    /// hidden from the light (shadow_occlusion.rs).
     pub draws: [u32; 3],
     /// Of which those of the CPU lists (with the GPU lists: the terrain).
     pub cpu_draws: [u32; 3],
     /// With AURORA_PROFILE and the GPU lists: triangles of the GPU casters,
-    /// then the rigged ones (avatars, rigged meshes) and their triangles.
+    /// then the rigged ones (avatars, rigged meshes) and their triangles,
+    /// these two before any is left out.
     pub triangles: [u32; 3],
     pub rigged_draws: [u32; 3],
     pub rigged_triangles: [u32; 3],
@@ -3175,22 +3158,60 @@ impl ShaderWork {
     }
 }
 
+/// The video memory of the render targets that follow the image's size, as
+/// last made (`RenderStats::target_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetMemory {
+    /// The world's targets, and the pixels the world is drawn at: fewer than
+    /// the image's when it is upscaled.
+    pub world: u64,
+    pub world_pixels: u64,
+    /// The anti-aliasing's (TAA, FSR, DLSS), and the pixels it draws.
+    pub taa: u64,
+    pub taa_pixels: u64,
+    /// The lists of the exact blend order (`blend_exact.rs`) for the world's
+    /// pixels while that order is on, whether this view has made them or not:
+    /// a view makes them with its first blended face, and one too large for a
+    /// binding of the device has none (`Renderer::blend_lists_fit`).
+    pub blend_lists: u64,
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// The reflection probe slots the backend holds (`Probes::slots`): fewer
+    /// than the settings ask for while the video memory refuses the larger
+    /// set. In a headset session, those both eyes hold. 0 until the backend
+    /// has answered a frame.
+    pub probe_slots: u32,
+    /// Which reflection probe set the frame was drawn with, a later made one
+    /// having the higher number: a new set holds no capture, also when it
+    /// has as many slots as the viewer already placed probes in. In a headset
+    /// session, once its eyes draw, the later made of theirs, also for the
+    /// frames the headset skips and the window draws. 0 until the backend has answered a
+    /// frame.
+    pub probe_set: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
     /// None until the backend has answered a frame, and while pipelines
     /// compile (a set for another G-buffer format leaves them as asked).
     pub settings: Option<RenderSettings>,
+    /// The same, given while pipelines compile too when the picture would be
+    /// the same with them (`ShaderPaths::photo_waits`): what a photo waits
+    /// for.
+    pub photo_settings: Option<RenderSettings>,
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
+    pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3213,9 +3234,9 @@ pub struct RenderStats {
     /// Texture pages (textures.rs) and their allocated memory.
     pub texture_pages: u32,
     pub texture_page_bytes: u64,
+    /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
-    pub vertex_used: u64,
-    pub index_used: u64,
+    pub geometry_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
@@ -3225,12 +3246,17 @@ pub struct RenderStats {
     /// the rounds a photo's traced passes run that the view's frame does
     /// not (the ray-traced lamps' shadows and indirect light).
     pub gpu_photo_ms: Option<f32>,
+    /// The last photo or capture frame measured, the same until the next
+    /// one: the crash report's photo rows.
+    pub gpu_snapshot: Option<SnapshotTime>,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters
     /// when they were last made. A photo pass needs as much for each of its
     /// pixels, besides its output and readback.
     pub target_bytes_per_pixel: Option<f32>,
+    /// The same video memory in its two parts, measured then.
+    pub target_memory: Option<TargetMemory>,
     /// CPU time the main thread spent on the frame's rendering (ms): the
     /// whole encoding when the renderer runs on it, only the frame packet
     /// with a render thread.
@@ -3537,6 +3563,18 @@ impl GpuElement {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_projector_size_is_read_in_metres_edge_to_edge() {
+        use super::radius_of_size;
+        assert_eq!(radius_of_size(None), 0.0);
+        assert_eq!(radius_of_size(Some("1")), 0.5);
+        assert_eq!(radius_of_size(Some(" 0.1 ")), 0.15); // 0.3 m at least
+        assert_eq!(radius_of_size(Some("9")), 1.0); // 2 m at most
+        for none in ["wide", "0", "-1", "NaN", "inf"] {
+            assert_eq!(radius_of_size(Some(none)), 0.0, "{none}");
+        }
+    }
+
+    #[test]
     fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
         use super::WindFrame;
         use glam::Vec2;
@@ -3695,79 +3733,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tangent_codes_match_float_round_across_zero_and_at_every_half_step() {
-        use std::f32::consts::{PI, TAU};
-        let check = |a: f32| {
-            let expected = (a.rem_euclid(TAU) / TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
-            assert_eq!(tangent_step(a), expected, "{a:?}");
-        };
-        for i in 0..127 {
-            let tie = (i as f32 + 0.5) / TANGENT_STEPS * TAU;
-            let a = if tie > PI { tie - TAU } else { tie };
-            for angle in [a.next_down(), a, a.next_up()] {
-                check(angle);
-            }
-        }
-        for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
-            check(angle);
-        }
-    }
-
-    #[test]
-    fn packed_normals_match_float_round_at_every_signed_half_step() {
-        let check = |v: f32| {
-            let expected = if v.is_finite() {
-                (v.clamp(-1.0, 1.0) * 127.0).round() as i8
-            } else {
-                0
-            };
-            assert_eq!(pack_snorm(v), expected, "{v:?}");
-        };
-        for step in -127..127 {
-            let tie = (step as f32 + 0.5) / 127.0;
-            for v in [tie.next_down(), tie, tie.next_up()] {
-                check(v);
-            }
-        }
-        for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
-            check(v);
-        }
-    }
-
-    #[test]
-    fn packed_skin_weights_match_float_round_at_every_half_step() {
-        let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
+    fn four_skin_weights_match_independent_packing() {
+        let check = |w: [f32; 4]| assert_eq!(pack_skin_weights(w), w.map(pack_skin_weight), "{w:?}");
         for step in 0..u16::MAX {
-            let tie = (f32::from(step) + 0.5) / 65535.0;
-            for w in [tie.next_down(), tie, tie.next_up()] {
-                check(w);
-            }
+            let code = f32::from(step);
+            let tie = (code + 0.5) / 65535.0;
+            check([tie.next_down(), tie, tie.next_up(), code / 65535.0]);
         }
-        for w in [0.0, 1.0, -0.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
-            check(w);
-        }
-    }
-
-    #[test]
-    fn small_weights_on_long_bone_offsets_deform_smoothly() {
-        // #2372: a body moves bones about 0.8 m and weights the surface a
-        // few percent on them. What the shader moves (weights renormalised,
-        // object.wgsl skin_matrix) must follow the mesh's weight closely.
-        let lever = 0.8;
-        let moved = |packed: [f32; 2]| packed[0] / (packed[0] + packed[1]) * lever;
-        let mut old_error = 0.0f32;
-        for i in 1..=200 {
-            let w = i as f32 * 0.0003;
-            let new = moved([pack_skin_weight(w), pack_skin_weight(1.0 - w)].map(f32::from));
-            assert!((new - w * lever).abs() < 0.00005, "weight {w}: {new} m instead of {} m", w * lever);
-            let old = moved([w, 1.0 - w].map(|w| (w * 255.0).round()));
-            old_error = old_error.max((old - w * lever).abs());
-        }
-        // the 8-bit weights stepped by more than a millimetre
-        assert!(old_error > 0.001, "{old_error}");
-        // the Legacy Viewer's smallest influence (LLVolume) still counts
-        assert!(pack_skin_weight(0.001) > 0);
-        assert_eq!(pack_skin_weight(1.0), u16::MAX);
+        check([1., 0., 0., 0.]);
+        check([1., -0., f32::MIN_POSITIVE, 0.]);
+        check([f32::from_bits(1), -0.8, 1.3, 1.]);
+        check([f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -f32::NAN]);
     }
 
     #[test]
@@ -4296,6 +4272,21 @@ mod tests {
         // too: the prepass draws it with vs_depth)
         for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
+        }
+    }
+
+    /// The two marks stand apart, and the shader reads the same bit.
+    #[test]
+    fn a_records_marks_are_kept_apart() {
+        let wgsl = crate::common_wgsl();
+        assert!(wgsl.contains(&format!("const OWN_NORMALS_MARK: u32 = {}u;", DrawRecord::OWN_NORMALS)));
+        let mut record = DrawRecord::default();
+        for (foliage, own) in [(true, false), (true, true), (false, true), (false, false)] {
+            record.set_foliage(foliage);
+            record.set_own_normals(own);
+            assert_eq!(record.foliage(), foliage);
+            assert_eq!(record.identity[2] & DrawRecord::OWN_NORMALS != 0, own);
+            assert_eq!(record.identity[2] & !DrawRecord::MARKS, 0);
         }
     }
 

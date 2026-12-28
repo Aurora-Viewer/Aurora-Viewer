@@ -84,8 +84,60 @@ fn worn_input() -> (crate::world::World, Input) {
 /// What an avatar of the demo wears, as a model.
 fn worn_model() -> (crate::world::World, super::StageModel) {
     let (world, input) = worn_input();
-    let model = input.prepare(&world.avatar_lib, None).expect("something worn");
+    let model = input.prepare(&world.avatar_lib, None).model.expect("something worn");
     (world, model)
+}
+
+/// What came of a sculpt's map shows until the whole of it does, and a model is
+/// made once of each.
+#[test]
+fn a_sculpt_is_made_again_for_another_map_only() {
+    use crate::scene::jobs::{AlphaKind, JobResult, SculptMap};
+    use aurora_prim::{params::*, te::BLANK_TEXTURE};
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut scene = crate::scene::Scene::new(Default::default(), world.avatar_lib.clone());
+    let mut look = |scene: &crate::scene::Scene, texture| {
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = LL_PCODE_VOLUME;
+        update.volume.path.curve_type = LL_PCODE_PATH_CIRCLE;
+        update.volume.profile.curve_type = LL_PCODE_PROFILE_CIRCLE;
+        update.volume.sculpt = Some(SculptParams {
+            texture,
+            sculpt_type: LL_SCULPT_TYPE_PLANE,
+        });
+        let root = update.full_id;
+        let prims = vec![world.objects.upsert(1, update)];
+        let groups = [Group { root, prims }];
+        let [input, again] = [(); 2].map(|()| Input::capture(&world, scene, &groups, Place::World));
+        assert_eq!(input.key, again.key, "{texture}");
+        (input.key, input.prepare(&world.avatar_lib, None).model.is_some())
+    };
+    // (the viewer paints this one itself)
+    assert!(look(&scene, BLANK_TEXTURE).1);
+    let texture = uuid::Uuid::from_u128(587);
+    scene.textures.test_used(texture, 1, Some(2));
+    let mut came = |whole| {
+        let map = SculptMap {
+            width: 16,
+            height: 16,
+            components: 3,
+            pixels: (0..=255u8).flat_map(|i| [i % 16 * 17, i / 16 * 17, i]).collect(),
+        };
+        scene.textures.on_job(JobResult::Texture {
+            id: texture,
+            discard: if whole { 0 } else { 2 },
+            from: if whole { usize::MAX } else { 600 },
+            mips: Vec::new(),
+            staged: None,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            pick_mask: None,
+            sculpt: Some((Arc::new(map), whole)),
+        });
+        look(&scene, texture)
+    };
+    let [part, whole] = [came(false), came(true)];
+    assert!(part.1 && whole.1 && part.0 != whole.0);
 }
 
 /// The import window's rigged mesh, worn on the stage after the outfit
@@ -138,7 +190,7 @@ fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
             radius: 1.0,
         }),
     });
-    let model = input.prepare(&world.avatar_lib, None).expect("worn");
+    let model = input.prepare(&world.avatar_lib, None).model.expect("worn");
     let group = model.groups.iter().position(|g| g.root == id).expect("a group of its own");
     // a piece the file left unrigged stands still, where it is drawn
     let (_, mut loose) = worn_input();
@@ -152,7 +204,7 @@ fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
             radius: 1.0,
         }),
     });
-    let both = loose.prepare(&world.avatar_lib, None).expect("worn");
+    let both = loose.prepare(&world.avatar_lib, None).model.expect("worn");
     let unit = both.units.iter().find(|u| u.id == id).expect("the mesh");
     let drawn = both.model.parts.len() - model.model.parts.len();
     assert_eq!(drawn, 1, "the unrigged piece too: {unit:?}", unit = unit.id);
@@ -280,7 +332,7 @@ fn an_animesh_stands_on_its_own_skeleton() {
         assert_eq!(wearer.is_some(), worn);
         let place = wearer.map_or(Place::World, Place::Worn);
         let input = Input::capture(&world, &scene, std::slice::from_ref(&group), place);
-        let model = input.prepare(&world.avatar_lib, None).expect("the head");
+        let model = input.prepare(&world.avatar_lib, None).model.expect("the head");
         let own: Vec<(uuid::Uuid, Vec<Mat4>)> = model.own().map(|(id, still)| (*id, still.to_vec())).collect();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0].0, group.root);
@@ -384,7 +436,11 @@ fn a_stage_is_shown_only_for_the_extra_it_was_made_with() {
     let (row, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let mut stage = super::Stage::default();
     (stage.asked, stage.extra_asked) = (Some(5), Some(row));
-    stage.tx.send((5, Some(model))).expect("the stage listens");
+    let made = super::Prepared {
+        model: Some(model),
+        gone: Vec::new(),
+    };
+    stage.tx.send((5, made)).expect("the stage listens");
     assert!(!stage.shows(Some(row)), "still being made");
     let now = std::time::Instant::now();
     stage.update(&world, &scene, &[], |_| None, Place::World, &egui::Context::default(), now);

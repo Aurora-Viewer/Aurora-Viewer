@@ -42,7 +42,7 @@ impl HudLocks {
                     Ok(saved) => saved,
                     Err(error) => {
                         log::warn!("Cannot read HUD locks: {error}");
-                        crate::tolerant::backup(&path);
+                        crate::tolerant::backup_bytes(&path, bytes);
                         HashSet::new()
                     }
                 },

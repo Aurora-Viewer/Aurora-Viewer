@@ -8,6 +8,8 @@
 //   newview/llstatusbar.h
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 //   [Firestorm] newview/skins/default/xui/en/menu_hide_navbar.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
@@ -305,6 +307,9 @@ pub fn top(
     toolbar: &mut crate::ui::toolbar::ToolbarUi,
     settings: &crate::ui::toolbar::ToolbarSettings,
 ) -> (BarAction, crate::ui::audio::AudioAction) {
+    // green in god mode, the favourites' row under it left as it is
+    let usual = p;
+    let p = &usual.top_bar();
     let mut action = BarAction::None;
     let ctx = ui.ctx().clone();
     let screen = ui.max_rect();
@@ -422,7 +427,7 @@ pub fn top(
             egui::PopupCloseBehavior::CloseOnClickOutside,
             Some((egui::RectAlign::BOTTOM_START, 10.0)),
             |ui| {
-                menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
             },
         );
     });
@@ -449,7 +454,7 @@ pub fn top(
     // the favourites' row (F2) under the place island: the windows stay
     // under it too
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = super::favorites::row(&ctx, p, icons, st.favorites, place_rect);
+        let (row, a) = super::favorites::row(&ctx, usual, icons, st.favorites, place_rect);
         if let Some(a) = a {
             action = a;
         }
@@ -471,6 +476,7 @@ pub(super) fn menu_options(
     toolbar: &mut crate::ui::toolbar::ToolbarUi,
     locked: bool,
 ) {
+    let p = &p.window();
     menu::context_menu_of_button(resp, p, |ui| {
         let button = super::top::button("aurora_menu", "wolf");
         if toolbar.open && menu::check(ui, p, "bug-filled", aurora_i18n::tr!("bug-toolbar"), st.show_bug_report, true) {
@@ -615,13 +621,13 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         };
         let font = balance_font(ui);
         let left = Pos2::new(left, rect.center().y);
-        crate::ui::balance_gains::paint_number(ui.painter(), &text, &font, left, st.balance_ink);
+        crate::ui::balance_gains::paint_number(ui.painter(), &text, &font, left, p.written_on_bar(st.balance_ink));
         let anchor = crate::ui::balance_gains::Anchor {
             right: left.x + width,
             text_top: rect.center().y - font.size / 2.0,
             top: island.bottom() + MARGIN,
         };
-        crate::ui::balance_gains::paint(ui.ctx(), p, &st.balance_gains, &anchor, font);
+        crate::ui::balance_gains::paint(ui.ctx(), &p.window(), &st.balance_gains, &anchor, font);
     }
     if let Some(money) = money {
         if money.hovered() {
@@ -787,11 +793,25 @@ pub(super) fn system_part_width(ui: &egui::Ui, st: &StatusInfo, item: Item) -> f
     }
 }
 
-/// The frame rate's colour: teal from 50 images a second, amber from 25.
-fn fps_color(p: &Palette, fps: f32) -> Color32 {
-    if fps >= 50.0 {
+/// The frame rate's colour. Held to a rate (`StatusInfo::fps_target`): teal
+/// once it reaches that rate, less one image as Firestorm's status bar does
+/// (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp:
+/// `fps >= max_fps - 1`), amber from half of it, red below. Not held: teal
+/// from 50 images a second, amber from 25. Red never starts above 25: with a
+/// high target (120, a 144 Hz screen) half of it is still a smooth rate, and
+/// Firestorm shows its "below the limit" colour there. Firestorm (behind
+/// FSStatusBarShowFPSColors) has one colour for a reached limit or vsync
+/// rate, one below it, one when nothing holds the frames and one when the
+/// window is out of focus; Aurora keeps its three steps in every case.
+/// Alchemy's status bar rate has no colour.
+pub(super) fn fps_color(p: &Palette, fps: f32, target: Option<f32>) -> Color32 {
+    let (good, fair) = match target {
+        Some(t) => (t - 1.0, (t / 2.0).min(25.0)),
+        None => (50.0, 25.0),
+    };
+    if fps >= good {
         p.teal
-    } else if fps >= 25.0 {
+    } else if fps >= fair {
         p.amber
     } else {
         p.danger
@@ -897,7 +917,7 @@ pub(super) fn system_parts(
                 );
             }
             Item::Fps => {
-                let color = fps_color(p, shown_fps(st));
+                let color = fps_color(p, shown_fps(st), st.fps_target);
                 let galley = text(ui, texts.fps.clone(), SIZE, color);
                 let text_w = crate::ui::widgets::ink_rect(&galley).width();
                 let fps = readout(
@@ -1042,6 +1062,7 @@ fn traffic(ui: &mut egui::Ui, p: &Palette, icons: &Icons, st: &StatusInfo, rect:
 /// back from a right click on the clock or the latency beside where it was,
 /// not only from the online status picture's menus.
 fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
+    let p = &p.window();
     // Split controls expose their own functional properties; the old aggregate's
     // cross-field visibility choices belong to interface customization instead.
     if let Some(target) = crate::ui::toolbar::native_context::target(ui.ctx())
@@ -1214,6 +1235,7 @@ pub(super) fn system_tip(
     hovered: bool,
     action: &mut BarAction,
 ) {
+    let p = &p.window();
     let id = Id::unique("bars_system_tip");
     let (open_id, since_id) = (id.with("open"), id.with("since"));
     let now = ctx.input(|i| i.time);
@@ -1325,7 +1347,7 @@ fn tip_body(
         "gauge-filled",
         aurora_i18n::tr!("ui-bars-tip-fps"),
         &fg_rates_text(st).unwrap_or(fps),
-        fps_color(p, shown_fps(st)),
+        fps_color(p, shown_fps(st), st.fps_target),
     );
 
     // the network: its row and the Performance window's curve, one button
@@ -1449,6 +1471,47 @@ pub(crate) mod tests {
     use super::super::{IslandsLook, StatusInfo};
     use super::*;
 
+    /// #5982: held to 30 or 25 images a second, reaching that rate is teal,
+    /// as in Firestorm (less one image); not held, 50 and 25 stay.
+    #[test]
+    fn the_frame_rate_is_teal_once_it_reaches_the_rate_it_is_held_to() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let target = |cap, limit, vsync, hz| super::super::fps_target(cap, limit, vsync, hz, None);
+        assert_eq!(target(true, 30, false, 144.0), Some(30.0));
+        assert_eq!(target(true, 120, true, 60.0), Some(60.0), "vsync under the limit holds the frames");
+        assert_eq!(target(true, 30, true, 60.0), Some(30.0));
+        assert_eq!(target(false, 30, true, 75.0), Some(75.0));
+        assert_eq!(target(false, 30, true, 0.0), None, "the screen's rate not known");
+        assert_eq!(target(false, 30, false, 60.0), None);
+        // Low Power Mode at 30: teal there, and the user's rate once it ends
+        let powered = |cap, limit, vsync, hz| super::super::fps_target(cap, limit, vsync, hz, Some(30));
+        assert_eq!(powered(true, 120, false, 144.0), Some(30.0), "under the user's limit");
+        assert_eq!(powered(false, 120, true, 60.0), Some(30.0), "under the screen's rate");
+        assert_eq!(powered(false, 120, false, 60.0), Some(30.0), "nothing else holds the frames");
+        assert_eq!(powered(true, 20, false, 144.0), Some(20.0), "a lower limit of the user's stays");
+        assert_eq!(target(true, 120, false, 144.0), Some(120.0));
+        for (fps, held, color) in [
+            (30.0, Some(30.0), p.teal),
+            (29.2, Some(30.0), p.teal),
+            (28.0, Some(30.0), p.amber),
+            (14.0, Some(30.0), p.danger),
+            (25.0, Some(25.0), p.teal),
+            (50.0, Some(50.0), p.teal),
+            (49.0, Some(50.0), p.teal),
+            (51.0, Some(51.0), p.teal),
+            // a high target: red starts at 25, not at half of it
+            (55.0, Some(120.0), p.amber),
+            (25.0, Some(120.0), p.amber),
+            (24.0, Some(120.0), p.danger),
+            (50.0, None, p.teal),
+            (49.0, None, p.amber),
+            (24.0, None, p.danger),
+        ] {
+            assert_eq!(fps_color(&p, fps, held), color, "{fps} FPS held to {held:?}");
+        }
+    }
+
     #[test]
     fn favorites_row_bottom_is_shared_and_clears_when_hidden() {
         let ctx = egui::Context::default();
@@ -1466,6 +1529,7 @@ pub(crate) mod tests {
             location_hidden: false,
             show_bug_report: bug,
             show_huds: true,
+            hud_keys: String::new(),
             hud_zoom: 1.0,
             region: "Aurora Demo",
             parcel: "Aurora Plaza",
@@ -1536,6 +1600,7 @@ pub(crate) mod tests {
             graphics_saved: Vec::new(),
             fps_cap: true,
             fps_limit: 120,
+            fps_target: Some(120.0),
             camera_preset: Default::default(),
             interface_hidden: false,
             interface_keys: String::new(),
@@ -2316,6 +2381,7 @@ pub(crate) mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

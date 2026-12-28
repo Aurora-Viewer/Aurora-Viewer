@@ -34,6 +34,9 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+/// How dark it is for what the sky shows at night only (the northern
+/// lights, the light pillars).
+pub use aurora_map::night;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]
@@ -41,12 +44,19 @@ mod blend_exact_tests;
 #[cfg(test)]
 mod blend_tests;
 mod bloom;
+mod chunk_pool;
 mod clouds;
 pub mod clouds_noise;
 mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
+#[cfg(test)]
+mod shadow_plane_tests;
+#[cfg(test)]
+mod softbox_shadow_tests;
+#[cfg(test)]
+mod softbox_share_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
@@ -148,7 +158,10 @@ mod frame_gen;
 mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
+#[cfg_attr(target_os = "macos", path = "geometry_memory_none.rs")]
+mod geometry_memory;
 pub mod gi;
+pub mod gift_light;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
@@ -158,6 +171,8 @@ mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
+mod host_memory;
+mod host_pool;
 pub mod hud;
 mod label_depth;
 #[cfg(test)]
@@ -166,6 +181,8 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+#[cfg(test)]
+mod metal_shader_tests;
 mod metalfx;
 mod metalfx_fg;
 mod motion_blur;
@@ -183,6 +200,7 @@ pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
+mod present_apart;
 pub mod present_gate;
 pub mod preview;
 mod preview_blend;
@@ -191,8 +209,11 @@ mod preview_mips;
 mod preview_veil;
 pub mod probes;
 pub mod projector_shadows;
+#[cfg(test)]
+mod puddle_tests;
 mod readback;
 mod render_thread;
+pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
 #[cfg(test)]
@@ -213,12 +234,15 @@ pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
+mod shadow_occlusion;
 mod shutter;
 mod skin_products;
 mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
 pub mod spirv_fix;
+#[cfg(test)]
+mod staging_bench;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
@@ -228,6 +252,7 @@ mod terrain_tests;
 #[cfg(test)]
 mod test_gpu;
 pub mod tex_anim;
+pub mod texture_costs;
 pub mod textures;
 pub mod thread_cpu;
 pub mod thumbnail;
@@ -236,6 +261,9 @@ mod ui_blur;
 mod ui_frame;
 mod ui_glass;
 pub mod ui_kept;
+pub mod ui_moment;
+pub mod ui_pulse;
+mod ui_soft;
 mod ui_textures;
 mod ui_world;
 pub mod upload;
@@ -245,6 +273,7 @@ pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
 pub mod water_fft;
+pub mod water_gate;
 #[cfg(test)]
 mod water_mirror_tests;
 mod water_ocean_gpu;
@@ -287,7 +316,7 @@ pub use contact_shadows::tile_reach as contact_tile_reach;
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};
-pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
+pub use film_readback::{FilmFrame, FilmRequest, LIVE_FILM_FRAMES, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
@@ -425,12 +454,14 @@ pub fn dlss_rr_snapshot_waits() -> bool {
     dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
+pub use render_thread::on_render_thread;
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
 pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips_alpha_weighted, preserve_alpha_coverage};
 pub use types::*;
 pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
 pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_panel_over, glass_region, scale_glass_radius};
+pub use ui_soft::soften;
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -445,17 +476,34 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::VULKAN
 };
 
-/// common.wgsl and water_spectrum.wgsl, included once each here and
-/// read through their accessors (never inlined): a const or a static
-/// read from many modules is emitted in every codegen unit that touches
-/// it, and the two files were in the binary two and three times.
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and
+/// water_spectrum.wgsl, included once each here and read through their
+/// accessors (never inlined): a const or a static read from many modules is
+/// emitted in every codegen unit that touches it, and the files were in the
+/// binary two and three times.
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
+static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
+/// The softbox's shadow filter, a file of its own: the frames without a light
+/// with a size leave it out (`ShaderPaths::SOFTBOX`).
+static SOFTBOX_SHADOW_WGSL: &str = include_str!("shaders/softbox_shadow.wgsl");
 
 /// common.wgsl alone, from its one copy above.
 #[inline(never)]
 pub(crate) fn common_wgsl() -> &'static str {
     COMMON_WGSL
+}
+
+/// shadow_plane.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn shadow_plane_wgsl() -> &'static str {
+    SHADOW_PLANE_WGSL
+}
+
+/// softbox_shadow.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn softbox_shadow_wgsl() -> &'static str {
+    SOFTBOX_SHADOW_WGSL
 }
 
 /// water_spectrum.wgsl alone, from its one copy above.
@@ -464,12 +512,19 @@ pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + water_spectrum.wgsl together, as the scene module
-/// takes them: built once from the two copies above, so the binary
-/// holds each file once and only this text (280 KB) exists twice, in
-/// memory.
-static COMMON_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("{}\n{}", crate::common_wgsl(), crate::water_spectrum_wgsl()));
+/// common.wgsl + shadow_plane.wgsl + softbox_shadow.wgsl +
+/// water_spectrum.wgsl together, as the scene module takes them: built once
+/// from the copies above, so the binary holds each file once and only this
+/// text (280 KB) exists twice, in memory.
+static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    [
+        crate::common_wgsl(),
+        crate::shadow_plane_wgsl(),
+        crate::softbox_shadow_wgsl(),
+        crate::water_spectrum_wgsl(),
+    ]
+    .join("\n")
+});
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -522,11 +577,14 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
-/// optional shader paths in (shader_paths.rs): the scene's pipelines take
-/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and water_spectrum.wgsl
+/// as they are, the tests of the optional shader paths in (shader_paths.rs):
+/// the scene's pipelines take it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    water_shader_source(
+        &["common.wgsl", "shadow_plane.wgsl", "softbox_shadow.wgsl", "water_spectrum.wgsl"],
+        crate::common_shader(),
+    )
 }
 
 /// The common shader of the modules that compile every optional path
@@ -536,15 +594,45 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
     shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
 }
 
+/// The line of object.wgsl that lights a legacy face with the local lights
+/// under a classic sky: its colour and its highlights in one walk.
+const ONE_LAMP_WALK: &str = "local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);";
+/// The same light from a walk for each ([`two_lamp_walks`]).
+const TWO_LAMP_WALKS: &str = "local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
+                + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();";
+
+/// Whether a legacy face takes its colour and its highlights from one walk
+/// of the lamps, `asked` being AURORA_LAMP_WALKS. Not on a Mac: Apple's
+/// compiler for the M3 to the M5 refused pipelines written that way (#4687),
+/// and no such Mac has tried this one yet.
+fn one_lamp_walk(asked: Option<&str>, mac: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("2") => false,
+        _ => !mac,
+    }
+}
+
+/// `source` (object.wgsl, or a module made of it) with the two walks of the
+/// lamps `legacy_local` replaces: the same light, worked out twice
+/// (light_skip_tests.rs compares them).
+fn two_lamp_walks(source: &str) -> String {
+    source.replace(ONE_LAMP_WALK, TWO_LAMP_WALKS)
+}
+
 /// object.wgsl as the device takes it: without the attributes of the early
 /// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
 /// the texels the depth would have ruled out, and writes the same) where
 /// the device does not know them, as on Metal. naga refuses a whole module
 /// for one entry point it cannot read, so every module made from
 /// object.wgsl (the scene, the stochastic transparency, the impostors)
-/// takes it from here (#3751).
+/// takes it from here (#3751). With two walks of the lamps on a Mac
+/// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let mut source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
+        source = two_lamp_walks(&source).into();
+    }
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -554,17 +642,21 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
-/// env.wgsl as the device takes it: without the early depth test of deep
+/// env.wgsl as the device takes it: without the early depth tests of deep
 /// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
-/// would have ruled out, and writes the same) where the device does not know
-/// it, as `object_shader_source` does for object.wgsl. Every module made
-/// from env.wgsl takes it from here.
+/// would have ruled out, and writes the same) and of the water reflection's
+/// gate (`fs_water_seen`, whose pipeline such a device does not make:
+/// water_gate.rs) where the device does not know them, as
+/// `object_shader_source` does for object.wgsl. Every module made from
+/// env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
-        source.replace("@early_depth_test(less_equal)", "")
+        source
+            .replace("@early_depth_test(force)", "")
+            .replace("@early_depth_test(less_equal)", "")
     }
 }
 
@@ -686,6 +778,65 @@ mod shader_tests {
         validate(&src);
         // and with the debris drawn as the scene module has them
         validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
+    }
+
+    /// Mirrors `rain_veiled`'s water-side early exit (env.wgsl): when the
+    /// camera is above water, ordinary blended faces behind the drawn
+    /// surface (`over == 1`), or under the clip height when the surface is
+    /// unknown (`over < 0`), keep their colour so the fullscreen rain pass
+    /// alone hazes up to the water (`water_drawn_distance`). Portals never
+    /// take that skip: they draw after `fs_rain_far` without water clipping.
+    fn rain_veiled_skips_underwater_face(water_drawn_over: i32, world_z: f32, water_clip_z: f32, portal: bool) -> bool {
+        !portal && (water_drawn_over == 1 || (water_drawn_over < 0 && world_z < water_clip_z))
+    }
+
+    #[test]
+    fn rain_veiled_skips_underwater_faces_when_the_camera_is_above_water() {
+        let clip = 20.0;
+        // Behind the drawn water surface: no per-face haze on ordinary faces.
+        assert!(rain_veiled_skips_underwater_face(1, 10.0, clip, false));
+        assert!(rain_veiled_skips_underwater_face(1, 30.0, clip, false));
+        // In front of the surface: haze may apply (faces above water).
+        assert!(!rain_veiled_skips_underwater_face(0, 10.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(0, 30.0, clip, false));
+        // Unknown surface: the clip height decides, as `water_clip_above`.
+        assert!(rain_veiled_skips_underwater_face(-1, 19.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 20.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 21.0, clip, false));
+        // Portals behind water still take the per-face veil: they bypass
+        // water clipping and draw after fs_rain_far.
+        assert!(!rain_veiled_skips_underwater_face(1, 10.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(1, 30.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(-1, 19.0, clip, true));
+
+        // The shader keeps the same test after the camera-underwater exit,
+        // gated so portals do not take it.
+        let env = crate::env_wgsl().replace("\r\n", "\n");
+        let body = &env[env.find("fn rain_veiled(").expect("rain_veiled")..env.find("fn snow_mesh_grid(").expect("after rain_veiled")];
+        assert!(
+            body.contains("fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool)")
+                && body.contains("if (!portal)")
+                && body.contains("let over = water_drawn_over(world);")
+                && body.contains("if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }"),
+            "rain_veiled must skip underwater faces with the water split's test, except portals"
+        );
+        assert!(
+            body.find("camera_underwater()").expect("camera check") < body.find("water_drawn_over(world)").expect("water-side check"),
+            "water-side skip follows the camera-underwater exit"
+        );
+
+        // Portal blend entry points pass portal=true; ordinary faces false.
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let blend = &object[object.find("fn fs_blend(").expect("fs_blend")..object.find("// ST_BEGIN").expect("after fs_blend")];
+        assert!(
+            blend.contains("rain_veiled(") && blend.contains(", true)") && blend.contains(", false)"),
+            "fs_blend must veil portals with portal=true and ordinary faces with false"
+        );
+        assert!(
+            object.contains("rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)")
+                && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
+            "portal and ordinary rain_veiled call sites keep the portal flag"
+        );
     }
 
     /// Use the actual water projection/depth entry points with a constant
@@ -1573,6 +1724,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     fn has_line(lines: &[&str], line: &str, what: &str) {
         assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
+    }
+
+    /// The four number tables of the Avatar Studio's sky stay vectors: as
+    /// arrays read by the loop's index they made AMD's Windows driver reset
+    /// the card once splashes were drawn, whose shader holds that sky too
+    /// (#6763).
+    #[test]
+    fn the_studio_sky_reads_its_numbers_from_vectors() {
+        let sky = fn_lines(crate::common_wgsl(), "studio_sky_color");
+        for table in ["bases", "heights", "speeds", "phases"] {
+            let vector = format!("let {table} = vec4<f32>(");
+            assert!(sky.iter().any(|line| line.starts_with(&vector)), "{table} is not a vec4<f32>");
+        }
+        let array = sky.iter().find(|line| !line.starts_with("//") && line.contains("array<f32"));
+        assert_eq!(array, None, "an array of numbers in the studio's sky");
     }
 
     /// Without MSAA the masked faces of scene pass A pass only the surface

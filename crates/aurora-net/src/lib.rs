@@ -92,7 +92,7 @@ pub mod voice_moderation;
 pub mod worn_trace;
 pub mod xmlrpc;
 
-pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
+pub use fetch::{FetchRequest, FetchResult, Fetcher, Growing, Lane, Tap};
 pub use login::{LoginRequest, LoginResponse, StartLocation};
 pub use profile::{AvatarProfile, ClassifiedInfo, ParcelSummary, PickInfo, ProfileGroup};
 pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, SessionAgent, SessionInvite, SessionMethod, VoiceInvite};

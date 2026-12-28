@@ -3,7 +3,7 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//     with changes by Liny Odell (camera kept after teleport), Ayamo Nozaki
+//     with changes by Liny Odell (camera kept after teleport), nya
 //     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
 //     provided, camera kept after teleport)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -24,6 +24,7 @@ use crate::camera::{CameraPreset, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE};
 // The offsets' fields are the camera position window's
 // (`ui::camera_position`), which keeps a value set past their range.
 use crate::ui::camera_position::{mark_custom as custom, offset_fields as offset};
+use crate::ui::widgets::ChoiceList as _;
 
 pub fn page(cx: &mut Cx, tab: usize) {
     use aurora_i18n::tr;
@@ -43,9 +44,9 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("camera_preset"))
                             .width(COMBO_W)
                             .selected_text(preset.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for v in CameraPreset::ALL {
-                                    ch |= ui.selectable_value(&mut preset, v, v.label()).changed();
+                                    ch |= crate::ui::widgets::choice_value(ui, &mut preset, v, v.label()).changed();
                                 }
                             });
                         if ch {
@@ -234,7 +235,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-limits"), |cx| {
                 cx.toggle(
                     tr!("ui-options-camera-unrestricted-camera"),
-                    tr!("ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below"),
+                    tr!("ui-options-camera-the-camera-can-go-below-ground-and-closer-to"),
                     &field!(camera.disable_constraints),
                 );
                 cx.toggle(

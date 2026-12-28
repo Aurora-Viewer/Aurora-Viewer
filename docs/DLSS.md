@@ -406,7 +406,12 @@ of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
 the next ones less; the presenter's pace before the input waits for
 nothing then, nor does Reflex's sleep while the presenter is behind.
 With an sl-ngx that does not say, the viewer counts 0.3 s without a
-frame given back. The log says when it starts (`sl-ngx's presenter is
+frame given back. On a Wayland compositor without the fifo-v1 protocol
+(sway, for one) the driver would keep the presenter's thread for as long as
+the window is hidden, and Reflex's sleep on the main thread with it: there
+the presenter first asks the viewer whether the compositor has shown its
+last frame (`slngxPresenterSetGate`), and gives its frame up where it has
+not. The log says when it starts (`sl-ngx's presenter is
 behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
@@ -462,12 +467,16 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `de3d72f`, the presenter with its review fixes, its pace before
+builds `305c8a9`, the presenter with its review fixes, its pace before
 the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
 window takes frames, motion vectors handed to NGX in pixels, frame
 generation made again after a GPU recovery and kept through a frame NGX
-refuses, and the viewer builds it again at start after an update), the SDK's
-`libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
+refuses, a replaced feature released once the GPU is done with it, a Reflex
+sleep the driver does not end given up after 5 s, a late frame dropped
+without a wait for the queue, and its question before each present whether
+the window showed the last; the viewer builds it again at start after an
+update), the SDK's `libnvidia-ngx-dlssg.so.*` beside it, and a card and
+driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
 The viewer's GPU timers do not see NGX's pass; the log's

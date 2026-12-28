@@ -481,6 +481,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
     word(s.vsync, "vsync", None);
+    word(!s.vsync && s.direct_present, "direct-present", None);
     word(s.window_fullscreen, "fullscreen", None);
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
@@ -668,6 +669,9 @@ struct Live {
     /// when over budget), taken at the loss itself: a dip between the last
     /// note and the loss is the one the report row is there to show.
     headroom_min_mb: Option<i64>,
+    /// The memories of an integrated GPU, at the loss itself too: which
+    /// one was full then is what they are there to show.
+    split: Option<aurora_render::vram::SplitMemory>,
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
@@ -696,6 +700,12 @@ impl Live {
         state.image_timeouts = self.image_timeouts;
         if self.headroom_min_mb.is_some() {
             state.vram_headroom_min_mb = self.headroom_min_mb;
+        }
+        if let Some(split) = self.split {
+            let mb = |(used, budget): (u64, u64)| (used >> 20, budget >> 20);
+            state.vram_dedicated_mb = split.dedicated.map(mb);
+            state.vram_shared_mb = split.shared.map(mb);
+            state.vram_left_out_mb = split.left_out.map(mb);
         }
         state.gpu_ms = gpu_ms;
         state.gpu_peak_ms = peak.map(|p| p.0);
@@ -765,6 +775,7 @@ impl App {
             image_timeouts: aurora_render::present::main_timeouts(),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
+            split: renderer.video_memory.split(),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
             web_pages: aurora_media::WebPages::now(now),
@@ -823,7 +834,7 @@ impl App {
             "minimized"
         } else if self.occluded {
             "occluded"
-        } else if !self.in_front() {
+        } else if !self.seen_in_front() {
             "background"
         } else {
             "focused"
@@ -975,7 +986,7 @@ mod tests {
             metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
-            vsync: true,
+            direct_present: true,
             window_fullscreen: true,
             fps_cap: true,
             fps_limit: 360,
@@ -1096,12 +1107,14 @@ mod tests {
                 },
                 false,
             ),
-            // TAA with the render scale chosen by hand
+            // TAA with the render scale chosen by hand, and vsync in
+            // direct presentation's place
             options(
                 &Settings {
                     antialiasing: 5,
                     dlss: false,
                     render_scale_auto: false,
+                    vsync: true,
                     ..every_option_on()
                 },
                 true,
@@ -1146,6 +1159,12 @@ mod tests {
         assert!(has(&longest, "water-ripples"), "{longest}");
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        assert!(has(&longest, "direct-present") && !has(&longest, "vsync"), "{longest}");
+        assert!(
+            has(&variants[2], "vsync") && !has(&variants[2], "direct-present"),
+            "{}",
+            variants[2]
+        );
         // a switch off hides what sits under it
         let water_off = options(
             &Settings {
@@ -1664,6 +1683,49 @@ mod tests {
         assert_eq!(
             kept.next(true, live_with(3, None), || panic!("no fresh state once lost")),
             Some(noted(Some(120)))
+        );
+    }
+
+    /// #6984: the sum hides which memory was full when the GPU was lost.
+    #[test]
+    fn the_memories_of_an_integrated_gpu_are_those_at_the_loss() {
+        const MB: u64 = 1 << 20;
+        let live_with = |split| Live { split, ..live(3) };
+        let split = |used| aurora_render::vram::SplitMemory {
+            dedicated: Some((used * MB, 512 * MB)),
+            shared: Some((400 * MB, 7800 * MB)),
+            left_out: Some((used / 2 * MB, 243 * MB)),
+        };
+        let with = |dedicated, shared, left_out| crate::crash::State {
+            vram_dedicated_mb: dedicated,
+            vram_shared_mb: shared,
+            vram_left_out_mb: left_out,
+            ..state(85.0, 3)
+        };
+        let noted = || with(Some((300, 512)), Some((400, 7800)), Some((150, 243)));
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(Some(split(520))), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), Some((400, 7800)), Some((260, 243))))
+        );
+        // the shared heap not readable at the loss: the full one still is
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        let half = aurora_render::vram::SplitMemory {
+            shared: None,
+            ..split(520)
+        };
+        assert_eq!(
+            kept.next(true, live_with(Some(half)), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), None, Some((260, 243))))
+        );
+        // without a reading at the loss, the last noted one stays
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(None), || panic!("no fresh state once lost")),
+            Some(noted())
         );
     }
 }

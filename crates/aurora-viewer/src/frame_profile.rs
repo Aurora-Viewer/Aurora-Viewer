@@ -224,6 +224,9 @@ pub enum Part {
     ExtrasLostTextures,
     /// Ban lines, portals and the other animated markers (`Extras`).
     ExtrasLines,
+    /// `Scene::follow_land`: the coarse land map, the water left out under
+    /// the land (just after the `Extras` step, in the lists').
+    ExtrasLand,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -257,7 +260,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 45] = [
+    pub const ALL: [Part; 46] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -290,6 +293,7 @@ impl Part {
         Part::ExtrasClouds,
         Part::ExtrasLostTextures,
         Part::ExtrasLines,
+        Part::ExtrasLand,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -349,6 +353,7 @@ impl Part {
             Part::ExtrasClouds => "clouds",
             Part::ExtrasLostTextures => "lost_textures",
             Part::ExtrasLines => "lines",
+            Part::ExtrasLand => "land_map",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -1576,6 +1581,23 @@ impl Drop for Scope {
     }
 }
 
+/// What the main thread does between two frames (the `between` lap), in named
+/// steps ([`step`]): a slow frame's line then says where it waited.
+#[derive(Default)]
+pub struct Loop(Option<Instant>);
+
+impl Loop {
+    /// A frame is over: what follows stands before the next one.
+    pub fn start(&mut self) {
+        self.0 = collecting().then(Instant::now);
+    }
+
+    /// The part `name` ends here, and another begins.
+    pub fn turn(&mut self, name: &'static str) {
+        self.0 = self.0.map(|started| step(name, started));
+    }
+}
+
 fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
     match steps.iter_mut().find(|(n, _)| *n == name) {
         Some((_, total)) => *total += ms,
@@ -1952,7 +1974,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 e_land_map=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"

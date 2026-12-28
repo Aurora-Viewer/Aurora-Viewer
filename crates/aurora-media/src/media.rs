@@ -30,7 +30,7 @@
 
 use crate::file_picker::FilePicker;
 use crate::message::PluginMessage;
-use crate::process::{PluginPaths, PluginProcess};
+use crate::process::{PageStop, PluginPaths, PluginProcess};
 use aurora_llsd::Llsd;
 use std::collections::VecDeque;
 
@@ -164,11 +164,20 @@ pub enum MediaEvent {
     SizeChanged,
     StatusChanged(MediaStatus),
     NavigateBegin(String),
-    NavigateComplete { uri: String, code: i32 },
+    NavigateComplete {
+        uri: String,
+        code: i32,
+    },
     LocationChanged(String),
     NameChanged(String),
-    ClickLinkHref { url: String, target: String },
-    ClickLinkNoFollow { url: String, nav_type: String },
+    ClickLinkHref {
+        url: String,
+        target: String,
+    },
+    ClickLinkNoFollow {
+        url: String,
+        nav_type: String,
+    },
     CloseRequest,
     CursorChanged(String),
     StatusText(String),
@@ -176,6 +185,8 @@ pub enum MediaEvent {
     TimeDurationUpdated,
     NavigateErrorPage(i32),
     PluginFailed(String),
+    /// The viewer ended the web page ([`PageStop`] says why).
+    PageStopped(PageStop),
     DebugMessage(String),
 }
 
@@ -330,6 +341,8 @@ pub struct MediaPlugin {
     pub history_forward: bool,
     pub progress: i32,
     pub status_text: String,
+    /// The link under the pointer, taken from `status_text` (hovered_link).
+    hovered_link: Option<String>,
     pub cursor: String,
     pub hover_text: String,
     // media_time
@@ -341,7 +354,10 @@ pub struct MediaPlugin {
 
 impl MediaPlugin {
     /// Launch a plugin (`media_plugin_cef` / `media_plugin_libvlc`) sized
-    /// `width` × `height` (0 = plugin default).
+    /// `width` × `height` (0 = plugin default). The caller then gives it a
+    /// volume, whatever it is ([`MediaPlugin::set_volume`]): until then a web
+    /// page is muted on Windows, and on Linux it plays at the volume the sound
+    /// server saved for the last one (stream_volume.rs).
     pub fn launch(
         paths: &PluginPaths,
         plugin: &str,
@@ -349,35 +365,6 @@ impl MediaPlugin {
         height: i32,
         browser: &BrowserSettings,
         target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, false)
-    }
-
-    /// [`MediaPlugin::launch`] for media on a face or a parcel, whose sound
-    /// follows the viewer's volume. On Linux, only these web pages get their
-    /// own stream name and tag (stream_volume.rs): the sound server keeps a
-    /// volume per stream name, so a web window sharing that name would start
-    /// at the last volume set on a world page (muted, for example), with
-    /// nothing to set it back.
-    pub fn launch_in_world(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, true)
-    }
-
-    fn launch_with(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-        in_world: bool,
     ) -> std::io::Result<MediaPlugin> {
         // any plugin but the browser is a video one: refused with them
         let refused = if plugin == "media_plugin_cef" {
@@ -396,9 +383,7 @@ impl MediaPlugin {
             ));
         }
         #[cfg(target_os = "linux")]
-        let stream_volume = (in_world && plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
-        #[cfg(not(target_os = "linux"))]
-        let _ = in_world;
+        let stream_volume = (plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
         #[cfg(target_os = "linux")]
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
@@ -461,6 +446,7 @@ impl MediaPlugin {
             history_forward: false,
             progress: 0,
             status_text: String::new(),
+            hovered_link: None,
             cursor: String::new(),
             hover_text: String::new(),
             current_time: 0.0,
@@ -517,6 +503,12 @@ impl MediaPlugin {
         self.status
     }
 
+    /// Whether a page ended with [`PageStop::NoSandbox`] did so because of
+    /// the plugins, not of the system: they are older than Aurora's pack 4.
+    pub fn plugins_too_old(&self) -> bool {
+        self.process.plugins_too_old()
+    }
+
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -550,6 +542,16 @@ impl MediaPlugin {
         (self.media_width, self.media_height)
     }
 
+    /// The absolute address of the link under the pointer, for a context
+    /// menu's "copy link": the plugin forwards no right click to CEF
+    /// (media_plugin_cef.cpp: the viewer shows its own menu), so the page
+    /// cannot say which link was clicked. It comes from CEF's status text
+    /// (link_from_status), so it follows the last mouse move the plugin has
+    /// answered, and a new page drops it until the pointer moves again.
+    pub fn hovered_link(&self) -> Option<&str> {
+        self.hovered_link.as_deref()
+    }
+
     /// Texture size as LL allocates it (power of two).
     pub fn texture_size(&self) -> (i32, i32) {
         (next_power_of_2(self.texture_width), next_power_of_2(self.texture_height))
@@ -560,7 +562,14 @@ impl MediaPlugin {
         if let Some(err) = self.process.error() {
             if !self.failed {
                 self.failed = true;
-                self.events.push(MediaEvent::PluginFailed(err.to_string()));
+                self.events.push(match self.process.stopped() {
+                    Some(stop) => MediaEvent::PageStopped(stop),
+                    // the browser says its texture's format once it runs
+                    None if self.plugin_name == "media_plugin_cef" && !self.texture_params_received => {
+                        MediaEvent::PageStopped(PageStop::NotStarted)
+                    }
+                    None => MediaEvent::PluginFailed(err.to_string()),
+                });
             }
             return;
         }
@@ -578,6 +587,11 @@ impl MediaPlugin {
         }
         if self.process.is_running() {
             while let Some(m) = self.queue.pop_front() {
+                if m.name == "load_uri" && !self.process.page_allowed() {
+                    // not yet: the browser's sandbox was not seen (Linux)
+                    self.queue.push_front(m);
+                    break;
+                }
                 self.process.send(&m);
             }
         }
@@ -910,21 +924,26 @@ impl MediaPlugin {
         self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_loop").with("loop", looping));
     }
 
-    /// Volume 0..1 (sent only when it changes).
-    pub fn set_volume(&mut self, volume: f32) {
+    /// Volume 0..1 (sent only when it changes: true then).
+    pub fn set_volume(&mut self, volume: f32) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(stream) = self.stream_volume.as_mut() {
             stream.set(volume);
         }
-        if volume_changed(self.requested_volume, volume) {
+        let changed = volume_changed(self.requested_volume, volume);
+        if changed {
             self.requested_volume = volume;
             self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_volume").with("volume", volume as f64));
         }
+        changed
     }
 
-    /// Apply a native-window audio override even without another media frame.
+    /// Apply a volume even without another media frame: a native-window
+    /// audio override, or a page that is not drawn.
     pub fn set_volume_immediate(&mut self, volume: f32) {
-        self.set_volume(volume);
+        if !self.set_volume(volume) {
+            return;
+        }
         self.idle();
         // idle drains our command queue into the process's socket buffer
         // after its transport tick. Flush that buffer without a frame delay.
@@ -1066,6 +1085,11 @@ impl MediaPlugin {
     fn receive_browser(&mut self, m: PluginMessage) {
         match m.name.as_str() {
             "navigate_begin" => {
+                // the old page's link is gone; the new page's comes with the
+                // next mouse move. Only the main frame starts this
+                // (dullahan's OnLoadStart), where location_changed also
+                // follows the address of every child frame.
+                self.hovered_link = None;
                 self.events.push(MediaEvent::NavigateBegin(m.string("uri")));
             }
             "navigate_complete" => {
@@ -1086,6 +1110,7 @@ impl MediaPlugin {
             }
             "status_text" => {
                 self.status_text = m.string("status");
+                self.hovered_link = link_from_status(&self.status_text).map(str::to_owned);
                 self.events.push(MediaEvent::StatusText(self.status_text.clone()));
             }
             "location_changed" => {
@@ -1101,6 +1126,10 @@ impl MediaPlugin {
                 nav_type: m.string("nav_type"),
             }),
             "navigate_error_page" => self.events.push(MediaEvent::NavigateErrorPage(m.s32("status_code"))),
+            // Windows, from Aurora's own pack: without a page process there
+            // is no page; one that ended by itself leaves its last picture
+            "render_process_gone" if m.boolean("could_not_start") => self.process.no_page_process(),
+            "render_process_gone" => log::warn!("media: a page process ended ({:#x})", m.s32("error_code")),
             "close_request" => self.events.push(MediaEvent::CloseRequest),
             "link_hovered" => self.hover_text = m.string("title"),
             _ => {}
@@ -1184,6 +1213,34 @@ pub fn mime_from_scheme(url: &str) -> Option<String> {
     }
 }
 
+/// The link address in a `status_text` message, or None. CEF's
+/// OnStatusMessage (dullahan_browser_client.cpp) is Chromium's target URL:
+/// the full address of the link under the pointer, and an empty text once the
+/// pointer leaves it. Only an absolute URL counts, so that no other status
+/// ("Loading…") is ever offered as a link; a `javascript:` address only means
+/// something inside its page and is left out. The scheme takes two letters at
+/// least, like mime_from_scheme, so that a Windows path is not one.
+fn link_from_status(status: &str) -> Option<&str> {
+    let link = status.trim();
+    // a URL Chromium formats has its spaces escaped
+    if link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = link.split_once(':')?;
+    let scheme_ok = scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme_ok || rest.is_empty() || scheme.eq_ignore_ascii_case("javascript") {
+        return None;
+    }
+    // the schemes that always name a host have one
+    let needs_host = ["http", "https", "ftp", "ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+    let has_host = rest
+        .strip_prefix("//")
+        .is_some_and(|host| !host.is_empty() && !host.starts_with('/'));
+    (has_host || !needs_host).then_some(link)
+}
+
 /// Suppress insignificant slider/roll-off changes, but always deliver exact
 /// silence and restoration, even at a gain below the normal IPC threshold.
 fn volume_changed(previous: f32, next: f32) -> bool {
@@ -1212,6 +1269,36 @@ mod tests {
         assert_eq!(EditCommand::Copy.message(), "edit_copy");
         assert_eq!(EditCommand::Paste.message(), "edit_paste");
         assert_eq!(EditCommand::SelectAll.message(), "edit_select_all");
+    }
+
+    #[test]
+    fn hovered_link_is_an_absolute_url_from_the_status_text() {
+        assert_eq!(link_from_status("https://example.com/a?b=c#d"), Some("https://example.com/a?b=c#d"));
+        assert_eq!(link_from_status("  http://example.com/  "), Some("http://example.com/"));
+        assert_eq!(link_from_status("HTTPS://Example.com"), Some("HTTPS://Example.com"));
+        assert_eq!(
+            link_from_status("secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about"),
+            Some("secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about")
+        );
+        assert_eq!(link_from_status("mailto:someone@example.com"), Some("mailto:someone@example.com"));
+        assert_eq!(link_from_status("data:text/plain,hi"), Some("data:text/plain,hi"));
+        assert_eq!(link_from_status("file:///C:/page.html"), Some("file:///C:/page.html"));
+        assert_eq!(link_from_status("about:blank"), Some("about:blank"));
+        // the pointer left the link
+        assert_eq!(link_from_status(""), None);
+        assert_eq!(link_from_status("   "), None);
+        // other status texts
+        assert_eq!(link_from_status("Loading…"), None);
+        assert_eq!(link_from_status("Waiting for example.com…"), None);
+        assert_eq!(link_from_status("Downloading: 50%"), None);
+        assert_eq!(link_from_status("example.com/page"), None);
+        assert_eq!(link_from_status("C:\\page.html"), None);
+        assert_eq!(link_from_status("1a:b"), None);
+        assert_eq!(link_from_status("https:"), None);
+        assert_eq!(link_from_status("https:example.com"), None);
+        assert_eq!(link_from_status("https:///path"), None);
+        assert_eq!(link_from_status("javascript:void(0)"), None);
+        assert_eq!(link_from_status("JavaScript:alert(1)"), None);
     }
 
     #[test]

@@ -1269,7 +1269,7 @@ pub(super) fn settings(
         ),
     };
     let area = egui::Area::new(egui::Id::unique("construction-settings"))
-        .order(egui::Order::Middle)
+        .order(widgets::window_order(ctx))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(x, bottom))
         .movable(false);

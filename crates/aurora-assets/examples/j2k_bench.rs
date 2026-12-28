@@ -1,18 +1,17 @@
-//! Measurement: what JPEG2000 decoding costs over a folder of cached textures
-//! (`<cache>/tex`, complete `.j2c` files). Read-only: nothing is written and
-//! the files are not marked as used.
+//! Measurement: what JPEG2000 decoding costs over a folder of textures (plain
+//! and complete `.j2c` files: those of a cache are sealed). Read-only.
 //!
 //! Usage: j2k_bench <dir> [--sample N] [--threads T] [--levels 0,1,2,3]
 //!
 //! Prints the make-up of the folder (sizes, components), the single-thread
-//! decode time per size class at each discard level (codec / conversion
-//! split), then the throughput of T decodes in parallel, as the viewer's
-//! background pool runs them. Build with `--release`.
+//! decode time per size class at each discard level, then the throughput of T
+//! decodes in parallel, as the viewer's background pool runs them. Build with
+//! `--release`.
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use aurora_assets::{DecodeTimings, J2kInfo, decode_j2k_timed, j2k_info};
+use aurora_assets::{DecodedImage, J2kInfo, decode_j2k, j2k_info};
 use rayon::prelude::*;
 
 /// Size classes: largest dimension up to 64, 128, … 2048 and beyond.
@@ -50,6 +49,13 @@ fn header(path: &Path) -> Option<(J2kInfo, u64)> {
     Some((j2k_info(&head)?, len))
 }
 
+/// A decode and the time it took.
+fn timed(data: &[u8], discard: u8) -> Option<(DecodedImage, Duration)> {
+    let start = Instant::now();
+    let image = decode_j2k(data, discard).ok()?;
+    Some((image, start.elapsed()))
+}
+
 struct Args {
     dir: PathBuf,
     sample: usize,
@@ -84,23 +90,20 @@ fn args() -> Option<Args> {
 #[derive(Default, Clone)]
 struct Row {
     times: Vec<Duration>,
-    codec: Duration,
-    convert: Duration,
+    total: Duration,
     out_pixels: u64,
 }
 
 impl Row {
-    fn add(&mut self, t: DecodeTimings, pixels: u64) {
-        self.times.push(t.codec + t.convert);
-        self.codec += t.codec;
-        self.convert += t.convert;
+    fn add(&mut self, time: Duration, pixels: u64) {
+        self.times.push(time);
+        self.total += time;
         self.out_pixels += pixels;
     }
 
     fn merge(&mut self, o: &Row) {
         self.times.extend_from_slice(&o.times);
-        self.codec += o.codec;
-        self.convert += o.convert;
+        self.total += o.total;
         self.out_pixels += o.out_pixels;
     }
 
@@ -109,9 +112,9 @@ impl Row {
             return;
         }
         self.times.sort_unstable();
-        let total = self.codec + self.convert;
+        let total = self.total;
         println!(
-            "  {name:>7} {:>6} {:>9.2} {:>8.2} {:>8.2} {:>8.2} {:>8.1} {:>7.1} {:>6.1}%",
+            "  {name:>7} {:>6} {:>9.2} {:>8.2} {:>8.2} {:>8.2} {:>8.1} {:>7.1}",
             self.times.len(),
             ms(total) / self.times.len() as f64,
             ms(percentile(&self.times, 0.5)),
@@ -119,7 +122,6 @@ impl Row {
             ms(percentile(&self.times, 1.0)),
             ms(total),
             self.out_pixels as f64 / 1e6 / total.as_secs_f64().max(1e-9),
-            100.0 * self.convert.as_secs_f64() / total.as_secs_f64().max(1e-9),
         );
     }
 }
@@ -217,7 +219,7 @@ fn main() {
         sample_px as f64 / 1e6
     );
     for (_, d) in sample.iter().take(16) {
-        let _ = decode_j2k_timed(d, 0); // warm-up
+        let _ = decode_j2k(d, 0); // warm-up
     }
 
     // --- one thread ---
@@ -226,20 +228,20 @@ fn main() {
         let mut rows = vec![Row::default(); CLASSES.len() + 1];
         let mut failed = 0;
         for (info, data) in &sample {
-            match decode_j2k_timed(data, level) {
-                Ok((img, t)) => rows[class_of(info)].add(t, img.width as u64 * img.height as u64),
-                Err(_) => failed += 1,
+            match timed(data, level) {
+                Some((img, t)) => rows[class_of(info)].add(t, img.width as u64 * img.height as u64),
+                None => failed += 1,
             }
         }
         println!("\none thread, discard {level} ({failed} failed)");
-        println!("    class  count   mean ms   p50 ms   p95 ms   max ms total ms   MP/s  convert");
+        println!("    class  count   mean ms   p50 ms   p95 ms   max ms total ms   MP/s");
         let mut total = Row::default();
         for (c, r) in rows.iter_mut().enumerate() {
             total.merge(r);
             r.print(&class_name(c));
         }
         if level == 0 && !total.times.is_empty() {
-            mean_full = ms(total.codec + total.convert) / total.times.len() as f64;
+            mean_full = ms(total.total) / total.times.len() as f64;
         }
         total.print("all");
     }
@@ -259,8 +261,8 @@ fn main() {
         let (cpu, px) = pool.install(|| {
             sample
                 .par_iter()
-                .filter_map(|(_, d)| decode_j2k_timed(d, level).ok())
-                .map(|(img, t)| (t.codec + t.convert, img.width as u64 * img.height as u64))
+                .filter_map(|(_, d)| timed(d, level))
+                .map(|(img, t)| (t, img.width as u64 * img.height as u64))
                 .reduce(|| (Duration::ZERO, 0), |a, b| (a.0 + b.0, a.1 + b.1))
         });
         let wall = start.elapsed();
