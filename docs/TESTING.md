@@ -7951,18 +7951,17 @@ both open states and the selection count. Capture at frame 620.
   targets made on first use that a frame cannot go without (RLVa's, the TAA
   history, and a photo's own for its transparent surfaces), the first
   `<times>` count as refused, or the first ones asked for from `after`
-  seconds after the first of all; the next ones are made. Without a delay the
-  start's own (the TAA history, made again for the water) take the count. The
-  target counts as refused but is there, so no frame is lost as on a full
-  card: read the log. With ray tracing on and RLVa's vision spheres
+  seconds after the first of all; the next ones are made. The target counts
+  as refused but is there, so no frame is lost as on a full card: read the
+  log. With ray tracing on and RLVa's vision spheres
   (`AURORA_RT_SHADOWS=1 AURORA_DEMO_RLVA=sphere-blur`, which come at frame
-  700): `1,5`: at that frame `RLVa vision spheres: out of video memory, the
+  700), and with SMAA (`AURORA_AA=6`: the TAA history would take the count):
+  `1`: at that frame `RLVa vision spheres: out of video memory, the
   interface alone until it can be made`, then `render targets: made again,
   the world is back` and no `ray tracing: out of video memory`: the same
   targets were made once more with those before them let go, and ray tracing
-  stays on. `2,5`: refused then too, ray tracing is put aside, and comes back
-  after 10 s (#7166). (Frame 700 is to come more than 5 s after the start:
-  `AURORA_FPS_LIMIT=60`.)
+  stays on. `2`: refused then too, ray tracing is put aside, and comes back
+  after 10 s (#7166). Every picture from then on has the spheres' blur.
 - **`AURORA_GPU_OOM_STILL=1`** (demo or grid): the small buffer that
   carries a traced pass's constants into a photo's later rounds
   (`rt_shadows::put`) counts as refused, as on a card full while a photo
