@@ -1441,7 +1441,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if processed == value { p.ink } else { p.muted };
+                let color = if processed == value { p.violet_light } else { p.muted };
                 let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), color);
                 let left = rect.center().x - word_w / 2.0;
                 crate::ui::widgets::paint_row_text(&painter, galley, left, cy, color);
@@ -1458,16 +1458,16 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let word = if processed { processed_word } else { source_word };
-            let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), p.ink);
+            let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), p.violet_light);
             let text_area = (switch_w - caret_w).max(0.0);
             let left = rect.left() + (text_area - current_word_w).max(0.0) / 2.0;
-            crate::ui::widgets::paint_row_text(&painter, galley, left, cy, p.ink);
+            crate::ui::widgets::paint_row_text(&painter, galley, left, cy, p.violet_light);
             crate::ui::sheet::icon_at(
                 ui,
                 "chevron-down",
                 egui::pos2(rect.right() - caret_w / 2.0 - 1.0, cy),
                 10.0,
-                p.muted,
+                p.violet_light,
             );
             menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                 if menu::check(ui, p, "code", source_word, !processed, true) {
@@ -5936,6 +5936,12 @@ mod tests {
                 path_text(&output.shapes, aurora_i18n::tr!("script-tab-processed"), row).is_some(),
                 "the Preprocessed word shows at the right end"
             );
+            let active = if processed {
+                aurora_i18n::tr!("script-tab-processed")
+            } else {
+                aurora_i18n::tr!("script-tab-source")
+            };
+            assert_eq!(path_text(&output.shapes, active, row).expect("active view").1, p.violet_light);
         }
         // Too short for the row over the source minimum (with the
         // console open, source height can drop below 48 + 22): the row
