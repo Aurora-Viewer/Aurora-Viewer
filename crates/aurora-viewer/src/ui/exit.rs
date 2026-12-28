@@ -101,6 +101,12 @@ impl ExitPrompt {
         } else {
             Action::Quit
         };
+        // highlighted like Quit when Enter answers it
+        let log_out = if enter == Action::Logout {
+            ActionKind::Primary
+        } else {
+            ActionKind::Flat
+        };
         let mut action = (!busy && key == Some(egui::Key::Enter)).then_some(enter);
         let activate = matches!(key, Some(egui::Key::Enter | egui::Key::Space));
         let clicked = |button: egui::Response| button.clicked() || (activate && button.enabled() && button.has_focus());
@@ -162,7 +168,7 @@ impl ExitPrompt {
                     }
                     if clicked(
                         ui.add_enabled_ui(can_logout, |ui| {
-                            widgets::action_button(ui, p, "logout", aurora_i18n::tr!("exit-logout"), ActionKind::Flat, size)
+                            widgets::action_button(ui, p, "logout", aurora_i18n::tr!("exit-logout"), log_out, size)
                         })
                         .inner
                         .on_hover_text(aurora_i18n::tr!("exit-logout-hint")),
@@ -422,6 +428,40 @@ mod tests {
         f.prompt.key(egui::Key::Enter, none);
         f.prompt.key(egui::Key::Escape, none);
         assert_eq!(f.show(vec![]).0, None, "waiting for the logout");
+    }
+
+    /// The colour of the button under `label`, the dialog faded in.
+    fn face(f: &mut Fixture, label: &str) -> egui::Color32 {
+        for _ in 0..60 {
+            f.show(vec![]);
+        }
+        let (_, shapes) = f.show(vec![]);
+        let at = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+            .expect("button label is visible");
+        let under = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(at) => Some(r.fill),
+            _ => None,
+        };
+        shapes.iter().filter_map(under).next_back().expect("a button under its label")
+    }
+
+    #[test]
+    fn log_out_is_highlighted_only_while_enter_answers_it() {
+        let (cancel, log_out) = (aurora_i18n::tr!("common-cancel"), aurora_i18n::tr!("exit-logout"));
+        let mut f = Fixture::new(true);
+        let plain = face(&mut f, cancel);
+        assert_eq!(face(&mut f, log_out), plain, "asked by Quit");
+        f.prompt.enter_logs_out();
+        assert_ne!(face(&mut f, log_out), plain, "asked by Log out");
+        assert_eq!(face(&mut f, cancel), plain);
+        f.prompt.confirm(Action::Cancel, Instant::now());
+        f.prompt.request();
+        assert_eq!(face(&mut f, log_out), plain, "asked by Quit again");
     }
 
     #[test]
