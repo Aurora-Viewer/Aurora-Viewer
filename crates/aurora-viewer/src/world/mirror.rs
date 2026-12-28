@@ -55,7 +55,7 @@ pub(super) fn copy_of(object: &objects::Object, full_id: Uuid, local_id: u32, pa
         text_color: [0; 4],
         media_url: String::new(),
         tree_species: object.tree_species,
-        texture_anim: object.tex_anim,
+        texture_anim: object.copied_tex_anim(),
         foot_plane: None,
         particles: aurora_net::objects::ParticleUpdate::Keep,
         sound: Default::default(),
@@ -118,7 +118,7 @@ impl World {
         // a root of its own, even when we sit
         root.position = position;
         root.rotation = rotation;
-        let mut copies = vec![(None, root)];
+        let mut copies = vec![(None, root, avatar.still_frame())];
         let mut locals = HashMap::new();
         locals.insert(avatar.key, first_local);
         let mut next = first_local + 1;
@@ -149,12 +149,13 @@ impl World {
                     local_id: parent,
                 }),
                 copy,
+                object.still_frame(),
             ));
             locals.insert(object.key, next);
             next += 1;
         }
-        for (parent, update) in copies {
-            self.objects.upsert_preview(parent, update);
+        for (parent, update, still) in copies {
+            self.objects.upsert_preview_copy(parent, update, still);
         }
         Some(ObjKey {
             region: PREVIEW_REGION,
@@ -208,6 +209,24 @@ mod tests {
     #[test]
     fn the_mirror_copies_us_and_what_we_wear_but_not_the_huds() {
         let mut world = world_with_avatar();
+        // a texture animation at rate 0 on the hat, which its script has
+        // moved since: the copy has both
+        let still = aurora_net::objects::TextureAnim {
+            mode: aurora_net::objects::TextureAnim::ON,
+            face: -1,
+            ..Default::default()
+        };
+        let own = world.objects.index_of_uuid(&world.agent_id).expect("us");
+        let hat = (world.objects.subtree(own).into_iter())
+            .find(|&i| world.objects.get(i).is_some_and(|o| !o.is_avatar() && o.attachment_point() == 2))
+            .expect("the hat");
+        let te = {
+            let hat = world.objects.get_mut(hat).expect("the hat");
+            hat.tex_anim = Some(still);
+            let te = std::sync::Arc::make_mut(hat.te.get_or_insert_with(Default::default));
+            te.faces[0].offset_s = 0.375;
+            hat.te.clone()
+        };
         let id = world.spawn_mirror().expect("a mirror");
         assert_ne!(id, world.agent_id);
         assert_eq!(world.spawn_mirror(), Some(id), "the same one again");
@@ -222,6 +241,9 @@ mod tests {
             .map(|o| o.attachment_point())
             .collect();
         assert_eq!(worn, vec![2], "the hat, not the HUD");
+        let copy = world.objects.children_of(&mirror.key)[0];
+        let copy = world.objects.get(copy).expect("the hat's copy");
+        assert_eq!((copy.tex_anim, &copy.te), (Some(still), &te));
         assert_eq!(world.appearance_of(&id), world.agent_id);
         world.remove_mirror();
         assert!(world.objects.index_of_uuid(&id).is_none());

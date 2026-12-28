@@ -3389,7 +3389,13 @@ quick-search checks. `ui/inventory/smart_builder.rs` edits the rules in the
 Filters floater, `ui/inventory/aurora/smart_bar.rs` shows them as chips in the
 Aurora toolbar, and `ui/inventory/smart_store.rs` keeps the account's saved
 smart searches, shared by every inventory window and written off the frame
-thread.
+thread. Until the first save to `inventory-smart-searches-v2.json`, it reads
+the legacy `inventory-smart-searches.json`. The files are separate so an
+older viewer's save cannot discard significant spaces in newer Name rules.
+Converted quoted Name rules use quick search's whole-word comparison on the
+generated label, including significant spaces; manual Is rules still use
+their existing bare-name pattern. The view cache tracks worn tags for
+converted rules too.
 
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):
@@ -3827,6 +3833,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `demo_snow_traced.rs` | `AURORA_DEMO_SNOW_TRACED` scenario: a tilted mirror, a shed and a pale wall on a plate in the lying snow, for the snow in the traced reflections and the bounced light, on and off the screen and under a roof |
 | `demo_reflect_edge.rs` | `AURORA_DEMO_REFLECT_EDGE` scenario: a pillar and a cube before a mirror laid on the ground, seen whole, down at the mirror, turning from one to the other or level with the mirror under the screen, for the traced reflections and the indirect light of what the view shows only in part |
 | `demo_slideshow.rs` | `AURORA_DEMO_SLIDESHOW` scenario: a panel whose texture entry changes every few seconds, as a scripted slideshow, its pictures from the local asset server (`demo_asset_server.rs`), with boxes competing for the downloads (`crowd=`) and a link of limited throughput (`mbps=`) |
+| `demo_sprite.rs` | the sprite panel of `AURORA_DEMO_TEXANIM`: a script that moves its texture itself, over an animation left on at rate 0 |
 | `demo_mask_255.rs` | `AURORA_DEMO_MASK_255` scenario: a real `.j2c` of flat alpha 250-254 in the disk cache, on a panel with no material and on one with a Mask of cutoff 255, hidden; 255: no alpha channel, shown whole |
 | `demo_mirror.rs` | The plaza's mirror, and the `AURORA_DEMO_MIRROR` scenario: a closed room with a mirror, our avatar facing it, blended lace and glass and a black shiny ball between them (#3479) |
 | `demo_skin_layer.rs` | `AURORA_DEMO_BLEND_AO=layer` scenario: two skin spheres in niches, one under a layer of the same colour that fades in soft patches: the patches should not show with the ambient occlusion on |

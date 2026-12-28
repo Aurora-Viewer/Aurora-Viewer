@@ -6511,6 +6511,10 @@ both open states and the selection count. Capture at frame 620.
   alpha panels — smooth scrolling, grid of 4 × 4 frames, ping-pong,
   rotation, scale (alpha mask: prepass and shadows), a cube animated on
   a single face, a legacy material (the normal map follows) and a PBR face.
+  A fifth panel of the lower row is a script that moves its texture itself,
+  over an animation left on at rate 0 (`demo_sprite.rs`, #6157): one cell
+  of the sheet at a time, not the whole sheet (it shows for the few frames
+  before the script's first move, as in Firestorm).
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
@@ -9244,7 +9248,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
 | `AURORA_DEMO_LOCAL_APPEARANCES=1\|menu\|reveal\|confirm\|remove\|cancel\|deleted` | Applied-local-appearance warning, highlight toggle, confirmed removal and object deletion |
 | `AURORA_DEMO_REZ=<mode>` | Rez by drag and drop from the inventory |
-| `AURORA_DEMO_LAND=<tab>[:role][:classic][:as-officer\|as-visitor][:compact][:changed\|review]` | "About Land" on a page or a tab, as owner, group owner, officer, member or visitor, previewing, at a narrower size or with changes waiting |
+| `AURORA_DEMO_LAND=<tab>[:role][:classic][:as-officer\|as-visitor][:compact][:changed\|review]` | "About Land" on a page or a tab, as owner, group owner, officer, member, estate manager or visitor, previewing, at a narrower size or with changes waiting |
 | `AURORA_DEMO_LAND_PRIMS=<used>[,<step>]` | Objects of the demo parcel, which increase with each answer |
 | `AURORA_DEMO_REGION=overview\|manage\|people[:role][:preview][:compact][:section][:pending][:ask-…]` | "Region / Estate" as estate owner, manager or resident |
 | `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:sent\|:admin\|:identity\|:bans\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
@@ -13911,7 +13915,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   camera over the picture shows, "Edit the land" stays greyed with the
   power it needs, "View as" offers Officer / Visitor); `visitor`
   gives the parcel to another resident and to a group the avatar is not
-  in (no camera, "Buy a pass" follows the parcel); `groupowner` leaves
+  in (no camera, "Buy a pass" follows the parcel); `manager` gives it to
+  the estate's owner and makes the avatar an estate manager (with
+  `ownership`, Manage's section of that name or the classic General tab:
+  the sale works; the other sections stay read only and say where the rest
+  is); `groupowner` leaves
   the parcel to the group and puts the avatar in its Owners role, the
   only role "View as" offers Officer to (the window then previews with
   the powers of the group's Officers role, once the roles arrive); without
@@ -16196,6 +16204,23 @@ What the inventory must show with these scenarios:
   most recent to the oldest and folders by name.
 - The search can cover the name, the description, the creator or
   the UUID; `+` combines terms, `"word"` searches for an exact word.
+- In quick Name search (#6103), use items or folders named `Teegle horse`,
+  `Teeglepet horse` and `[Teegle] horse`. Search for `Teegle` (all three),
+  then append one space (only `Teegle horse`), then remove it (all three
+  again). Leading spaces and case do not change the match; `Teegle +horse`
+  retains the space before `+`. Repeat in both inventory styles and a
+  separate folder window.
+- Search Name for `"(worn)"` with a worn item, then switch to advanced
+  search. The item remains in the results, including after saving and
+  reopening the search; taking it off removes it from the results. A
+  manually authored Name Is rule still matches the bare name. Quoted
+  `"photo "`, `"(worn on left hand)"` and `""` match nothing in both modes;
+  compare those results before and after conversion and reopening.
+- With only `inventory-smart-searches.json` in a disposable account's
+  local settings directory, reopen the saved searches, then save a Name
+  rule with significant spaces. This writes `inventory-smart-searches-v2.json`.
+  Changing the legacy list in an older viewer must not change the v2 list
+  when the newer viewer next opens it, even if the v2 list is empty.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.
