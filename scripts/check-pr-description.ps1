@@ -70,6 +70,14 @@ function Invoke-Gh {
     if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed." }
     $output
 }
+# Deletes a comment or a label. Already gone (HTTP 404) is as good: another
+# run of the workflow, or a maintainer, was faster.
+function Remove-FromPr([string]$Path) {
+    # gh writes its error to stderr: read it without stopping on it
+    $ErrorActionPreference = 'Continue'
+    $out = @(& gh api -X DELETE $Path 2>&1 | ForEach-Object { "$_" }) -join ' '
+    if ($LASTEXITCODE -ne 0 -and $out -notmatch 'HTTP 404') { throw "gh api -X DELETE $Path failed: $out" }
+}
 # A body goes to the API through a file: never through a command line.
 function Send-Body([string]$Method, [string]$Path, [string]$Body) {
     if ($DryRun) { Write-Host "  would $Method $Path"; Write-Host ($Body -replace '(?m)^', '  | '); return }
@@ -92,7 +100,7 @@ function Get-CheckComments([int]$Number) {
 }
 function Remove-Comment($Comment) {
     if ($DryRun) { Write-Host "  would delete the comment $($Comment.id)"; return }
-    Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($Comment.id)" | Out-Null
+    Remove-FromPr "repos/$repo/issues/comments/$($Comment.id)"
 }
 function Close-Pr([int]$Number) {
     if ($DryRun) { Write-Host "  would close #$Number"; return }
@@ -110,7 +118,7 @@ function Set-Label([int]$Number, [bool]$On, $Labels, [string]$Label) {
         }
         Invoke-Gh api -X POST "repos/$repo/issues/$Number/labels" -f "labels[]=$Label" | Out-Null
     } else {
-        Invoke-Gh api -X DELETE "repos/$repo/issues/$Number/labels/$Label" | Out-Null
+        Remove-FromPr "repos/$repo/issues/$Number/labels/$Label"
     }
 }
 # The team is never given a date nor closed. The workflow's token does not see
@@ -245,3 +253,4 @@ foreach ($n in ($numbers | Where-Object { $_ })) {
     try { Update-Pr ([int]$n) $true } catch { $failed++; Write-Warning "#${n}: $($_.Exception.Message)" }
 }
 if ($failed) { exit 1 }
+exit 0   # not the exit code of a deletion that found nothing

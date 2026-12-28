@@ -114,11 +114,19 @@ function Get-PrEntryState($Entry) {
     $date = [regex]::Match($text, $PrDate)
     $toCome = [regex]::Match($text, $PrTestToCome)
     if ($toCome.Success) {
-        # An unticked box that says "pending" is still to do; a ticked one
-        # with a date was tried, and the words only limit it ("demo mode, not
-        # yet on the grid, 2026-12-28"). Without a box, they do when they
-        # follow the date: "2026-12-28, in demo mode; not tested on the grid".
-        if (-not $date.Success -or $Entry.Box -eq ' ' -or (-not $Entry.Box -and $toCome.Index -lt $date.Index)) { return 'ToCome' }
+        # An unticked box that says "pending" is still to do. Otherwise the
+        # words only limit a test when they follow its date ("2026-12-28, in
+        # demo mode; not tested on the grid") or, in a ticked box, the place
+        # it was done ("demo mode (not yet on the grid), 2026-12-28"). "Not
+        # yet tested as of 2026-12-28" is still to do, ticked or not.
+        if (-not $date.Success -or $Entry.Box -eq ' ') { return 'ToCome' }
+        if ($toCome.Index -lt $date.Index) {
+            $before = $text.Substring(0, $toCome.Index)
+            # the line's own label ("Validated in-world:") names no place
+            $label = [regex]::Match($before, '^[^:]*:').Value
+            if ($label -match $PrPersonTest -or $label -match $PrTestVerb) { $before = $before.Substring($label.Length) }
+            if (-not $Entry.Box -or $before -notmatch $PrViewerPlace) { return 'ToCome' }
+        }
     }
     if (-not $date.Success) {
         if ($Entry.Box -eq ' ') { return 'ToCome' }
