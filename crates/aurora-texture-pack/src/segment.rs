@@ -51,16 +51,19 @@ fn files(folder: &Path, kind: &str) -> io::Result<impl Iterator<Item = (u64, std
 
 /// Removes the data that have no index: some program held them while everything was
 /// removed, or a viewer was about to write there. Nobody could read them any more,
-/// nor count what they take.
-pub fn remove_orphans(folder: &Path) {
-    let Ok(known) = names(folder) else { return };
+/// nor count what they take. How many had to stay: some program holds them still.
+pub fn remove_orphans(folder: &Path) -> usize {
+    let Ok(known) = names(folder) else { return 0 };
+    let mut left = 0;
     for (name, _) in files(folder, ".data").into_iter().flatten() {
         // (an index is made before its data and removed after them; this one may be
         // younger than the list)
         if known.binary_search(&name).is_err() && matches!(file(folder, name, "index").try_exists(), Ok(false)) {
-            let _ = std::fs::remove_file(file(folder, name, "data"));
+            let removed = std::fs::remove_file(file(folder, name, "data"));
+            left += usize::from(removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound));
         }
     }
+    left
 }
 
 /// The name for a segment made at `time` (ms since 1970, 44 bits), after `last`:

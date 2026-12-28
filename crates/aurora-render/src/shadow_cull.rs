@@ -138,6 +138,9 @@ pub const SHADOW_PLANES: usize = 12;
 const PLANE_ALL: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// Caster planes that keep every caster of the cascade.
 pub const CASTER_PLANES_ALL: [[f32; 4]; SHADOW_PLANES] = [PLANE_ALL; SHADOW_PLANES];
+/// A cascade with no caster at all: its map stays empty and shadows nothing
+/// (`FrameParams::projector_shadows_only`).
+pub const CASTER_PLANES_NONE: [[f32; 4]; SHADOW_PLANES] = [[0.0, 0.0, 0.0, -1.0e9]; SHADOW_PLANES];
 
 /// Corners of a view frustum slice, as `caster_planes` takes them: the four
 /// of the near side then the four of the far side, each (-x, -y), (+x, -y),
@@ -364,7 +367,7 @@ pub const MERGE_TEXELS: f32 = 2.0;
 pub const SLOPE_BIAS: f32 = 2.0;
 /// Most the merge follows the slope read from the map, in metres: at a
 /// silhouette it is not that of a surface.
-const MERGE_BIAS_MAX: f32 = 0.3;
+pub(crate) const MERGE_BIAS_MAX: f32 = 0.3;
 
 /// How far the faces with alpha are drawn behind their place in cascade `k`,
 /// as a depth, where they face the light (object.wgsl `layer_push`): the
@@ -742,6 +745,21 @@ mod tests {
         assert_eq!(merge_of(&turned, 1, 2048, 1024, 0.0), None);
         assert_eq!(merge_of(&cascades, 1, 2048, 256, 0.0), None);
         assert_eq!(merge_of(&cascades, 1, 2048, 1024, 0.0).map(|m| m.size), Some([512, 512]));
+    }
+
+    /// The projectors' shadows alone: the sun's maps take no caster, however
+    /// large and wherever it stands, on the CPU and by the shader's same test.
+    #[test]
+    fn a_cascade_without_casters_keeps_none() {
+        for (c, r) in [
+            (Vec3::ZERO, 0.0),
+            (Vec3::new(255.0, -255.0, 4096.0), 200.0),
+            (Vec3::splat(-1.0e6), 1.0e5),
+        ] {
+            assert!(casts_into(&CASTER_PLANES_ALL, c, r), "{c} {r}");
+            assert!(!casts_into(&CASTER_PLANES_NONE, c, r), "{c} {r}");
+        }
+        assert!(include_str!("shaders/cull.wgsl").contains("if (dot(p.xyz, c) + p.w < -r) {"));
     }
 
     /// The margin moves the planes outwards; without a light, or with flat

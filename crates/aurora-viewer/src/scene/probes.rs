@@ -238,6 +238,34 @@ fn refresh_env(value: Option<&str>) -> Option<f32> {
     v.is_finite().then(|| v.clamp(1.0, 240.0))
 }
 
+/// `AURORA_DEMO_PROBE_REFRESH=<n>` (demo mode): every capture drawn again
+/// `n` times, [`DEMO_REFRESH_FRAMES`] frames apart, to check that a capture
+/// never builds on the one before it (the same picture after each). Not a
+/// number: none.
+pub fn demo_refresh_due(frame: u64) -> bool {
+    static COUNT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let count = *COUNT.get_or_init(|| {
+        if std::env::var("AURORA_DEMO").is_ok_and(|v| v.trim() == "1") {
+            demo_refresh_env(std::env::var("AURORA_DEMO_PROBE_REFRESH").ok().as_deref())
+        } else {
+            0
+        }
+    });
+    refresh_due(frame, count)
+}
+
+/// Frames between two refreshes of `AURORA_DEMO_PROBE_REFRESH`: time for
+/// every probe of a demo scene to be drawn again.
+const DEMO_REFRESH_FRAMES: u64 = 600;
+
+fn demo_refresh_env(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(0, |n| n.min(100))
+}
+
+fn refresh_due(frame: u64, count: u64) -> bool {
+    frame > 0 && frame.is_multiple_of(DEMO_REFRESH_FRAMES) && frame / DEMO_REFRESH_FRAMES <= count
+}
+
 /// `AURORA_PROBE_MIN_INTERVAL=<seconds>`: the minimum interval between
 /// two captures of the same probe for this launch (0 to 60), without
 /// changing the default.
@@ -296,6 +324,9 @@ pub struct ProbeManager {
     pub level: u8,
     /// Cube slots including the default probe's.
     pub slots: u32,
+    /// The renderer's probe set the captures are drawn in
+    /// (`Renderer::probe_set`).
+    set: u32,
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
@@ -356,6 +387,7 @@ impl Default for ProbeManager {
         ProbeManager {
             level: level::FULL,
             slots: 32,
+            set: 0,
             hdr: true,
             probes: HashMap::new(),
             default_complete: false,
@@ -451,6 +483,19 @@ fn next_anchor(previous: Option<Vec3>, eye: Vec3) -> Vec3 {
 }
 
 impl ProbeManager {
+    /// The slots, the level and the renderer's probe set of this frame:
+    /// another of the three forgets every capture. The set counts on its own:
+    /// fewer slots, refused by a full card and made later, are as many as the
+    /// probes were already placed in, but hold no capture. It stays the same
+    /// while a headset session draws or skips frames (`RenderStats::probe_set`),
+    /// and changes when the session begins and ends.
+    pub fn follow(&mut self, slots: u32, level: u8, set: u32) {
+        if (self.slots, self.level, self.set) != (slots, level, set) {
+            (self.slots, self.level, self.set) = (slots, level, set);
+            self.reset();
+        }
+    }
+
     /// Forget every capture (settings change, teleport).
     pub fn reset(&mut self) {
         self.probes.clear();
@@ -711,6 +756,8 @@ impl ProbeManager {
             enabled: self.default_complete,
             probes: list,
             capture,
+            // (`Scene::probe_lights`)
+            lights: Vec::new(),
             split,
         }
     }
@@ -1085,6 +1132,19 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn the_demo_refreshes_its_captures_the_count_asked_then_stops() {
+        assert_eq!(demo_refresh_env(None), 0);
+        assert_eq!(demo_refresh_env(Some(" 10 ")), 10);
+        assert_eq!(demo_refresh_env(Some("1000")), 100);
+        for refused in ["-1", "2.5", "on", ""] {
+            assert_eq!(demo_refresh_env(Some(refused)), 0, "{refused}");
+        }
+        let due: Vec<u64> = (0..5000).filter(|&f| refresh_due(f, 3)).collect();
+        assert_eq!(due, [600, 1200, 1800]);
+        assert!((0..5000).all(|f| !refresh_due(f, 0)));
+    }
+
+    #[test]
     fn only_a_high_ambiance_dims_the_local_lights_of_its_capture() {
         for ambiance in [0.0, 1.0, 4.0] {
             assert_eq!(local_light_scale(ambiance), 1.0, "ambiance {ambiance}");
@@ -1383,6 +1443,39 @@ mod tests {
             m.probes.insert(cell_key(x), p);
         }
         (m, (0..n).map(cell_key).collect())
+    }
+
+    #[test]
+    fn a_set_made_late_is_captured_again_though_the_slots_stay() {
+        let start = Instant::now();
+        let (mut m, _) = settled(start, 3);
+        (m.slots, m.level, m.set) = (256, level::FULL, 1);
+        // fewer asked for: refused, so the 256 stay, and 64 of them are used
+        m.follow(64, level::FULL, 1);
+        assert!(m.probes.is_empty(), "placed again in the slots left");
+        // captured meanwhile in the set that stayed
+        let (captured, _) = settled(start, 3);
+        (m.probes, m.default_complete) = (captured.probes, true);
+        m.follow(64, level::FULL, 1);
+        assert_eq!(m.probes.len(), 3, "nothing changed: the captures stay");
+        // the 64 are made after all: as many slots, and nothing in them
+        m.follow(64, level::FULL, 2);
+        assert!(m.probes.is_empty() && !m.default_complete, "the new set is captured from the start");
+    }
+
+    #[test]
+    fn the_windows_older_set_after_a_headset_session_is_captured_again() {
+        let (mut m, _) = settled(Instant::now(), 3);
+        // the eyes drew with set 5
+        (m.slots, m.level, m.set) = (64, level::FULL, 5);
+        m.follow(64, level::FULL, 5);
+        assert_eq!(m.probes.len(), 3, "the session goes on");
+        // the session ends: the window draws with its own set again
+        m.follow(64, level::FULL, 2);
+        assert!(
+            m.probes.is_empty() && !m.default_complete,
+            "none of the captures are in the window's set"
+        );
     }
 
     /// The (slot, face) captured on each of `frames` frames of `dt` after `t`.

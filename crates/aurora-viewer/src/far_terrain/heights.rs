@@ -283,6 +283,11 @@ impl<T: Kept> Store<T> {
         true
     }
 
+    /// Whether what is kept is `grid`'s.
+    pub fn on_grid(&self, grid: &str) -> bool {
+        self.grid == grid
+    }
+
     /// What is kept of a region, None while it is read; Some(None): nothing.
     pub fn get(&mut self, cell: Cell) -> Option<Option<Arc<T>>> {
         match self.cells.get(&cell) {
@@ -424,6 +429,7 @@ mod tests {
         let mut store = Store::<RegionHeights>::new(None);
         assert!(store.set_grid("agni"));
         assert!(!store.set_grid("agni"));
+        assert!(store.on_grid("agni") && !store.on_grid("aditi"));
         assert_eq!(store.get((1, 2)), Some(None), "never seen");
         let before = store.generation;
         store.put((1, 2), hills());
