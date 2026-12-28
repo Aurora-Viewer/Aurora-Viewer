@@ -125,9 +125,33 @@ would show, and the same row shows the progress. They go to
   ldd ~/.local/share/auroraviewer/media-plugins/*/llplugin/libcef.so | grep "not found"
   ```
 
-- The built-in browser runs without Chromium's sandbox, as in the Legacy
-  Viewer, unless `chrome-sandbox` (in the same `llplugin` folder) belongs to
-  root and has the setuid bit.
+- **"Web pages are off because this system does not let the built-in browser
+  protect your files from them":** web pages only show behind Chromium's
+  sandbox, which needs unprivileged user namespaces. The button "How to turn
+  them on" under that message opens this section. Some systems switch them
+  off; Ubuntu 23.10 and later allow them only to the programs AppArmor knows.
+  To allow them to Aurora there, save this as `/etc/apparmor.d/aurora-viewer`
+  with the folder of your viewer, then run `sudo service apparmor reload` and
+  restart the viewer:
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile aurora-viewer /@{HOME}/.local/opt/aurora-viewer/aurora-viewer flags=(unconfined) {
+    userns,
+  }
+
+  profile aurora-media /@{HOME}/.local/share/auroraviewer/media-plugins/*/llplugin/{SLPlugin,dullahan_host} flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  Where that is not possible, `chrome-sandbox` (in the same `llplugin`
+  folder) can belong to root and have the setuid bit instead.
+- **"This page used too much memory and was stopped":** a page may hold 2 GB
+  in one of its processes and 3 GB in all of them. Ask for its address again,
+  click the prim that shows it, or open it in your own browser.
 
 ## Updates
 

@@ -1753,6 +1753,7 @@ mod tests {
         /// The scene holds the mesh, an L along the west and south sides
         /// of its box: the footprints asked for are made, here at once.
         fn make_footprints(world: &mut World) {
+            use crate::scene::meshes::NoFaces;
             use aurora_assets::mesh::MeshFace;
             let bar = |low: [f32; 2], high: [f32; 2]| MeshFace {
                 positions: vec![
@@ -1764,12 +1765,12 @@ mod tests {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 ..MeshFace::default()
             };
-            let faces = move || Some(vec![bar([-0.5, -0.5], [-0.25, 0.5]), bar([-0.25, -0.5], [0.5, -0.25])]);
+            let faces = move || Ok(vec![bar([-0.5, -0.5], [-0.25, 0.5]), bar([-0.25, -0.5], [0.5, -0.25])]);
             let now = Instant::now();
             world.footprints.refresh(now, |_| Some((3, faces)), |job| job());
             world
                 .footprints
-                .refresh(now, |_| -> Option<(u8, fn() -> Option<Vec<MeshFace>>)> { None }, |_| {});
+                .refresh(now, |_| -> Option<(u8, fn() -> Result<Vec<MeshFace>, NoFaces>)> { None }, |_| {});
         }
 
         /// Whether the fill of a mark covers the place `east` and `north`

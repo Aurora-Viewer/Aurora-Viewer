@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -34,6 +34,16 @@
 //   [Firestorm] newview/llfloatercamera.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Megapahit] newview/llagentcamera.cpp, newview/llagentcamera.h,
+//     newview/llagent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+//   [Megapahit] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -67,7 +77,8 @@ pub mod vr;
 pub use focus::FocusObject;
 pub use free::FreeCamera;
 pub use settings::{
-    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrView, zoom_lens,
+    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, OTS_DISTANCE_RANGE, OTS_FOCUS_RANGE,
+    OTS_HEIGHT_RANGE, OTS_SIDE_RANGE, SMOOTHING_RANGE, SavedViews, VrView, zoom_lens,
 };
 
 /// Reference for a rolled view, shared with flycam handoff and AgentUpdate.
@@ -229,6 +240,23 @@ fn interpolant(half_life: f32, dt: f32) -> f32 {
     }
     (1.0 - 2f32.powf(-dt / half_life)).clamp(0.0, 1.0)
 }
+
+/// RLVa's limits on the camera's distance to the avatar's head and to its
+/// origin, only the one that holds the camera: the avatar's when its two
+/// limits are equal (`@camdistmax:0`) or the origin has none, else the
+/// origin's.
+fn held_distance_limits(rlva: &crate::world::rlva::Rlva) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
+    let avatar = rlva.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
+    let origin = rlva.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
+    let avatar_locked = avatar.is_some_and(|(min, max)| min == max);
+    (
+        avatar.filter(|_| avatar_locked || origin.is_none()),
+        origin.filter(|_| !avatar_locked),
+    )
+}
+
+/// The smoothed camera this near its goal has arrived (metres).
+const SMOOTHING_ARRIVED: f64 = 0.01;
 
 fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -458,6 +486,28 @@ enum PhotoFramingLens {
 pub struct Camera {
     pub mode: CameraMode,
     last_mode: CameraMode,
+    /// Mouselook entered as the over-the-shoulder view
+    /// (`CameraSettings::over_the_shoulder`): mouselook's controls, the
+    /// camera behind the shoulder and the avatar shown.
+    shoulder: bool,
+    /// On the way from the shoulder to the eyes (`anim`).
+    leaving_shoulder: bool,
+    /// On the way from the shoulder back to the third person: the glide
+    /// (`anim`), then what the position smoothing still lags behind. Back to
+    /// a script's follow camera, which starts from the shoulder's place: as
+    /// long as it has not come to rest.
+    shoulder_to_third: bool,
+    /// The place shown is a free camera's, the flycam's or the Director's
+    /// track's: as of the last `update`, one started or ended since shows
+    /// nothing yet.
+    own_view: bool,
+    /// RLVa just ended the shoulder view: no glide this frame, whatever else
+    /// starts one.
+    cut_to_eyes: bool,
+    /// How far from the head the shoulder view can be, as of the last frame.
+    shoulder_reach: f32,
+    /// The part of the shoulder offset the simulator's plane leaves, eased.
+    shoulder_fraction: f32,
     /// Final camera position and point looked at (render space).
     pub position: Vec3,
     pub target: Vec3,
@@ -516,6 +566,9 @@ pub struct Camera {
     time_in_air: f32,
     collide_plane: Vec4,
     sit_camera: Option<SitCamera>,
+    /// A preset or a view the user chose shows in place of the seat's own
+    /// camera (`show_preset`), until a reset or the next seat.
+    seat_camera_aside: bool,
     follow: follow::Simulation,
     follow_available: bool,
     force_mouselook: bool,
@@ -530,6 +583,10 @@ pub struct Camera {
     gamepad_ml_zoom: mouselook_zoom::GamepadZoom,
     /// mCameraVirtualPositionAgent: camera target before the FOV push-out.
     virtual_position: Vec3,
+    /// What the last update left for the next ones: from the camera and from
+    /// its target to where they glide (the animation, the smoothing). Zero
+    /// at rest (`framing`).
+    travel: (Vec3, Vec3),
     anim: Option<Animation>,
     /// In double precision, as LLAgentCamera's LLVector3d: a strong smoothing
     /// moves by less than a step of the f32 coordinates in a frame, and would
@@ -623,6 +680,13 @@ impl Default for Camera {
         Camera {
             mode: CameraMode::ThirdPerson,
             last_mode: CameraMode::ThirdPerson,
+            shoulder: false,
+            leaving_shoulder: false,
+            shoulder_to_third: false,
+            own_view: false,
+            cut_to_eyes: false,
+            shoulder_reach: 0.0,
+            shoulder_fraction: 1.0,
             position: Vec3::new(120.0, 128.0, 30.0),
             target: Vec3::new(128.0, 128.0, 28.0),
             fov_y: DEFAULT_FOV,
@@ -669,6 +733,7 @@ impl Default for Camera {
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
             sit_camera: None,
+            seat_camera_aside: false,
             follow: Default::default(),
             follow_available: false,
             force_mouselook: false,
@@ -679,6 +744,7 @@ impl Default for Camera {
             ml_zoom: Default::default(),
             gamepad_ml_zoom: Default::default(),
             virtual_position: Vec3::ZERO,
+            travel: (Vec3::ZERO, Vec3::ZERO),
             anim: None,
             smoothing_last_global: DVec3::ZERO,
             smoothing_last_agent: DVec3::ZERO,
@@ -782,10 +848,40 @@ impl Camera {
         self.mode == CameraMode::Mouselook
     }
 
+    /// Mouselook seen over the shoulder (Megapahit's CAMERA_MODE_OTS): the
+    /// controls are mouselook's, the camera is behind the avatar.
+    pub fn shoulder_view(&self) -> bool {
+        self.mouselook() && self.shoulder
+    }
+
+    /// The camera is at the shoulder, or still on its way from there to the
+    /// eyes.
+    pub fn at_or_leaving_shoulder(&self) -> bool {
+        self.mouselook() && (self.shoulder || self.leaving_shoulder && self.anim.is_some())
+    }
+
+    /// The place shown is one the shoulder view gave: what is taken from
+    /// there and stays there (the 360° capture) is held to RLVa's distance
+    /// limits as that view is, on its way out to the eyes or to the third
+    /// person too. (A glide that has just ended is where it was going.) A
+    /// free camera, the flycam or the Director's track shows its own place,
+    /// also while a script's follow camera waits where the shoulder left it.
+    pub fn placed_by_shoulder(&self) -> bool {
+        !self.own_view && !self.first_person_view() && (self.at_or_leaving_shoulder() || self.shoulder_to_third)
+    }
+
+    /// RLVa holds the camera nearer to the avatar than the shoulder view
+    /// can be (`@setcam_avdistmax`): the first person takes its place.
+    fn shoulder_refused(&self, rlva: &crate::world::rlva::Rlva) -> bool {
+        rlva.enabled() && rlva.camera_limit("setcam_avdistmax", f32::INFINITY, false) < self.shoulder_reach
+    }
+
     /// LLAgentCamera::cameraMouselook: visibility changes only once the
     /// incoming transition reaches the head buffer, not on the mode request.
+    /// Over the shoulder the avatar stays shown (Megapahit's
+    /// LLAgent::needsRenderAvatar / needsRenderHead for CAMERA_MODE_OTS).
     pub fn first_person_view(&self) -> bool {
-        self.mouselook() && self.last_mode == CameraMode::Mouselook
+        self.mouselook() && !self.shoulder && self.last_mode == CameraMode::Mouselook
     }
 
     pub fn needs_animated_eyes(&self, agent: &AgentState, s: &CameraSettings) -> bool {
@@ -882,7 +978,8 @@ impl Camera {
             && self.free.is_none()
             && self.track.is_none()
             && self.fixed_view.is_none()
-            && self.drag_zoom.is_none();
+            && self.drag_zoom.is_none()
+            && !self.seat_camera_aside;
         if !common {
             return false;
         }
@@ -924,17 +1021,30 @@ impl Camera {
     /// the camera and the point it looks at, in the avatar's frame (a saved
     /// camera position).
     pub fn current_offsets(&self, agent: &AgentState) -> (Vec3, Vec3) {
-        let rotation = match (self.avatar.seat, self.seat) {
-            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
-            _ => Quat::from_rotation_z(agent.yaw),
-        };
-        let inverse = rotation.inverse();
+        let inverse = self.avatar_frame(agent).1.inverse();
         // mThirdPersonHeadOffset, as `update` places the camera
         let head = if self.avatar.seat.is_some() { Vec3::ZERO } else { Vec3::Z };
         (
             inverse * (self.position - self.avatar.root - head),
             inverse * (self.target - self.avatar.position),
         )
+    }
+
+    /// Where the avatar is and which way it faces, the frame of a camera
+    /// preset held by it.
+    pub fn avatar_frame(&self, agent: &AgentState) -> (Vec3, Quat) {
+        let rotation = match (self.avatar.seat, self.seat) {
+            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
+            _ => Quat::from_rotation_z(agent.yaw),
+        };
+        (self.avatar.root, rotation)
+    }
+
+    /// Our avatar's root as it is drawn, and how its body is turned: with the
+    /// vehicle it sits on, and as it stands in the photo mode's frozen world.
+    /// For what goes with the body (the studio lights that follow it).
+    pub fn drawn_avatar(&self) -> (Vec3, Quat) {
+        (self.avatar.render_root, self.avatar.render_rotation)
     }
 
     // ------------------------------------------------------------ transitions
@@ -964,11 +1074,15 @@ impl Camera {
         }
     }
 
+    /// LLViewMouselook (View › Mouselook, M). With the over-the-shoulder
+    /// setting it enters and leaves that view instead (Megapahit's
+    /// LLViewMouselook: changeCameraToOTS / changeCameraFromOTS); the other
+    /// ways into mouselook stay first person, as there.
     pub fn toggle_mouselook(&mut self, agent: &mut AgentState, s: &CameraSettings) {
         if self.mouselook() {
             self.change_to_default(agent, s);
-        } else {
-            self.change_to_mouselook(agent, s, true);
+        } else if s.enable_mouselook && !self.rlva.no_mouselook {
+            self.enter_mouselook(agent, s, true, s.over_the_shoulder);
         }
     }
 
@@ -1007,15 +1121,27 @@ impl Camera {
     /// forbids mouselook (RlvActions::canChangeToMouselook), so that the
     /// view never enters it to be thrown out a frame later, the cursor taken
     /// in between (#3357). The wheel then stops at the closest zoom.
+    /// LLAgentCamera::changeCameraToMouselook: the first-person view, also
+    /// out of the over-the-shoulder one (an RLVa `@setcam_mode=mouselook`
+    /// asks for the first person).
     pub fn change_to_mouselook(&mut self, agent: &mut AgentState, s: &CameraSettings, animate: bool) {
         if !s.enable_mouselook || self.rlva.no_mouselook {
             return;
         }
-        self.enter_mouselook(agent, s, animate);
+        self.enter_mouselook(agent, s, animate, false);
     }
 
-    fn enter_mouselook(&mut self, agent: &mut AgentState, s: &CameraSettings, animate: bool) {
+    fn enter_mouselook(&mut self, agent: &mut AgentState, s: &CameraSettings, animate: bool, shoulder: bool) {
         if self.mouselook() {
+            if self.shoulder && !shoulder {
+                self.shoulder = false;
+                if animate {
+                    // Keep the avatar visible until the camera reaches the eyes.
+                    self.last_mode = CameraMode::ThirdPerson;
+                    self.leaving_shoulder = true;
+                    self.start_animation(s);
+                }
+            }
             return;
         }
         self.clear_avatar_pan();
@@ -1034,6 +1160,12 @@ impl Camera {
         self.pitch = 0.0;
         self.last_mode = self.mode;
         self.mode = CameraMode::Mouselook;
+        // LLAgentCamera::changeCameraToOTS (Megapahit viewer): mouselook's
+        // input with the camera at the shoulder, reached through the same
+        // ZoomTime transition as mouselook
+        self.shoulder = shoulder;
+        self.shoulder_fraction = 1.0;
+        self.leaving_shoulder = false;
         if animate {
             self.start_animation(s);
         } else {
@@ -1140,6 +1272,7 @@ impl Camera {
             return;
         }
         let animate = !self.mouselook();
+        self.shoulder_to_third |= self.at_or_leaving_shoulder();
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -1160,7 +1293,12 @@ impl Camera {
         if self.mode != CameraMode::ThirdPerson {
             self.distance_target_pending = self.mode == CameraMode::Mouselook;
             self.lag = Vec3::ZERO;
-            if self.mode == CameraMode::Mouselook {
+            // out of the shoulder view, or of the glide from it to the eyes,
+            // the camera goes back from where it is, over the usual
+            // transition (Megapahit's CAMERA_MODE_OTS is no mouselook here)
+            // (a script's follow camera may still be on its way from there)
+            self.shoulder_to_third = self.at_or_leaving_shoulder() || self.mode == CameraMode::Follow && self.shoulder_to_third;
+            if self.mode == CameraMode::Mouselook && !self.shoulder_to_third {
                 // zooms out of the head
                 self.current_distance = MIN_CAMERA_DISTANCE;
                 self.target_distance = MIN_CAMERA_DISTANCE;
@@ -1606,6 +1744,7 @@ impl Camera {
     /// zoom, field-of-view zoom) is dropped without turning the avatar, then
     /// the view returns behind it (LLAgentCamera::resetView).
     pub fn reset_to_defaults(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.seat_camera_aside = false;
         if self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
@@ -1618,6 +1757,33 @@ impl Camera {
             self.set_focus_global(None, None, None, s);
         }
         self.reset_view(agent, s, true, true, false, false);
+    }
+
+    /// A camera preset on the avatar, or one of its views (Front, Rear…),
+    /// that the user just chose: `s` has its offsets, the camera goes there
+    /// (LLAgentCamera::switchCameraPreset).
+    ///
+    /// Deliberate difference: on a seat with a camera of its own (a sit
+    /// camera, a scripted follow camera), the Second Life viewer, Firestorm
+    /// and Alchemy keep the seat's (calcCameraPositionTargetGlobal,
+    /// indra/newview/llagentcamera.cpp), so choosing a preset does nothing
+    /// there (#6937). Here it shows, as on a seat without one, until the
+    /// camera is reset (Escape) or the seat changes. RLVa's camera locks
+    /// still hold the seat's camera (`update`, `App::show_camera_preset`).
+    pub fn show_preset(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        let seats_own = self.seat_camera_aside || self.sit_camera.is_some() || self.follow_available || self.mode == CameraMode::Follow;
+        self.reset_to_defaults(agent, s);
+        if self.avatar.seat.is_some() && self.vr_mode.is_none() && seats_own {
+            self.seat_camera_aside = true;
+            self.follow_available = false;
+            if self.mode == CameraMode::Follow {
+                self.change_to_third_person(agent, s, true);
+            }
+            // `reset_to_defaults` leaves them in Follow, which does not read
+            // them: an earlier orbit would turn the preset
+            self.orbit_yaw = 0.0;
+            self.pitch = 0.0;
+        }
     }
 
     /// LLAgentCamera::resetView: back behind the avatar. `movement` = called
@@ -1678,6 +1844,7 @@ impl Camera {
 
     /// handle_reset_view (Escape, "Reset camera").
     pub fn handle_reset_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.seat_camera_aside = false;
         // The photo free camera draws in place of the follow camera. Leaving
         // it up made Escape a no-op, and ending it without this reset
         // glided back to the last shot (#5098).
@@ -1826,6 +1993,8 @@ impl Camera {
             *free = FreeCamera::from_view(free.position, point);
         }
         self.target = point;
+        // (it looks there now, not on the way: `framing`)
+        self.travel.1 = Vec3::ZERO;
     }
 
     /// Whether the camera has computed its view since the last `snap` (its
@@ -1860,6 +2029,7 @@ impl Camera {
             &mut self.virtual_position,
             &mut self.head,
             &mut self.avatar.root,
+            &mut self.avatar.render_root,
             &mut self.avatar.position,
             &mut self.avatar.follow_root,
         ] {
@@ -1881,6 +2051,8 @@ impl Camera {
         if let Some(f) = &mut self.focus_geom {
             f.position += delta;
         }
+        self.rlva_references.0 += delta;
+        self.rlva_references.1 += delta;
         // a 360° capture crossing a border goes on from the same place
         if let Some(fixed) = &mut self.fixed_view {
             fixed.eye += delta;
@@ -1946,6 +2118,7 @@ impl Camera {
     pub fn on_sit_response(&mut self, object: Uuid, eye: Vec3, at: Vec3, force_mouselook: bool) {
         if eye.distance_squared(at) > SIT_CAMERA_THRESHOLD_SQUARED {
             self.sit_camera = Some(SitCamera { object, eye, at });
+            self.seat_camera_aside = false;
         }
         self.force_mouselook = force_mouselook;
     }
@@ -1957,8 +2130,9 @@ impl Camera {
     }
 
     /// A vehicle's sit camera or a scripted follow camera holds the view
-    /// (#5098). The photo mode must not replace it with the last shot:
-    /// that unlocks the vehicle's camera.
+    /// (#5098). The photo mode must not replace it with the last shot, which
+    /// unlocks the vehicle's camera, unless that shot was composed on the
+    /// same seat (#6937, `KeptView::restore`).
     pub fn photo_camera_locked(&self, scripted: bool) -> bool {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
@@ -2041,6 +2215,21 @@ impl Camera {
     /// holds the displayed camera separately from the ordinary framing.
     pub(crate) fn photo_framing_external_view(&self) -> bool {
         self.track.is_some() || self.fixed_view.is_some()
+    }
+
+    /// The camera and the point it looks at, where they glide to while they
+    /// do: the framing the user asked for, to note it for later (AV-5096).
+    pub(crate) fn framing(&self) -> (Vec3, Vec3) {
+        if self.vr_mode.is_some() {
+            return (self.position, self.target);
+        }
+        (self.position + self.travel.0, self.target + self.travel.1)
+    }
+
+    /// The object our avatar sits on (the root of its linkset), as of the
+    /// last update.
+    pub fn seat(&self) -> Option<Uuid> {
+        self.avatar.seat_id
     }
 
     /// Whether a joystick flycam currently owns the photo mode's view.
@@ -2817,6 +3006,7 @@ impl Camera {
         }
         self.rlva_at_min = false;
         self.rlva_at_max = false;
+        self.leaving_shoulder &= self.anim.is_some();
         self.rlva_boom = None;
         self.boom_direction = None;
         // Only the actual preference changing invalidates a retained lens.
@@ -2827,6 +3017,7 @@ impl Camera {
             // limits are (LLViewerJoystick::moveFlycam,
             // indra/newview/llviewerjoystick.cpp): none of them reaches it.
             self.update_unrestricted(world, s, s.fov, f);
+            self.read_rlva_references(world, s, f);
             return;
         }
         let settings = world.rlva.camera_settings(s, f.aspect);
@@ -2837,16 +3028,48 @@ impl Camera {
             // indra/newview/rlvhandler.cpp)
             self.change_to_default(&mut world.agent, &settings);
         }
-        if world.rlva.camera_value("setcam_unlock").is_some() && !self.focus_on_avatar {
-            self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
+        // a camera held closer to the avatar than the shoulder offset
+        // (`@setcam_avdistmax`, `@camdistmax`) is the first-person view
+        // those restrictions ask for, not a shoulder camera pulled inwards.
+        // RLVa measures from the head (as `limit_rlva_distance`), and the
+        // offset turns with the pitch, so the bound is the offset's length
+        // plus the head's distance from the root (the triangle inequality):
+        // never closer than the camera can get at any pitch, so the shoulder
+        // view never stays past the limit (stricter, never looser)
+        // (this frame's avatar: the update that reads it comes after)
+        let avatar = avatar_frame(world, &settings, f.now);
+        self.shoulder_reach = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + avatar.head(f).distance(avatar.root);
+        if self.shoulder_refused(&world.rlva) && self.at_or_leaving_shoulder() {
+            // at once: a camera still gliding from the shoulder to the eyes
+            // would be past the limit until it is there, and so would the
+            // move a seat taken this same frame starts (`sync_seat`)
+            self.cut_to_eyes = true;
+            self.shoulder = false;
+            self.leaving_shoulder = false;
+        }
+        if world.rlva.camera_value("setcam_unlock").is_some() {
+            if !self.focus_on_avatar {
+                self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
+            }
+            // nor does a preset take the seat's camera away
+            self.seat_camera_aside = false;
         }
         self.update_unrestricted(world, &settings, s.fov, f);
-        if self.mode != CameraMode::Mouselook {
-            self.limit_rlva_distance(world, &settings, f);
+        self.read_rlva_references(world, &settings, f);
+        // (on its way from the shoulder to the eyes too: a seat may take the
+        // avatar further from the camera than the limit)
+        if self.mode != CameraMode::Mouselook || self.shoulder_view() || self.leaving_shoulder && self.anim.is_some() {
+            self.limit_rlva_distance(world);
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
             self.fov_y = self.fov_y.clamp(min, max);
         }
+    }
+
+    /// What RLVa's distance limits are measured from: the avatar's head, and
+    /// the place its own view gives the camera.
+    fn read_rlva_references(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+        self.rlva_references = (self.posed_head(f), self.view_base(s, f) + self.view_offset(&world.agent, s));
     }
 
     /// The RLVa block of LLAgentCamera::calcCameraPositionTargetGlobal
@@ -2857,18 +3080,28 @@ impl Camera {
     /// gives the camera. One of the two holds the camera, never both: the
     /// avatar's when its two limits are equal (`@camdistmax:0`), else the
     /// origin's when there is one.
-    fn limit_rlva_distance(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
-        let avatar = world.rlva.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
-        let origin = world.rlva.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
-        let avatar_locked = avatar.is_some_and(|(min, max)| min == max);
-        let (head, view) = (self.posed_head(f), self.view_base(s, f) + self.view_offset(&world.agent, s));
-        self.rlva_references = (head, view);
-        if let Some((min, max)) = origin.filter(|_| !avatar_locked) {
+    fn limit_rlva_distance(&mut self, world: &World) {
+        let (avatar, origin) = held_distance_limits(&world.rlva);
+        let (head, view) = self.rlva_references;
+        if let Some((min, max)) = origin {
             self.clamp_rlva_distance(view, min, max, false);
         }
-        if let Some((min, max)) = avatar.filter(|_| avatar_locked || origin.is_none()) {
+        if let Some((min, max)) = avatar {
             self.clamp_rlva_distance(head, min, max, true);
         }
+    }
+
+    /// Whether RLVa's distance limits now leave out a view kept from the
+    /// shoulder (a 360° capture's eye, which stays where it was). The limits
+    /// and which of the two holds are those of `limit_rlva_distance`.
+    pub fn shoulder_eye_refused(&self, rlva: &crate::world::rlva::Rlva, eye: Vec3) -> bool {
+        // (a camera held at a limit is at it, give or take the arithmetic)
+        const SLACK: f32 = 0.01;
+        let (avatar, origin) = held_distance_limits(rlva);
+        let (head, view) = self.rlva_references;
+        let outside =
+            |limits: Option<(f32, f32)>, from| limits.is_some_and(|(min, max)| !(min - SLACK..=max + SLACK).contains(&eye.distance(from)));
+        rlva.enabled() && (outside(avatar, head) || outside(origin, view))
     }
 
     /// The camera's distance to our head and to its origin, as RLVa's
@@ -2915,8 +3148,7 @@ impl Camera {
     /// Our head joint as last posed (LLVOAvatar's mHeadp), or where the rest
     /// pose has it.
     fn posed_head(&self, f: &FrameInput) -> Vec3 {
-        let head = f.head_offset.filter(|p| p.is_finite()).unwrap_or(Vec3::Z * 0.65);
-        self.avatar.render_root + self.avatar.render_rotation * head
+        self.avatar.head(f)
     }
 
     /// What the avatar's own view is measured from: the avatar's root and
@@ -2952,7 +3184,17 @@ impl Camera {
         self.unconstrained = s.disable_constraints;
         self.own = world.agent_id;
         self.avatar = avatar_frame(world, s, f.now);
+        self.travel = (Vec3::ZERO, Vec3::ZERO);
         self.sync_seat(&mut world.agent, s);
+        if std::mem::take(&mut self.cut_to_eyes) {
+            self.anim = None;
+        }
+        self.own_view = self.track.is_some() || self.flycam.is_some() || self.free.is_some();
+        if self.own_view {
+            // a view of their own, and the way back starts from it; only the
+            // follow camera waits where it was
+            self.shoulder_to_third &= self.mode == CameraMode::Follow;
+        }
         if let Some((pose, _)) = self.track {
             // the Director's track: its own view; the camera it took the
             // view from waits for its return (RLVa's limits still apply to
@@ -2980,7 +3222,7 @@ impl Camera {
             self.anim = None;
             return;
         }
-        self.follow_available = self.vr_mode.is_none() && world.scripted_camera.active().is_some();
+        self.follow_available = self.vr_mode.is_none() && !self.seat_camera_aside && world.scripted_camera.active().is_some();
         if self.vr_mode.is_some() && self.mode == CameraMode::Follow {
             self.change_to_third_person(&mut world.agent, s, false);
         }
@@ -3041,6 +3283,7 @@ impl Camera {
 
         if !self.initialized {
             self.initialized = true;
+            self.shoulder_to_third = false;
             self.anim = None;
             self.last_mode = self.mode;
             self.lag = Vec3::ZERO;
@@ -3067,7 +3310,7 @@ impl Camera {
                 } else {
                     HEAD_BUFFER_SIZE / a.start_camera.distance(camera_target)
                 };
-                let finish = if self.mouselook() { 1.0 - skip } else { 1.0 };
+                let finish = if self.mouselook() && !self.shoulder { 1.0 - skip } else { 1.0 };
                 if fraction < finish {
                     self.anim = Some(a);
                     let k = smoothstep(fraction);
@@ -3121,10 +3364,22 @@ impl Camera {
         self.smoothing_goal_global = goal_global;
         self.smoothing_goal_agent = goal_agent;
         self.smoothing_stop = false;
+        let lag = (global - goal_global).length();
+        self.shoulder_to_third = self.shoulder_to_third
+            && (self.anim.is_some()
+                || lag > SMOOTHING_ARRIVED
+                || self.mode == CameraMode::Follow
+                    && world.scripted_camera.active().is_some_and(|params| {
+                        let rotation = self.follow_rotation(agent);
+                        !self
+                            .follow
+                            .rests(params, self.avatar.follow_root, rotation, dt, SMOOTHING_ARRIVED as f32)
+                    }));
 
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
         self.position = camera;
         self.target = focus;
+        self.travel = (camera_target - camera, focus_target - focus);
         self.fov_y = self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect));
     }
 
@@ -3146,6 +3401,7 @@ impl Camera {
                     written_yaw: agent.yaw,
                     object: self.avatar.seat_id,
                 });
+                self.seat_camera_aside = false;
                 self.start_animation(s);
                 if self.force_mouselook && self.vr_mode.is_none() {
                     self.change_to_mouselook(agent, s, true);
@@ -3177,6 +3433,7 @@ impl Camera {
             (None, Some(_)) => {
                 self.seat = None;
                 self.sit_camera = None;
+                self.seat_camera_aside = false;
                 self.pitch = 0.0;
                 self.fov_zoom = 0.0;
                 agent.pitch = 0.0;
@@ -3232,9 +3489,10 @@ impl Camera {
         }
     }
 
-    /// The seat's camera (llSetCameraEyeOffset / AtOffset), in render space.
+    /// The seat's camera (llSetCameraEyeOffset / AtOffset), in render space;
+    /// None while a preset shows in its place.
     fn sit_camera_point(&self, world: &World, now: Instant, eye: bool) -> Option<Vec3> {
-        if self.vr_mode.is_some() {
+        if self.vr_mode.is_some() || self.seat_camera_aside {
             return None;
         }
         let sit = self.sit_camera?;
@@ -3282,6 +3540,7 @@ impl Camera {
     fn calc_camera_target(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) -> Vec3 {
         let agent = &world.agent;
         let mut camera = match self.mode {
+            CameraMode::Mouselook if self.shoulder => self.shoulder_eye(agent, s),
             CameraMode::Mouselook => self.mouselook_eye(agent, s, f),
             CameraMode::Follow if self.focus_on_avatar => self.follow.eye,
             CameraMode::ThirdPerson if self.focus_on_avatar => match self.sit_camera_point(world, f.now, true) {
@@ -3316,7 +3575,7 @@ impl Camera {
             }
         }
         // not underground (getCameraMinOffGround)
-        let min_off_ground = if self.mouselook() {
+        let min_off_ground = if self.mouselook() && !self.shoulder {
             0.0
         } else if s.disable_constraints {
             -1000.0
@@ -3329,15 +3588,9 @@ impl Camera {
         camera
     }
 
-    /// Behind the avatar: the camera offset, kept in front of the plane the
-    /// simulator found between the head and the camera, lagging behind in
-    /// the air.
-    fn third_person_camera(&mut self, agent: &AgentState, s: &CameraSettings, f: &FrameInput) -> Vec3 {
-        let dt = self.dt;
-        let frame = self.frame_rotation(agent);
-        let base = self.view_base(s, f);
-        let offset = self.view_offset(agent, s);
-        let dir = offset.normalize_or_zero();
+    /// How far along `offset` from `base` the camera may go before the plane
+    /// the simulator found (LLAgentCamera::calcCameraPositionTargetGlobal).
+    fn distance_before_plane(&self, base: Vec3, offset: Vec3, s: &CameraSettings) -> f32 {
         let mut distance = offset.length();
         if !s.disable_constraints && self.collide_plane != Vec4::ZERO && self.avatar.seat.is_none() {
             let normal = self.collide_plane.truncate();
@@ -3355,6 +3608,19 @@ impl Camera {
                 distance *= (w - pos_dot - CAMERA_COLLIDE_EPSILON) / offset_dot;
             }
         }
+        distance
+    }
+
+    /// Behind the avatar: the camera offset, kept in front of the plane the
+    /// simulator found between the head and the camera, lagging behind in
+    /// the air.
+    fn third_person_camera(&mut self, agent: &AgentState, s: &CameraSettings, f: &FrameInput) -> Vec3 {
+        let dt = self.dt;
+        let frame = self.frame_rotation(agent);
+        let base = self.view_base(s, f);
+        let offset = self.view_offset(agent, s);
+        let dir = offset.normalize_or_zero();
+        let distance = self.distance_before_plane(base, offset, s);
         self.target_distance = distance.max(MIN_CAMERA_DISTANCE);
         self.distance_target_pending = false;
         self.boom_direction = Some(dir).filter(|d| *d != Vec3::ZERO);
@@ -3430,6 +3696,42 @@ impl Camera {
         }
     }
 
+    /// The mouselook aim as a rotation: X along the aim, Z up, no roll.
+    fn aim_rotation(&self, agent: &AgentState) -> Quat {
+        let aim = self.mouselook_aim(agent).normalize_or(Vec3::X);
+        let yaw = aim.y.atan2(aim.x);
+        let pitch = aim.z.clamp(-1.0, 1.0).asin();
+        Quat::from_rotation_z(yaw) * Quat::from_rotation_y(-pitch)
+    }
+
+    /// The over-the-shoulder camera. Port of the CAMERA_MODE_OTS branch of
+    /// LLAgentCamera::calcCameraPositionTargetGlobal (Megapahit viewer,
+    /// indra/newview/llagentcamera.cpp, originally LGPL 2.1): the offset
+    /// (back, side, up) in the aim's frame from the avatar's root, so the
+    /// camera swings round the avatar as the mouse turns and pitches it.
+    /// Kept in front of the simulator's plane like the view behind the avatar,
+    /// and eased there the same way: a wall between the two pulls the camera
+    /// in.
+    fn shoulder_eye(&mut self, agent: &AgentState, s: &CameraSettings) -> Vec3 {
+        let offset = self.aim_rotation(agent) * Vec3::new(-s.ots_distance, s.ots_side, s.ots_height);
+        let full = offset.length().max(MIN_CAMERA_DISTANCE);
+        let allowed = self
+            .distance_before_plane(self.avatar.root, offset, s)
+            .clamp(MIN_CAMERA_DISTANCE, full);
+        self.shoulder_fraction += (allowed / full - self.shoulder_fraction) * interpolant(CAMERA_ZOOM_HALF_LIFE, self.dt);
+        self.avatar.root + offset * self.shoulder_fraction
+    }
+
+    /// The point the over-the-shoulder camera looks at, the
+    /// CAMERA_MODE_OTS branch of LLAgentCamera::calcFocusPositionTargetGlobal
+    /// (Megapahit viewer): ahead of the avatar along the aim, a little
+    /// towards the camera's side and above the root, so the view converges
+    /// on what the avatar aims at.
+    fn shoulder_focus(&self, agent: &AgentState, s: &CameraSettings) -> Vec3 {
+        let offset = Vec3::new(s.ots_focus_distance, s.ots_side * 0.3, s.ots_height * 0.5);
+        self.avatar.root + self.aim_rotation(agent) * offset
+    }
+
     /// LLAgentCamera::calcFocusPositionTargetGlobal.
     fn calc_focus_target(&self, world: &World, s: &CameraSettings, f: &FrameInput, camera_target: Vec3) -> Vec3 {
         let agent = &world.agent;
@@ -3437,6 +3739,7 @@ impl Camera {
             CameraMode::Follow if self.focus_on_avatar => self.follow.at,
             // Keep the mouse's aim even if terrain or range constraints
             // move the eye away from its requested position.
+            CameraMode::Mouselook if self.shoulder => self.shoulder_focus(agent, s),
             CameraMode::Mouselook => camera_target + self.mouselook_aim(agent),
             CameraMode::ThirdPerson | CameraMode::Follow if !self.focus_on_avatar => {
                 self.focus_target + self.third_person_joint_delta(s, f.follow_joint_offset)
@@ -3585,7 +3888,7 @@ impl Camera {
         let was_mouselook = self.mouselook();
         agent.pitch = 0.0;
         match mode {
-            VrView::FirstPerson => self.enter_mouselook(agent, settings, false),
+            VrView::FirstPerson => self.enter_mouselook(agent, settings, false, false),
             VrView::Avatar => self.change_to_third_person(agent, settings, false),
             VrView::Flycam => {
                 self.change_to_default(agent, settings);
@@ -4034,6 +4337,14 @@ impl Camera {
 const HEAD_HEIGHT: f32 = 0.7;
 
 /// Our avatar's root, position and seat this frame.
+impl AvatarFrame {
+    /// The head as it is drawn (`Camera::posed_head`).
+    fn head(&self, f: &FrameInput) -> Vec3 {
+        let head = f.head_offset.filter(|p| p.is_finite()).unwrap_or(Vec3::Z * 0.65);
+        self.render_root + self.render_rotation * head
+    }
+}
+
 fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame {
     let agent = &world.agent;
     let fallback = AvatarFrame {
@@ -5552,6 +5863,28 @@ mod tests {
         assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
     }
 
+    /// The Director's lock turns the view to its point after the update: the
+    /// framing noted looks there too, during a glide as well.
+    #[test]
+    fn the_framing_looks_where_the_directors_lock_aims() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.framing(), (cam.position, cam.target), "at rest");
+        let (eye, at) = (Vec3::new(140.0, 135.0, 32.0), Vec3::new(128.0, 131.0, 26.0));
+        cam.set_view(eye, at, &mut w.agent, &s);
+        for _ in 0..3 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        assert!(cam.position.distance(eye) > 0.5, "the glide is over");
+        assert!(cam.framing().0.distance(eye) < 0.01 && cam.framing().1.distance(at) < 0.01);
+        let point = Vec3::new(120.0, 120.0, 27.0);
+        cam.aim_at(point);
+        assert_eq!(cam.framing().1, point);
+        assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
+    }
+
     /// #5098: Escape after a photo left the free camera on the last shot.
     /// The reset has to drop it and come back behind the avatar.
     #[test]
@@ -5791,6 +6124,241 @@ mod tests {
         assert!(cam.sit_camera.is_none());
         assert!(cam.position.distance(locked) > 1.0);
         assert!(cam.view().is_finite());
+    }
+
+    /// The demo's seat at `at` (`demo::sit_events`), its sit camera given
+    /// to `cam` as the app does.
+    fn sit_at(cam: &mut Camera, w: &mut World, at: u64) {
+        for event in crate::demo::sit_events(at) {
+            if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                w.main_region = Some(*handle);
+            }
+            if let Some(aurora_net::NetEvent::SitResponse {
+                object,
+                camera_eye,
+                camera_at,
+                force_mouselook,
+                ..
+            }) = w.apply(event)
+            {
+                cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
+            }
+        }
+    }
+
+    /// Our avatar on a seat with a camera of its own: a sit camera, and with
+    /// `scripted` a follow camera over it.
+    fn on_a_seat_with_its_camera(scripted: bool, s: &CameraSettings) -> (Camera, World) {
+        let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+        w.agent_id = crate::demo::DEMO_AGENT;
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, s);
+        assert_eq!(cam.seat(), None, "standing");
+        for at in [250, 300] {
+            sit_at(&mut cam, &mut w, at);
+        }
+        if scripted {
+            for event in demo::sit_follow_events(320, w.main_region.expect("seat region"), w.agent.position) {
+                w.apply(event);
+            }
+        }
+        settle(&mut cam, &mut w, s);
+        assert!(cam.seat().is_some(), "seated");
+        assert_eq!(cam.mode == CameraMode::Follow, scripted);
+        assert!(cam.photo_camera_locked(w.scripted_camera.has_active()));
+        (cam, w)
+    }
+
+    /// The camera and its focus are `s`'s, in the avatar's frame.
+    fn shows_the_preset(cam: &Camera, w: &World, s: &CameraSettings) -> bool {
+        let (camera, focus) = cam.current_offsets(&w.agent);
+        camera.distance(s.camera_offset()) < 0.05 && focus.distance(s.focus_offset()) < 0.05
+    }
+
+    /// A preset from the side of the avatar.
+    fn side_preset() -> CameraSettings {
+        CameraSettings {
+            preset: CameraPreset::Custom,
+            camera_offset: [1.0, 3.0, 0.5],
+            focus_offset: [0.0, 0.0, 0.4],
+            offset_scale: 1.0,
+            smoothing: 0.0,
+            ..Default::default()
+        }
+    }
+
+    /// #6937: a camera preset the user chooses shows on a seat that has a
+    /// camera of its own, turns with the seat and outlives a movement key;
+    /// Escape gives the seat's camera back, and so does any other reset.
+    #[test]
+    fn issue_6937_a_preset_shows_on_a_seat_and_escape_returns_its_camera() {
+        for scripted in [false, true] {
+            let s = CameraSettings {
+                smoothing: 0.0,
+                ..Default::default()
+            };
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            let own = (cam.position, cam.target);
+            let s = side_preset();
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.position.distance(own.0) < 0.05, "the settings alone leave the seat's camera");
+
+            for escape in [true, false] {
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    shows_the_preset(&cam, &w, &s),
+                    "scripted {scripted}: {:?}",
+                    cam.current_offsets(&w.agent)
+                );
+                // chosen again, or another one: still shown
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: chosen again");
+                // a movement key resets the camera to the preset, not to the seat's
+                cam.reset_view(&mut w.agent, &s, true, false, true, false);
+                settle(&mut cam, &mut w, &s);
+                assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: after a movement key");
+                if escape {
+                    cam.handle_reset_view(&mut w.agent, &s);
+                } else {
+                    cam.reset_to_defaults(&mut w.agent, &s);
+                }
+                settle(&mut cam, &mut w, &s);
+                assert_eq!(cam.mode == CameraMode::Follow, scripted);
+                assert!(
+                    cam.position.distance(own.0) < 0.05 && cam.target.distance(own.1) < 0.05,
+                    "scripted {scripted}, escape {escape}: the seat's camera, not {:?}",
+                    cam.position
+                );
+            }
+
+            // the seat turns: the preset turns with it
+            cam.show_preset(&mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            let before = cam.position;
+            let me = w.objects.index_of_uuid(&w.agent_id).expect("our avatar");
+            let seat = w.objects.parent_of(w.objects.get(me).expect("our avatar")).expect("the seat");
+            w.objects.get_mut(seat).expect("the seat").rotation *= Quat::from_rotation_z(0.8);
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.position.distance(before) > 1.0, "scripted {scripted}: the camera did not turn");
+            assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: with the seat");
+        }
+    }
+
+    /// Turning around the avatar, then Escape, then the preset again: the
+    /// preset, not turned nor tilted by what came before, whichever camera
+    /// the seat has.
+    #[test]
+    fn issue_6937_a_preset_chosen_again_forgets_the_orbit() {
+        for scripted in [false, true] {
+            let s = side_preset();
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            for escape in [true, false] {
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                cam.orbit_drag(120.0, 90.0, 1.0, &mut w.agent);
+                settle(&mut cam, &mut w, &s);
+                assert!(!shows_the_preset(&cam, &w, &s), "scripted {scripted}: the drag did nothing");
+                if escape {
+                    cam.handle_reset_view(&mut w.agent, &s);
+                    settle(&mut cam, &mut w, &s);
+                }
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    shows_the_preset(&cam, &w, &s),
+                    "scripted {scripted}, escape {escape}: orbit {:.2}, pitch {:.2}",
+                    cam.orbit_yaw,
+                    cam.pitch
+                );
+            }
+        }
+    }
+
+    /// The preset holds for the seat it was chosen on: a seat's camera is
+    /// back at the next one, standing up ends it too.
+    #[test]
+    fn issue_6937_a_new_seat_starts_with_its_own_camera() {
+        let s = side_preset();
+        let (mut cam, mut w) = on_a_seat_with_its_camera(false, &s);
+        let own = cam.position;
+        cam.show_preset(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(shows_the_preset(&cam, &w, &s));
+        // stood up, then sat down again
+        let me = w.objects.index_of_uuid(&w.agent_id).expect("our avatar");
+        let parent = std::mem::take(&mut w.objects.get_mut(me).expect("our avatar").parent_id);
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.seat(), None, "standing");
+        w.objects.get_mut(me).expect("our avatar").parent_id = parent;
+        sit_at(&mut cam, &mut w, 300);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.seat().is_some());
+        assert!(cam.position.distance(own) < 0.05, "the seat's own camera, not {:?}", cam.position);
+    }
+
+    /// RLVa's `@setcam_unlock` keeps the focus on the avatar
+    /// (LLAgentCamera::updateCamera, Firestorm), where the seat's camera
+    /// always wins over a preset: the preset neither shows under it nor
+    /// outlives its arrival.
+    #[test]
+    fn issue_6937_rlva_holds_the_seats_camera_over_a_preset() {
+        for scripted in [false, true] {
+            for already_shown in [false, true] {
+                let s = side_preset();
+                let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+                let own = cam.position;
+                if already_shown {
+                    cam.show_preset(&mut w.agent, &s);
+                    settle(&mut cam, &mut w, &s);
+                    assert!(shows_the_preset(&cam, &w, &s));
+                }
+                rlva_command(&mut w, "@setcam_unlock=n");
+                assert!(w.rlva.camera_value("setcam_unlock").is_some());
+                if !already_shown {
+                    cam.show_preset(&mut w.agent, &s);
+                }
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(own) < 0.05,
+                    "scripted {scripted}, shown {already_shown}: the seat's camera, not {:?}",
+                    cam.position
+                );
+            }
+        }
+    }
+
+    /// #6937: on a seat with a camera of its own (a sit camera, then a
+    /// scripted follow camera), the photo mode's shot is shown when it is put
+    /// back, and Escape still returns the seat's camera.
+    #[test]
+    fn issue_6937_a_shot_put_back_on_a_seat_shows_and_escape_returns_its_camera() {
+        for scripted in [false, true] {
+            let s = CameraSettings::default();
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            let seat = cam.seat();
+            let own = (cam.position, cam.target);
+            let (eye, at) = (own.1 + Vec3::new(1.5, -2.0, 0.5), own.1 + Vec3::Z * 0.2);
+            for _ in 0..2 {
+                cam.set_view(eye, at, &mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(eye) < 0.01,
+                    "scripted {scripted}: the shot, not {:?}",
+                    cam.position
+                );
+                assert!(cam.target.distance(at) < 0.01);
+                assert_eq!(cam.seat(), seat, "still on the seat");
+                cam.handle_reset_view(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(own.0) < 0.05 && cam.target.distance(own.1) < 0.05,
+                    "scripted {scripted}: Escape gives the seat's camera back, not {:?}",
+                    cam.position
+                );
+            }
+        }
     }
 
     #[test]
@@ -8033,6 +8601,538 @@ mod tests {
         camera.change_to_mouselook(&mut world.agent, &s, false);
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(camera.first_person_view(), "instant entry has no approach to wait for");
+    }
+
+    /// Megapahit's CAMERA_MODE_OTS: mouselook entered with the
+    /// over-the-shoulder setting keeps mouselook's controls, puts the camera
+    /// behind the shoulder in the aim's frame and keeps the avatar shown;
+    /// without the setting, mouselook is the first-person view again.
+    #[test]
+    fn over_the_shoulder_mouselook_sits_behind_the_shoulder_and_keeps_the_avatar() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        // the wheel's zoom into the head (and RLVa) stays first person
+        camera.change_to_mouselook(&mut world.agent, &s, false);
+        assert!(camera.mouselook() && !camera.shoulder_view());
+        camera.change_to_default(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        // M
+        camera.toggle_mouselook(&mut world.agent, &s);
+        assert!(camera.mouselook() && camera.shoulder_view());
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            if camera.anim.is_none() {
+                break;
+            }
+        }
+        assert!(camera.anim.is_none(), "the transition ends");
+        assert!(!camera.first_person_view(), "the avatar stays shown");
+        let expect = |camera: &Camera, world: &World| {
+            let aim = camera.aim_rotation(&world.agent);
+            (
+                camera.avatar.root + aim * Vec3::new(-s.ots_distance, s.ots_side, s.ots_height),
+                camera.avatar.root + aim * Vec3::new(s.ots_focus_distance, s.ots_side * 0.3, s.ots_height * 0.5),
+            )
+        };
+        let (eye, focus) = expect(&camera, &world);
+        assert!(camera.position.abs_diff_eq(eye, 1e-3), "{:?} {eye:?}", camera.position);
+        assert!(camera.target.abs_diff_eq(focus, 1e-3), "{:?} {focus:?}", camera.target);
+        // behind the avatar's aim and over its right shoulder
+        let back = camera.position - camera.avatar.root;
+        assert!(back.dot(world.agent.forward()) < -2.0, "{back:?}");
+        assert!(back.dot(world.agent.forward().cross(Vec3::Z)) > 0.4, "right shoulder: {back:?}");
+
+        // the camera swings round the avatar with the aim
+        world.agent.yaw += std::f32::consts::FRAC_PI_2;
+        world.agent.pitch = 0.3;
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        let (eye, focus) = expect(&camera, &world);
+        assert!(camera.position.abs_diff_eq(eye, 1e-3), "{:?} {eye:?}", camera.position);
+        assert!(camera.target.abs_diff_eq(focus, 1e-3), "{:?} {focus:?}", camera.target);
+        assert!(
+            camera.position.z < camera.avatar.root.z + s.ots_height,
+            "looking up lowers the camera"
+        );
+
+        // a forced first person (RLVa @setcam_mode=mouselook) leaves the shoulder
+        camera.change_to_mouselook(&mut world.agent, &s, false);
+        assert!(camera.mouselook() && !camera.shoulder_view());
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.first_person_view());
+
+        camera.toggle_mouselook(&mut world.agent, &s);
+        assert!(!camera.mouselook() && !camera.shoulder_view());
+        let plain = CameraSettings {
+            over_the_shoulder: false,
+            ..s.clone()
+        };
+        camera.toggle_mouselook(&mut world.agent, &plain);
+        camera.update(&mut world, &plain, &frame(1.0 / 60.0));
+        assert!(
+            camera.mouselook() && !camera.shoulder_view(),
+            "the switch off: M is first person again"
+        );
+    }
+
+    /// RLVa holding the camera nearer than the shoulder offset asks for the
+    /// first-person view; a looser limit leaves the shoulder alone.
+    #[test]
+    fn rlva_distance_limits_shorter_than_the_shoulder_give_the_first_person_view() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        // with the defaults the offset is 3.08 m and the head 0.65 m above
+        // the root: 3.3 m is past the offset but short of the reach at
+        // some pitch, so it gives the first person too
+        for (limit, shoulder) in [(10.0, true), (3.3, false), (1.0, false)] {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            settle(&mut camera, &mut world, &s);
+            camera.toggle_mouselook(&mut world.agent, &s);
+            rlva_command(&mut world, &format!("@setcam_avdistmax:{limit}=n"));
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            assert!(camera.mouselook());
+            assert_eq!(camera.shoulder_view(), shoulder, "limit {limit}");
+        }
+    }
+
+    /// The way from the shoulder to the eyes keeps to the limit when the
+    /// avatar is taken away from the camera meanwhile (a seat that moves it).
+    #[test]
+    fn an_rlva_distance_limit_holds_on_the_way_from_the_shoulder_to_the_eyes() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:10=n");
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        camera.change_to_mouselook(&mut world.agent, &s, true);
+        world.agent.position += Vec3::X * 40.0;
+        let mut frames = 0;
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            if camera.anim.is_none() {
+                break;
+            }
+            frames += 1;
+            let distance = camera.position.distance(camera.posed_head(&frame(1.0 / 60.0)));
+            assert!(distance <= 10.01, "{distance} m on frame {frames}");
+        }
+        assert!(frames > 5 && camera.first_person_view());
+    }
+
+    #[test]
+    fn shoulder_to_first_person_keeps_the_avatar_visible_during_the_transition() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        camera.change_to_mouselook(&mut world.agent, &s, true);
+        assert!(camera.anim.is_some());
+        assert!(!camera.first_person_view(), "the shoulder is still behind the avatar");
+        assert!(!camera.shoulder_view() && camera.at_or_leaving_shoulder());
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            if camera.anim.is_none() {
+                break;
+            }
+            assert!(!camera.first_person_view());
+        }
+        assert!(camera.first_person_view(), "the eyes are reached only at the end");
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(!camera.at_or_leaving_shoulder());
+    }
+
+    /// A 360° capture started while the camera goes from the shoulder back
+    /// to the third person is still taken from a place of the shoulder's.
+    #[test]
+    fn the_way_out_of_the_shoulder_is_still_its_place() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        for to_eyes in [false, true] {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            settle(&mut camera, &mut world, &s);
+            assert!(!camera.placed_by_shoulder());
+            camera.toggle_mouselook(&mut world.agent, &s);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.placed_by_shoulder());
+            if to_eyes {
+                camera.change_to_mouselook(&mut world.agent, &s, true);
+            } else {
+                camera.toggle_mouselook(&mut world.agent, &s);
+            }
+            assert!(camera.anim.is_some() && camera.placed_by_shoulder(), "to the eyes: {to_eyes}");
+            settle(&mut camera, &mut world, &s);
+            assert!(!camera.placed_by_shoulder(), "arrived, to the eyes: {to_eyes}");
+        }
+        // a strong smoothing goes on once the glide has ended
+        let s = CameraSettings { smoothing: 30.0, ..s };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        let mut trailing = 0;
+        for _ in 0..20_000 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            let left = camera.smoothing_last_global.distance(camera.smoothing_goal_global);
+            if camera.anim.is_none() {
+                assert_eq!(camera.placed_by_shoulder(), left > SMOOTHING_ARRIVED, "{left} m left");
+                trailing += usize::from(left > SMOOTHING_ARRIVED);
+            }
+        }
+        assert!(trailing > 30, "{trailing}");
+        assert!(!camera.placed_by_shoulder());
+    }
+
+    /// Back to a script's follow camera, the place is the shoulder's until
+    /// that camera rests, also when the script lets go of it on the way; a
+    /// free camera's view, and the way back from it, are not.
+    #[test]
+    fn a_scripts_camera_leaves_the_shoulder_when_it_rests() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let source = Uuid::from_u128(123);
+        // out of the shoulder view, with the follow camera of `extra`
+        let out = |extra: &[(i32, f32)]| {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            let mut params = vec![(12, 1.0), (7, 12.0), (5, 1.0), (11, 0.0)];
+            params.extend_from_slice(extra);
+            script(&mut world, source, params);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.mode == CameraMode::Follow && !camera.placed_by_shoulder());
+            camera.toggle_mouselook(&mut world.agent, &s);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.shoulder_view());
+            let shoulder = camera.position;
+            camera.toggle_mouselook(&mut world.agent, &s);
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            assert!(camera.mode == CameraMode::Follow && camera.placed_by_shoulder());
+            (world, camera, shoulder)
+        };
+
+        let (mut world, mut camera, shoulder) = out(&[]);
+        for _ in 0..30 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        }
+        assert!(camera.placed_by_shoulder(), "half a second into a one second lag");
+        for _ in 0..3_000 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        }
+        assert!(!camera.placed_by_shoulder(), "at rest");
+        assert!(camera.position.distance(shoulder) > 1.0);
+
+        // held where it was, with no place of the script's own
+        let (mut world, mut camera, shoulder) = out(&[(21, 1.0)]);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.position.distance(shoulder) < 0.01 && camera.placed_by_shoulder());
+
+        // the script lets go: the glide to the third person starts there
+        let (mut world, mut camera, _) = out(&[]);
+        world.scripted_camera.deactivate(source);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.mode == CameraMode::ThirdPerson && camera.placed_by_shoulder());
+        settle(&mut camera, &mut world, &s);
+        assert!(!camera.placed_by_shoulder());
+
+        // a free camera over it shows its own place; the follow camera's is
+        // still the shoulder's on the return
+        let (mut world, mut camera, _) = out(&[(21, 1.0)]);
+        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        assert!(camera.placed_by_shoulder(), "the place shown is still the shoulder's");
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(
+            camera.mode == CameraMode::Follow && !camera.placed_by_shoulder(),
+            "the free camera's own view"
+        );
+        camera.free = None;
+        assert!(!camera.placed_by_shoulder(), "still the free camera's place");
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(
+            camera.mode == CameraMode::Follow && camera.placed_by_shoulder(),
+            "back to the script's camera"
+        );
+
+        // a free camera on the way to the third person
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.placed_by_shoulder());
+        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(!camera.placed_by_shoulder(), "the free camera's own view");
+        camera.end_free(&s);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.anim.is_some() && !camera.placed_by_shoulder(), "the way back from it");
+    }
+
+    /// The avatar's own height counts from the frame it changes in.
+    #[test]
+    fn the_shoulders_reach_is_measured_on_this_frames_avatar() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.0,
+            hover_affects_camera: false,
+            ..Default::default()
+        };
+        let mut world = hover_world(false);
+        rlva_command(&mut world, "@setcam_avdistmax:50=n");
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        let before = camera.shoulder_reach;
+        world.hover_height.preview(1.5);
+        let f = frame(1.0 / 60.0);
+        camera.update(&mut world, &s, &f);
+        assert!(camera.shoulder_reach > before + 1.0, "{} after {before}", camera.shoulder_reach);
+        let expected = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + camera.posed_head(&f).distance(camera.avatar.root);
+        assert!(
+            (camera.shoulder_reach - expected).abs() < 1e-3,
+            "{} not {expected}",
+            camera.shoulder_reach
+        );
+    }
+
+    /// M out of the shoulder view: the camera goes back from where it is,
+    /// never through the avatar's head.
+    #[test]
+    fn leaving_the_shoulder_view_starts_from_the_camera_shown() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        let behind = camera.position;
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        let head = camera.avatar.root + Vec3::Z * HEAD_HEIGHT;
+        let (mut last, nearest) = (camera.position, camera.position.distance(head).min(behind.distance(head)));
+        camera.toggle_mouselook(&mut world.agent, &s);
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            assert!(camera.position.distance(last) < 0.5, "{:?} -> {:?}", last, camera.position);
+            assert!(camera.position.distance(head) > nearest - 0.2, "{:?}", camera.position);
+            last = camera.position;
+        }
+        assert!(camera.position.abs_diff_eq(behind, 0.05), "{:?} {behind:?}", camera.position);
+    }
+
+    /// The eye a 360° capture keeps from the shoulder is measured itself:
+    /// neither a shorter shoulder offset nor the origin's limit lets it past.
+    #[test]
+    fn a_view_kept_from_the_shoulder_is_held_to_both_rlva_limits() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        let eye = camera.position;
+        let (head, origin) = camera.rlva_distances();
+        assert!(!camera.shoulder_eye_refused(&world.rlva, eye), "RLVa off");
+        for (name, limit, refused) in [
+            ("setcam_avdistmax", head + 0.5, false),
+            ("setcam_avdistmax", head - 0.5, true),
+            ("setcam_avdistmin", head - 0.5, false),
+            ("setcam_avdistmin", head + 0.5, true),
+            ("setcam_origindistmax", origin + 0.5, false),
+            ("setcam_origindistmax", origin * 0.5, true),
+        ] {
+            let rule = format!("{name}:{limit}");
+            rlva_command(&mut world, &format!("@{rule}=n"));
+            // a shoulder now set closer changes nothing for that eye
+            let closer = CameraSettings {
+                ots_distance: 0.1,
+                ..s.clone()
+            };
+            camera.update(&mut world, &closer, &frame(1.0 / 60.0));
+            assert_eq!(camera.shoulder_eye_refused(&world.rlva, eye), refused, "{rule}");
+            rlva_command(&mut world, &format!("@{rule}=y"));
+        }
+        // with a limit on the origin too, that one alone holds the camera
+        rlva_command(
+            &mut world,
+            &format!("@setcam_avdistmax:{}=n,setcam_origindistmax:{}=n", head - 0.5, origin + 0.5),
+        );
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(!camera.shoulder_eye_refused(&world.rlva, eye));
+    }
+
+    /// A border crossing moves everything at once: a limit far enough for the
+    /// shoulder view does not take the crossing for a distance.
+    #[test]
+    fn a_border_crossing_keeps_the_shoulder_view_under_an_rlva_limit() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:10=n");
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        let delta = Vec3::X * -256.0;
+        camera.shift(delta);
+        world.agent.position += delta;
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.shoulder_view());
+    }
+
+    /// The simulator's plane holds the shoulder camera as it holds the view
+    /// behind the avatar, and lets it back out once it is gone.
+    #[test]
+    fn the_simulator_plane_keeps_the_shoulder_camera_in_front_of_a_wall() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..constrained()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        world.agent.yaw = 0.0;
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view() && camera.position.x < 126.0, "{:?}", camera.position);
+        // a wall at x = 126.5 facing +x, the avatar on its positive side
+        camera.set_collide_plane(Vec4::new(1.0, 0.0, 0.0, 126.5), &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view() && camera.position.x > 126.5, "{:?}", camera.position);
+        camera.set_collide_plane(Vec4::ZERO, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.position.x < 126.0, "{:?}", camera.position);
+    }
+
+    /// A limit that comes with a forced first person, or during the glide to
+    /// the eyes or to the shoulder, puts the camera at the eyes at once.
+    #[test]
+    fn an_rlva_limit_ends_the_glide_from_the_shoulder() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        for (settled, forced, frames) in [(true, true, 0), (true, true, 5), (true, false, 0), (false, false, 5)] {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            settle(&mut camera, &mut world, &s);
+            camera.toggle_mouselook(&mut world.agent, &s);
+            if settled {
+                settle(&mut camera, &mut world, &s);
+            }
+            if forced {
+                camera.change_to_mouselook(&mut world.agent, &s, true);
+            }
+            for _ in 0..frames {
+                camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            }
+            assert!(!camera.shoulder_refused(&world.rlva));
+            rlva_command(&mut world, "@setcam_avdistmax:1=n");
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            let head = camera.posed_head(&frame(0.0));
+            let case = (settled, forced, frames);
+            assert!(camera.shoulder_refused(&world.rlva) && camera.first_person_view(), "{case:?}");
+            assert!(
+                camera.position.distance(head) <= 1.0,
+                "{case:?}: {:?} from {head:?}",
+                camera.position
+            );
+        }
+    }
+
+    /// Sitting down in the frame the limit comes: the seat takes the
+    /// avatar far from where it stood, and the camera is at its eyes at once.
+    #[test]
+    fn a_seat_taken_with_an_rlva_limit_does_not_glide_from_the_shoulder() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(60.0, 60.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        let mut world = hover_world(true);
+        world.agent.yaw = 0.0;
+        rlva_command(&mut world, "@setcam_avdistmax:1=n");
+        for n in 0..40 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            let head = camera.posed_head(&frame(1.0 / 60.0));
+            assert!(
+                camera.position.distance(head) <= 1.0,
+                "frame {n}: {:?} from {head:?}",
+                camera.position
+            );
+        }
+    }
+
+    #[test]
+    fn terrain_cannot_push_a_shoulder_camera_past_the_rlva_limit() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        let mut world = hover_world(false);
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:4=n");
+        let floor = world.agent.position.z + 5.0;
+        world
+            .regions
+            .get_mut(&world.main_region.unwrap())
+            .unwrap()
+            .heightmap
+            .heights
+            .fill(floor);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.shoulder_view());
+        let head = camera.posed_head(&frame(0.0));
+        assert!(camera.position.distance(head) <= 4.001, "{:?} from {head:?}", camera.position);
     }
 
     #[test]

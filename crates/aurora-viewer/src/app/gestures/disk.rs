@@ -11,8 +11,9 @@
 //! The gesture assets of the disk cache. LLAssetStorage::getAssetData (Second
 //! Life viewer, indra/llmessage/llassetstorage.cpp) looks there before it
 //! downloads (`findInCacheAndInvokeCallback`): an asset id never changes
-//! content. The files are read and written on one thread of their own, so
-//! that a gesture does not wait behind the scene's decodes.
+//! content on its grid, and each grid has its own files here
+//! (`cache::grid_store`). The files are read and written on one thread of
+//! their own, so that a gesture does not wait behind the scene's decodes.
 use aurora_assets::gesture::Gesture;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::path::{Path, PathBuf};

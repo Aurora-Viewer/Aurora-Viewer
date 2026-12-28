@@ -854,6 +854,26 @@ pub enum NetEvent {
         handle: RegionHandle,
         objects: Vec<ObjectUpdate>,
     },
+    /// Objects the region has only named by local id and CRC, read from the
+    /// object cache: `ObjectUpdates` follows for one the region sends itself.
+    SavedObjects {
+        handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// Objects the region had sent and has only named again, by local id and
+    /// CRC: nothing of them has changed. Just before the `ObjectUpdates` that
+    /// repeats them from the object cache.
+    ObjectsUnchanged {
+        handle: RegionHandle,
+        local_ids: Vec<u32>,
+    },
+    /// What the region has at local ids of the `NetCommand::CheckObjects` of
+    /// this number, just before the `ObjectUpdates` of the same message.
+    ObjectsAnswered {
+        handle: RegionHandle,
+        check: u64,
+        objects: Vec<ObjectUpdate>,
+    },
     TerseUpdates {
         handle: RegionHandle,
         updates: Vec<TerseUpdate>,
@@ -1452,6 +1472,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,
@@ -1682,8 +1710,11 @@ pub enum NetEvent {
         compile: Option<crate::scripts::CompileTarget>,
     },
     /// ObjectPhysicsProperties (event queue): physics shape and material
-    /// values of selected prims.
-    PhysicsProperties(Vec<(u32, crate::build::PhysicsParams)>),
+    /// values of selected prims, by their local ids in region `handle`.
+    PhysicsProperties {
+        handle: RegionHandle,
+        prims: Vec<(u32, crate::build::PhysicsParams)>,
+    },
     /// ParcelProperties answering a ParcelPropertiesRequest of the build
     /// tools (sequence ≥ 1, LLViewerParcelMgr's selection), any region.
     SelectedParcel {
@@ -1969,6 +2000,15 @@ pub enum NetCommand {
         handle: RegionHandle,
         local_ids: Vec<u32>,
     },
+    /// Which objects the region has at these local ids, asked before one is
+    /// paid or bought (RequestMultipleObjects). `NetEvent::ObjectsAnswered`
+    /// has what the region sends for them. The last question alone waits for
+    /// an answer, by its number (`check`), and each local id is answered once.
+    CheckObjects {
+        handle: RegionHandle,
+        check: u64,
+        local_ids: Vec<u32>,
+    },
     TeleportHome,
     /// The teleport screen's Cancel (LLAgent::teleportCancel): TeleportCancel
     /// to the region we are leaving. The simulator may ignore it or get it
@@ -2185,8 +2225,10 @@ pub enum NetCommand {
         experience: Uuid,
         body: aurora_llsd::Llsd,
     },
-    /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
+    /// Touch an object of a region (ObjectGrab + ObjectDeGrab), like a left
+    /// click in SL.
     Touch {
+        handle: RegionHandle,
         local_id: u32,
     },
     ObjectGrab {

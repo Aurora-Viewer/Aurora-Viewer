@@ -165,6 +165,10 @@ fn forget_learned() {
     }
 }
 
+/// How winit names a key of the numeric keypad ("Numpad1"), whatever the
+/// interface's language.
+pub const NUMPAD: &str = "Numpad";
+
 fn key_label(k: &str) -> String {
     key_label_on(k, cfg!(target_os = "macos"))
 }
@@ -176,7 +180,7 @@ fn key_label_on(k: &str, mac: bool) -> String {
         "ShiftLeft" | "ShiftRight" => return aurora_i18n::tr!("keybinds-shift").into(),
         _ => {}
     }
-    if !k.starts_with(aurora_i18n::tr!("common-numpad"))
+    if !k.starts_with(NUMPAD)
         && let Some(l) = learned(k)
     {
         return l;
@@ -231,7 +235,7 @@ fn key_label_on(k: &str, mac: bool) -> String {
     if let Some(d) = k.strip_prefix("Digit") {
         return d.into();
     }
-    if let Some(d) = k.strip_prefix(aurora_i18n::tr!("common-numpad")) {
+    if let Some(d) = k.strip_prefix(NUMPAD) {
         return aurora_i18n::tr!("keybinds-numpad-6", d = d.to_string());
     }
     k.into()
@@ -525,6 +529,7 @@ pub enum Action {
     Search,
     Performance,
     Preferences,
+    CommandSearch,
     /// Hide or show the interface (Firestorm's View › Show User Interface,
     /// Alt+Shift+U, `View.ToggleUI`).
     ToggleInterface,
@@ -951,6 +956,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::Search, aurora_i18n::tr!("search-title")),
                     (Action::Performance, aurora_i18n::tr!("common-performance")),
                     (Action::Preferences, aurora_i18n::tr!("common-preferences")),
+                    (Action::CommandSearch, aurora_i18n::tr!("command-search-title")),
                     (Action::ToggleInterface, aurora_i18n::tr!("keybinds-hide-interface")),
                     (Action::ToggleUiFeature, aurora_i18n::tr!("keybinds-ui-feature")),
                     (Action::HoverTips, aurora_i18n::tr!("ui-options-hover-tips")),
@@ -1477,6 +1483,7 @@ impl KeyBindings {
             (Action::Search, [kmod(K::KeyF, true, false), None]),
             (Action::Performance, [kmod(K::Digit1, true, true), None]),
             (Action::Preferences, [kmod(K::KeyP, true, false), None]),
+            (Action::CommandSearch, [kmod(K::KeyP, true, true), None]),
             // menu_viewer.xml: Show User Interface, shortcut="alt|shift|U"
             (Action::ToggleInterface, [kalt(K::KeyU, false, true), None]),
             // menu_viewer.xml: Rendering Features › UI, shortcut="control|alt|F1",
@@ -2309,7 +2316,8 @@ impl KeyBindings {
     /// binding without modifiers when neither Ctrl nor Alt is held.
     pub fn triggered(&self, input: &Input, m: Mods) -> Option<Action> {
         let exact = self.map.iter().find(|(a, bs)| {
-            !is_held(*a)
+            *a != Action::CommandSearch
+                && !is_held(*a)
                 && !is_chat(*a)
                 && !is_inventory(*a)
                 && bs
@@ -2326,12 +2334,19 @@ impl KeyBindings {
         self.map
             .iter()
             .find(|(a, bs)| {
-                !is_held(*a)
+                *a != Action::CommandSearch
+                    && !is_held(*a)
                     && !is_chat(*a)
                     && !is_inventory(*a)
                     && bs.iter().flatten().any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift)
             })
             .map(|(a, _)| *a)
+    }
+
+    /// The palette must yield to an existing action.
+    pub(crate) fn command_search_key(&self, input: Input, mods: Mods) -> bool {
+        let binding = Binding::captured(input, mods);
+        self.get(Action::CommandSearch).contains(&Some(binding.clone())) && self.rivals(Action::CommandSearch, &binding).is_empty()
     }
 
     /// A menu/window action owns the press, including a key held before
@@ -2364,6 +2379,7 @@ impl KeyBindings {
             && !self.map.iter().any(|(a, bs)| {
                 *a != Action::Up
                     && *a != Action::HudDrag
+                    && *a != Action::CommandSearch
                     && !is_chat(*a)
                     && !is_inventory(*a)
                     && bs.iter().flatten().any(|b| &b.input == input && b.ctrl && !b.alt && !b.shift)
@@ -2408,6 +2424,17 @@ mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
 
+    /// The keypad's digits are known by winit's own name, in any language.
+    #[test]
+    fn a_keypad_digit_is_named_apart_from_the_top_rows() {
+        for code in [KeyCode::Numpad0, KeyCode::Numpad1, KeyCode::Numpad9] {
+            let name = format!("{code:?}");
+            assert!(name.starts_with(NUMPAD));
+            assert_ne!(key_label(&name), name, "its raw name");
+            assert_ne!(key_label(&name), name[NUMPAD.len()..], "a top row digit");
+        }
+    }
+
     /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
     /// its hold instead of reaching Close Window or a command key. A HUD
     /// drag key held in a text field keeps repeating there.
@@ -2434,6 +2461,28 @@ mod tests {
             assert_eq!(key_label_on(key, true), "⌥ Option");
             assert_eq!(key_label_on(key, false), "ALT");
         }
+    }
+
+    #[test]
+    fn command_search_shortcut_yields_to_an_existing_action() {
+        let mut bindings = KeyBindings::default();
+        let default = bindings.get(Action::CommandSearch)[0].clone().unwrap();
+        let mods = Mods {
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        };
+        assert!(bindings.command_search_key(default.input.clone(), mods));
+        assert_eq!(bindings.triggered(&default.input, mods), None);
+        bindings.set(Action::Search, 0, Some(default.clone()));
+        assert!(!bindings.command_search_key(default.input.clone(), mods));
+        assert_eq!(bindings.triggered(&default.input, mods), Some(Action::Search));
+        bindings.set(
+            Action::CommandSearch,
+            0,
+            Some(Binding::captured(Input::key(KeyCode::F8), Mods::default())),
+        );
+        assert!(bindings.command_search_key(Input::key(KeyCode::F8), Mods::default()));
     }
 
     /// LLKeyboard names KEY_HOME "Home" (indra/llwindow/llkeyboard.cpp).
@@ -2520,7 +2569,7 @@ mod tests {
             let mut down = HashSet::from([input.clone(), other.clone()]);
             for _ in 0..3 {
                 assert_eq!(
-                    Shortcut::take_native_key(&key, code, ctrl, false, false, &mut down),
+                    Shortcut::take_native_key(&key, code, ctrl, false, false, false, &mut down),
                     Some(Shortcut::History(history))
                 );
                 assert_eq!(down, HashSet::from([other.clone()]));
@@ -2546,7 +2595,10 @@ mod tests {
             },
         ] {
             let mut down = HashSet::from([input.clone()]);
-            assert_eq!(Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, &mut down), None);
+            assert_eq!(
+                Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, false, &mut down),
+                None
+            );
             assert!(down.contains(&input));
         }
         let mut down = HashSet::from([Input::key(KeyCode::KeyZ)]);
@@ -2558,6 +2610,7 @@ mod tests {
                     ctrl: true,
                     ..Default::default()
                 },
+                false,
                 false,
                 false,
                 &mut down,
