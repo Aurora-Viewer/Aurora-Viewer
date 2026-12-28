@@ -1562,6 +1562,12 @@ fn stopping_ends_a_reply_the_addon_does_not_read() {
     BufReader::new(stream.try_clone().expect("reader"))
         .read_line(&mut line)
         .expect("hello");
+    // (the hello is here before the connection's state is set back)
+    let greeted = std::time::Instant::now();
+    while !shared.status.lock().connected {
+        assert!(greeted.elapsed() < Duration::from_secs(5), "connected");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     shared.status.lock().shape_capable = true;
     *shared.shape.lock() = Some(shape::Outgoing {
         id: Uuid::from_u128(1),

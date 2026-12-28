@@ -326,27 +326,38 @@ fn collada_image(root: &Path, uri: &str) -> Result<(PathBuf, Option<PathBuf>), A
         Ok(found) => Ok((found, None)),
         // "file:///tex.png" for a file beside the .dae; a plain "/tex.png"
         // is that file only, never another one of the same name
-        Err(_) if uri.starts_with("file:") => relative_path(root, raw.trim_start_matches('/'))
-            .map(|found| {
-                // (as missing at this read: once back, whatever its date, it
-                // is noticed)
-                note_missing(&path);
-                (found, Some(path))
-            })
-            .map_err(|_| AssetError::invalid("texture resource not found")),
+        // (missing at this read: once there, whatever its date, it is noticed)
+        Err(_) if uri.starts_with("file:") => {
+            note_missing(&path);
+            let Ok(found) = relative_path(root, raw.trim_start_matches('/')) else {
+                note_missing(&beside(root, &path));
+                return Err(AssetError::invalid("texture resource not found"));
+            };
+            Ok((found, Some(path)))
+        }
         Err(_) => {
             note_missing(&path);
             Err(AssetError::invalid("texture resource not found"))
         }
     }
 }
+/// Where the file beside the .dae is, for a "file:" URI's full path.
+fn beside(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
 /// The files a Collada texture is watched at: the one read, with the full path
-/// it stands in for, or the path named while nothing is there (deleted, then a
-/// refresh: the mesh is loaded again once it is back).
+/// it stands in for, or every path it is looked for at while nothing is there
+/// (deleted, then a refresh: the mesh is loaded again once it is back).
 fn collada_watched(root: &Path, uri: &str) -> Vec<PathBuf> {
     match collada_image(root, uri) {
         Ok((path, missing)) => std::iter::once(path).chain(missing).collect(),
-        Err(_) => collada_named(uri).map(|(path, _)| root.join(path)).into_iter().collect(),
+        Err(_) => {
+            let Ok((path, _)) = collada_named(uri) else {
+                return Vec::new();
+            };
+            let beside = uri.starts_with("file:").then(|| beside(root, &path));
+            std::iter::once(root.join(&path)).chain(beside).collect()
+        }
     }
 }
 fn dependencies(doc: &Document, root: &Path, path: &Path) -> Vec<PathBuf> {
@@ -2923,7 +2934,20 @@ mod tests {
             let (read, before) = recording(|| collada_image_path(&root, &uri));
             assert!(read.is_err(), "{uri}: the error is shown");
             let watch = super::super::local::Watch::new(mesh_dependencies(&dae, &scene), &before);
-            assert_eq!(watch.paths.len(), 2, "{uri}: {:?}", watch.paths);
+            assert!(watch.paths.len() > 1, "{uri}: {:?}", watch.paths);
+            assert!(
+                before.iter().any(|(path, stamp)| *path == own && stamp.is_none()),
+                "{uri}: {before:?}"
+            );
+            // (the one beside the .dae, which a "file:" URI may also mean)
+            #[cfg(unix)]
+            if uri.starts_with("file:") {
+                let beside = root.join(own.strip_prefix("/").expect("full path"));
+                std::fs::create_dir_all(beside.parent().expect("folder")).expect("folders");
+                std::fs::copy(root.join("texture-demo.png"), &beside).expect("beside");
+                assert_ne!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: loaded again");
+                std::fs::remove_file(&beside).expect("gone again");
+            }
             assert_eq!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: nothing to load yet");
             std::fs::copy(root.join("texture-demo.png"), &own).expect("back");
             std::fs::File::options()
