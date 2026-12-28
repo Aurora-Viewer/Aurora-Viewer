@@ -1597,7 +1597,7 @@ mod tests {
         let mut photo = own.clone();
         photo.photo_held = Some(crate::snapshot::quality::boost(&mut photo));
         let mut stepped = own.clone();
-        let (steps, first) = draw_stepping::start(None, own.draw_distance, Duration::from_secs(20), Instant::now());
+        let (steps, first) = draw_stepping::start(None, own.draw_distance, Instant::now());
         (stepped.draw_stepping, stepped.draw_distance) = (Some(steps), first);
         let mut tuned = own.clone();
         let mut hold = autotune::Hold::new(&tuned);
@@ -1670,7 +1670,7 @@ mod tests {
                 hold.write(&mut settings, to);
                 settings.autotune_hold = Some(hold);
             }
-            let (steps, first) = draw_stepping::start(None, settings.draw_distance, Duration::from_secs(20), Instant::now());
+            let (steps, first) = draw_stepping::start(None, settings.draw_distance, Instant::now());
             (settings.draw_stepping, settings.draw_distance) = (Some(steps), first);
             Preset::High.apply(&mut settings);
             assert_eq!(settings.to_saved().draw_distance, high.draw_distance, "in the file, tuned {tuned}");
@@ -1691,15 +1691,14 @@ mod tests {
     /// by hand and drop the settings kept aside.
     #[test]
     fn the_draw_distance_steps_end_with_the_forced_safe_graphics() {
-        use crate::settings::draw_stepping::Stepping;
+        use crate::settings::draw_stepping::{Stepping, start};
         let (dir, queue, path) = files();
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
         let (user, step) = (256.0, 64.0);
         settings.draw_stepping = Some(Stepping {
-            user,
             step,
-            next: Instant::now(),
+            ..start(None, user, Instant::now()).0
         });
         settings.draw_distance = step;
         let (mut job, mut card) = (Job::default(), None);

@@ -927,11 +927,16 @@ pub struct Settings {
     pub start_region: String,
     pub draw_distance: f32,
     /// FSRenderFarClipStepping: after the login and a teleport to another
-    /// region, the draw distance starts at 32 m and doubles every
-    /// `draw_distance_stepping_interval` seconds (settings/draw_stepping.rs;
-    /// off).
+    /// region, the draw distance starts at 32 m and grows back to the
+    /// user's as the load allows (settings/draw_stepping.rs; off): doubling
+    /// every 2 s while the arrival is quiet and the frames fast, more slowly
+    /// while they are not, and stepping back one level when frames stay
+    /// heavy; after three step backs, the next heavy run ends the steps at
+    /// the user's distance, for Autotune.
     pub draw_distance_stepping: bool,
-    /// FSRenderFarClipSteppingInterval: 20 s, 5 to 30 (Debug Settings only).
+    /// FSRenderFarClipSteppingInterval: 20 s, 5 to 30 (Debug Settings only):
+    /// the pace of the steps while objects are still arriving or the frames
+    /// are slow (Firestorm's fixed pace).
     pub draw_distance_stepping_interval: u32,
     /// The steps under way; the file keeps the user's draw distance.
     #[serde(skip)]

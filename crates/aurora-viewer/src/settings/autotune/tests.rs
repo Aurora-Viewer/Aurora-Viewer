@@ -590,7 +590,7 @@ fn the_photo_quality_and_the_steps_keep_the_users_values() {
         },
     );
     s.autotune_hold = Some(h);
-    let (steps, value) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+    let (steps, value) = crate::settings::draw_stepping::start(None, s.draw_distance, Instant::now());
     s.draw_stepping = Some(steps);
     s.draw_distance = value;
     assert_eq!(s.to_saved().draw_distance, 256.0, "saved during the steps: the user's");
@@ -688,7 +688,7 @@ fn a_change_of_the_avatars_during_the_steps_is_the_users() {
             max_avatars: 8,
         },
     );
-    let (steps, value) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+    let (steps, value) = crate::settings::draw_stepping::start(None, s.draw_distance, Instant::now());
     s.draw_stepping = Some(steps);
     s.draw_distance = value;
     // the user sets 10 avatars in Preferences during the steps
@@ -704,6 +704,124 @@ fn a_change_of_the_avatars_during_the_steps_is_the_users() {
     h.restore(&mut s);
     assert_eq!(s.max_avatars, 10);
     assert_eq!(s.draw_stepping.map(|st| st.user), Some(256.0));
+}
+
+#[test]
+fn autotune_writes_again_once_the_steps_reach_the_users_distance() {
+    use crate::settings::draw_stepping::{Tick, begin, tick};
+    let mut s = Settings {
+        draw_distance: 256.0,
+        draw_distance_stepping: true,
+        ..Settings::default()
+    };
+    let t0 = Instant::now();
+    begin(&mut s, t0).expect("on");
+    let quiet = crate::settings::draw_stepping::Load {
+        waiting: 0,
+        gpu_ms: Some(8.0),
+        shadow_ms: Some(2.0),
+        fresh: true,
+        unknown: false,
+        apart: false,
+    };
+    // the steps climb (Autotune paused meanwhile) and end at 256 m, as the
+    // Firestorm's do: nothing holds the draw distance after the arrival
+    let mut t = Duration::ZERO;
+    while let Some(steps) = s.draw_stepping {
+        assert!(t <= Duration::from_secs(10), "the steps end in about 6 s");
+        match tick(steps, s.draw_distance, true, false, quiet, Duration::from_secs(20), t0 + t) {
+            Tick::Wait => {}
+            Tick::Hold(next) => s.draw_stepping = Some(next),
+            Tick::Step(next, value) => {
+                s.draw_stepping = Some(next);
+                s.draw_distance = value;
+            }
+            Tick::End(value) => {
+                s.draw_stepping = None;
+                s.draw_distance = value;
+            }
+        }
+        t += Duration::from_millis(100);
+    }
+    assert_eq!(s.draw_distance, 256.0);
+    let mut h = Hold::new(&s);
+    let max_avatars = s.max_avatars;
+    h.write(
+        &mut s,
+        Tuned {
+            draw_distance: 100.0,
+            max_avatars,
+        },
+    );
+    assert_eq!(s.draw_distance, 100.0, "Autotune writes again");
+    assert_eq!(h.user(&s).draw_distance, 256.0);
+    s.autotune_hold = Some(h);
+    assert_eq!(s.to_saved().draw_distance, 256.0);
+}
+
+#[test]
+fn autotune_writes_again_once_the_steps_give_up_on_a_heavy_distance() {
+    use crate::settings::draw_stepping::{Load, STEP_BACKS_MAX, Tick, begin, tick};
+    let mut s = Settings {
+        draw_distance: 256.0,
+        draw_distance_stepping: true,
+        ..Settings::default()
+    };
+    let t0 = Instant::now();
+    begin(&mut s, t0).expect("on");
+    // heavy from 128 m with 256 m saved: the climb never reaches the user's
+    // distance, so after its step backs it ends there and Autotune, paused
+    // until then, tunes the distance with the rest
+    let scene = |dd: f32| Load {
+        waiting: 0,
+        gpu_ms: Some(if dd >= 128.0 { 120.0 } else { 8.0 }),
+        shadow_ms: Some(if dd >= 128.0 { 60.0 } else { 2.0 }),
+        fresh: true,
+        unknown: false,
+        apart: false,
+    };
+    let mut backs = 0;
+    let mut t = Duration::ZERO;
+    while let Some(steps) = s.draw_stepping {
+        assert!(t <= Duration::from_secs(3600), "the steps end");
+        match tick(
+            steps,
+            s.draw_distance,
+            true,
+            false,
+            scene(s.draw_distance),
+            Duration::from_secs(20),
+            t0 + t,
+        ) {
+            Tick::Wait => {}
+            Tick::Hold(next) => s.draw_stepping = Some(next),
+            Tick::Step(next, value) => {
+                if value < s.draw_distance {
+                    backs += 1;
+                }
+                s.draw_stepping = Some(next);
+                s.draw_distance = value;
+            }
+            Tick::End(value) => {
+                s.draw_stepping = None;
+                s.draw_distance = value;
+            }
+        }
+        t += Duration::from_millis(100);
+    }
+    assert_eq!(backs, STEP_BACKS_MAX);
+    assert_eq!(s.draw_distance, 256.0, "the user's distance given back");
+    let mut h = Hold::new(&s);
+    let max_avatars = s.max_avatars;
+    h.write(
+        &mut s,
+        Tuned {
+            draw_distance: 96.0,
+            max_avatars,
+        },
+    );
+    assert_eq!(s.draw_distance, 96.0, "Autotune writes again");
+    assert_eq!(h.user(&s).draw_distance, 256.0);
 }
 
 #[test]
@@ -826,10 +944,12 @@ fn a_value_chosen_under_the_photo_quality_is_the_users_even_at_the_tuned_one() {
 #[test]
 fn the_photo_quality_during_the_steps_keeps_the_users_over_autotunes() {
     let mut s = Holds::new();
-    for event in [Event::Tune, Event::Arrive, Event::PhotoOn] {
+    for event in [Event::Tune, Event::Arrive] {
         s.on(event);
     }
     assert_eq!(s.0.draw_stepping.map(|st| st.step), Some(32.0));
+    s.on(Event::PhotoOn);
+    assert_eq!(s.0.draw_stepping, None, "the photo ends them (snapshot::quality::boost)");
     assert_eq!(Tuned::read(&s.0.to_saved()), USERS, "in the file");
     s.all_end();
     assert_eq!(Tuned::read(&s.0), USERS, "given back");
@@ -870,6 +990,7 @@ impl Holds {
         let s = Settings {
             draw_distance: USERS.draw_distance,
             max_avatars: USERS.max_avatars,
+            draw_distance_stepping: true,
             ..Settings::default()
         };
         Self(s, Instant::now())
@@ -888,7 +1009,7 @@ impl Holds {
     }
 
     fn on(&mut self, event: Event) {
-        use crate::settings::draw_stepping::{Tick, start, tick};
+        use crate::settings::draw_stepping::{Load, Tick, begin, tick};
         let Self(s, now) = self;
         match event {
             Event::Tune => {
@@ -898,8 +1019,7 @@ impl Holds {
             }
             // App::start_draw_stepping
             Event::Arrive => {
-                let (steps, value) = start(s.draw_stepping, s.draw_distance, Self::EVERY, *now);
-                (s.draw_stepping, s.draw_distance) = (Some(steps), value);
+                begin(s, *now);
             }
             // App::photo_quality
             Event::PhotoOn => s.photo_held = Some(crate::snapshot::quality::boost(s)),
@@ -914,8 +1034,17 @@ impl Holds {
             Event::Frame => {
                 *now += Self::EVERY;
                 if let Some(steps) = s.draw_stepping {
-                    match tick(steps, s.draw_distance, true, false, Self::EVERY, *now) {
+                    let quiet = Load {
+                        waiting: 0,
+                        gpu_ms: Some(2.0),
+                        shadow_ms: Some(0.5),
+                        fresh: true,
+                        unknown: false,
+                        apart: false,
+                    };
+                    match tick(steps, s.draw_distance, true, false, quiet, Self::EVERY, *now) {
                         Tick::Wait => {}
+                        Tick::Hold(next) => s.draw_stepping = Some(next),
                         Tick::Step(next, value) => (s.draw_stepping, s.draw_distance) = (Some(next), value),
                         Tick::End(value) => (s.draw_stepping, s.draw_distance) = (None, value),
                     }

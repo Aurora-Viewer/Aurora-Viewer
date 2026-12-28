@@ -367,13 +367,13 @@ mod tests {
 
     #[test]
     fn graphics_saved_captures_the_users_draw_distance_during_its_steps() {
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
         let mut s = Settings {
             draw_distance: 256.0,
             ..Settings::default()
         };
         let user = Saved::read(&s);
-        let (steps, first) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        let (steps, first) = crate::settings::draw_stepping::start(None, s.draw_distance, Instant::now());
         (s.draw_stepping, s.draw_distance) = (Some(steps), first);
         assert_ne!(Saved::read(&s), user);
         assert_eq!(Saved::capture_own(&s), user);
@@ -383,7 +383,7 @@ mod tests {
     /// with or without an Autotune that brought it down to 100 m.
     fn stepping_at(step: f32, tuned: bool) -> Settings {
         use crate::settings::autotune::{Hold, Tuned};
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
         let mut s = Settings {
             draw_distance: 256.0,
             ..Settings::default()
@@ -397,7 +397,7 @@ mod tests {
             hold.write(&mut s, to);
             s.autotune_hold = Some(hold);
         }
-        let (mut steps, _) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        let (mut steps, _) = crate::settings::draw_stepping::start(None, s.draw_distance, Instant::now());
         steps.step = step;
         (s.draw_stepping, s.draw_distance) = (Some(steps), step);
         s
