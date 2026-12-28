@@ -356,6 +356,7 @@ mod photo_isolate;
 mod photo_reel;
 mod phototools;
 mod physics_editor;
+mod picture_order;
 mod placed_lights;
 mod plate_click;
 mod pointing;
@@ -712,6 +713,8 @@ pub struct App {
     vr_walk_override: crate::camera::vr::WalkOverride,
     vr_follow_flags: Option<u32>,
     vr_revision: u64,
+    /// A teleport has just arrived (`FrameParams::exposure_cut`).
+    exposure_cut: bool,
     vr_reference_generation: Option<u64>,
     vr_focused: bool,
     vr_toggle: bool,
@@ -1446,6 +1449,8 @@ pub struct App {
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
     busy_pause: busy_pause::BusyPause,
+    /// Photos and films in the Standard order (app/picture_order.rs).
+    picture_order: picture_order::PictureOrder,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -2564,6 +2569,7 @@ impl App {
             vr_walk_override: crate::camera::vr::WalkOverride::default(),
             vr_follow_flags: None,
             vr_revision: 0,
+            exposure_cut: false,
             vr_reference_generation: None,
             vr_focused: false,
             vr_toggle: false,
@@ -2954,6 +2960,7 @@ impl App {
             session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
+            picture_order: Default::default(),
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -3192,6 +3199,22 @@ impl App {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
             crate::world::rlva::Boundary::Refused => {
+                if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                    ..
+                }) = &cmd
+                {
+                    self.build.running_refused(*object_id, *item_id, *running);
+                    self.script_editors.running_refused(
+                        aurora_net::scripts::ScriptTarget {
+                            object: *object_id,
+                            item: *item_id,
+                        },
+                        *running,
+                    );
+                }
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
@@ -3210,6 +3233,10 @@ impl App {
                 }
                 return;
             }
+        }
+        // (the answer to it is told from what the region sends by itself)
+        if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+            self.world.objects.asked_again(*handle, local_ids);
         }
         // (not before: a payment refused above waits for no answer)
         self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
@@ -5366,6 +5393,11 @@ impl App {
                     running,
                     compile,
                 );
+                let target = aurora_net::scripts::ScriptTarget {
+                    object: object_id,
+                    item: item_id,
+                };
+                self.retry_script_running_confirmation(target, running);
             }
             NetEvent::PhysicsProperties { handle, prims } => self.build.on_physics_properties(&self.world, handle, prims),
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
@@ -5815,6 +5847,7 @@ impl App {
                 self.send(NetCommand::SetAlwaysRun(self.walk_run()));
                 // (a border crossing leaves the camera where it is)
                 if !self.world.arrived_by_crossing {
+                    self.exposure_cut = true;
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
@@ -10033,6 +10066,21 @@ impl App {
     /// Send what the build tools queued.
     fn flush_build(&mut self) {
         for mut c in std::mem::take(&mut self.build.out) {
+            if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                object_id,
+                item_id,
+                running,
+                ..
+            }) = &c
+            {
+                self.script_editors.request_running(
+                    aurora_net::scripts::ScriptTarget {
+                        object: *object_id,
+                        item: *item_id,
+                    },
+                    *running,
+                );
+            }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",
             // permissions_out.accumulate in can_use_objects_material).
@@ -13964,12 +14012,19 @@ impl App {
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs)
+        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
+        // nor while the video memory has no room for it
         let msaa = match self.settings.antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
         crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        // (as it was at its start for the parts of a photo, the faces of a 360°
+        // picture and the frames of a film rendered to files: they would not
+        // match otherwise)
+        if !self.snapshots.drawing() && !self.capture_360.capturing() && !self.director_rendering() {
+            crate::scene::blend_order::set_exact_refused(self.last_render.blend_exact_refused);
+        }
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
             if mode >= 8 {
                 log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
@@ -15416,30 +15471,33 @@ impl App {
             self.scene.lists.particles = out;
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && !scene_paused {
-            let placed = self.placed_lights_frame(&mut gfx.renderer);
-            let view = crate::scene::lights::LightView {
-                eye: self.camera.position,
-                forward: self.camera.forward(),
-                // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
-                range: self.settings.draw_distance,
-                dt,
-                projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
-                projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
-                    Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
-                    gfx.renderer.max_texture_dimension(),
-                ),
-                placed_shadows: self.photo_shadow_quality() > 0,
-                // (the Avatar Studio shows none of the world: none of its lights)
-                world_lights: studio_view.is_none() && !self.placed_only(),
-                others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
-            };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &placed)
+        let placed = if in_world && !scene_paused {
+            self.placed_lights_frame(&mut gfx.renderer)
         } else {
-            (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
+            Vec::new()
+        };
+        let light_view = in_world.then(|| crate::scene::lights::LightView {
+            eye: self.camera.position,
+            forward: self.camera.forward(),
+            // the frame's own view, even when the culling is frozen
+            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            range: self.settings.draw_distance,
+            dt,
+            projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
+            projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
+                Settings::shadow_params_of(self.photo_shadow_quality()).0,
+                crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+                gfx.renderer.max_texture_dimension(),
+            ),
+            placed_shadows: self.photo_shadow_quality() > 0,
+            // (the Avatar Studio shows none of the world: none of its lights)
+            world_lights: studio_view.is_none() && !self.placed_only(),
+            others_attached_lights: self.settings.others_attached_lights,
+            max_lights: self.settings.local_light_count as usize,
+        });
+        let (lights, spot_shadows) = match &light_view {
+            Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
+            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
         };
         // (nor do the moments light the Studio's own stage)
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
@@ -15459,6 +15517,10 @@ impl App {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
             }
+            // AURORA_DEMO_PROBE_REFRESH: every capture again, a few times
+            if crate::scene::probes::demo_refresh_due(self.frame_count) {
+                self.probes.refresh();
+            }
             // (the renderer's irr_capture)
             self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
             // (its fades go on in the photo mode's frozen world, as the rez
@@ -15469,14 +15531,20 @@ impl App {
             } else {
                 effects_now()
             };
-            self.probes.update(
+            let mut probes = self.probes.update(
                 &self.scene,
                 &self.world,
                 self.camera.position,
                 env.probe_ambiance,
                 world_now(),
                 fade_now,
-            )
+            );
+            // (without the moments' lights, which follow the camera and are
+            // over before the next capture)
+            if let Some(view) = &light_view {
+                self.scene.probe_lights(&self.world, &mut gfx.renderer, view, &placed, &mut probes);
+            }
+            probes
         } else {
             aurora_render::ProbeFrame::default()
         };
@@ -15667,6 +15735,9 @@ impl App {
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
+            // (the renderer's to set, from the film frame it draws)
+            film_dt: None,
+            exposure_cut: std::mem::take(&mut self.exposure_cut),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -16941,6 +17012,9 @@ impl App {
         } else {
             &self.empty_lists
         };
+        // (what the frame holds of a photo or a film, app/picture_order.rs)
+        let standard_order = lists.blend_exact_held && !lists.blend.is_empty();
+        let (part, film_frame) = (gfx.renderer.snapshot_request.is_some(), gfx.renderer.film_request.is_some());
         // (not once quitting: out of the world the weather is the user's own,
         // and rain there would compile a pipeline set the closing renderer
         // has to wait for)
@@ -16966,6 +17040,7 @@ impl App {
         self.window_hidden.presented(stats.presented);
         self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
+        self.picture_order_frame(standard_order, part, film_frame);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
@@ -18332,6 +18407,12 @@ impl App {
         if let Some(demo) = &mut self.texture_missing_demo {
             demo.tick(self.frame_count, &mut self.world, &mut self.scene.textures);
         }
+        // AURORA_DEMO_TEXANIM: a script's own frames
+        if self.demo
+            && let Some(event) = crate::demo::sprite::tick(self.frame_count, &self.world)
+        {
+            self.world.apply(event);
+        }
         // AURORA_DEMO_SLIDESHOW: a scripted slideshow
         if let Some(demo) = &mut self.slideshow_demo {
             demo.tick(
@@ -18346,6 +18427,23 @@ impl App {
         if self.demo
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
             && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the turn of AURORA_DEMO_NEON_ROOM=lamps
+        if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::neon_room::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        // the walk of AURORA_DEMO_LAMP_ROWS=walk
+        if self.demo
+            && crate::demo::lamp_rows::walks()
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::lamp_rows::view(self.frame_count)
         {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             self.camera.snap();
@@ -27972,7 +28070,7 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
             // light between them
-            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+            if let Some((eye, target)) = crate::demo::lamp_rows::view(0)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -27981,10 +28079,12 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
             // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
             // mirror in the snow; AURORA_DEMO_THIN_SHADOWS: low
-            // over the slab, down along it
+            // over the slab, down along it; AURORA_DEMO_CONTACT_SHADOWS: down
+            // at the parts on their plate
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::snow_traced::view)
                 .or_else(crate::demo::thin_shadows::view)
+                .or_else(crate::demo::contact_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
                 .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
@@ -28611,13 +28711,12 @@ impl ApplicationHandler for App {
                         self.inventory_ui.tab = 2;
                         self.inventory_ui.enter_advanced(SearchField::Name);
                         if let Some(query) = self.inventory_ui.smart_query() {
+                            let mut date = Rule::of(Field::Date);
+                            date.age = Age::Newer;
+                            date.hours = 5 * 24;
                             *query = SmartQuery {
                                 root: Group {
-                                    nodes: vec![Node::Rule(Rule {
-                                        age: Age::Newer,
-                                        hours: 5 * 24,
-                                        ..Rule::of(Field::Date)
-                                    })],
+                                    nodes: vec![Node::Rule(date)],
                                     ..Group::default()
                                 },
                             };
@@ -28679,11 +28778,11 @@ impl ApplicationHandler for App {
                         // group) but not the no-copy object (a Not rule),
                         // with saved searches in the sidebar
                         use ui::inventory::smart::{Field, Group, Node, Op, Rule, SmartQuery};
-                        let kinds = Rule {
-                            bits: (1 << 6) | (1 << 10),
-                            ..Rule::of(Field::Type)
-                        };
+                        let mut kinds = Rule::of(Field::Type);
+                        kinds.bits = (1 << 6) | (1 << 10);
                         let no_copy = aurora_i18n::tr!("world-inventory-demo-no-copy-object").to_lowercase();
+                        let mut exclude_no_copy = Rule::text(Field::Name, Op::Contains, &no_copy);
+                        exclude_no_copy.not = true;
                         let query = SmartQuery {
                             root: Group {
                                 any: false,
@@ -28694,10 +28793,7 @@ impl ApplicationHandler for App {
                                         not: false,
                                         nodes: vec![Node::Rule(kinds), Node::Rule(Rule::text(Field::Name, Op::EndsInNumber, ""))],
                                     }),
-                                    Node::Rule(Rule {
-                                        not: true,
-                                        ..Rule::text(Field::Name, Op::Contains, &no_copy)
-                                    }),
+                                    Node::Rule(exclude_no_copy),
                                 ],
                             },
                         };

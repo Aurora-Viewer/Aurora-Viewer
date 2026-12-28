@@ -152,6 +152,7 @@ pub mod far_terrain;
 mod fg_labels;
 mod film_readback;
 mod fit_clip;
+mod local_exposure;
 pub use fit_clip::FitClipParams;
 mod fog;
 mod frame_gen;
@@ -175,6 +176,7 @@ mod host_memory;
 mod host_pool;
 pub mod hud;
 mod label_depth;
+mod lamp_casters;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -229,6 +231,7 @@ mod rt_shadows;
 pub mod second_view;
 mod selection;
 mod setup_work;
+mod shade_once;
 mod shader_paths;
 pub mod shader_prune;
 pub mod shader_reload;
@@ -1909,6 +1912,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn exposure_shader_is_valid() {
         validate(include_str!("shaders/exposure.wgsl"));
+    }
+
+    #[test]
+    fn local_exposure_shader_is_valid() {
+        validate(include_str!("shaders/local_exposure.wgsl"));
     }
 
     #[test]

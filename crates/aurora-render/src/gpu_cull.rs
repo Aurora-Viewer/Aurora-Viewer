@@ -160,7 +160,9 @@ const SHADOW_STATS: usize = 9;
 /// light being hidden from them, then their triangles (written by
 /// shadow_occlusion.wgsl, after this shader).
 pub(crate) const COUNT_SHADOW_LEFT: usize = 53;
-const COUNTS: usize = 59;
+/// Triangles of the main draws the occlusion hides.
+const COUNT_HIDDEN_TRIS: usize = 59;
+const COUNTS: usize = 60;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -799,6 +801,13 @@ pub fn face_bins_from(
         && o.flags & object_flags::NO_PROBE == 0
         && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
         && sphere_in(&frame.probe, c, r);
+    // the capture's shadow map too (cull.wgsl)
+    let probe_caster = !hidden
+        && fl & frame_flags::REFLECTIONS != 0
+        && fl & frame_flags::PROBE_SHADOW != 0
+        && o.flags & object_flags::NO_PROBE == 0
+        && r >= crate::probes::CASTER_MIN
+        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -806,12 +815,12 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
         return (0, false);
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
-    if !large && !captured {
+    if !large && !captured && !probe_caster {
         return (0, false);
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -855,12 +864,7 @@ pub fn face_bins_from(
             }
         }
     }
-    if reflects
-        && fl & frame_flags::PROBE_SHADOW != 0
-        && o.flags & object_flags::NO_PROBE == 0
-        && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0)
-        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r)
-    {
+    if probe_caster && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0) {
         m |= 1 << BIN_PROBE_SHADOW;
     }
     let solid = (pass::OPAQUE..=pass::MASK_2S).contains(&p);
@@ -1269,6 +1273,8 @@ pub struct CullCounts {
     pub triangles: u32,
     /// Main-bin draws hidden by the occlusion.
     pub hidden: u32,
+    /// Their triangles, all in `triangles`.
+    pub hidden_triangles: u32,
     /// Faces drawn this frame whose index range was past the index buffer
     /// (drawn with no index, each counted once).
     pub clamped_faces: u32,
@@ -1293,6 +1299,11 @@ pub struct CullCounts {
 }
 
 impl CullCounts {
+    /// Triangles of the solid faces in view and not hidden.
+    pub fn solid_triangles(&self) -> u64 {
+        u64::from(self.triangles.saturating_sub(self.hidden_triangles))
+    }
+
     pub fn main_draws(&self) -> u32 {
         self.bins[..MAIN_BINS].iter().sum()
     }
@@ -1830,6 +1841,7 @@ impl GpuCull {
                     c.visible_objects = n[COUNT_VISIBLE];
                     c.triangles = n[COUNT_TRIANGLES];
                     c.hidden = n[COUNT_HIDDEN];
+                    c.hidden_triangles = n[COUNT_HIDDEN_TRIS];
                     c.clamped_faces = n[COUNT_CLAMPED];
                     let stat = |i: usize| std::array::from_fn(|k| n[COUNT_SHADOW + i * 3 + k]);
                     c.shadow_triangles = stat(0);
@@ -1914,6 +1926,18 @@ mod tests {
             .collect();
         assert_eq!(seen, [false, true, false, false, false, false, true, false, false, false]);
         assert_eq!(logged, 2);
+    }
+
+    #[test]
+    fn hidden_triangles_leave_the_solid_ones_in_view() {
+        let counts = |triangles, hidden_triangles| CullCounts {
+            triangles,
+            hidden_triangles,
+            ..Default::default()
+        };
+        assert_eq!(counts(500, 200).solid_triangles(), 300);
+        assert_eq!(counts(500, 500).solid_triangles(), 0);
+        assert_eq!(counts(0, 7).solid_triangles(), 0);
     }
 
     #[test]
@@ -2040,7 +2064,7 @@ mod tests {
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
-        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNTS) };
+        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNT_HIDDEN_TRIS && COUNT_HIDDEN_TRIS < COUNTS) };
     }
 
     #[test]
@@ -2133,7 +2157,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 55] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -2188,6 +2212,7 @@ mod tests {
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
             ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
+            ("COUNT_HIDDEN_TRIS", COUNT_HIDDEN_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2202,6 +2227,7 @@ mod tests {
         ] {
             assert_eq!(value(name), v, "{name}");
         }
+        assert!(src.contains(&format!("const PROBE_CASTER_MIN: f32 = {:?};", crate::probes::CASTER_MIN)));
         const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == BINS) };
     }
 
@@ -2718,6 +2744,44 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
+    }
+
+    /// A wall drawn in a probe's capture casts its shadow there, however far
+    /// or small the camera sees it.
+    #[test]
+    fn what_a_probe_captures_casts_in_its_shadow_map() {
+        let mut frame = frame_for_tests();
+        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SHADOW;
+        frame.probe_eye = [45.0, 0.0, 0.0, 64.0];
+        frame.probe_shadow = crate::probes::shadow_matrix(Vec3::new(45.0, 0.0, 0.0), Vec3::Z).to_cols_array_2d();
+        let bin = 1 << BIN_PROBE_SHADOW;
+        let faces = [CullFace {
+            index_count: 30,
+            object: 0,
+            bits: pass::OPAQUE | FACE_FIRST,
+            ..CullFace::NONE
+        }];
+        let casts = |frame: &CullFrame, x: f32, radius: f32, flags: u32| {
+            let objects = [CullObject {
+                sphere: [x, 0.0, 0.0, radius],
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            face_bins(frame, &faces, &objects, &spheres, 0).0 & bin != 0
+        };
+        // past the camera's reflection distance (32 m)
+        assert!(casts(&frame, 50.0, 1.0, 0));
+        // too small for the camera, not for the map
+        assert!(casts(&frame, 50.0, 0.1, 0));
+        assert!(!casts(&frame, 50.0, crate::probes::CASTER_MIN * 0.9, 0), "under half a texel");
+        // by the camera, out of the map
+        assert!(!casts(&frame, -25.0, 1.0, 0));
+        // an avatar is in no capture
+        assert!(!casts(&frame, 50.0, 1.0, object_flags::NO_PROBE));
+        // the map is not drawn this frame
+        frame.sizes[3] &= !frame_flags::PROBE_SHADOW;
+        assert!(!casts(&frame, 50.0, 1.0, 0));
     }
 
     #[test]
@@ -3361,6 +3425,7 @@ mod tests {
             | frame_flags::WATER
             | frame_flags::WATER_AIR
             | frame_flags::PROBE
+            | frame_flags::PROBE_SHADOW
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
             | frame_flags::BLEND_CASTS;

@@ -504,6 +504,9 @@ struct Period {
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
+    /// The automatic exposure's dispatch, then the local exposure's (inside
+    /// g_post).
+    gpu_exposure: [f32; 2],
     gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
@@ -535,6 +538,9 @@ struct Period {
     /// Frames whose blended faces dropped their invisible fragments before
     /// the lighting.
     blend_early: u32,
+    /// Frames that lit each pixel of their solid faces once.
+    shade_once: u32,
+    solid_triangles: u64,
     lights: u64,
     probes: u64,
     /// Frames whose fragments walked the lights of their screen tile and
@@ -898,6 +904,9 @@ impl FrameProfile {
         p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
+        for (sum, ms) in p.gpu_exposure.iter_mut().zip(render.gpu_exposure.unwrap_or_default()) {
+            *sum += ms;
+        }
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
@@ -917,6 +926,8 @@ impl FrameProfile {
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
         p.blend_early += render.blend_early_discard as u32;
+        p.shade_once += render.shade_once as u32;
+        p.solid_triangles += render.solid_triangles;
         p.lights += render.lights as u64;
         p.probes += render.probes as u64;
         p.light_tiles += render.light_tiles as u32;
@@ -1390,6 +1401,14 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    // the automatic exposure's dispatch and the local exposure's, alone
+    // (inside g_post; 0 while off)
+    let _ = write!(
+        out,
+        " g_exposure={:.3} g_local_exposure={:.3}",
+        p.gpu_exposure[0] / gpu_n,
+        p.gpu_exposure[1] / gpu_n
+    );
     // the far terrain's draws alone (inside g_objects; 0 while off), its
     // patches and the video memory it holds
     let _ = write!(
@@ -1416,7 +1435,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(
         out,
         " | draws={:.0} calls={:.0} tris_k={:.0} shadow_draws={:.0} particles={:.0} occluded={:.0} cull={} \
-         blend={:.0} blend_tris_k={:.0} blend_early={:.2} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} movers={:.0} flexies={:.0} flexies_held={:.0} rebuilt={:.1} posed={:.1} \
+         blend={:.0} blend_tris_k={:.0} blend_early={:.2} shade_once={:.2} solid_tris_k={:.0} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} movers={:.0} flexies={:.0} flexies_held={:.0} rebuilt={:.1} posed={:.1} \
          records_kb={:.1} palettes_kb={:.1} cull_kb={:.1} vertices_kb={:.1} journal_kb={:.1} | textures={} texture_mb={} texture_pages={} pages_mb={} geometry_mb={} \
          jobs={:.0} geom_pending={:.0} sync_backlog={:.0}",
         count(p.draws),
@@ -1429,6 +1448,8 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[5]),
         count(p.blend_triangles) / 1000.0,
         p.blend_early as f32 / n,
+        p.shade_once as f32 / n,
+        count(p.solid_triangles) / 1000.0,
         count(s[6]),
         count(s[7]),
         count(p.lights),
@@ -1730,7 +1751,7 @@ mod tests {
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
             l.contains(
-                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_exposure=0.000 g_local_exposure=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
             ),
             "{l}"
         );
@@ -1763,6 +1784,8 @@ mod tests {
             let render = RenderStats {
                 blend_triangles: 250_000,
                 blend_early_discard: i % 2 == 0,
+                shade_once: i % 2 == 0,
+                solid_triangles: 1_200_000,
                 lights: 64,
                 light_tiles: true,
                 probes: 16,
@@ -1776,7 +1799,7 @@ mod tests {
         // (26 of the 51 frames dropped the invisible fragments early)
         assert!(
             lines[0].contains(
-                " blend=318 blend_tris_k=250 blend_early=0.51 blend_glow=21 glow_alpha=0 lights=64 light_tiles=1.00 probes=16 | objects="
+                " blend=318 blend_tris_k=250 blend_early=0.51 shade_once=0.51 solid_tris_k=1200 blend_glow=21 glow_alpha=0 lights=64 light_tiles=1.00 probes=16 | objects="
             ),
             "{}",
             lines[0]
