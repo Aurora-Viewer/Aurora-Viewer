@@ -2214,7 +2214,8 @@ pub struct TextureStreamer {
     /// accept the previous occupant's data after a texture refresh.
     asset_epoch: u32,
     /// The host bakes that may still be asked of a simulator
-    /// (`retarget_host_bakes`), pruned there once finished or gone.
+    /// (`retarget_host_bakes`), pruned there once finished; one its simulator
+    /// does not have stays, for the avatar's next region.
     host_bakes: HashSet<Uuid>,
     /// The textures `update` has something to do for (`Entry::has_work`),
     /// each listed once. It only visits these: walking every texture at
@@ -4141,7 +4142,9 @@ impl TextureStreamer {
             }
             let unfinished = e.decoded.is_none() || e.needs_decode(e.want) || e.wants_original();
             e.host_asked = asked && unfinished;
-            unfinished
+            // (one its simulator does not have stays, a coarser part of it
+            // being enough for now: only the next region clears that)
+            unfinished || e.gone
         });
     }
 
@@ -5306,6 +5309,8 @@ impl TextureStreamer {
                 e.retry_at = None;
                 e.failures = e.failures.max(1);
                 unavailable = !was && e.unavailable();
+                // (it may have left the list, its last wish being coarse)
+                self.host_bakes.insert(id);
                 // ImageNotInDatabase, or packets that never added up (the
                 // session's own line says which)
                 log::info!("texture {id} host bake missing: the simulator does not have it, or its packets never added up");
@@ -15424,6 +15429,50 @@ mod tests {
         b.s.retarget_host_bakes(|_| Some(43));
         assert!(b.s.host_bakes.contains(&id));
         assert!(matches!(b.s.entries[&id].source, TexSource::Host { region: 43, .. }));
+    }
+
+    /// A part of a bake from the disk, enough for now, whose simulator does
+    /// not have the bake: the avatar's next region is asked once a finer level
+    /// is wanted.
+    #[test]
+    fn a_missing_host_bake_shown_in_part_still_follows_its_avatar() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x286A);
+        let e = Entry {
+            source: host(0xB2),
+            want: 2,
+            cache_state: 2,
+            ..entry(Some(2), 100.0)
+        };
+        b.s.entries.insert(id, e);
+        b.s.host_bakes.insert(id);
+        let (region, generation) = match &b.s.entries[&id] {
+            Entry {
+                source: TexSource::Host { region, .. },
+                host_generation,
+                ..
+            } => (*region, *host_generation),
+            _ => unreachable!(),
+        };
+        // coarse enough: left, then the answer comes
+        b.s.retarget_host_bakes(|_| Some(region));
+        assert!(b.s.host_bakes.is_empty());
+        b.s.host_image_told(HostImage {
+            id,
+            region,
+            generation,
+            answer: HostAnswer::Missing,
+        });
+        b.s.retarget_host_bakes(|_| Some(region));
+        assert!(b.s.entries[&id].gone && b.s.host_bakes.contains(&id));
+        b.s.retarget_host_bakes(|_| Some(region + 1));
+        assert!(!b.s.entries[&id].gone);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.want, e.queued) = (0, true);
+        b.s.todo.push(id);
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let wants = b.s.take_host_wants().expect("asked of the new region");
+        assert_eq!((wants[0].region, wants[0].discard), (region + 1, 0));
     }
 
     /// Its transfer goes on while a part of its file, from the disk, is
