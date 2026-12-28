@@ -795,7 +795,7 @@ pub enum ViewerRequest {
     },
     TeleportOffer {
         target_uuids: Vec<Uuid>,
-        message: String,
+        message: Option<String>,
         mode: String,
     },
     LandmarkCreate {

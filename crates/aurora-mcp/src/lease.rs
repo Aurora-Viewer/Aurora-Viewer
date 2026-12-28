@@ -324,6 +324,29 @@ impl LeaseManager {
         self.has_lease.load(Ordering::Acquire) || self.has_shared_ui.load(Ordering::Acquire)
     }
 
+    /// Drains rollbacks from an expired active lease (if any) together with any
+    /// previously queued pending rollbacks, for periodic viewer maintenance.
+    /// Returns `(lease_expired, actions)`.
+    pub fn drain_expired_and_pending_rollbacks(&self) -> (bool, Vec<RollbackAction>) {
+        let mut guard = self.inner.lock();
+        let now = Instant::now();
+        let mut expired_taken = false;
+        let mut combined = Vec::new();
+        if guard.active.as_ref().is_some_and(|l| l.is_expired(now))
+            && let Some(expired) = guard.active.take()
+        {
+            expired_taken = true;
+            for action in expired.rollbacks.into_iter().rev() {
+                push_rollback_dedup(&mut combined, action);
+            }
+        }
+        for action in guard.pending_rollbacks.drain(..) {
+            push_rollback_dedup(&mut combined, action);
+        }
+        self.sync_has_lease(&guard, now);
+        (expired_taken, combined)
+    }
+
     /// Returns any rollbacks from an expired lease so the caller can dispatch
     /// them to the viewer before starting a new operation.
     pub fn take_expired_rollbacks(&self) -> Option<(String, Vec<RollbackAction>)> {
@@ -530,7 +553,13 @@ impl LeaseManager {
         let active = {
             let guard = self.inner.lock();
             self.sync_has_lease(&guard, now);
-            guard.active.as_ref().filter(|l| !l.is_expired(now)).map(|l| l.snapshot(now))
+            // Keep an expired lease visible until its recorded rollbacks are
+            // extracted and restored so the UI never hides active overrides.
+            guard
+                .active
+                .as_ref()
+                .filter(|l| !l.is_expired(now) || !l.rollbacks.is_empty())
+                .map(|l| l.snapshot(now))
         };
         sh.queue.retain(|w| now.duration_since(w.last_seen) < WAITER_STALE);
         let queued = |w: &Waiter| QueuedAgent {

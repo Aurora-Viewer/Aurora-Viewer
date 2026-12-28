@@ -38,9 +38,8 @@ pub const LINKSETDATA_OK: i32 = 0;
 pub const LINKSETDATA_EMEMORY: i32 = 1;
 pub const LINKSETDATA_ENOKEY: i32 = 2;
 pub const LINKSETDATA_EPROTECTED: i32 = 3;
-pub const LINKSETDATA_MULTIDELETE: i32 = 4;
-pub const LINKSETDATA_NOTFOUND: i32 = 5;
-pub const LINKSETDATA_NOUPDATE: i32 = 6;
+pub const LINKSETDATA_NOTFOUND: i32 = 4;
+pub const LINKSETDATA_NOUPDATE: i32 = 5;
 
 /// Human-readable LSL constant name for a `LINKSETDATA_*` status code.
 pub fn lsd_status_name(code: i32) -> &'static str {
@@ -49,7 +48,6 @@ pub fn lsd_status_name(code: i32) -> &'static str {
         LINKSETDATA_EMEMORY => "LINKSETDATA_EMEMORY",
         LINKSETDATA_ENOKEY => "LINKSETDATA_ENOKEY",
         LINKSETDATA_EPROTECTED => "LINKSETDATA_EPROTECTED",
-        LINKSETDATA_MULTIDELETE => "LINKSETDATA_MULTIDELETE",
         LINKSETDATA_NOTFOUND => "LINKSETDATA_NOTFOUND",
         LINKSETDATA_NOUPDATE => "LINKSETDATA_NOUPDATE",
         _ => "unknown",

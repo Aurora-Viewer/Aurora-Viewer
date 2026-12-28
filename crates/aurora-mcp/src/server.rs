@@ -559,6 +559,8 @@ async fn handle_http_connection(
                 return Ok(());
             }
 
+            let _event_sse_guard = router.events.enter_sse_session(eff_session.clone());
+
             async fn write_sse_bytes(wr: &mut tokio::net::tcp::OwnedWriteHalf, bytes: &[u8]) -> bool {
                 tokio::time::timeout(HTTP_IO_TIMEOUT, async {
                     wr.write_all(bytes).await?;
@@ -576,11 +578,9 @@ async fn handle_http_connection(
                 ev: &crate::events::McpEvent,
             ) -> bool {
                 let (allowed, resource_uris) = router.events.sse_match(eff_session, &ev.source, explicit_sources);
+                let mut payloads = Vec::with_capacity(usize::from(allowed) + resource_uris.len());
                 if allowed {
-                    let frame = format!("id: {}\nevent: message\ndata: {}\n\n", ev.seq, ev.to_jsonrpc_notification());
-                    if !write_sse_bytes(wr, frame.as_bytes()).await {
-                        return false;
-                    }
+                    payloads.push(ev.to_jsonrpc_notification());
                 }
                 for uri in resource_uris {
                     let notif = json!({
@@ -588,7 +588,17 @@ async fn handle_http_connection(
                         "method": "notifications/resources/updated",
                         "params": { "uri": uri }
                     });
-                    let frame = format!("id: {}\nevent: message\ndata: {notif}\n\n", ev.seq);
+                    payloads.push(notif);
+                }
+                let total = payloads.len();
+                for (idx, payload) in payloads.into_iter().enumerate() {
+                    // Attach `id: <seq>` only to the final frame in this event's
+                    // notification group so a mid-group disconnect replays the whole group.
+                    let frame = if idx + 1 == total {
+                        format!("id: {}\nevent: message\ndata: {payload}\n\n", ev.seq)
+                    } else {
+                        format!("event: message\ndata: {payload}\n\n")
+                    };
                     if !write_sse_bytes(wr, frame.as_bytes()).await {
                         return false;
                     }
@@ -598,7 +608,7 @@ async fn handle_http_connection(
 
             // Subscribe before replaying so events emitted concurrently are never lost.
             let mut rx = router.events.subscribe_broadcast();
-            let mut min_live_seq = last_event_id.unwrap_or(0);
+            let mut min_live_seq = last_event_id.unwrap_or_else(|| router.events.last_seq());
             if let Some(after_seq) = last_event_id {
                 for ev in router.events.replay_after(after_seq, crate::events::MAX_EVENTS_BUFFER) {
                     min_live_seq = min_live_seq.max(ev.seq);
@@ -622,6 +632,7 @@ async fn handle_http_connection(
                         }
                     }
                     _ = heartbeat.tick() => {
+                        router.events.touch_session(&eff_session);
                         if !write_sse_bytes(&mut wr, b": ping\n\n").await {
                             break;
                         }
@@ -639,7 +650,7 @@ async fn handle_http_connection(
                     }
                     recv_res = rx.recv() => match recv_res {
                         Ok(ev) => {
-                            if last_event_id.is_some() && ev.seq <= min_live_seq {
+                            if ev.seq <= min_live_seq {
                                 continue;
                             }
                             min_live_seq = min_live_seq.max(ev.seq);
@@ -647,7 +658,17 @@ async fn handle_http_connection(
                                 break;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            for ev in router.events.replay_after(min_live_seq, crate::events::MAX_EVENTS_BUFFER) {
+                                if ev.seq <= min_live_seq {
+                                    continue;
+                                }
+                                min_live_seq = min_live_seq.max(ev.seq);
+                                if !emit_sse_event(&mut wr, &router, &eff_session, explicit_sources.as_deref(), &ev).await {
+                                    return Ok(());
+                                }
+                            }
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }

@@ -213,7 +213,7 @@ const LSL_BUILTINS: &[(&str, usize)] = &[
     ("llRotBetween", 2),
     ("llRound", 1),
     ("llSHA1String", 1),
-    ("llSHA256String", 2),
+    ("llSHA256String", 1),
     ("llSay", 2),
     ("llScaleByFactor", 1),
     ("llSensor", 5),
@@ -432,6 +432,105 @@ fn tokenize_and_check_delimiters(source: &str, luau: bool, diags: &mut Vec<LintD
                     "error",
                     "E_UNTERMINATED_STRING",
                     "unterminated Luau long-bracket string literal",
+                    sl,
+                    sc,
+                ));
+            }
+            tokens.push(Token {
+                kind: TokKind::Literal,
+                line: sl,
+                col: sc,
+            });
+            continue;
+        }
+
+        // Luau interpolated backtick strings (`...{expr}...`), supporting `\` escapes
+        // and arbitrarily nested `{ ... }` expressions (including quotes inside).
+        if luau && ch == b'`' {
+            let (sl, sc) = (line, col);
+            i += 1;
+            col += 1;
+            let mut closed = false;
+            let mut interp_depth: usize = 0;
+            while i < len {
+                let c = bytes[i];
+                if interp_depth == 0 {
+                    if c == b'\\' {
+                        i += 1;
+                        col += 1;
+                        if i < len {
+                            if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                                advance_nl(&mut i, &mut line, &mut col, bytes);
+                            } else {
+                                i += 1;
+                                col += 1;
+                            }
+                        }
+                        continue;
+                    }
+                    if c == b'`' {
+                        i += 1;
+                        col += 1;
+                        closed = true;
+                        break;
+                    }
+                    if c == b'{' {
+                        interp_depth = 1;
+                        i += 1;
+                        col += 1;
+                        continue;
+                    }
+                    if c == b'\n' || c == b'\r' {
+                        break;
+                    }
+                    i += 1;
+                    col += 1;
+                } else {
+                    if c == b'"' || c == b'\'' {
+                        let q = c;
+                        i += 1;
+                        col += 1;
+                        while i < len {
+                            let sc2 = bytes[i];
+                            if sc2 == b'\\' {
+                                i += 1;
+                                col += 1;
+                                if i < len {
+                                    i += 1;
+                                    col += 1;
+                                }
+                                continue;
+                            }
+                            if sc2 == q || sc2 == b'\n' || sc2 == b'\r' {
+                                if sc2 == q {
+                                    i += 1;
+                                    col += 1;
+                                }
+                                break;
+                            }
+                            i += 1;
+                            col += 1;
+                        }
+                        continue;
+                    }
+                    if c == b'{' {
+                        interp_depth += 1;
+                    } else if c == b'}' {
+                        interp_depth -= 1;
+                    }
+                    if c == b'\n' || c == b'\r' {
+                        advance_nl(&mut i, &mut line, &mut col, bytes);
+                    } else {
+                        i += 1;
+                        col += 1;
+                    }
+                }
+            }
+            if !closed {
+                diags.push(diag(
+                    "error",
+                    "E_UNTERMINATED_STRING",
+                    "unterminated Luau interpolated string literal",
                     sl,
                     sc,
                 ));
@@ -684,7 +783,11 @@ fn check_lsl_tokens(tokens: &[Token], byte_len: usize, target: &str, diags: &mut
             TokKind::Punct('<') => {
                 pending_call = None;
                 if let Some(frame) = paren_stack.last_mut() {
-                    let starts_vec = i == 0 || matches!(tokens[i - 1].kind, TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '<'));
+                    let starts_vec = i == 0
+                        || matches!(
+                            tokens[i - 1].kind,
+                            TokKind::Punct('(' | ',' | '[' | '=' | '+' | '-' | '*' | '/' | '%' | '<' | '!' | '&' | '|' | '^' | ':' | '?')
+                        );
                     if starts_vec {
                         frame.has_any = true;
                         frame.ang += 1;
@@ -1030,5 +1133,22 @@ default
         nested.push_str("); } }");
         let deep = lint_script(&nested, "mono");
         assert!(deep.ok && deep.warning_count == 0, "{:?}", deep.diagnostics);
+
+        // llSHA256String takes 1 argument, and vectors after `*` are not split as args.
+        let sha_vec_ok = lint_script(
+            "default { state_entry() { string h = llSHA256String(\"abc\"); llSetPos(2.0 * <1.0, 2.0, 3.0>); } }",
+            "mono",
+        );
+        assert!(sha_vec_ok.ok && sha_vec_ok.warning_count == 0, "{:?}", sha_vec_ok.diagnostics);
+
+        let sha_bad = lint_script("default { state_entry() { llSHA256String(\"a\", 1); } }", "mono");
+        assert_eq!(sha_bad.warning_count, 1, "{:?}", sha_bad.diagnostics);
+
+        // Luau backtick interpolated strings with apostrophes and embedded expressions.
+        let backtick = lint_script(
+            "local message = `don't stop {name}`\nlocal nested = `value: {if ok then \"yes\" else 'no'}`\n",
+            "luau",
+        );
+        assert!(backtick.ok, "{:?}", backtick.diagnostics);
     }
 }

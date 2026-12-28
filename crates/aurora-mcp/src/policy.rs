@@ -196,20 +196,18 @@ impl McpPolicy {
         }
         match tool {
             "economy_pay_avatar" => {
-                let amount = args
-                    .get("amount")
-                    .or_else(|| args.get("amount_l$"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                let raw = args.get("amount").or_else(|| args.get("amount_l$")).and_then(Value::as_i64);
+                let amount = raw.filter(|&a| a > 0 && i32::try_from(a).is_ok())?;
                 (amount > i64::from(self.supervised_pay_threshold)).then_some(ApprovalReason::PayAvatar { amount })
             }
             "economy_pay_object" => {
-                let amount = args
-                    .get("amount")
-                    .or_else(|| args.get("amount_l$"))
-                    .and_then(Value::as_i64)
+                let raw = args.get("amount").or_else(|| args.get("amount_l$")).and_then(Value::as_i64);
+                let amount = raw.filter(|&a| a > 0 && i32::try_from(a).is_ok())?;
+                let local_id = args
+                    .get("target_local_id")
+                    .or_else(|| args.get("local_id"))
+                    .and_then(Value::as_u64)
                     .unwrap_or(0);
-                let local_id = args.get("target_local_id").and_then(Value::as_u64).unwrap_or(0);
                 (amount > i64::from(self.supervised_pay_threshold)).then_some(ApprovalReason::PayObject { local_id, amount })
             }
             "asset_upload" => {

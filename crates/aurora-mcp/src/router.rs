@@ -125,6 +125,7 @@ pub struct McpRouter {
     pub status_snapshot: Arc<std::sync::RwLock<Value>>,
     next_op_id: std::sync::atomic::AtomicU64,
     rollback_mutation_lock: tokio::sync::Mutex<()>,
+    orbit_lock: tokio::sync::Mutex<()>,
 }
 
 impl McpRouter {
@@ -151,6 +152,7 @@ impl McpRouter {
             status_snapshot: Arc::new(std::sync::RwLock::new(default_status_snapshot())),
             next_op_id: std::sync::atomic::AtomicU64::new(1),
             rollback_mutation_lock: tokio::sync::Mutex::new(()),
+            orbit_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -367,6 +369,15 @@ impl McpRouter {
                     return err_tool_result(&err);
                 }
             }
+        }
+
+        if !is_dry_run
+            && matches!(name, "economy_pay_avatar" | "economy_pay_object")
+            && let Err(err) = parse_req_positive_i32_any(&args, &["amount", "amount_l$"])
+        {
+            let dur = started.elapsed().as_millis() as u64;
+            self.record_audit(eff_session, name, &args, is_mutating, false, "error", dur, Some(err.to_string()));
+            return err_tool_result(&err);
         }
 
         if !is_dry_run && let Some(reason) = self.policy.requires_supervised_approval(name, &args) {
@@ -816,7 +827,7 @@ impl McpRouter {
                         message.len()
                     )));
                 }
-                let channel = args.get("channel").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let channel = parse_opt_i32(args, "channel")?.unwrap_or(0);
                 let chat_type = match args
                     .get("chat_type")
                     .and_then(Value::as_str)
@@ -1362,6 +1373,7 @@ impl McpRouter {
                     .to_owned();
 
                 let mut pending_encodes = Vec::with_capacity(views);
+                let _orbit_guard = self.orbit_lock.lock().await;
                 let mut moved_camera = false;
                 let mut active_lease = lease_id;
                 let mut loop_err: Option<McpError> = None;
@@ -1428,9 +1440,19 @@ impl McpRouter {
                         }
                     };
                     if let ViewerResponse::FrameCaptured(raw) = frame_resp {
+                        let recorded_pos = if raw.camera_position != [0.0, 0.0, 0.0] {
+                            raw.camera_position
+                        } else {
+                            pos
+                        };
+                        let recorded_focus = if raw.camera_focus != [0.0, 0.0, 0.0] {
+                            raw.camera_focus
+                        } else {
+                            focus
+                        };
                         let view_label = format!("{label}-view-{i}");
                         let handle = tokio::task::spawn_blocking(move || vision::encode_captured_frame(raw, (1024, 1024), &view_label));
-                        pending_encodes.push((i, angle, pos, focus, handle));
+                        pending_encodes.push((i, angle, recorded_pos, recorded_focus, handle));
                     }
                 }
 
@@ -1905,7 +1927,7 @@ impl McpRouter {
                             if_exists,
                             experience_id,
                         },
-                        25_000,
+                        40_000,
                     )
                     .await?;
                 Ok(text_block(into_json(resp)))
@@ -2656,14 +2678,7 @@ impl McpRouter {
                     .and_then(Value::as_str)
                     .ok_or_else(|| McpError::InvalidParams("missing 'target_uuid'".into()))?
                     .to_string();
-                let amount = args
-                    .get("amount")
-                    .or_else(|| args.get("amount_l$"))
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))? as i32;
-                if amount <= 0 {
-                    return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
-                }
+                let amount = parse_req_positive_i32_any(args, &["amount", "amount_l$"])?;
                 let message = args.get("message").and_then(Value::as_str).map(str::to_owned);
 
                 let resp = self
@@ -2682,14 +2697,7 @@ impl McpRouter {
 
             "economy_pay_object" => {
                 let target_local_id = parse_req_u32_any(args, &["target_local_id", "local_id"])?;
-                let amount = args
-                    .get("amount")
-                    .or_else(|| args.get("amount_l$"))
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))? as i32;
-                if amount <= 0 {
-                    return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
-                }
+                let amount = parse_req_positive_i32_any(args, &["amount", "amount_l$"])?;
                 let description = args.get("description").and_then(Value::as_str).map(str::to_owned);
 
                 let resp = self
@@ -3159,7 +3167,12 @@ impl McpRouter {
                 if target_uuids.is_empty() {
                     return Err(McpError::InvalidParams("provide 'target_uuid' or non-empty 'target_uuids'".into()));
                 }
-                let message = args.get("message").and_then(Value::as_str).unwrap_or("Join me here!").to_owned();
+                let message = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
                 let mode = args.get("mode").and_then(Value::as_str).unwrap_or("offer").to_owned();
                 let resp = self
                     .send_to_viewer(
@@ -3958,7 +3971,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                 "walk_to" => {
                     parse_vec3_or_xyz(args)?;
                 }
-                "teleport" => {
+                "teleport" | "teleport_to" => {
                     parse_opt_vec3_or_xyz(args, [128.0, 128.0, 25.0])?;
                 }
                 _ => {}
@@ -4063,6 +4076,7 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                     message.len()
                 )));
             }
+            parse_opt_i32(args, "channel")?;
             parse_opt_uuid(args, "target_uuid")?;
         }
         "economy_pay_avatar" => {
@@ -4071,25 +4085,11 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
                 .or_else(|| args.get("to"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| McpError::InvalidParams("missing 'target_uuid'".into()))?;
-            let amount = args
-                .get("amount")
-                .or_else(|| args.get("amount_l$"))
-                .and_then(Value::as_i64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))?;
-            if amount <= 0 {
-                return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
-            }
+            parse_req_positive_i32_any(args, &["amount", "amount_l$"])?;
         }
         "economy_pay_object" => {
             parse_req_u32_any(args, &["target_local_id", "local_id"])?;
-            let amount = args
-                .get("amount")
-                .or_else(|| args.get("amount_l$"))
-                .and_then(Value::as_i64)
-                .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))?;
-            if amount <= 0 {
-                return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
-            }
+            parse_req_positive_i32_any(args, &["amount", "amount_l$"])?;
         }
         "notecard_write" => {
             parse_opt_uuid(args, "item_id")?;
@@ -4606,6 +4606,37 @@ fn parse_opt_uuid_any(args: &Value, keys: &[&str]) -> Result<Option<Uuid>, McpEr
         }
     }
     Ok(None)
+}
+
+fn parse_opt_i32(args: &Value, key: &str) -> Result<Option<i32>, McpError> {
+    let Some(v) = args.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let n = v
+        .as_i64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer")))?;
+    i32::try_from(n)
+        .map(Some)
+        .map_err(|_| McpError::InvalidParams(format!("'{key}' ({n}) is outside i32 range")))
+}
+
+fn parse_req_positive_i32_any(args: &Value, keys: &[&str]) -> Result<i32, McpError> {
+    for &key in keys {
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a positive integer")))?;
+            let val = i32::try_from(n).map_err(|_| McpError::InvalidParams(format!("'{key}' ({n}) is outside i32 range")))?;
+            if val <= 0 {
+                return Err(McpError::InvalidParams(format!("'{key}' must be greater than 0")));
+            }
+            return Ok(val);
+        }
+    }
+    Err(McpError::InvalidParams(format!(
+        "missing '{}'",
+        keys.first().copied().unwrap_or("amount")
+    )))
 }
 
 fn parse_u32_value(v: &Value, label: &str) -> Result<u32, McpError> {
@@ -7089,7 +7120,7 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
                 "properties": {
                     "target_uuid": { "type": "string" },
                     "target_uuids": { "type": "array", "items": { "type": "string" } },
-                    "message": { "type": "string", "default": "Join me here!" },
+                    "message": { "type": "string" },
                     "mode": { "type": "string", "enum": ["offer", "request"], "default": "offer" }
                 }
             }),
@@ -7583,7 +7614,6 @@ const IDEMPOTENT_MUTATING_TOOLS: &[&str] = &[
     "events_subscribe",
     "events_unsubscribe",
     "avatar_stop",
-    "camera_control",
     "camera_set",
     "camera_release",
     "mesh_preview_camera",
@@ -9187,6 +9217,33 @@ mod tests {
             .call_tool("im_session_send", json!({ "lease_id": lid, "dry_run": true }))
             .await;
         assert_eq!(dry_im_missing["isError"], json!(true), "{dry_im_missing}");
+
+        // 4. Out-of-i32-range chat channel and payment amounts are rejected (never truncated).
+        let bad_chan = router
+            .call_tool(
+                "comms_send",
+                json!({ "lease_id": lid, "message": "hi", "channel": 4_294_967_296_i64 }),
+            )
+            .await;
+        assert_eq!(bad_chan["isError"], json!(true), "{bad_chan}");
+
+        let bad_pay = router
+            .call_tool(
+                "economy_pay_avatar",
+                json!({ "lease_id": lid, "target_uuid": "00000000-0000-0000-0000-000000000001", "amount": -4_294_967_295_i64 }),
+            )
+            .await;
+        assert_eq!(bad_pay["isError"], json!(true), "{bad_pay}");
+
+        // 5. dry_run validates `teleport_to` coordinates too, and camera_control is not idempotent.
+        let bad_tp = router
+            .call_tool(
+                "nav_move_and_teleport",
+                json!({ "lease_id": lid, "dry_run": true, "action": "teleport_to", "position": [10, 20] }),
+            )
+            .await;
+        assert_eq!(bad_tp["isError"], json!(true), "{bad_tp}");
+        assert!(!IDEMPOTENT_MUTATING_TOOLS.contains(&"camera_control"));
 
         drop(router);
         let _ = responder.await;

@@ -306,21 +306,26 @@ pub fn compare_images(reference_path: &str, observed_path: &str) -> Result<Value
         let dr = p_ref[0].abs_diff(p_obs[0]);
         let dg = p_ref[1].abs_diff(p_obs[1]);
         let db = p_ref[2].abs_diff(p_obs[2]);
-        let max_c = dr.max(dg).max(db);
+        let da = p_ref[3].abs_diff(p_obs[3]);
+        let max_c = dr.max(dg).max(db).max(da);
         if max_c > 0 {
             changed_pixels += 1;
         }
         max_channel_diff = max_channel_diff.max(max_c);
-        for d in [dr, dg, db] {
+        for d in [dr, dg, db, da] {
             let df = d as f64 / 255.0;
             sum_abs_err += df;
             sum_sq_err += df * df;
         }
-        // Amplify small visual differences 4x so the diff PNG is easy to read.
-        diff_img.put_pixel(x, y, Rgba([dr.saturating_mul(4), dg.saturating_mul(4), db.saturating_mul(4), 255]));
+        // Amplify small visual differences 4x so the diff PNG is easy to read;
+        // surface alpha-only differences visibly as bright magenta in RGB.
+        let vis_r = dr.max(da).saturating_mul(4);
+        let vis_g = dg.saturating_mul(4);
+        let vis_b = db.max(da).saturating_mul(4);
+        diff_img.put_pixel(x, y, Rgba([vis_r, vis_g, vis_b, 255]));
     }
 
-    let channels = (total_pixels * 3) as f64;
+    let channels = (total_pixels * 4) as f64;
     let mae = sum_abs_err / channels;
     let rmse = (sum_sq_err / channels).sqrt();
     let changed_ratio = changed_pixels as f64 / total_pixels as f64;
@@ -446,5 +451,26 @@ mod tests {
         assert!(dir.join("aurora-capture-cap-2.png").exists());
         assert!(dir.join("aurora-capture-cap-3.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compare_images_detects_alpha_only_differences() {
+        let dir = capture_output_dir();
+        let a_path = dir.join(format!("aurora-capture-alpha-a-{}.png", Uuid::new_v4()));
+        let b_path = dir.join(format!("aurora-capture-alpha-b-{}.png", Uuid::new_v4()));
+        let img_a = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 0]));
+        let img_b = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
+        img_a.save(&a_path).expect("save a");
+        img_b.save(&b_path).expect("save b");
+
+        let res = compare_images(&a_path.display().to_string(), &b_path.display().to_string()).expect("compare");
+        assert_eq!(res["identical"], false);
+        assert_eq!(res["changed_pixels"], 4);
+        assert_eq!(res["max_channel_diff"], 255);
+        if let Some(dp) = res["diff_image_path"].as_str() {
+            let _ = std::fs::remove_file(dp);
+        }
+        let _ = std::fs::remove_file(&a_path);
+        let _ = std::fs::remove_file(&b_path);
     }
 }

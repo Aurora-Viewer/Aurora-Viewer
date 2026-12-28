@@ -34,6 +34,23 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
+fn safe_temp_root(dir: &Path) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` is always safe to call and has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid || (meta.mode() & 0o022) != 0 {
+            return None;
+        }
+    }
+    std::fs::canonicalize(dir).ok()
+}
+
 fn collect_allowed_roots() -> Vec<PathBuf> {
     let mut allowed_roots: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir()
@@ -47,7 +64,7 @@ fn collect_allowed_roots() -> Vec<PathBuf> {
     }
     for sub in ["aurora-mcp-captures", "aurora-live-mesh"] {
         let dir = std::env::temp_dir().join(sub);
-        if let Ok(c) = std::fs::canonicalize(dir)
+        if let Some(c) = safe_temp_root(&dir)
             && !allowed_roots.contains(&c)
         {
             allowed_roots.push(c);
@@ -346,12 +363,21 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
                         }
                         "polygons" => {
                             faces += 1;
-                            let stride = child
-                                .children()
-                                .filter(|n| n.tag_name().name() == "input")
-                                .filter_map(|n| n.attribute("offset").and_then(|o| o.parse::<u64>().ok()))
-                                .max()
-                                .map_or(1, |m| m + 1);
+                            let mut max_offset: Option<u64> = None;
+                            for n in child.children().filter(|n| n.tag_name().name() == "input") {
+                                if let Some(raw_off) = n.attribute("offset") {
+                                    let off = raw_off.parse::<u64>().map_err(|_| {
+                                        McpError::InvalidParams(format!("invalid COLLADA polygon input offset '{raw_off}'"))
+                                    })?;
+                                    max_offset = Some(max_offset.map_or(off, |m| m.max(off)));
+                                }
+                            }
+                            let stride = match max_offset {
+                                None => 1u64,
+                                Some(m) => m
+                                    .checked_add(1)
+                                    .ok_or_else(|| McpError::InvalidParams("COLLADA polygon input offset overflows u64".into()))?,
+                            };
                             let mut poly_tris = 0u64;
                             let mut saw_p = false;
                             for p_node in child.children().filter(|n| n.tag_name().name() == "p") {
@@ -400,7 +426,12 @@ fn inspect_collada(bytes: &[u8], path: &Path, sha256: &str) -> Result<Value, Mcp
 }
 
 fn inspect_texture(bytes: &[u8], path: &Path, sha256: &str, ext: &str) -> Result<Value, McpError> {
-    let img = image::load_from_memory(bytes).map_err(|e| McpError::InvalidParams(format!("cannot decode image: {e}")))?;
+    let img = if ext.eq_ignore_ascii_case("tga") {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)
+    } else {
+        image::load_from_memory(bytes)
+    }
+    .map_err(|e| McpError::InvalidParams(format!("cannot decode image: {e}")))?;
     let width = img.width();
     let height = img.height();
     let is_pot = width.is_power_of_two() && height.is_power_of_two();
@@ -523,5 +554,30 @@ mod tests {
             Err(McpError::PermissionDenied(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collada_rejects_overflowing_offset_and_tga_decodes_by_format() {
+        let bad_dae = br#"<COLLADA>
+          <library_geometries><geometry id="g"><mesh>
+            <polygons count="1">
+              <input semantic="VERTEX" offset="18446744073709551615"/>
+              <p>0 1 2</p>
+            </polygons>
+          </mesh></geometry></library_geometries>
+        </COLLADA>"#;
+        assert!(matches!(
+            inspect_collada(bad_dae, Path::new("bad.dae"), "00"),
+            Err(McpError::InvalidParams(_))
+        ));
+
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        let mut tga_bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut tga_bytes), image::ImageFormat::Tga)
+            .expect("encode tga");
+        let tga_res = inspect_texture(&tga_bytes, Path::new("tex.tga"), "aa", "tga").expect("decode tga");
+        assert_eq!(tga_res["width"], 4);
+        assert_eq!(tga_res["height"], 4);
+        assert_eq!(tga_res["power_of_two"], true);
     }
 }

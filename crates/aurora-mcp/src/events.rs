@@ -154,6 +154,26 @@ struct BusState {
     next_seq: u64,
     buffer: VecDeque<Arc<McpEvent>>,
     sessions: HashMap<String, SessionSub>,
+    active_sse: HashMap<String, usize>,
+}
+
+/// RAII guard keeping an open SSE session protected from idle pruning.
+pub struct EventSseGuard {
+    bus: Arc<EventBus>,
+    session_id: String,
+}
+
+impl Drop for EventSseGuard {
+    fn drop(&mut self) {
+        let mut st = self.bus.state.lock();
+        if let Some(count) = st.active_sse.get_mut(&self.session_id) {
+            if *count <= 1 {
+                st.active_sse.remove(&self.session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 /// Shared viewer event bus supporting independent per-session subscriptions/cursors,
@@ -177,8 +197,35 @@ impl EventBus {
                 next_seq: 0,
                 buffer: VecDeque::with_capacity(MAX_EVENTS_BUFFER),
                 sessions: HashMap::new(),
+                active_sse: HashMap::new(),
             }),
             tx,
+        }
+    }
+
+    /// Marks `session_id` as having an active SSE stream so idle pruning will
+    /// never evict its subscriptions while connected.
+    pub fn enter_sse_session(self: &Arc<Self>, session_id: String) -> EventSseGuard {
+        let now = Instant::now();
+        {
+            let mut st = self.state.lock();
+            *st.active_sse.entry(session_id.clone()).or_insert(0) += 1;
+            if let Some(sub) = st.sessions.get_mut(&session_id) {
+                sub.last_seen = now;
+            }
+        }
+        EventSseGuard {
+            bus: Arc::clone(self),
+            session_id,
+        }
+    }
+
+    /// Refreshes `last_seen` for an existing session (e.g., on SSE heartbeat).
+    pub fn touch_session(&self, session_id: &str) {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+        if let Some(sub) = st.sessions.get_mut(session_id) {
+            sub.last_seen = now;
         }
     }
 
@@ -220,7 +267,9 @@ impl EventBus {
     ) -> Result<&'a mut SessionSub, McpError> {
         if !st.sessions.contains_key(session_id) {
             if st.sessions.len() >= MAX_SESSIONS {
-                st.sessions.retain(|_, s| now.duration_since(s.last_seen) < SESSION_IDLE_TTL);
+                let active_sse = &st.active_sse;
+                st.sessions
+                    .retain(|sid, s| active_sse.contains_key(sid) || now.duration_since(s.last_seen) < SESSION_IDLE_TTL);
             }
             if st.sessions.len() >= MAX_SESSIONS {
                 return Err(McpError::Internal(format!(
