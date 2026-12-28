@@ -34,6 +34,9 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+/// How dark it is for what the sky shows at night only (the northern
+/// lights, the light pillars).
+pub use aurora_map::night;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]
@@ -149,6 +152,7 @@ pub mod far_terrain;
 mod fg_labels;
 mod film_readback;
 mod fit_clip;
+mod local_exposure;
 pub use fit_clip::FitClipParams;
 mod fog;
 mod frame_gen;
@@ -172,6 +176,7 @@ mod host_memory;
 mod host_pool;
 pub mod hud;
 mod label_depth;
+mod lamp_casters;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -1906,6 +1911,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn exposure_shader_is_valid() {
         validate(include_str!("shaders/exposure.wgsl"));
+    }
+
+    #[test]
+    fn local_exposure_shader_is_valid() {
+        validate(include_str!("shaders/local_exposure.wgsl"));
     }
 
     #[test]
