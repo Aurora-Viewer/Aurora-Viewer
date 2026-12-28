@@ -138,6 +138,12 @@ impl App {
             && !crate::ui::menu::menu_open_recently(&self.egui_ctx)
     }
 
+    /// Whether the palette's key opens or closes it now: elsewhere (the login
+    /// screen, under a dialog or a menu) the key still types its character.
+    pub(super) fn command_search_here(&self) -> bool {
+        (self.command_search.is_open() && self.windows_drawn()) || self.command_search_reachable()
+    }
+
     /// `command_search_reachable` without its open menus: the toolbar's
     /// button, whose click closed them.
     fn command_search_reachable_under_menus(&self) -> bool {
