@@ -781,7 +781,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|none[:panel\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
@@ -1190,6 +1190,13 @@ demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
 `AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
 eight softboxes cost: their beams, 90° and not 40°, light more of the view.
 `softboxes` is those.)
+`new` is a light as "Add light" gives it: just in front of the camera, 10 m from
+the subject at most, and with a reach that gets there (the log gives both).
+`new-3:panel`, `new-9:panel` and `new-40:panel` put the camera that far (in metres)
+from our avatar first: the handles are larger than those of a light beside the
+avatar (`bulb:panel`), and the avatar is as brightly lit by each. `:settings`
+opens the light settings as the cog of the page does: Preferences › Graphics ›
+Light on the nearby lights, or Phototools on its Light tab over the photo mode.
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`

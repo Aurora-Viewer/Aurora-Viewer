@@ -272,6 +272,8 @@ pub enum Out {
     Inventory,
     /// The Build tools opened over the picture, or closed.
     Edit,
+    /// The settings of the lights and of their shadows.
+    LightSettings,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
