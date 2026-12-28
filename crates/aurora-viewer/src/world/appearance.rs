@@ -19,6 +19,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, the attachment limit of an
 //     OpenSim region)
+//   [Firestorm] newview/llvoavatar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] newview/lloutfitslist.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1273,12 +1276,17 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
             sync = true;
         }
     }
-    let count = change
-        .links
-        .iter()
-        .filter(|l| !l.folder && inv.items.get(&l.target).is_some_and(|it| it.asset_type == 6))
-        .count();
-    if sync && count > limit {
+    let attachments = || {
+        change
+            .links
+            .iter()
+            .filter(|l| !l.folder && inv.items.get(&l.target).is_some_and(|it| it.asset_type == 6))
+    };
+    // Only what attaches one more object is refused, like Firestorm
+    // (LLVOAvatar::canAttachMoreObjects is asked before an attach alone): in
+    // a region whose limit is under what is worn, objects still come off.
+    let attaches = || attachments().any(|l| !original_current.iter().any(|worn| !worn.folder && worn.target == l.target));
+    if sync && attachments().count() > limit && attaches() {
         return Err(aurora_i18n::tr!("world-appearance-outfit-exceeds-attachment-limit", limit = limit));
     }
     for kind in 4..=16 {
@@ -2585,6 +2593,42 @@ mod tests {
         );
         assert!(plan_limited(&inv, Action::Revert, &HashMap::new(), 50).is_ok());
         assert!(plan_limited(&inv, Action::Revert, &HashMap::new(), 38).is_err());
+    }
+
+    #[test]
+    fn a_region_with_a_lower_limit_lets_objects_come_off() {
+        let mut inv = fixture();
+        let template = inv.items[&Uuid::from_u128(723)].clone();
+        let objects: Vec<_> = (8000..8045)
+            .map(|id| InvItem {
+                id: Uuid::from_u128(id),
+                ..template.clone()
+            })
+            .collect();
+        inv.add_items(objects.clone());
+        let current = cof(&inv).expect("current outfit");
+        let (last, worn) = objects.split_last().expect("objects");
+        demo_replace(
+            &mut inv,
+            Uuid::from_u128(1),
+            current,
+            &worn.iter().map(item_link).collect::<Vec<_>>(),
+        );
+        let off = |inv: &Inventory, limit| plan_limited(inv, Action::Remove(worn[0].id), &HashMap::new(), limit);
+        let (change, sync) = off(&inv, 20).expect("44 worn, one comes off, 43 are still over 20");
+        assert!(sync);
+        assert!(!change.links.iter().any(|link| link.target == worn[0].id));
+        let add = |limit| {
+            let wear = vec![WearRequest {
+                item: last.id,
+                replace: false,
+                point: 0,
+            }];
+            plan_limited(&inv, Action::Force { remove: Vec::new(), wear }, &HashMap::new(), limit)
+        };
+        assert!(add(44).is_err(), "one more than the limit");
+        assert!(add(20).is_err(), "one more while over the limit");
+        assert!(add(45).is_ok());
     }
 
     #[test]
