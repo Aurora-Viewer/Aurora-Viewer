@@ -63,9 +63,11 @@
 //!   faster for a few frames instead of jumping. Once a wait ends on the
 //!   news, the queue has drained and the waits are bounded no more: that
 //!   pace is the GPU's or vsync's, which the GPU's own time would not tell
-//!   apart (a 5 ms GPU frame under a 16.7 ms vsync). It is never taken for
-//!   less than the GPU's time: it is learnt slowly, and right after the
-//!   viewer's quick first frames it was a fraction of a slow card's.
+//!   apart (a 5 ms GPU frame under a 16.7 ms vsync). Nor is it taken for
+//!   less than the last few frames lasted: it is learnt slowly, and right
+//!   after the viewer's quick first frames it was a fraction of a slow
+//!   card's. (Those frames and not the GPU's time, which a large window on
+//!   a small integrated card measured at three quarters of them.)
 //!
 //! The Legacy Viewer reads the input, draws and swaps on one thread
 //! (`LLAppViewer::mainLoop`, indra/newview/llappviewer.cpp): only the
@@ -217,6 +219,8 @@ pub(crate) struct Gate {
     /// GPU (ms, smoothed): the pace of the stage that sets it, the GPU,
     /// vsync or a thread.
     period: Option<f32>,
+    /// The last few of those times, as they were (ms).
+    recent: [f32; Gate::RECENT],
     /// Frames left in which the queue left from the gate being off drains
     /// ([`Gate::period_cap`]); 0 once it has.
     draining: u32,
@@ -243,6 +247,9 @@ impl Gate {
     /// drained (a pace that changed as the gate turned) is waited for at
     /// once, as before.
     const DRAIN_FRAMES: u32 = 30;
+    /// The frames whose shortest is the least the pace is taken for as the
+    /// gate turns on: a few, so that a hitch among them does not count.
+    const RECENT: usize = 4;
 
     pub fn new(always: bool) -> Gate {
         Gate { always, ..Gate::default() }
@@ -285,6 +292,13 @@ impl Gate {
                 self.turning = None;
                 // on: the frames queued meanwhile drain
                 self.draining = if wanted { Self::DRAIN_FRAMES } else { 0 };
+                if wanted {
+                    // (a pace still learnt from quicker frames, the viewer's
+                    // first, ended the waits before the queue had drained,
+                    // and it was waited for at once after DRAIN_FRAMES)
+                    let recent = self.recent.iter().copied().fold(f32::INFINITY, f32::min);
+                    self.period = self.period.map(|p| p.max(recent));
+                }
             }
         }
         self.on
@@ -295,6 +309,8 @@ impl Gate {
     /// as twice the pace at most.)
     pub fn unpaced_period(&mut self, ms: f32) {
         let ms = ms.max(0.0);
+        self.recent.rotate_left(1);
+        self.recent[Self::RECENT - 1] = ms;
         self.period = Some(match self.period {
             Some(p) => p + (ms.min(p.max(1.0) * 2.0) - p) * Self::SMOOTHING,
             None => ms,
@@ -309,19 +325,15 @@ impl Gate {
 
     /// While the queue left from the gate being off drains, how long after
     /// its input a frame waits for the GPU at most, on both threads: the
-    /// frames' pace before the gate turned on, the GPU's time for a frame
-    /// at least, and a quarter (module comment). None otherwise: the waits
-    /// end on the news alone. None too before that pace is known, and with
-    /// AURORA_FRAME_PACING=always (0.8.4's wait, to compare).
+    /// frames' pace before the gate turned on, and a quarter (module
+    /// comment). None otherwise: the waits end on the news alone. None too
+    /// before that pace is known, and with AURORA_FRAME_PACING=always
+    /// (0.8.4's wait, to compare).
     pub fn period_cap(&self) -> Option<Duration> {
         if self.always || self.draining == 0 {
             return None;
         }
-        // (the GPU, which sets the pace now, takes that long a frame: a pace
-        // still learnt from quicker frames, the viewer's first, ended the
-        // waits before the queue had drained, and it was waited for at once
-        // after DRAIN_FRAMES)
-        let p = self.period?.max(self.times.map_or(0.0, |[_, _, gpu]| gpu));
+        let p = self.period?;
         let ms = p + (p * Self::DRAIN).max(Self::DRAIN_MS);
         Duration::try_from_secs_f32(ms / 1000.0).ok()
     }
