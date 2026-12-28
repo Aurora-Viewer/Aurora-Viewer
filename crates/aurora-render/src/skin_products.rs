@@ -386,6 +386,67 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    #[test]
+    fn four_columns_match_the_reference_for_full_partial_and_sparse_weights_gpu() {
+        use crate::blend_tests::{evaluate, shader_function};
+        // Keep the previous summation and normalisation as a GPU reference.
+        let original = r"fn original(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // Preserve the sum's order even with holes in the weights.
+    let a = avatar_data.products[base + j.x] * w.x;
+    let b = avatar_data.products[base + j.y] * w.y;
+    if (w.z == 0.0 && w.w == 0.0) {
+        if (w.y > 0.0) { return (a + b) * (1.0 / ws); }
+        return a * (1.0 / ws);
+    }
+    let c = avatar_data.products[base + j.z] * w.z;
+    let d = avatar_data.products[base + j.w] * w.w;
+    var product = a;
+    if (w.y > 0.0) { product += b; }
+    if (w.z > 0.0) { product += c; }
+    if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}";
+        let current = shader_function(include_str!("shaders/object.wgsl"), "weighted_products", &[]);
+        let source = format!(
+            "{original}
+{current}
+struct Data {{products: array<mat4x4<f32>, 5>}}
+var<private> avatar_data: Data;
+fn rule(v: vec4<f32>) -> f32 {{
+    for (var k = 1u; k <= 4u; k++) {{
+        let a = f32(k) * 0.125 - 0.32;
+        avatar_data.products[k] = mat4x4<f32>(
+            vec4<f32>(a, 0.0, -0.5, 0.0),
+            vec4<f32>(0.0, a, 0.25, 0.0),
+            vec4<f32>(-a, 0.9, a, 0.0),
+            vec4<f32>(a * 100.0, -3.1, 0.1, 1.0));
+    }}
+    let j = vec4<u32>(2u, 3u, 1u, 0u);
+    let sum = max(v.x + v.y + v.z + v.w, 1e-4);
+    let reference = original(1u, j, v, sum);
+    let candidate = weighted_products(1u, j, v, sum);
+    for (var k = 0u; k < 4u; k++) {{
+        if (any(bitcast<vec4<u32>>(reference[k]) != bitcast<vec4<u32>>(candidate[k]))) {{ return f32(k + 1u); }}
+    }}
+    return 0.0;
+}}"
+        );
+        let mut cases = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0 / 65535.0, 0.0, 0.0], [0.0; 4]];
+        for n in 0..=u16::MAX {
+            let a = f32::from(n) / 65535.0;
+            let b = f32::from(u16::MAX - n) / 65535.0;
+            cases.push([a, b, 0.0, 0.0]);
+            cases.push([0.0, a, 0.0, b]);
+            cases.push([a, 0.0, b, 0.0]);
+            cases.push([0.5 * a, 0.5 * b, 0.25, 0.25]);
+        }
+        let Some(results) = evaluate(&source, &cases) else { return };
+        assert_eq!(results.len(), cases.len());
+        for (case, col) in cases.iter().zip(results) {
+            assert_eq!(col, 0.0, "joint weights {case:?}");
+        }
+    }
+
     // Run in a separate process. Only fallible allocations of at least
     // 1 MiB are refused. No real memory exhaustion is needed.
     #[test]
