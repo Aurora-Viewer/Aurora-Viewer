@@ -529,6 +529,17 @@ fn search_groups_navigation_wraps_without_overlap_at_the_minimum_width() {
     assert_eq!(w.st.aurora_kind(), Kind::Web, "the last chip remains clickable");
 }
 
+/// Where All's section `head` is: the lowest of its texts, as the chip above
+/// reads the same in a language without capitals (Japanese).
+fn head_y(texts: &Texts, head: &str) -> f32 {
+    texts
+        .iter()
+        .filter(|(_, t)| t == head)
+        .map(|(pos, _)| pos.y)
+        .max_by(f32::total_cmp)
+        .unwrap_or_else(|| panic!("{head} in {:?}", texts.iter().map(|t| &t.1).collect::<Vec<_>>()))
+}
+
 #[test]
 fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     let mut world = world();
@@ -537,12 +548,8 @@ fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     apply(&mut world, requests.into_iter().map(SearchAction::Find).collect());
     let places_head = aurora_i18n::text("common-places").to_uppercase();
     let people_head = aurora_i18n::text("common-people").to_uppercase();
-    let y_of = |texts: &Texts, text: &str| {
-        let head = texts.iter().find(|(_, t)| t == text);
-        head.map(|(pos, _)| pos.y).unwrap_or_else(|| panic!("{text} not drawn"))
-    };
     let texts = w.settle(&mut world);
-    assert!(y_of(&texts, &people_head) < y_of(&texts, &places_head), "the default order");
+    assert!(head_y(&texts, &people_head) < head_y(&texts, &places_head), "the default order");
     let at = |texts: &Texts, label: &str| texts.iter().find(|(_, t)| t == label).map(|(pos, _)| *pos).expect("chip");
     let places = at(&texts, aurora_i18n::tr!("common-places"));
     // the left half of the People chip: its icon, before its name
@@ -568,7 +575,7 @@ fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     assert_eq!(w.st.aurora_kind(), Kind::All, "a drag is not a click");
     assert_eq!(w.settings.aurora_order, ["places", "people", "events", "groups", "classifieds"]);
     let texts = w.settle(&mut world);
-    assert!(y_of(&texts, &places_head) < y_of(&texts, &people_head), "All follows the chips");
+    assert!(head_y(&texts, &places_head) < head_y(&texts, &people_head), "All follows the chips");
     let chips = |texts: &Texts| {
         let mut row: Vec<(f32, String)> = [
             aurora_i18n::tr!("search-aurora-all"),
@@ -597,7 +604,7 @@ fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     assert_eq!(w.st.aurora_kind(), Kind::Places);
     w.click(&mut world, aurora_i18n::tr!("search-aurora-all"));
     let texts = w.settle(&mut world);
-    assert!(y_of(&texts, &places_head) < y_of(&texts, &people_head));
+    assert!(head_y(&texts, &places_head) < head_y(&texts, &people_head));
 }
 
 #[test]
@@ -614,14 +621,7 @@ fn the_demo_order_is_shown_for_the_launch_and_never_saved() {
         actions.extend(a);
         texts = t;
     }
-    let y_of = |label: &'static str| {
-        let head = aurora_i18n::text(label).to_uppercase();
-        texts
-            .iter()
-            .find(|(_, t)| *t == head)
-            .map(|(pos, _)| pos.y)
-            .unwrap_or_else(|| panic!("{head} in {:?}", texts.iter().map(|t| &t.1).collect::<Vec<_>>()))
-    };
+    let y_of = |label: &'static str| head_y(&texts, &aurora_i18n::text(label).to_uppercase());
     assert!(y_of("common-groups") < y_of("common-places"), "All's sections");
     let x_of = |label: &str| texts.iter().find(|(_, t)| t == label).map(|(pos, _)| pos.x).expect("chip");
     let chips = ["common-groups", "common-places", "common-people", "search-tab-events"].map(|k| x_of(aurora_i18n::text(k)));
