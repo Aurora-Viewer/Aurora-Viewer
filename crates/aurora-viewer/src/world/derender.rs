@@ -1502,6 +1502,13 @@ mod tests {
         assert_eq!(offset(&world), frame);
         send(&mut world, &sent);
         assert_eq!(offset(&world), frame, "confirmed");
+        // named again by the region, as it was: read from the cache
+        let at = std::time::Instant::now();
+        let local_ids = vec![key.local_id];
+        world.apply_received(NetEvent::ObjectsUnchanged { handle, local_ids }, at);
+        let objects = vec![sent.clone()];
+        world.apply_received(NetEvent::ObjectUpdates { handle, objects }, at);
+        assert_eq!(offset(&world), frame, "named again");
         // a client-side copy shows it too, with nothing to draw over it
         let o = world.objects.get(world.objects.index_of(&key).expect("prim")).expect("prim");
         for copy in [

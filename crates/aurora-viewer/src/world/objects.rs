@@ -9,6 +9,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (FS:CR, accented objects on the map)
+//   newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -259,8 +262,9 @@ pub struct Object {
     /// come from the simulator.
     still_over: Option<Arc<TextureEntry>>,
     /// When we asked the region for this object again
-    /// (`ObjectStore::asked_again`): its next full update answers us and says
-    /// nothing new by itself.
+    /// (`ObjectStore::asked_again`), or it named the object unchanged
+    /// (`NetEvent::ObjectsUnchanged`): the next full update says nothing new
+    /// by itself.
     asked_again: Option<Instant>,
     pub update_flags: u32,
     pub owner_id: Uuid,
@@ -519,7 +523,9 @@ impl Object {
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
         // the region's answer to our own question (an object of the cache
         // confirmed, one asked for again) puts back a still frame it shows,
-        // unless the texture was changed meanwhile (its script, an edit)
+        // unless the texture was changed meanwhile (its script, an edit); so
+        // does an object it only named, which Firestorm leaves as it is
+        // (LLViewerRegion::probeCache, ACTIVE)
         let answer = std::mem::take(&mut self.saved) | self.asked_again.take().is_some();
         let keep_still = answer && self.still_over.is_some() && self.still_over == u.texture_entry;
         match &u.particles {
@@ -2390,13 +2396,18 @@ impl ObjectStore {
 
     /// We ask the region for these objects again (RequestMultipleObjects).
     pub fn asked_again(&mut self, region: RegionHandle, local_ids: &[u32]) {
-        let now = Instant::now();
+        self.nothing_new(region, local_ids, Instant::now());
+    }
+
+    /// The next full update of these objects received from `at` on says
+    /// nothing new by itself.
+    pub fn nothing_new(&mut self, region: RegionHandle, local_ids: &[u32], at: Instant) {
         for &local_id in local_ids {
             if let Some(o) = self
                 .index_of(&ObjKey { region, local_id })
                 .and_then(|idx| self.get_mut_untracked(idx))
             {
-                o.asked_again = Some(now);
+                o.asked_again = Some(at);
             }
         }
     }

@@ -363,6 +363,8 @@ impl Session<'_> {
             .collect();
         let (sent, saved): (Vec<_>, Vec<_>) = objects.into_iter().partition(|o| cache.is_some_and(|c| c.is_sent(o.local_id)));
         if !sent.is_empty() {
+            let local_ids = sent.iter().map(|o| o.local_id).collect();
+            emit(self.sh, NetEvent::ObjectsUnchanged { handle, local_ids });
             emit(self.sh, NetEvent::ObjectUpdates { handle, objects: sent });
         }
         if !saved.is_empty() {
@@ -739,6 +741,9 @@ mod tests {
             let told = self.received.try_iter().filter_map(|(_, event)| match event {
                 NetEvent::SavedObjects { handle: 10, objects } => Some(("saved", ids(objects))),
                 NetEvent::ObjectUpdates { handle: 10, objects } => Some(("sent", ids(objects))),
+                NetEvent::ObjectsUnchanged { handle: 10, local_ids } => {
+                    Some(("unchanged", local_ids.into_iter().map(u128::from).collect()))
+                }
                 NetEvent::ObjectsAnswered {
                     handle: 10,
                     check: 1,
@@ -828,10 +833,16 @@ mod tests {
         for (id, local_id) in [(12, 200), (13, 300)] {
             assert_eq!(bench.sends(&mut session, id, local_id), [("sent", vec![id])]);
         }
-        assert_eq!(bench.names(&mut session, &[100, 200, 300]), [("sent", vec![11, 12, 13])]);
+        assert_eq!(
+            bench.names(&mut session, &[100, 200, 300]),
+            [("unchanged", vec![100, 200, 300]), ("sent", vec![11, 12, 13])]
+        );
         // one sent in full, which is not saved, is a miss when named again
         assert_eq!(bench.sends_in_full(&mut session, 13, 300), [("sent", vec![13])]);
-        assert_eq!(bench.names(&mut session, &[100, 300]), [("sent", vec![11])]);
+        assert_eq!(
+            bench.names(&mut session, &[100, 300]),
+            [("unchanged", vec![100]), ("sent", vec![11])]
+        );
         assert_eq!(bench.asked().await, [300]);
     }
 

@@ -148,6 +148,7 @@ impl World {
         let handle = match &ev {
             NetEvent::ObjectUpdates { handle, .. }
             | NetEvent::SavedObjects { handle, .. }
+            | NetEvent::ObjectsUnchanged { handle, .. }
             | NetEvent::TerseUpdates { handle, .. }
             | NetEvent::ObjectsKilled { handle, .. }
             | NetEvent::GltfOverrides { handle, .. }
