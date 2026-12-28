@@ -2554,6 +2554,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ packaging/media-plugins/    patches of Dullahan (Windows, Linux) and of the web page plugin (Windows) that the "Media plugins" workflow applies when it builds the media plugins pack
 ├─ scripts/                     tools for agents and humans (PowerShell)
 │  ├─ automation-window-border.ps1 dashed yellow outline of the automated-test windows (Windows)
+│  ├─ compare-demo-frames.py    two demo frames that must look the same, compared cell by cell (Python, standard library only); run by `.github/workflows/macos.yml` on the frames of the two ways to light the solid faces
 │  ├─ compile-cost.py           LLVM IR of the viewer crate per function, file and crate, and the copies of generic functions; compares two runs (Python, tested by `test-compile-cost.py`, docs/TESTING.md "Compile cost")
 │  ├─ ffmpeg-pack.sh            the Director's ffmpeg pack (bash): its pinned sources, build per system, check, archive and corresponding source; run by `.github/workflows/ffmpeg-pack.yml`
 │  ├─ review-claim.ps1          review claims: a maintainer claims someone else's PR before reviewing it and releases it once the review hands it on, re-reviews held for their previous reviewer (rules in `tools/review-claim.ps1`, tested by `test-review-claim.ps1`)
