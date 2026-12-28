@@ -134,6 +134,9 @@ fn paint_selector_label(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, 
 }
 
 fn selector_combo_width(ui: &egui::Ui, fill_row: bool) -> f32 {
+    #[cfg(test)]
+    tests::record_selector_mode(ui, fill_row);
+
     if fill_row {
         let navigation = 2.0 * (widgets::SMALL_ICON_BUTTON_SIDE + ui.spacing().item_spacing.x);
         (ui.available_width() - navigation).max(1.0)
@@ -1243,6 +1246,82 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn selector_modes_id() -> egui::Id {
+        egui::Id::new("environment-selector-width-modes-test")
+    }
+
+    pub(super) fn record_selector_mode(ui: &egui::Ui, fill_row: bool) {
+        ui.data_mut(|d| {
+            if let Some(mut modes) = d.get_temp::<Vec<bool>>(selector_modes_id()) {
+                modes.push(fill_row);
+                d.insert_temp(selector_modes_id(), modes);
+            }
+        });
+    }
+
+    #[test]
+    fn selector_entry_points_choose_their_own_width_mode() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+
+        for standalone in [false, true] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut environment = EnvironmentUi::default();
+            let mut lighting = false;
+            let mut open = true;
+            let mut weather = WeatherSettings::default();
+            let mut sea = crate::weather::sea::SeaSettings::default();
+            let mut water = crate::settings::WaterEffectsSettings::default();
+            let sea_now = aurora_render::water_sea::Sea::default();
+
+            ctx.data_mut(|d| d.insert_temp(selector_modes_id(), Vec::<bool>::new()));
+
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if standalone {
+                            environment.show_selector(
+                                ui.ctx(),
+                                &p,
+                                LocalView::SHARED,
+                                false,
+                                0,
+                                &mut open,
+                                &mut lighting,
+                                &mut weather,
+                                &mut sea,
+                                &mut water,
+                                &sea_now,
+                            );
+                        } else {
+                            environment.selector_body(
+                                ui,
+                                &p,
+                                LocalView::SHARED,
+                                false,
+                                Some(0),
+                                LABEL_W,
+                                &mut lighting,
+                                None,
+                                &mut Vec::new(),
+                            );
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+            }
+
+            let modes = ctx.data_mut(|d| d.remove_temp::<Vec<bool>>(selector_modes_id())).unwrap();
+            assert!(modes.len() >= 3, "selector rows were not exercised");
+            assert!(modes.iter().all(|&mode| mode == standalone), "unexpected modes: {modes:?}");
+        }
+    }
 
     #[test]
     fn standalone_selector_uses_remaining_row_width() {
