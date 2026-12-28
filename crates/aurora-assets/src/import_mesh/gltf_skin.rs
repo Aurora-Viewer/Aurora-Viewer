@@ -157,7 +157,7 @@ pub(super) fn read(
             // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix,
             // #5639 in the Default release 26.4). The release turns about X, then
             // Y, then Z (glm::rotate); develop's f7694d2a1 moves to the skeleton's
-            // mayaQ XYZ order, which differs only for the hand volumes (TASKS.md).
+            // mayaQ XYZ order, which differs only for the hand volumes (AV-5496).
             let rest = if joint.is_collision_volume {
                 let turn = joint.rot_euler_deg * (std::f32::consts::PI / 180.0);
                 support_rest
