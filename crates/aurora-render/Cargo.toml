@@ -11,6 +11,8 @@ aurora-mesh = { path = "../aurora-mesh" }
 aurora-llsd = { version = "0.1.0", path = "../aurora-llsd" }
 # the viewer's number from its Git tag, told to Streamline (dlss.rs) with `dlss`
 aurora-version = { version = "0.1.0", path = "../aurora-version", optional = true }
+# runtime SHA-256 verification for user-supplied DLSS 5 DLLs (dlss_verify.rs)
+sha2 = { version = "0.11.0", optional = true }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # the cloud noise file's zlib and checksum (clouds_noise.rs) and the Milky Way map's zlib (stars.rs), already built for aurora-assets
 flate2 = "1.1.10"
@@ -52,8 +54,8 @@ openxr = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 # CPU time of a thread, for the profile (thread_cpu.rs); with `dlss`, the
-# library loader opens the user's sl.interposer.dll (dlss.rs)
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+# library loader verifies and opens the user's DLSS DLLs
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # CPU time of a thread, for the profile (thread_cpu.rs); already in the tree
@@ -73,7 +75,7 @@ xr-static-loader = ["openxr/static"]
 # puts in their own folder: nothing of NVIDIA's is linked or shipped. Linux
 # and Windows x86-64; off by default (docs/DLSS.md). The viewer's version is
 # what Streamline is told it runs.
-dlss = ["dep:aurora-version"]
+dlss = ["dep:aurora-version", "dep:sha2"]
 
 [dev-dependencies]
 # (`hlsl-out` and `msl-out` serve the tests that check the other writers of

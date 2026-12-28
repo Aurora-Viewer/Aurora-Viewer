@@ -220,6 +220,10 @@ fn forwarder(dir: &Path) -> ForwarderLoad {
     if !fwd_path.is_file() || !snippet_path.is_file() {
         return ForwarderLoad::NoFiles;
     }
+    if let Err(why) = crate::dlss_verify::verify_dlss_nr_before_load(&fwd_path, &snippet_path) {
+        log::error!("DLSS-NR: refusing to load unverified DLLs: {why}");
+        return ForwarderLoad::Failed;
+    }
     // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     unsafe {
         let fwd_w = wide_path(&fwd_path);
