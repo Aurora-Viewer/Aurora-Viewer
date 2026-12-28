@@ -364,7 +364,7 @@ impl App {
             // the hidden cursor is the camera's: the crosshair, never a window (#1343)
             return false;
         }
-        if self.ik_editor.manipulator_owns_pointer() {
+        if self.command_search.is_open() || self.ik_editor.manipulator_owns_pointer() {
             return true;
         }
         ui::widgets::pointer_over_ui(&self.egui_ctx, self.cursor_points())
@@ -939,7 +939,7 @@ impl App {
                 );
             }
             DemoNote::Camera(frame) => log::info!(
-                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={})",
+                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={}, look-at {})",
                 self.camera.describe(),
                 self.mouse_mode,
                 self.world.agent.yaw,
@@ -949,7 +949,8 @@ impl App {
                 self.cursor_hold.held(),
                 self.alt_cursor.free(),
                 // the keys go to a field instead of moving the avatar
-                self.egui_ctx.egui_wants_keyboard_input()
+                self.egui_ctx.egui_wants_keyboard_input(),
+                self.world.look_at.own.target.describe(self.camera.forward())
             ),
             DemoNote::Action(mode) => log::info!(
                 "demo action click: {mode}; dialog={}, seated={}, contents={}, parcel_playing={}, parcel_paused={}, selected={:?}, focus={:?}, focus_object={:?}, media_url={}",

@@ -100,6 +100,9 @@ pub enum BarAction {
     Portals,
     CheckUpdates,
     ReportBug,
+    /// The toolbar's Command Search button: opens the palette, as its
+    /// shortcut does (`App::command_search_button`).
+    CommandSearch,
     /// The bug button's right click: the viewer's version to the clipboard,
     /// silently, for a report or a chat.
     CopyVersion,
@@ -640,6 +643,7 @@ fn icon_button_greyable(
 /// The right click of a home button: World › Set Home to Here, offered by
 /// the same rule; true when chosen.
 pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) -> bool {
+    let p = &p.window();
     let mut set = false;
     menu::context_menu(resp, p, |ui| {
         set = menu::item_if(ui, p, "home-check", aurora_i18n::tr!("world-set-home-here"), can_set_home);
@@ -663,6 +667,7 @@ pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, ac
 /// Legacy Viewer's "Show Currency Balance" of its status bar menu
 /// (menu_hide_navbar.xml, FSShowCurrencyBalanceInStatusbar), then Buy L$.
 pub(super) fn balance_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let p = &p.window();
     let shown = st.show_balance;
     balance_switch(ui, p, st, action);
     // the L$ received and spent under it, each on its own: nowhere to show
@@ -709,6 +714,7 @@ pub(super) fn bug_menu(
     action: &mut BarAction,
     also: bool,
 ) {
+    let p = &p.window();
     menu::context_menu_also(resp, p, also, |ui| {
         if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("bug-copy-version")) {
             *action = BarAction::CopyVersion;
@@ -726,6 +732,7 @@ pub(super) fn bug_menu(
 }
 
 pub(super) fn bell_menu(resp: &egui::Response, p: &Palette, dnd: bool) -> bool {
+    let p = &p.window();
     let mut changed = false;
     menu::context_menu_of_button(resp, p, |ui| {
         changed = menu::check(ui, p, "bell-off", aurora_i18n::tr!("common-do-not-disturb"), dnd, true);
@@ -1033,6 +1040,7 @@ fn status_tip(status: &crate::world::status::StatusModes) -> String {
 /// The menu of the status light (and of the account island's picture):
 /// availability, automatic responses, refusals.
 fn status_menu_body(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::StatusModes, action: &mut BarAction) {
+    let p = &p.window();
     {
         ui.set_min_width(250.0);
         // availability: one of four, like a presence menu. "Invisible"
@@ -1173,7 +1181,7 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
-fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
+pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
     if menu::command(ui, p, "toolbar-interface-edit")
         .item(super::toolbar::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
     {
@@ -2558,6 +2566,7 @@ fn landmark_star(
 /// The outline star's quick menu: Favorites, Landmarks, the Create Landmark
 /// window.
 fn star_menu(ui: &mut egui::Ui, p: &Palette) -> Option<StarAction> {
+    let p = &p.window();
     let mut out = None;
     if menu::item(ui, p, "star-filled", aurora_i18n::tr!("landmark-star-add-favorites")) {
         out = Some(StarAction::AddFavorite);
@@ -2894,6 +2903,9 @@ pub fn top_bars(
     if !st.classic_bars {
         return islands::top(ui, p, icons, panels, st, audio, audio_ui, media, notif, bell, toolbar, settings);
     }
+    // green in god mode, the favourites' row under it left as it is
+    let usual = p;
+    let p = &usual.top_bar();
     let mut action = BarAction::None;
     let mut audio_action = super::audio::AudioAction::None;
     let mut glass = None;
@@ -2916,7 +2928,7 @@ pub fn top_bars(
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                    menu::searchable(ui, usual, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                 });
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
@@ -3034,7 +3046,7 @@ pub fn top_bars(
                         let height = ui.fonts_mut(|f| f.row_height(&font));
                         let (rect, balance) = ui.allocate_exact_size(Vec2::new(width.ceil(), height), egui::Sense::click());
                         let left = egui::pos2(rect.left(), rect.center().y);
-                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, st.balance_ink);
+                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, p.written_on_bar(st.balance_ink));
                         let balance = balance
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(aurora_i18n::tr!("ui-bars-balance-click-to-buy-l"));
@@ -3046,7 +3058,7 @@ pub fn top_bars(
                             text_top: balance.rect.top(),
                             top: balance.rect.bottom() + 4.0,
                         };
-                        super::balance_gains::paint(ui.ctx(), p, &st.balance_gains, &anchor, font);
+                        super::balance_gains::paint(ui.ctx(), usual, &st.balance_gains, &anchor, font);
                         menu::context_menu(&balance, p, |ui| balance_menu(ui, p, st, &mut action));
                     }
                     // the conversations' thumbnails, left of the balance as
@@ -3088,6 +3100,9 @@ pub fn top_bars(
                     }
                     ui.add_space(4.0);
                     if settings.address_visible.unwrap_or(true) {
+                        // (the field keeps its own background, and what is
+                        // written on it its usual colours)
+                        let p = usual;
                         egui::Frame::new()
                             .fill(p.field)
                             .corner_radius(ui.visuals().window_corner_radius)
@@ -3206,7 +3221,7 @@ pub fn top_bars(
         super::widgets::finish_bar_glass(&painter, slot, bar.response.rect, p);
     }
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect);
+        let (row, a) = favorites::row(ui.ctx(), usual, icons, st.favorites, bar.response.rect);
         if let Some(a) = a {
             action = a;
         }
@@ -3230,6 +3245,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
     let toggle = |id: &str, open: &mut bool| super::widgets::toggle_floater(ctx, id, open);
     match cmd {
         "report_bug" => return BarAction::ReportBug,
+        "command_search" => return BarAction::CommandSearch,
         "location_bar" => return BarAction::ToggleAddressBar,
         "conversations" => toggle("conversations", &mut panels.chat),
         "people" => {
@@ -3975,6 +3991,7 @@ fn mic_button(
 /// both ends of the same conversation) and the way to the sound
 /// preferences. `list_open`: the list of a device combo is unfolded.
 fn mic_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, mic: &mut MicButton, list_open: &mut bool) {
+    let p = &p.window();
     super::widgets::overlay(ui, p, egui::Margin::same(10), |ui| {
         ui.set_width(340.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -4535,6 +4552,8 @@ fn toolbar_row_dyn(
             // with nothing to do now
             continue;
         }
+        // (the menus and lists below keep the windows' colours)
+        let p = &p.window();
         let catalogue = super::toolbar::commands::catalogue(ui.ctx());
         if b.command == "aurora_menu" || catalogue.find(&b.command).is_some_and(|entry| entry.group) {
             let settings = super::toolbar::appearance::settings(ui.ctx());

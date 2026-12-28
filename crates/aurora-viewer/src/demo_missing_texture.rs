@@ -22,19 +22,31 @@ const ARRIVE_FRAME: u64 = 300;
 /// texture is asked for, then the Legacy Viewer's grey, never the grid for
 /// ever (`TextureStreamer::show_unavailable`).
 pub struct MissingTextureDemo {
+    /// Takes out what an earlier run kept, which may wait for the decodes that
+    /// end: the objects wait for it.
+    cleared: Option<std::thread::JoinHandle<()>>,
     sent: bool,
 }
 
 impl MissingTextureDemo {
     pub fn from_env() -> Option<Self> {
-        (std::env::var("AURORA_DEMO_TEXTURE_MISSING").ok()?.trim() == "1").then_some(MissingTextureDemo { sent: false })
+        (std::env::var("AURORA_DEMO_TEXTURE_MISSING").ok()?.trim() == "1").then_some(MissingTextureDemo {
+            cleared: None,
+            sent: false,
+        })
     }
 
     pub fn tick(&mut self, frame: u64, world: &mut crate::world::World, textures: &mut crate::scene::textures::TextureStreamer) {
         if !self.sent && frame >= ARRIVE_FRAME {
+            let cleared = self
+                .cleared
+                .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&MISSING_TEXTURE)));
+            if !cleared.is_finished() {
+                return;
+            }
             self.sent = true;
             let tex = textures.cache_dir().join("tex");
-            for ext in ["j2c", "part", "bc7"] {
+            for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_TEXTURE}.{ext}")));
             }
             let objects = [[1.0, 1.0, 1.0, 1.0], [0.24, 0.24, 0.24, 0.3]]
