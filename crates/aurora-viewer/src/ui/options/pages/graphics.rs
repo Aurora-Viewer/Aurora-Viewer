@@ -1973,13 +1973,24 @@ fn image(cx: &mut Cx) {
                     &field!(dlss_nr.preset),
                     &preset_choices,
                 );
+                let pass_choices = [
+                    (1u8, tr!("ui-options-dlss-nr-passes-1")),
+                    (2u8, tr!("ui-options-dlss-nr-passes-2")),
+                    (3u8, tr!("ui-options-dlss-nr-passes-3")),
+                ];
+                cx.keywords("DLSS 5 NR multipass").combo(
+                    tr!("ui-options-dlss-nr-passes"),
+                    tr!("ui-options-dlss-nr-passes-help"),
+                    &field!(dlss_nr.passes),
+                    &pass_choices,
+                );
                 cx.keywords("DLSS 5 NR").row(
                     tr!("ui-options-dlss-nr-intensity"),
                     tr!("ui-options-dlss-nr-intensity-help"),
                     &field!(dlss_nr.intensity),
                     |ui, s| {
                         ui.add(
-                            egui::Slider::new(&mut s.dlss_nr.intensity, 0.0..=1.0)
+                            egui::Slider::new(&mut s.dlss_nr.intensity, 0.0..=2.0)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .step_by(0.05)
                                 .fixed_decimals(2)

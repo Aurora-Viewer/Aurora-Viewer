@@ -299,6 +299,7 @@ fn env_opt_bool(name: &str) -> Option<bool> {
 struct EnvOverrides {
     enabled: Option<bool>,
     preset: Option<u8>,
+    passes: Option<u8>,
     intensity: Option<f32>,
     style: Option<u8>,
     local_structure: Option<f32>,
@@ -318,7 +319,8 @@ fn env_overrides() -> &'static EnvOverrides {
     ENV.get_or_init(|| EnvOverrides {
         enabled: env_forced(),
         preset: env_opt_u8("AURORA_DLSS_NR_PRESET").map(|v| v.min(2)),
-        intensity: env_opt_f32("AURORA_DLSS_NR_INTENSITY").map(|v| v.clamp(0.0, 1.0)),
+        passes: env_opt_u8("AURORA_DLSS_NR_PASSES").map(|v| v.clamp(1, 3)),
+        intensity: env_opt_f32("AURORA_DLSS_NR_INTENSITY").map(|v| v.clamp(0.0, 2.0)),
         style: env_opt_u8("AURORA_DLSS_NR_STYLE").map(|v| v.min(2)),
         local_structure: env_opt_f32("AURORA_DLSS_NR_LOCAL_STRUCTURE").map(|v| v.clamp(0.0, 2.0)),
         local_tone: env_opt_f32("AURORA_DLSS_NR_LOCAL_TONE").map(|v| v.clamp(0.0, 2.0)),
@@ -386,6 +388,7 @@ pub(crate) fn retry() {
 struct ResolvedConfig {
     enabled: bool,
     preset: u8,
+    passes: u8,
     intensity: f32,
     style: u8,
     local_structure: f32,
@@ -403,6 +406,7 @@ struct ResolvedConfig {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ModelKey {
     preset: u8,
+    passes: u8,
     intensity: u32,
     style: u8,
     local_structure: u32,
@@ -416,6 +420,7 @@ impl ResolvedConfig {
         let skin = if self.skin_structure < 0.0 { -1.0 } else { self.skin_structure };
         ModelKey {
             preset: self.preset,
+            passes: self.passes,
             intensity: self.intensity.to_bits(),
             style: self.style,
             local_structure: self.local_structure.to_bits(),
@@ -440,7 +445,8 @@ fn effective_config() -> ResolvedConfig {
     ResolvedConfig {
         enabled: env.enabled.unwrap_or(base.enabled),
         preset: env.preset.unwrap_or(base.preset).min(2),
-        intensity: env.intensity.unwrap_or(base.intensity).clamp(0.0, 1.0),
+        passes: env.passes.unwrap_or(base.passes).clamp(1, 3),
+        intensity: env.intensity.unwrap_or(base.intensity).clamp(0.0, 2.0),
         style: env.style.unwrap_or(base.style).min(2),
         local_structure: env.local_structure.unwrap_or(base.local_structure).clamp(0.0, 2.0),
         local_tone: env.local_tone.unwrap_or(base.local_tone).clamp(0.0, 2.0),
@@ -733,13 +739,14 @@ pub(crate) struct Pass {
     display: (u32, u32),
     proxy: wgpu::TextureView,
     answer: wgpu::TextureView,
+    scratch: wgpu::TextureView,
     keep: wgpu::TextureView,
     exposure_tex: wgpu::TextureView,
     exposure_buf: wgpu::Buffer,
     dummy: wgpu::TextureView,
     params_buf: wgpu::Buffer,
     vk_objs: Option<VkPassObjects>,
-    feature: *mut c_void,
+    features: Vec<*mut c_void>,
     built_key: Option<ModelKey>,
     pending_rebuild: Option<(ModelKey, Instant)>,
     creation_pending: bool,
@@ -797,10 +804,11 @@ impl Pass {
                 .create_view(&Default::default())
         };
         let rw = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let ((proxy, answer, keep, exposure_tex, dummy, params_buf), refused) = crate::gpu_alloc::scoped(device, || {
+        let ((proxy, answer, scratch, keep, exposure_tex, dummy, params_buf), refused) = crate::gpu_alloc::scoped(device, || {
             (
                 make_tex("DLSS-NR proxy", display, wgpu::TextureFormat::Rgba16Float, rw),
                 make_tex("DLSS-NR answer", display, wgpu::TextureFormat::Rgba16Float, rw),
+                make_tex("DLSS-NR scratch", display, wgpu::TextureFormat::Rgba16Float, rw),
                 make_tex("DLSS-NR keep", display, wgpu::TextureFormat::Rgba16Float, rw),
                 make_tex(
                     "DLSS-NR exposure",
@@ -828,7 +836,7 @@ impl Pass {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("DLSS-NR init clear"),
             });
-            for view in [&proxy, &answer, &keep, &dummy] {
+            for view in [&proxy, &answer, &scratch, &keep, &dummy] {
                 enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("DLSS-NR clear"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -869,13 +877,14 @@ impl Pass {
             display,
             proxy,
             answer,
+            scratch,
             keep,
             exposure_tex,
             exposure_buf: exposure_buf.clone(),
             dummy,
             params_buf,
             vk_objs: Some(vk_objs),
-            feature: std::ptr::null_mut(),
+            features: Vec::new(),
             built_key: None,
             pending_rebuild: None,
             creation_pending: false,
@@ -1169,14 +1178,13 @@ impl Pass {
     }
 
     fn retire_feature(&mut self) {
-        if self.feature.is_null() {
+        if self.features.is_empty() {
             return;
         }
         let fwd = self.fwd;
-        let feature = self.feature as usize;
+        let features: Vec<usize> = self.features.drain(..).map(|f| f as usize).collect();
         let device_raw = self.device_raw;
         let lost = self.lost.clone();
-        self.feature = std::ptr::null_mut();
         self.built_key = None;
         self.frames = 0;
         self.queue.on_submitted_work_done(move || {
@@ -1185,8 +1193,12 @@ impl Pass {
             }
             let rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if rt.device != 0 && rt.device == device_raw {
-                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
-                unsafe { (fwd.release)(feature as *mut c_void) };
+                for f in features {
+                    if f != 0 {
+                        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
+                        unsafe { (fwd.release)(f as *mut c_void) };
+                    }
+                }
             }
         });
     }
@@ -1247,6 +1259,11 @@ impl Pass {
                 },
                 wgpu::TextureTransition {
                     texture: self.answer.texture(),
+                    selector: None,
+                    state: wgpu::TextureUses::STORAGE_READ_WRITE,
+                },
+                wgpu::TextureTransition {
+                    texture: self.scratch.texture(),
                     selector: None,
                     state: wgpu::TextureUses::STORAGE_READ_WRITE,
                 },
@@ -1340,7 +1357,7 @@ impl Pass {
 
         // Check whether model-creation parameters changed and settled.
         let want_key = cfg.model_key();
-        if !self.feature.is_null() {
+        if !self.features.is_empty() {
             if self.built_key != Some(want_key) {
                 let now = Instant::now();
                 let ready = match self.pending_rebuild {
@@ -1380,32 +1397,46 @@ impl Pass {
             }
         };
 
-        if self.feature.is_null() {
-            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
-            let feature = unsafe {
-                (self.fwd.create)(
-                    cmd.as_raw() as *mut c_void,
-                    params,
-                    self.display.0,
-                    self.display.1,
-                    i32::from(cfg.preset),
-                    cfg.intensity,
-                    i32::from(cfg.style),
-                    cfg.local_structure,
-                    cfg.local_tone,
-                    cfg.ngx_skin_structure(),
-                    i32::from(cfg.auto_mask),
-                    1,
-                )
-            };
-            if feature.is_null() {
-                let msg = String::from("dlssnr_vk_create returned null");
-                log::error!("DLSS-NR: {msg}; running DLSS SR/RR without NR");
-                set_status(DlssNrStatus::Failed(DlssNrError::FeatureCreate));
-                self.failed = true;
-                return;
+        if self.features.is_empty() {
+            let pass_count = usize::from(cfg.passes.clamp(1, 3));
+            let mut created: Vec<*mut c_void> = Vec::with_capacity(pass_count);
+            for pass_idx in 0..pass_count {
+                // Passes 2+ focus on compounding surface detail (`local_structure`)
+                // with `local_tone = 0.0` (matching OptiScaler-F5) so neural
+                // shadows/relighting are not re-synthesized on top of Pass 1.
+                let pass_local_tone = if pass_idx == 0 { cfg.local_tone } else { 0.0 };
+                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
+                let feature = unsafe {
+                    (self.fwd.create)(
+                        cmd.as_raw() as *mut c_void,
+                        params,
+                        self.display.0,
+                        self.display.1,
+                        i32::from(cfg.preset),
+                        cfg.intensity,
+                        i32::from(cfg.style),
+                        cfg.local_structure,
+                        pass_local_tone,
+                        cfg.ngx_skin_structure(),
+                        i32::from(cfg.auto_mask),
+                        1,
+                    )
+                };
+                if feature.is_null() {
+                    log::error!(
+                        "DLSS-NR: dlssnr_vk_create returned null on pass {}/{}; running DLSS SR/RR without NR",
+                        pass_idx + 1,
+                        pass_count
+                    );
+                    self.features = created;
+                    self.retire_feature();
+                    set_status(DlssNrStatus::Failed(DlssNrError::FeatureCreate));
+                    self.failed = true;
+                    return;
+                }
+                created.push(feature);
             }
-            self.feature = feature;
+            self.features = created;
             self.built_key = Some(want_key);
             // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             unsafe {
@@ -1414,9 +1445,10 @@ impl Pass {
             }
             self.creation_pending = true;
             log::info!(
-                "DLSS-NR: Feature 18 created at {}x{} (intensity {:.2}, preset {}, style {})",
+                "DLSS-NR: Feature 18 created at {}x{} ({} pass(es), intensity {:.2}, preset {}, style {})",
                 self.display.0,
                 self.display.1,
+                pass_count,
                 cfg.intensity,
                 cfg.preset,
                 cfg.style
@@ -1428,6 +1460,9 @@ impl Pass {
             return;
         };
         let Some(mut answer_ngx) = NgxResourceVk::from_view(&self.answer, adapter, true) else {
+            return;
+        };
+        let Some(mut scratch_ngx) = NgxResourceVk::from_view(&self.scratch, adapter, true) else {
             return;
         };
         let Some(mut depth_ngx) = NgxResourceVk::from_view(depth, adapter, false) else {
@@ -1519,43 +1554,170 @@ impl Pass {
                 &to_model,
             );
 
-            // 4. Evaluate DLSS 5 Feature 18: proxy + depth + motion -> answer.
+            // 4. Evaluate DLSS 5 Feature 18 (1 to 3 chained passes; `proxy` stays
+            //    untouched for Resolve and final output always lands in `answer`).
             let mv_x = self.display.0 as f32 * cfg.mv_scale_mul;
             let mv_y = self.display.1 as f32 * cfg.mv_scale_mul;
-            let eval_res = (self.fwd.evaluate)(
-                cmd.as_raw() as *mut c_void,
-                self.feature,
-                params,
-                (&raw mut proxy_ngx).cast(),
-                (&raw mut depth_ngx).cast(),
-                (&raw mut motion_ngx).cast(),
-                (&raw mut answer_ngx).cast(),
-                self.display.0,
-                self.display.1,
-                render.0,
-                render.1,
-                render.0,
-                render.1,
-                0,
-                0,
-                0,
-                0,
-                1,
-                i32::from(reset || self.first_eval),
-                cfg.intensity,
-                i32::from(cfg.style),
-                cfg.local_structure,
-                cfg.local_tone,
-                cfg.ngx_skin_structure(),
-                i32::from(cfg.auto_mask),
-                mv_x,
-                mv_y,
-            );
+            let do_reset = i32::from(reset || self.first_eval);
+            let mut run_pass = |pass_idx: usize, feat: *mut c_void, src: &mut NgxResourceVk, dst: &mut NgxResourceVk| -> i32 {
+                src.read_write = false;
+                dst.read_write = true;
+                let pass_local_tone = if pass_idx == 0 { cfg.local_tone } else { 0.0 };
+                (self.fwd.evaluate)(
+                    cmd.as_raw() as *mut c_void,
+                    feat,
+                    params,
+                    (src as *mut NgxResourceVk).cast(),
+                    (&raw mut depth_ngx).cast(),
+                    (&raw mut motion_ngx).cast(),
+                    (dst as *mut NgxResourceVk).cast(),
+                    self.display.0,
+                    self.display.1,
+                    render.0,
+                    render.1,
+                    render.0,
+                    render.1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    do_reset,
+                    cfg.intensity,
+                    i32::from(cfg.style),
+                    cfg.local_structure,
+                    pass_local_tone,
+                    cfg.ngx_skin_structure(),
+                    i32::from(cfg.auto_mask),
+                    mv_x,
+                    mv_y,
+                )
+            };
+
+            let mut answer_in_read = false;
+            let eval_res = match self.features.as_slice() {
+                [f0] => run_pass(0, *f0, &mut proxy_ngx, &mut answer_ngx),
+                [f0, f1] => {
+                    let r0 = run_pass(0, *f0, &mut proxy_ngx, &mut scratch_ngx);
+                    if r0 != NGX_SUCCESS {
+                        r0
+                    } else {
+                        let b0 = [img_barrier(
+                            scratch_ngx.image_view_info.image,
+                            vk::ImageLayout::GENERAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::AccessFlags::MEMORY_WRITE,
+                            vk::AccessFlags::SHADER_READ,
+                        )];
+                        objs.vk.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::DependencyFlags::empty(),
+                            &[],
+                            &[],
+                            &b0,
+                        );
+                        let r1 = run_pass(1, *f1, &mut scratch_ngx, &mut answer_ngx);
+                        let b1 = [img_barrier(
+                            scratch_ngx.image_view_info.image,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::ImageLayout::GENERAL,
+                            vk::AccessFlags::SHADER_READ,
+                            rw_access,
+                        )];
+                        objs.vk.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::DependencyFlags::empty(),
+                            &[],
+                            &[],
+                            &b1,
+                        );
+                        r1
+                    }
+                }
+                [f0, f1, f2, ..] => {
+                    let r0 = run_pass(0, *f0, &mut proxy_ngx, &mut answer_ngx);
+                    if r0 != NGX_SUCCESS {
+                        r0
+                    } else {
+                        let b0 = [img_barrier(
+                            answer_ngx.image_view_info.image,
+                            vk::ImageLayout::GENERAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::AccessFlags::MEMORY_WRITE,
+                            vk::AccessFlags::SHADER_READ,
+                        )];
+                        objs.vk.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::DependencyFlags::empty(),
+                            &[],
+                            &[],
+                            &b0,
+                        );
+                        answer_in_read = true;
+                        let r1 = run_pass(1, *f1, &mut answer_ngx, &mut scratch_ngx);
+                        if r1 != NGX_SUCCESS {
+                            r1
+                        } else {
+                            let b1 = [
+                                img_barrier(
+                                    scratch_ngx.image_view_info.image,
+                                    vk::ImageLayout::GENERAL,
+                                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                    vk::AccessFlags::MEMORY_WRITE,
+                                    vk::AccessFlags::SHADER_READ,
+                                ),
+                                img_barrier(
+                                    answer_ngx.image_view_info.image,
+                                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                    vk::ImageLayout::GENERAL,
+                                    vk::AccessFlags::SHADER_READ,
+                                    rw_access,
+                                ),
+                            ];
+                            objs.vk.cmd_pipeline_barrier(
+                                cmd,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::DependencyFlags::empty(),
+                                &[],
+                                &[],
+                                &b1,
+                            );
+                            answer_in_read = false;
+                            let r2 = run_pass(2, *f2, &mut scratch_ngx, &mut answer_ngx);
+                            let b2 = [img_barrier(
+                                scratch_ngx.image_view_info.image,
+                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                vk::ImageLayout::GENERAL,
+                                vk::AccessFlags::SHADER_READ,
+                                rw_access,
+                            )];
+                            objs.vk.cmd_pipeline_barrier(
+                                cmd,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::DependencyFlags::empty(),
+                                &[],
+                                &[],
+                                &b2,
+                            );
+                            r2
+                        }
+                    }
+                }
+                [] => -1,
+            };
 
             if eval_res != NGX_SUCCESS {
                 let msg = format!("evaluate failed ({eval_res:#x})");
                 log::error!("DLSS-NR: {msg}; disabling NR for this size");
-                let restore = [
+                let mut restore = vec![
                     img_barrier(
                         proxy_ngx.image_view_info.image,
                         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -1571,6 +1733,15 @@ impl Pass {
                         rw_access,
                     ),
                 ];
+                if answer_in_read {
+                    restore.push(img_barrier(
+                        answer_ngx.image_view_info.image,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        vk::ImageLayout::GENERAL,
+                        vk::AccessFlags::SHADER_READ,
+                        rw_access,
+                    ));
+                }
                 objs.vk.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::ALL_COMMANDS,
@@ -1669,7 +1840,7 @@ impl Pass {
 impl Drop for Pass {
     fn drop(&mut self) {
         let fwd = self.fwd;
-        let feature = self.feature as usize;
+        let features: Vec<usize> = self.features.drain(..).map(|f| f as usize).collect();
         let device_raw = self.device_raw;
         let vk_objs = self.vk_objs.take();
         let lost = self.lost.clone();
@@ -1677,6 +1848,7 @@ impl Drop for Pass {
             self.device.clone(),
             self.proxy.clone(),
             self.answer.clone(),
+            self.scratch.clone(),
             self.keep.clone(),
             self.exposure_tex.clone(),
             self.dummy.clone(),
@@ -1688,11 +1860,15 @@ impl Drop for Pass {
                 drop(held);
                 return;
             }
-            if feature != 0 {
+            if !features.is_empty() {
                 let rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if rt.device != 0 && rt.device == device_raw {
-                    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
-                    unsafe { (fwd.release)(feature as *mut c_void) };
+                    for f in features {
+                        if f != 0 {
+                            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
+                            unsafe { (fwd.release)(f as *mut c_void) };
+                        }
+                    }
                 }
             }
             if let Some(objs) = vk_objs {

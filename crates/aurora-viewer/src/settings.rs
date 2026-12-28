@@ -5556,7 +5556,9 @@ pub struct DlssNrSettings {
     pub enabled: bool,
     /// Model preset: 0 = Automatic, 1 = Model A, 2 = Model B.
     pub preset: u8,
-    /// Neural Rendering intensity (0.0..=1.0).
+    /// Number of chained Neural Rendering passes per frame (1..=3).
+    pub passes: u8,
+    /// Neural Rendering intensity (0.0..=2.0).
     pub intensity: f32,
     /// Model style index (0 = Default, 1 = Natural, 2 = Cinematic).
     pub style: u8,
@@ -5586,6 +5588,7 @@ impl Default for DlssNrSettings {
         Self {
             enabled: d.enabled,
             preset: d.preset,
+            passes: d.passes,
             intensity: d.intensity,
             style: d.style,
             local_structure: d.local_structure,
@@ -5606,7 +5609,8 @@ impl DlssNrSettings {
         let d = Self::default();
         let f = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         self.preset = self.preset.min(2);
-        self.intensity = f(self.intensity, 0.0, 1.0, d.intensity);
+        self.passes = self.passes.clamp(1, 3);
+        self.intensity = f(self.intensity, 0.0, 2.0, d.intensity);
         self.style = self.style.min(2);
         self.local_structure = f(self.local_structure, 0.0, 2.0, d.local_structure);
         self.local_tone = f(self.local_tone, 0.0, 2.0, d.local_tone);
@@ -5622,6 +5626,7 @@ impl DlssNrSettings {
         aurora_render::DlssNrConfig {
             enabled: self.enabled,
             preset: self.preset,
+            passes: self.passes,
             intensity: self.intensity,
             style: self.style,
             local_structure: self.local_structure,
@@ -9073,6 +9078,7 @@ mod dlss_nr_settings_q4_tests {
     fn sanitize_clamps_out_of_range_values() {
         let mut s = DlssNrSettings {
             preset: 99,
+            passes: 99,
             style: 99,
             intensity: 5.0,
             local_structure: -9.0,
@@ -9086,8 +9092,9 @@ mod dlss_nr_settings_q4_tests {
         };
         s.sanitize();
         assert!(s.preset <= 2);
+        assert!((1..=3).contains(&s.passes));
         assert!(s.style <= 2);
-        assert!((0.0..=1.0).contains(&s.intensity));
+        assert!((0.0..=2.0).contains(&s.intensity));
         assert!((0.0..=2.0).contains(&s.local_structure));
         assert!((0.0..=2.0).contains(&s.local_tone));
         assert!((-1.0..=2.0).contains(&s.skin_structure));
