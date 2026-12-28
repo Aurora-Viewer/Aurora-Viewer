@@ -43,6 +43,7 @@ fn blank() -> Entry {
         label: String::new(),
         enabled: false,
         checked: None,
+        opens: None,
         kind: Kind::Unavailable,
     }
 }
@@ -53,6 +54,7 @@ fn submenu(icon: &'static str, label: &str, entries: Vec<Entry>) -> Entry {
         label: label.into(),
         enabled: true,
         checked: None,
+        opens: None,
         kind: Kind::Submenu(paginate(entries)),
     }
 }

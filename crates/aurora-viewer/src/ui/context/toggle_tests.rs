@@ -299,3 +299,79 @@ fn named_particle_emitters_target_their_own_object_and_owner_without_closing() {
         h.at("scene-particles-block-owner");
     }
 }
+
+/// Three groups also open the window they stand for when their own row is
+/// clicked (human request, 2026-12-25), and say so under a resting pointer.
+#[test]
+fn scene_group_headings_open_their_window_and_close_the_menu() {
+    let own = |own| Target::Avatar {
+        id: Uuid::from_u128(7),
+        own,
+        attachment: None,
+    };
+    let object = Target::Object {
+        key: crate::world::objects::ObjKey { region: 1, local_id: 3 },
+        full_id: Uuid::from_u128(8),
+        offset: Vec3::ZERO,
+    };
+    let people = |actions: &[CtxAction]| matches!(actions, [CtxAction::OpenPeopleWindow]);
+    let appearance = |actions: &[CtxAction]| matches!(actions, [CtxAction::OpenAppearanceWindow]);
+    let blocked = |actions: &[CtxAction]| matches!(actions, [CtxAction::OpenPeople(crate::ui::people::TAB_BLOCKED)]);
+    let cases: [(Target, &str, &str, &dyn Fn(&[CtxAction]) -> bool); 4] = [
+        (own(true), "ui-context-community", "ui-context-community-tip", &people),
+        (own(true), "common-appearance", "ui-context-appearance-tip", &appearance),
+        (own(false), "ui-context-disturbance", "ui-context-disturbance-tip", &blocked),
+        (object, "ui-context-disturbance", "ui-context-disturbance-tip", &blocked),
+    ];
+    for (target, key, tip, expected) in cases {
+        let mut h = Harness::new();
+        h.menu.as_mut().expect("menu").target = target;
+        h.warm();
+        h.hover(key);
+        h.at(tip);
+        let actions = h.click(key);
+        assert!(expected(&actions), "{key}: {actions:?}");
+        h.frame(Vec::new());
+        assert!(h.menu.is_none(), "{key}");
+    }
+}
+
+/// The headings that open nothing: Disturbance of our own attachment (it has
+/// no Block row), Appearance while its outfit rows are greyed, every other
+/// group, and all of them while the menu is being arranged.
+#[test]
+fn scene_group_headings_without_a_window_only_open_their_submenu() {
+    let own = Target::Avatar {
+        id: Uuid::from_u128(7),
+        own: true,
+        attachment: None,
+    };
+    let attachment = Target::Attachment {
+        key: crate::world::objects::ObjKey { region: 1, local_id: 3 },
+    };
+    let stuck = Facts {
+        seated: true,
+        stand_blocked: true,
+        ..Facts::default()
+    };
+    for (target, facts, key, arranged) in [
+        (attachment, Facts::default(), "ui-context-disturbance", false),
+        (own.clone(), stuck, "common-appearance", false),
+        (own.clone(), Facts::default(), "common-remove", false),
+        (own, Facts::default(), "ui-context-community", true),
+    ] {
+        let mut h = Harness::new();
+        h.menu.as_mut().expect("menu").target = target;
+        h.facts = facts;
+        if arranged {
+            let menu = h.menu.clone().expect("menu");
+            h.editor.edit(&h.frames.ctx, &menu, &h.facts, &mut h.prefs);
+        }
+        h.warm();
+        h.hover(key);
+        let actions = h.click(key);
+        assert!(actions.is_empty(), "{key}: {actions:?}");
+        h.frame(Vec::new());
+        assert!(h.menu.is_some(), "{key}");
+    }
+}
