@@ -1328,6 +1328,22 @@ mod tests {
         (kit, frames, source)
     }
 
+    /// A close that still waits (the window outside closed while the
+    /// interface is hidden) counts as done for the shortcut: it brings the
+    /// nearby chat back, and the close no longer takes it away.
+    #[test]
+    fn the_shortcut_brings_back_a_nearby_chat_whose_close_still_waits() {
+        for style in STYLES {
+            let (mut kit, mut frames, source) = detached_fixture(style, false);
+            crate::ui::widgets::close_floater(&frames.ctx, &source);
+            let ctx = frames.ctx.clone();
+            kit.st.toggle_nearby_chat(&ctx, &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(drawn(&frames, &source), "{style:?}: shown again");
+            assert!(kit.st.popped.shown(None), "{style:?}: not put away");
+        }
+    }
+
     /// #6938: closing a detached nearby chat or Contacts puts its window
     /// away, still detached, and each way in brings that window back where
     /// it was, at its size.

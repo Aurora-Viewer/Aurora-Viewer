@@ -3893,6 +3893,12 @@ pub fn close_waits(ctx: &egui::Context, id: &str) -> bool {
         .is_some_and(|at| at + 1 >= frame)
 }
 
+/// The user opens the floater `id` again: a close that still waits
+/// ([`close_waits`]) is over, or it would close the window just opened.
+pub fn drop_close(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)));
+}
+
 /// The floater `id` was asked to close ([`close_floater`]), once.
 fn close_asked(ctx: &egui::Context, id: &str) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);

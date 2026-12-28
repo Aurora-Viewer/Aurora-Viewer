@@ -887,7 +887,13 @@ impl ChatUi {
         };
         let view = NearbyChatView {
             apart,
-            shown: if apart { self.popped.shown(None) } else { *conversations_open },
+            // (its window outside closed while the interface is not drawn:
+            // put away already, though its code has not run since)
+            shown: if apart {
+                self.popped.shown(None) && !super::widgets::close_waits(ctx, &id)
+            } else {
+                *conversations_open
+            },
             minimized: super::widgets::floater_minimized(ctx, &id),
             front: super::widgets::floater_is_front(ctx, &id),
             focused: super::widgets::floater_holds_keyboard(ctx, &id),
@@ -895,6 +901,7 @@ impl ChatUi {
         };
         match nearby_chat_shortcut(view) {
             NearbyChatShortcut::RaiseDetached => {
+                super::widgets::drop_close(ctx, &id);
                 self.popped.raise(None, true);
             }
             NearbyChatShortcut::HideDetached => {

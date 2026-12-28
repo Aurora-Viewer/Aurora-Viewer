@@ -76,6 +76,7 @@ impl App {
     pub(super) fn reveal_contacts(&mut self) {
         match crate::ui::contacts::placement(self.settings.contacts.torn_off) {
             crate::ui::contacts::Placement::TornOff => {
+                crate::ui::widgets::drop_close(&self.egui_ctx, "contacts");
                 crate::ui::widgets::open_floater(&self.egui_ctx, "contacts", &mut self.panels.contacts);
             }
             crate::ui::contacts::Placement::Docked => {
