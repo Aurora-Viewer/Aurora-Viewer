@@ -8,6 +8,10 @@
 //   [Firestorm] newview/llviewerwindow.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (from the Kokua viewer, the god mode
+//     colour on every grid but Second Life's beta grid) imported by Arrehn
+//     Oberlander, and Tankmaster Finesmith (FS:TM, the same check in the
+//     function's 2013 version)
 //   [Firestorm] newview/skins/default/colors.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -184,14 +188,16 @@ fn as_readable(c: Color32, was: Color32, ground: Color32) -> Color32 {
 }
 
 impl Palette {
-    /// The palette of the top bar: `bar` turns green in god mode, as the
-    /// menu bar does in the reference viewers
+    /// The palette of the top bar: `bar` turns green in god mode, as
+    /// Firestorm's menu bar does on every grid but Second Life's beta grid
     /// (LLViewerWindow::setMenuBackgroundColor, indra/newview/
     /// llviewerwindow.cpp, originally LGPL 2.1; MenuBarGodBgColor, the
-    /// FrogGreen of colors.xml). Aurora has no menu bar: the whole top bar
-    /// takes it, in the skin's own colours, so that a dark, a light or a high
-    /// contrast skin keeps its text readable. Their other tints, those of
-    /// Second Life's beta grid, are not followed.
+    /// FrogGreen of colors.xml). The Second Life viewer and Alchemy keep that
+    /// green for the main grid: elsewhere, OpenSim included, theirs is a slate
+    /// grey (MenuNonProductionGodBgColor). Aurora has no menu bar: the whole
+    /// top bar takes the green, in the skin's own colours, so that a dark, a
+    /// light or a high contrast skin keeps its text readable. The beta grid's
+    /// own tints are not followed.
     pub fn top_bar(&self) -> Self {
         // (what is drawn in the bar is handed this palette: tinted once)
         if self.god != GodBar::On {
