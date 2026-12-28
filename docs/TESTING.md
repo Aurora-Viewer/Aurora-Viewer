@@ -143,6 +143,14 @@ Use the PID of the viewer's executable, never that of `cargo`. The viewer
 and the script must run in the same Windows session, on the interactive
 desktop. The script uses Windows PowerShell 5.1 in STA mode.
 
+The tagged window opens behind every other window, without the keyboard, so
+that a test never interrupts what the user is doing; its startup splash and,
+after a crash, its crash window do too. A capture (`AURORA_CAPTURE`) does the
+same with any title. Bring it in front from the taskbar to look at it. A test
+that needs the real focus (keys or clicks sent by Windows) starts with
+`AURORA_NO_FOCUS=0`; `AURORA_NO_FOCUS=1` leaves any other demo behind
+(details under "`AURORA_NO_FOCUS`" below).
+
 The outline follows the position and size of the windows carrying the tag,
 without taking the focus or intercepting clicks. It disappears when the
 window is minimised, hidden or loses its tag, and the script stops when the
@@ -243,6 +251,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_DEMO_ALTITUDE=<m>` | Puts the whole demo location at this altitude |
 | `AURORA_FPS_LIMIT=<n>` | Frames-per-second cap for tests (0: uncapped; 10–500) |
 | `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
+| `AURORA_NO_FOCUS=1\|0` | The windows of this launch open behind the others without the keyboard, or in front whatever the launch is (Windows) |
 | `AURORA_RENDER_SCALE=50..100` | World resolution percentage; turns "Match the display" off for the launch |
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
@@ -707,6 +716,31 @@ of a screenshot (neither position nor maximised state saved) and its size is
 not remembered for the next launch. The actual size is at the start of the
 `perf settings` line.
 
+`AURORA_NO_FOCUS` (Windows; `window_show.rs`): `1` leaves the front and the
+keyboard to the user, `0` takes them. Without it, a capture
+(`AURORA_CAPTURE`) and a launch whose title has
+`[AUTOMATION - DO NOT TOUCH]` leave them, any other launch takes them.
+
+- The viewer's window, its splash, the windows it opens outside and its
+  crash window go behind every other window. None comes in front by itself,
+  nor moves the mouse cursor, until the user brings one there; from then on
+  they are windows like any other.
+- The window is placed like that of `AURORA_WINDOW_SIZE`: neither maximized
+  nor in full screen (the shortcut does nothing), its size and place not
+  remembered. Give
+  `AURORA_WINDOW_SIZE` too when the size matters.
+- The scenario runs as in a window in front (scripted keys, frame rate), but
+  the messages it simulates neither flash the taskbar button nor show a
+  Windows notification, unless the window is minimized or
+  `AURORA_DEMO_ATTENTION` asks for them. What spares the user's own
+  programs still applies, except in a capture or with `AURORA_PROFILE`: the
+  drawing pauses while another program keeps the graphics card busy, and
+  runs at 10 frames a second while another Aurora Viewer is in front on the
+  same card (outside the demo, which looks for no other viewer).
+- To check it: type in another program while the demo starts. The typing is
+  never interrupted, and the log says `startup window opened behind the
+  others`.
+
 `AURORA_FPS_LIMIT`: user cap for tests (0 disables the user cap; positive
 values are brought back into 10–500 fps, an invalid value is ignored). Outside a
 timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) the lower cap in the background
@@ -1077,7 +1111,8 @@ viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open
-(with `drawer`, `camera` or `lens` its Camera or Focus tab), `mf` or `afc` the focus mode
+(with `drawer`, `camera` or `lens` its Camera or Focus tab), `pano` the
+360° format, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
 peaking), `aperture` the lens ring on the aperture (thirds of a stop from
 f/0.5 to f/128, then All sharp; with `drawer`, the drawer on Focus), `point` the Point area, `sharp` the aperture ring on All sharp (the
@@ -5859,6 +5894,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
+| `AURORA_LIGHT_PILLARS=off\|<0..1>[,<height>[,<variation>]]` | The light pillars off, or at this brightness (and height and variation, 0..1), until the Aurora Weather window is used |
+| `AURORA_DEMO_LIGHT_PILLARS=street\|day\|walk` | A street of lamps under a fixed night or day sky, the light pillars on, a placed camera; `walk`: at night, nothing held (demo only) |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
@@ -5887,6 +5924,27 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Light pillars (`AURORA_LIGHT_PILLARS`, `AURORA_DEMO_LIGHT_PILLARS`)**:
+  the Light pillars card of the Aurora Weather window, for this viewer only.
+  `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
+  environment with a fixed night, builds a street of lamps and houses with
+  more lamps on the hill behind, turns the pillars on at the sliders'
+  defaults and places the camera. Look for an upright beam over each street
+  lamp under its small cap, each porch light and each far lamp, in the lamp's
+  colour, about as tall in the view near and far, soft, some wider and some
+  hanging clear over their lamp, hidden by the houses in front; next to none
+  over the nearest lamps (none within 12 m, all of it from 45 m on), a faint
+  one over the glass lantern beside the pink sign; none over the lamp shut in
+  a metal box (the second on the left), over the one under the bus
+  shelter's roof (right), nor over the pink sign (left), which glows and
+  gives no light. `day` is the same street in the afternoon: no pillar. `walk` is the street at night to walk in: the
+  camera and the weather are left to you (turn the card on in the Aurora
+  Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
+  is the brightest and tallest, `=0.5,0.5,0` all alike and standing on
+  their lamp, `=0.5,0.5,1` as unlike as they get. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
+  snow on it, with the pillars off too. A
+  capture needs the default 620 frames or so: what covers the lamps is
+  looked for a few a frame, then the pillars fade in.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
@@ -6604,7 +6662,8 @@ both open states and the selection count. Capture at frame 620.
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
   see-through trees, in place of the blocks), `cliff` those and one huge one,
-  a rock as large as a region 140 m east of the plaza, a number alone the distance in km (16). A red sign hangs 70 m over
+  a rock as large as a region 140 m east of the plaza, `bay` the coast moved
+  so that the demo's region stands in a bay, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
@@ -6817,7 +6876,7 @@ both open states and the selection count. Capture at frame 620.
   lights chips), `snow` a snowfall that settles, with footprints (the
   ground card lists the snow's rows, the thunder card is greyed), `night`
   a clear sky with green northern lights (their preview shows the curtain
-  a little east of north). Click or drag on the wind's compass: the dot
+  a little east of north) and the light pillars on. Click or drag on the wind's compass: the dot
   goes where the pointer is, the arrow the other way, and "Wind from"
   follows in steps of 5°. Its switches are on (Precipitation off in
   `night`): turn the main switch on the summary's right off and every card
@@ -12078,7 +12137,8 @@ Viewer's upload window.
   is another process of the same executable (`--splash`), drawn on the
   CPU, and closes when the viewer's window shows its first frame. `0`:
   none; `1`: one even in an automated capture (`AURORA_CAPTURE` has none
-  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). On
+  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). It opens
+  behind the other windows when the viewer does (`AURORA_NO_FOCUS`). On
   macOS it is a window of the viewer itself (`splash/mac.rs`; another
   process would add an icon to the Dock), the same card, in the middle of
   the screen the viewer's window opens on, and it fades over that window.
@@ -14171,13 +14231,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   48-hour note), and the new group's classic profile.
 - **`AURORA_DEMO_GOD=1`**: at frame 400 Advanced › Request Admin Status is
   asked, and the demo grants god level 200 at once (OpenSim's level for a
-  region owner or a grid god): the crown leads the navigation bar's parcel
+  region owner or a grid god): the top bar turns green (its islands, or the
+  classic bar; the dock, the menus and the windows keep their colour), the
+  crown leads the navigation bar's parcel
   icons, its tooltip names the level, and nearby chat says "Entering god
   mode, level 200". Advanced then offers "Leave admin status", which takes
-  the crown away with "Leaving god mode, level 200". Outside the demo the
+  the green and the crown away with "Leaving god mode, level 200". Outside the demo the
   request goes to the region (RequestGodlikePowers), which answers with
   GrantGodlikePowers or not at all. On an OpenSim grid, test as the region
-  owner: the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
+  owner: the green bar, the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
   level, Advanced › Admin appears: Object (its entries need a selection),
   Parcel and, outside OpenSim, Region. In the demo they are only logged
   ("admin: …").
@@ -21278,7 +21340,9 @@ parts, against the scene without weather. `--scenes` picks some,
     each frame until they show), `rez` the rez effect, `lod_fades` smooth
     changes of level of detail, `clouds` the loading clouds' particles and
     the rez effect's clouds dropped, `lost_textures` textures the GPU lost
-    sent again, `lines` ban lines, portals and the other animated markers;
+    sent again, `lines` ban lines, portals and the other animated markers
+    (and `land_map`, counted in `lists`: the coarse land map and the water left
+    out under the land);
   - the parts of the interface (`u_*`, in `ui`): `bars` top and bottom
     bars, `tags` avatar name tags and floating texts, `overlays` beacon,
     HUD texts, build tools, debug and chat bubbles, `chat` conversations
@@ -22011,8 +22075,31 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
+| `AURORA_WATER_FAR=0` | The waves past the sea grid (some 250 m), and on land never visited within it, as high as in open sea, to compare (demo and grid) |
+| `AURORA_WATER_BURIED=0` | The water under the land drawn too, to compare (demo and grid) |
 | `AURORA_DEMO_SEA_PRESET=<preset>` | With the `:sea` modes: the Sea panel's preset (`calm`, `breeze`, `swell`, `storm`, `stylized`), set there |
 | `AURORA_DEMO_SEA_SHAPE=<wind m/s>,<swell>,<chop>,<crests>,<foam>,<spray>` | With the `:sea` modes: the Sea panel's sliders set to these (scales: 1 is 100 %), on `AURORA_DEMO_SEA_PRESET`'s shape or the default one, to reproduce a sea tuned on the grid |
+
+Distant shores and buried water: with
+`AURORA_DEMO_FAR_TERRAIN=30:flat:180d:3p:4:bay`,
+`AURORA_DEMO_WATER=high:sea` and `AURORA_DEMO_SEA_WIND=18,0`, the waves must
+end at every distant shore and be lower behind the islands, with no line some
+250 m out where the fine sea grid ends (no surf foam on the distant shores:
+their cells of 16 m are too coarse for it). `25:flat:285d:3p:4:bay:0.5o` in a
+wind of `18,100` looks at the bay's west shore: with `AURORA_WATER_FAR=0`, the
+"before", the troughs of full-size waves bare the ground in front of it.
+`25:flat:292d:6p:4:bay:2.43o` in a wind of `18,112` looks at the shore of regions
+never visited, their land the one the map picture shows, within the fine sea
+grid: the surf follows the beach, with no pale patch with straight edges.
+From above (`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
+sun glints, and no hole may show the sky where the far land has not come yet
+(slowest with `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
+`__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With
+`RUST_LOG=info,aurora_viewer=debug` the log says when a far sea is made
+(`water far sea:`) and how many of the water's 64 m patches lie under the land
+(`water: … under the land`): only where the land goes on unbroken from the
+camera, and none with the second camera window open. `AURORA_WATER_BURIED=0`
+must give the same picture as without it, from anywhere.
 
 Water exclusion: compare `off:exclusion-control` with `off:exclusion`, then
 `medium:exclusion-control` with `medium:exclusion`. The left red floor must

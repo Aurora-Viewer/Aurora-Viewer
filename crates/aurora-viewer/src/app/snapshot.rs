@@ -852,7 +852,7 @@ struct DemoPhoto {
     /// viewfinder…), the setting itself left alone.
     style: Option<crate::settings::PhotoWindowStyle>,
     /// AURORA_DEMO_SNAPSHOT=viewfinder[-essential|-hidden][-menu|-help|
-    /// -drawer][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
+    /// -drawer][-pano][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
     /// viewfinder, its display, a panel open, its focus mode, and the own
     /// avatar focused (then the photo taken, or the others in view added)
     /// at AURORA_DEMO_SNAPSHOT_FRAME.
@@ -875,6 +875,8 @@ struct DemoViewfinder {
     drawer: bool,
     /// The drawer's tab.
     tab: crate::ui::snapshot::Tab,
+    /// The 360° format.
+    pano: bool,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -4393,6 +4395,7 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    pano: has("pano"),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -4568,6 +4571,7 @@ LUT_3D_SIZE {n}
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
+                self.snapshots.ui.set_pano(v.pano);
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
