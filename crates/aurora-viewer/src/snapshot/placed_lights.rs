@@ -856,9 +856,14 @@ impl PlacedLights {
         lights
     }
 
-    /// A number is free for a light, whatever it stays with.
-    pub fn has_number(&self) -> bool {
-        self.lights.len() <= usize::from(u8::MAX)
+    /// A number is free for a light that stays with `stays`: `number`, in one
+    /// pass over the list, for what asks at every frame.
+    pub fn has_number(&self, stays: Stays) -> bool {
+        let mut taken = [false; u8::MAX as usize + 1];
+        for light in self.lights.iter().filter(|l| l.stays.meets(stays)) {
+            taken[usize::from(light.slot)] = true;
+        }
+        taken.contains(&false)
     }
 
     /// The frame's lights (`PlacedLight::frame_light`): those that shine

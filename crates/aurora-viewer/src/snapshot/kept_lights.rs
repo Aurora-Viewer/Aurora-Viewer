@@ -2,7 +2,7 @@
 //! next: one file per account and per grid (`studio_lights-<grid>.json`, in
 //! the account's folder), for a place of one grid is nowhere on another.
 //!
-//! A light kept is never lost to its file: one that cannot be read is not
+//! A light in the file is never lost to it: one that cannot be read is not
 //! written over, a damaged one is copied aside before it is, a value that
 //! cannot be read costs that value only, and a refused save is tried again
 //! (`save_retry`). The four follow what the review of kiss-spicoli's "My
@@ -118,7 +118,8 @@ pub fn read_for_backup(path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 /// Lights kept in a session that ends before its file could be read, added to
-/// it by its save thread, once the saves under way are done.
+/// it by its save thread, once the saves under way are done. Refused then too,
+/// the file is left as it is and these lights are not saved (AV-5470).
 fn add_later(path: PathBuf, kept: Vec<PlacedLight>) {
     use crate::atomic_file::Published;
     crate::saves::in_turn(path.clone(), move || {
@@ -237,7 +238,7 @@ impl KeptFile {
         if self.unread.is_some_and(|at| Instant::now() >= at) {
             self.read_again(lights);
         }
-        if !self.waiting.is_empty() && lights.has_number() {
+        if self.waiting.iter().any(|l| lights.has_number(l.stays)) {
             self.waiting = lights.restore(std::mem::take(&mut self.waiting));
         }
         let Some(path) = self.path.clone().filter(|_| self.unread.is_none()) else {
@@ -506,6 +507,39 @@ mod tests {
         file.save(&mut now);
         assert!(written(&path));
         assert!(login(&path).1.lights.is_empty());
+    }
+
+    /// The world's lights and the Avatar Studio's have numbers of their own:
+    /// one that waits for a number of its stage does not wait for the other's.
+    #[test]
+    fn a_light_waits_for_a_number_of_its_own_stage() {
+        for (stays, other) in [(Stays::Place, Stays::Studio), (Stays::Studio, Stays::Place)] {
+            let on = |stays: Stays, n: u8, keep: bool| PlacedLight {
+                stays,
+                position: [2.0, 0.5, 1.0],
+                target: [0.0, 0.0, 0.7],
+                ..light(n, keep)
+            };
+            let mut now = lights((0..=u8::MAX).map(|n| on(stays, n, false)));
+            now.lights.extend((0..8).map(|n| on(other, n, false)));
+            let mut file = KeptFile {
+                waiting: vec![on(stays, 0, true)],
+                ..KeptFile::default()
+            };
+            file.save(&mut now);
+            assert_eq!((now.kept().count(), file.waiting.len()), (0, 1), "{stays:?}: none is free");
+            now.lights.retain(|l| l.stays != other || l.slot != 5);
+            file.save(&mut now);
+            assert_eq!(
+                (now.kept().count(), file.waiting.len()),
+                (0, 1),
+                "{stays:?}: one of the other stage"
+            );
+            now.lights.retain(|l| l.stays != stays || l.slot != 9);
+            file.save(&mut now);
+            let back: Vec<_> = now.kept().map(|l| (l.stays, l.slot)).collect();
+            assert_eq!((back, file.waiting.len()), (vec![(stays, 9)], 0));
+        }
     }
 
     /// The last session's save is still under way at the login: the file holds
