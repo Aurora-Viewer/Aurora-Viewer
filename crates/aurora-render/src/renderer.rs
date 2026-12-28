@@ -18153,7 +18153,12 @@ impl Backend {
             // with (jittered under TAA)
             let light = crate::contact_shadows::light_projection(fu.proj * fu.view, f.sun_dir);
             // a photo larger than the viewfinder marches as much further
-            self.contact.write(&self.device, &self.queue, t, light, fu.proj, f.photo_scale);
+            let view = crate::contact_shadows::View {
+                proj: fu.proj,
+                scale: f.photo_scale,
+                traced: self.rt_now,
+            };
+            self.contact.write(&self.device, &self.queue, t, light, view);
         }
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
