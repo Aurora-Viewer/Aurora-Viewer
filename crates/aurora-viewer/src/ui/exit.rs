@@ -96,18 +96,19 @@ impl ExitPrompt {
         aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(id).layer());
         let busy = self.pending.is_some();
         let key = self.answer_key.take();
-        let enter = if self.enter_logs_out && can_logout {
-            Action::Logout
-        } else {
-            Action::Quit
+        let enter = match self.enter_logs_out {
+            // disconnected meanwhile: nothing to log out of, and never Quit
+            // in its place
+            true => can_logout.then_some(Action::Logout),
+            false => Some(Action::Quit),
         };
         // highlighted like Quit when Enter answers it
-        let log_out = if enter == Action::Logout {
+        let log_out = if enter == Some(Action::Logout) {
             ActionKind::Primary
         } else {
             ActionKind::Flat
         };
-        let mut action = (!busy && key == Some(egui::Key::Enter)).then_some(enter);
+        let mut action = enter.filter(|_| !busy && key == Some(egui::Key::Enter));
         let activate = matches!(key, Some(egui::Key::Enter | egui::Key::Space));
         let clicked = |button: egui::Response| button.clicked() || (activate && button.enabled() && button.has_focus());
         let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 440.0);
@@ -462,6 +463,19 @@ mod tests {
         f.prompt.confirm(Action::Cancel, Instant::now());
         f.prompt.request();
         assert_eq!(face(&mut f, log_out), plain, "asked by Quit again");
+    }
+
+    #[test]
+    fn enter_never_quits_in_place_of_the_log_out_asked_for() {
+        let none = egui::Modifiers::NONE;
+        let mut f = Fixture::new(true);
+        f.prompt.enter_logs_out();
+        f.can_logout = false;
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, None, "disconnected while the dialog was open");
+        assert!(f.prompt.open, "its buttons still answer");
+        f.prompt.key(egui::Key::Escape, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Cancel));
     }
 
     #[test]
