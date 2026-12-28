@@ -88,6 +88,9 @@ pub(super) struct View {
     skin_buttons: Vec<ToolButton>,
     snapshot: Option<profile::Profile>,
     inferred: Option<Preset>,
+    /// The last answer of `dirty` for this snapshot, and the baseline it
+    /// was given for: the editor asks at every frame.
+    checked: Option<(profile::Profile, bool)>,
 }
 
 impl View {
@@ -108,23 +111,31 @@ impl View {
         self.input = Some(toolbar.clone());
         self.skin_buttons = toolbar.buttons(layout).to_vec();
         self.snapshot = Some(current);
+        self.checked = None;
     }
 
     pub fn source(&self, selected: Option<&Selection>) -> Option<Source> {
         selected.map(|s| s.source.clone()).or_else(|| self.inferred.map(Source::Builtin))
     }
 
-    pub fn dirty(&self, selected: Option<&Selection>) -> bool {
-        match selected {
-            Some(selection) => {
-                selection.source == Source::Custom
-                    || !self
-                        .snapshot
-                        .as_ref()
-                        .is_some_and(|current| current.same_interface(&selection.baseline))
-            }
-            None => self.inferred.is_none(),
+    pub fn dirty(&mut self, selected: Option<&Selection>) -> bool {
+        let Some(selection) = selected else {
+            return self.inferred.is_none();
+        };
+        if selection.source == Source::Custom {
+            return true;
         }
+        if let Some((baseline, dirty)) = &self.checked
+            && *baseline == selection.baseline
+        {
+            return *dirty;
+        }
+        let dirty = !self
+            .snapshot
+            .as_ref()
+            .is_some_and(|current| current.same_interface(&selection.baseline));
+        self.checked = Some((selection.baseline.clone(), dirty));
+        dirty
     }
 }
 
@@ -160,8 +171,6 @@ mod tests {
         }
     }
 
-    /// The editor sets the lock aside, a save stores it as the user has it:
-    /// an interface saved while locked is saved all the same (#7487).
     /// The user's own choices, which no interface holds: each alone, then
     /// all together.
     fn own_choices() -> Vec<(&'static str, fn(&mut ToolbarSettings))> {
@@ -239,6 +248,8 @@ mod tests {
         }
     }
 
+    /// The editor sets the lock aside, a save stores it as the user has it:
+    /// an interface saved while locked is saved all the same (#7487).
     #[test]
     fn a_save_while_locked_leaves_no_unsaved_change_in_the_editor() {
         let layout = Layout::default();
