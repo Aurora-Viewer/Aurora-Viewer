@@ -298,8 +298,9 @@ in one timeline:
    its menu, **Person B** gives B a hover of their own (**You** sets yours).
 4. **Save .anim** and **Export .bvh** write both people in the folder you
    choose: `<name> A`, `<name> B` and `<name> placement.txt`, which gives B's
-   position and turn from A, for the sit targets. **Prepare .anim import**
-   uploads the person being edited.
+   position and turn from A, for the sit targets. When the folder already
+   holds a couple of that name, the new one is `<name> 2`, and so on.
+   **Prepare .anim import** uploads the person being edited.
 
 A request reaches Person B only if they wear the Aurora bridge, stand in
 your region, and their posing privacy allows you (Friends by default): the
