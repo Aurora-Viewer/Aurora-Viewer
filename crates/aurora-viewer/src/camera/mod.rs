@@ -8960,7 +8960,12 @@ mod tests {
         // a free camera over it shows its own place; the follow camera's is
         // still the shoulder's on the return
         let (mut world, mut camera, _) = out(&[(21, 1.0)]);
-        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        camera.free = Some(FreeSlot {
+            camera: FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target),
+            for_agent: false,
+            slot_id: 1,
+            exact_target: None,
+        });
         assert!(camera.placed_by_shoulder(), "the place shown is still the shoulder's");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(
@@ -8984,7 +8989,12 @@ mod tests {
         camera.toggle_mouselook(&mut world.agent, &s);
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(camera.placed_by_shoulder());
-        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        camera.free = Some(FreeSlot {
+            camera: FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target),
+            for_agent: false,
+            slot_id: 1,
+            exact_target: None,
+        });
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(!camera.placed_by_shoulder(), "the free camera's own view");
         camera.end_free(&s);

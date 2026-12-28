@@ -164,6 +164,7 @@ enum Stage {
 }
 
 pub(super) struct PendingContents {
+    handle: aurora_net::RegionHandle,
     object_uuid: Uuid,
     local_id: u32,
     started: Instant,
@@ -226,6 +227,7 @@ impl App {
             object: object_uuid,
         });
         self.mcp_bridge.pending_contents.push_back(PendingContents {
+            handle,
             object_uuid,
             local_id: object_local_id,
             started: Instant::now(),
@@ -259,7 +261,16 @@ impl App {
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
         self.relist(object_uuid);
+        let handle = self
+            .world
+            .objects
+            .index_of_uuid(&object_uuid)
+            .and_then(|idx| self.world.objects.get(idx))
+            .map(|o| o.key.region)
+            .or(self.world.main_region)
+            .unwrap_or(0);
         self.mcp_bridge.pending_contents.push_back(PendingContents {
+            handle,
             object_uuid,
             local_id,
             started: Instant::now(),
@@ -559,6 +570,7 @@ impl App {
                 let w = *w;
                 self.handle_mcp_lsl_write(
                     p.local_id,
+                    Some((p.handle, p.object_uuid)),
                     w.script_item_id,
                     w.script_name,
                     w.source_code,

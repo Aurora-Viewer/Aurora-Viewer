@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+/// Maximum participant count accepted by `im_session_send` before hitting the viewer main thread.
+const MAX_CONFERENCE_PARTICIPANTS: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpProfile {
     Compact,
@@ -3083,6 +3086,11 @@ impl McpRouter {
                 let group_id = parse_opt_uuid(args, "group_id")?;
                 let target_uuid = parse_opt_uuid(args, "target_uuid")?;
                 let participants = parse_uuid_vec(args, "participants")?;
+                if participants.len() > MAX_CONFERENCE_PARTICIPANTS {
+                    return Err(McpError::InvalidParams(format!(
+                        "participants exceeds maximum of {MAX_CONFERENCE_PARTICIPANTS} residents"
+                    )));
+                }
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("send").to_owned();
                 let message = args.get("message").and_then(Value::as_str).map(str::to_owned);
                 if action != "leave" {
@@ -4178,6 +4186,11 @@ fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
             let group_id = parse_opt_uuid(args, "group_id")?;
             let target_uuid = parse_opt_uuid(args, "target_uuid")?;
             let participants = parse_uuid_vec(args, "participants")?;
+            if participants.len() > MAX_CONFERENCE_PARTICIPANTS {
+                return Err(McpError::InvalidParams(format!(
+                    "participants exceeds maximum of {MAX_CONFERENCE_PARTICIPANTS} residents"
+                )));
+            }
             let action = args.get("action").and_then(Value::as_str).unwrap_or("send");
             if action != "leave" {
                 let msg = args

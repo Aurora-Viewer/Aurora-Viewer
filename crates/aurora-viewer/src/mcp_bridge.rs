@@ -5260,6 +5260,7 @@ impl App {
     pub(super) fn handle_mcp_lsl_write(
         &mut self,
         object_local_id: u32,
+        expected_identity: Option<(aurora_net::RegionHandle, Uuid)>,
         script_item_id: Option<Uuid>,
         script_name: String,
         source_code: String,
@@ -5336,17 +5337,52 @@ impl App {
             let _ = reply_tx.send(Err(McpError::NotInWorld));
             return;
         };
-        let (idx, _) = match self.resolve_prim_by_local_id(object_local_id) {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = reply_tx.send(Err(e));
+        let (idx, object_uuid) = if let Some((expected_handle, expected_uuid)) = expected_identity {
+            if handle != expected_handle {
+                let _ = reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "target object {expected_uuid} (local_id {object_local_id}) is no longer in the current main region"
+                ))));
                 return;
             }
+            let Some(idx) = self.world.objects.index_of_uuid(&expected_uuid) else {
+                let _ = reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "target object {expected_uuid} (local_id {object_local_id}) is no longer present"
+                ))));
+                return;
+            };
+            let matches = self
+                .world
+                .objects
+                .get(idx)
+                .is_some_and(|o| o.key.region == expected_handle && o.key.local_id == object_local_id && o.full_id == expected_uuid);
+            if !matches {
+                let _ = reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "target object {expected_uuid} (local_id {object_local_id}) no longer matches its fetched region/local_id"
+                ))));
+                return;
+            }
+            (idx, expected_uuid)
+        } else {
+            let (idx, _) = match self.resolve_prim_by_local_id(object_local_id) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = reply_tx.send(Err(e));
+                    return;
+                }
+            };
+            let Some(uuid) = self.world.objects.get(idx).map(|o| o.full_id) else {
+                let _ = reply_tx.send(Err(McpError::InvalidParams(format!(
+                    "prim with local_id {object_local_id} not found"
+                ))));
+                return;
+            };
+            (idx, uuid)
         };
         if let Err(e) = self.check_object_modify_permission(idx) {
             let _ = reply_tx.send(Err(e));
             return;
         }
+        let _ = object_uuid;
         let object_uuid = self.world.objects.get(idx).unwrap().full_id;
         self.build.request_contents(&self.world, idx, false);
         self.flush_build();
@@ -7803,6 +7839,7 @@ impl App {
             self.handle_mcp_lsl_write(
                 local_id,
                 None,
+                None,
                 "New Particle Script".to_string(),
                 clear_lsl,
                 true,
@@ -7891,6 +7928,7 @@ impl App {
         let script_source = params.script(obj_uuid, include_texture);
         self.handle_mcp_lsl_write(
             local_id,
+            None,
             None,
             "New Particle Script".to_string(),
             script_source,

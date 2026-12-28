@@ -529,9 +529,10 @@ impl World {
     /// left out, in their order.
     pub(crate) fn conference_agents(&self, residents: Vec<Uuid>) -> Vec<Uuid> {
         let me = self.agent_id;
-        let mut agents: Vec<Uuid> = Vec::new();
+        let mut seen = std::collections::HashSet::with_capacity(residents.len());
+        let mut agents: Vec<Uuid> = Vec::with_capacity(residents.len());
         for id in residents {
-            if !id.is_nil() && id != me && !agents.contains(&id) {
+            if !id.is_nil() && id != me && seen.insert(id) {
                 agents.push(id);
             }
         }

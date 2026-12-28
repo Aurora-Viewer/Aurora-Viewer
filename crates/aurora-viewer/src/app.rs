@@ -9017,7 +9017,9 @@ impl App {
         self.shutdown_inner(Some(event_loop), None);
     }
 
-    fn drain_staging_for_exit(&mut self) {
+    fn drain_staging_for_exit(&mut self, deadline: Option<Instant>) {
+        let cap =
+            |default: Duration| -> Duration { deadline.map_or(default, |d| d.saturating_duration_since(Instant::now()).min(default)) };
         self.scene.leave_places();
         // The background jobs end before the process does: a texture decode
         // still running holds the renderer's staging memory, and the last
@@ -9030,12 +9032,21 @@ impl App {
         // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
         // running take milliseconds.
         let jobs = &self.scene.jobs;
-        let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
-        crate::cache::flush_packs(Duration::from_secs(2));
+        let jobs_wait = cap(Duration::from_secs(5));
+        let jobs_done = if !jobs_wait.is_zero() || deadline.is_none() {
+            jobs.finish_with_mesh_saves(jobs_wait, || self.scene.meshes.submit_exit_saves(jobs))
+        } else {
+            false
+        };
+        let pack_wait = cap(Duration::from_secs(2));
+        if !pack_wait.is_zero() || deadline.is_none() {
+            crate::cache::flush_packs(pack_wait);
+        }
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
-        let live_closed = self.blender_live.close_for_exit(Duration::from_secs(3));
+        let live_wait = cap(Duration::from_secs(3));
+        let live_closed = self.blender_live.close_for_exit(live_wait);
         if !live_closed {
             log::warn!("the LiveMesh preview was still closing at exit");
         }
@@ -9083,7 +9094,7 @@ impl App {
         if !cache_wait.is_zero() {
             aurora_render::pipeline_cache::flush(cache_wait);
         }
-        self.drain_staging_for_exit();
+        self.drain_staging_for_exit(deadline);
         self.gfx = None;
         self.outside.exit();
         // Mirror ApplicationHandler::exiting: drop renderer/threads cleanly and
@@ -30090,7 +30101,7 @@ impl ApplicationHandler for App {
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
-        self.drain_staging_for_exit();
+        self.drain_staging_for_exit(None);
         self.gfx = None;
         // (the render thread has told by now when the last frame was shown)
         crate::scene::texture_trace::write();
@@ -30622,9 +30633,9 @@ impl ApplicationHandler for App {
                         if pressed
                             && code == KeyCode::Escape
                             && !self.command_search.is_open()
-                            && let Some(g) = self.gfx.as_mut()
+                            && let Some(egui_state) = self.gfx.as_mut().and_then(|g| g.egui_state.as_mut())
                         {
-                            g.egui_state.egui_input_mut().events.truncate(first_event);
+                            egui_state.egui_input_mut().events.truncate(first_event);
                         }
                         // nor does a window close behind the open palette:
                         // Ctrl+W stays the query's, which deletes a word with
@@ -30634,10 +30645,10 @@ impl ApplicationHandler for App {
                             && mods.ctrl
                             && !mods.alt
                             && crate::keybinds::native_shortcut_key(&ke.logical_key, code) == Some(egui::Key::W)
-                            && let Some(g) = self.gfx.as_ref()
+                            && let Some(egui_state) = self.gfx.as_ref().and_then(|g| g.egui_state.as_ref())
                         {
                             // this press only: egui queued it at `first_event`
-                            let queued = &g.egui_state.egui_input().events;
+                            let queued = &egui_state.egui_input().events;
                             ui::close_key::leave_press(&self.egui_ctx, &queued[..first_event.min(queued.len())]);
                         }
                         return;

@@ -31,7 +31,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

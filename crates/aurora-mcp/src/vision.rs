@@ -271,11 +271,54 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
     })
 }
 
+/// Maximum pixel count per image accepted by `compare_images` (4096×4096 = 16 Mi pixels).
+const MAX_COMPARE_PIXELS: u64 = 16 * 1024 * 1024;
+/// Maximum total decoded RGBA working-set budget (reference + observed + diff = 3 RGBA images).
+const MAX_COMPARE_WORKING_BYTES: u64 = 256 * 1024 * 1024;
+
+fn check_compare_image_dimensions(path: &Path, display_path: &str) -> Result<(u32, u32), McpError> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| McpError::InvalidParams(format!("cannot open '{display_path}': {e}")))?
+        .with_guessed_format()
+        .map_err(|e| McpError::InvalidParams(format!("cannot detect image format for '{display_path}': {e}")))?;
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| McpError::InvalidParams(format!("cannot read image dimensions for '{display_path}': {e}")))?;
+    if w == 0 || h == 0 {
+        return Err(McpError::InvalidParams(format!(
+            "image '{display_path}' has invalid zero dimension ({w}x{h})"
+        )));
+    }
+    let pixels = u64::from(w)
+        .checked_mul(u64::from(h))
+        .ok_or_else(|| McpError::InvalidParams(format!("image '{display_path}' dimensions overflow ({w}x{h})")))?;
+    let rgba_bytes = pixels
+        .checked_mul(4)
+        .ok_or_else(|| McpError::InvalidParams(format!("image '{display_path}' decoded size overflows ({w}x{h})")))?;
+    let total_working_bytes = rgba_bytes
+        .checked_mul(3)
+        .ok_or_else(|| McpError::InvalidParams(format!("image '{display_path}' working set overflows ({w}x{h})")))?;
+    if pixels > MAX_COMPARE_PIXELS || total_working_bytes > MAX_COMPARE_WORKING_BYTES {
+        return Err(McpError::InvalidParams(format!(
+            "image '{display_path}' ({w}x{h}, {pixels} pixels, {total_working_bytes} working bytes) exceeds comparison budget (max {MAX_COMPARE_PIXELS} pixels / {MAX_COMPARE_WORKING_BYTES} bytes)"
+        )));
+    }
+    Ok((w, h))
+}
+
 /// Compare two images on disk (`image_compare`), computing RMSE, MAE, max channel
 /// difference, changed pixel percentage, and writing a visual diff PNG.
 pub fn compare_images(reference_path: &str, observed_path: &str) -> Result<Value, McpError> {
     let ref_path = validate_local_file_path(reference_path, ALLOWED_IMAGE_EXTENSIONS, Some(MAX_COMPARE_IMAGE_BYTES))?;
     let obs_path = validate_local_file_path(observed_path, ALLOWED_IMAGE_EXTENSIONS, Some(MAX_COMPARE_IMAGE_BYTES))?;
+    let ref_dims = check_compare_image_dimensions(&ref_path, reference_path)?;
+    let obs_dims = check_compare_image_dimensions(&obs_path, observed_path)?;
+    if ref_dims != obs_dims {
+        return Err(McpError::InvalidParams(format!(
+            "image dimensions differ: reference is {}x{}, observed is {}x{}",
+            ref_dims.0, ref_dims.1, obs_dims.0, obs_dims.1
+        )));
+    }
     let ref_img = image::open(&ref_path)
         .map_err(|e| McpError::InvalidParams(format!("cannot open reference '{reference_path}': {e}")))?
         .to_rgba8();
@@ -472,5 +515,34 @@ mod tests {
         }
         let _ = std::fs::remove_file(&a_path);
         let _ = std::fs::remove_file(&b_path);
+    }
+
+    #[test]
+    fn compare_images_rejects_oversized_dimensions_before_decoding() {
+        let dir = capture_output_dir();
+        let big_path = dir.join(format!("aurora-capture-oversized-{}.png", Uuid::new_v4()));
+        // Minimal valid PNG signature + IHDR chunk claiming 20000x20000 RGBA (400M pixels).
+        let mut png_header = Vec::new();
+        png_header.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        png_header.extend_from_slice(&13u32.to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&20_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&20_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png_header.extend_from_slice(&ihdr);
+        png_header.extend_from_slice(&0xe370_4639u32.to_be_bytes());
+        // Minimal empty IDAT + IEND chunks so the PNG header reader sees a complete stream structure.
+        png_header.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T', 0x35, 0xAF, 0x06, 0x1E]);
+        png_header.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        std::fs::write(&big_path, &png_header).expect("write oversized png header");
+
+        let err = compare_images(&big_path.display().to_string(), &big_path.display().to_string())
+            .expect_err("oversized dimensions must be rejected before decoding");
+        assert!(
+            matches!(err, McpError::InvalidParams(ref m) if m.contains("exceeds comparison budget")),
+            "unexpected error: {err:?}"
+        );
+        let _ = std::fs::remove_file(&big_path);
     }
 }
