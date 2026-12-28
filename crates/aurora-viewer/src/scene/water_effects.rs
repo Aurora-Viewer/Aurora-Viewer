@@ -195,9 +195,10 @@ impl SeaGrid {
         let blend = self.blend(time);
         let size = SEA_EXTENT / SEA_GRID as f32;
         let shift = ((origin - self.origin) / size).round().as_ivec2();
-        (0..SEA_GRID * SEA_GRID)
+        let place = |i: usize| IVec2::new((i % SEA_GRID) as i32, (i / SEA_GRID) as i32) + shift;
+        let mut cells: Vec<[f32; 8]> = (0..SEA_GRID * SEA_GRID)
             .map(|i| {
-                let at = IVec2::new((i % SEA_GRID) as i32, (i / SEA_GRID) as i32) + shift;
+                let at = place(i);
                 let inside = at.clamp(IVec2::ZERO, IVec2::splat(SEA_GRID as i32 - 1));
                 let j = inside.y as usize * SEA_GRID + inside.x as usize;
                 let g = self.grid[j];
@@ -215,7 +216,26 @@ impl SeaGrid {
                 }
                 cell
             })
-            .collect()
+            .collect();
+        // (its edge is now a row from inside the old grid, land's travel in
+        // it: the stripes came back past it for the fade, at each move)
+        let travels = if blend < 0.5 && !self.prev.is_empty() {
+            &self.prev
+        } else {
+            &self.grid
+        };
+        super::water_shelter::edge_over_land(&mut cells, |i| {
+            let near = |x: i32, y: i32| (place(i) + IVec2::new(x, y)).clamp(IVec2::ZERO, IVec2::splat(SEA_GRID as i32 - 1));
+            (-2..=2).any(|y| {
+                (-2..=2).any(|x| {
+                    let c = near(x, y);
+                    travels
+                        .get(c.y as usize * SEA_GRID + c.x as usize)
+                        .is_some_and(|c| c[0] <= super::water_shelter::LAND)
+                })
+            })
+        });
+        cells
     }
 }
 
@@ -1688,6 +1708,42 @@ mod tests {
         let done = old.shown(10.0 + SEA_FADE, Vec2::ZERO, &Default::default())[0];
         assert!(done.iter().zip(calm).all(|(a, b)| (a - b).abs() < 1e-5), "{done:?}");
     }
+
+    /// The old grid seen on the new one's cells, moved along a coast: no leap
+    /// of land's travel on its new edge, which goes on past it.
+    #[test]
+    fn the_grid_faded_from_leaves_no_stripes_past_its_new_edge() {
+        use aurora_render::water_effects::SEA_GRID;
+        let swell = super::super::water_shelter::Swell { toward: Vec2::Y, k: 0.1 };
+        let coast = |p: Vec2| [if p.x > 200.0 && p.y > 100.0 { 23.0 } else { -80.0 }, 20.0];
+        let grid = super::super::water_shelter::sea_grid(Vec2::ZERO, SEA_EXTENT, coast, &[], Vec2::ZERO, swell);
+        let old = SeaGrid {
+            origin: Vec2::ZERO,
+            checked_at: 0.0,
+            signature: 1,
+            prev: grid.clone().into(),
+            grid: grid.into(),
+            baked_at: 10.0,
+            lakes: false,
+        };
+        for time in [10.0, 10.0 + SEA_FADE] {
+            for moved in [
+                Vec2::new(0.0, 128.0),
+                Vec2::new(64.0, -64.0),
+                Vec2::new(64.0, 0.0),
+                Vec2::new(-64.0, 0.0),
+            ] {
+                let shown = old.shown(time, moved, &Default::default());
+                for row in [0, SEA_GRID - 1] {
+                    let along = (1..SEA_GRID).map(|j| shown[row * SEA_GRID + j][3] - shown[row * SEA_GRID + j - 1][3]);
+                    let up = (1..SEA_GRID).map(|j| shown[j * SEA_GRID + row][3] - shown[(j - 1) * SEA_GRID + row][3]);
+                    let step = along.chain(up).fold(0.0, |a: f32, b| a.max(b.abs()));
+                    assert!(step < 12.0, "moved {moved}, {row}: {step} m in a cell");
+                }
+            }
+        }
+    }
+
     fn cells(f: impl Fn(Vec2) -> [f32; 8]) -> Vec<[f32; 8]> {
         use aurora_render::water_effects::SEA_GRID;
         let cell = SEA_EXTENT / SEA_GRID as f32;
