@@ -839,7 +839,7 @@ inventory-folder-color-private = Only you see these colours.
 
 inventory-folder-color-none = Select a folder to colour it.
 
-inventory-folder-color-subfolders = Also colour its subfolders ({ $count })
+inventory-folder-color-subfolders = Also colour subfolders ({ $count })
 
 ui-weather-northern-lights-colours = Colours
 

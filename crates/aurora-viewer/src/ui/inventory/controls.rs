@@ -16,12 +16,7 @@ use crate::ui::widgets::{self, ChoiceList as _, Floater, flat_button, switch, un
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
-    ui.horizontal(|ui| {
-        let changed = switch(ui, p, value).changed();
-        ui.label(RichText::new(label).color(p.ink));
-        changed
-    })
-    .inner
+    widgets::switch_labeled(ui, p, value, RichText::new(label).color(p.ink)).changed()
 }
 
 /// A type filter's switch: the type's symbol before its name, as its items

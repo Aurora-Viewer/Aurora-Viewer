@@ -89,7 +89,7 @@ pub(super) struct Picker {
     /// its id, so egui reopens it at its old depth, under an inventory
     /// clicked since (the expanded window covers it).
     raise: bool,
-    /// "Also color its subfolders": off at every opening, so a click never
+    /// "Also color subfolders": off at every opening, so a click never
     /// recolors a whole tree by surprise.
     subfolders: bool,
     /// The folders below `ids`, kept for the inventory generation they were
@@ -205,7 +205,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut I
             let count = picker.below(inv).len();
             ui.add_enabled_ui(count > 0, |ui| {
                 let label = aurora_i18n::tr!("inventory-folder-color-subfolders", count = count);
-                crate::ui::widgets::checkbox(ui, p, &mut picker.subfolders, label);
+                crate::ui::widgets::switch_labeled(ui, p, &mut picker.subfolders, RichText::new(label).color(p.ink));
             });
             palette(ui, p, ui_id, inv, picker, prefs, current);
         });
@@ -304,8 +304,8 @@ pub fn demo(st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
 /// - `aurora-folder-colors-follow`: "Clothing" selected (700), then an item
 ///   (780). Capture 750 (the palette names Clothing, its pink outlined) and 830
 ///   (no folder: "Select a folder", the palette greyed);
-/// - `aurora-folder-colors-subfolders`: the tree open, "Also color its
-///   subfolders" ticked (700), purple picked (720). Capture 690 (unticked, its
+/// - `aurora-folder-colors-subfolders`: the tree open, "Also color
+///   subfolders" on (700), purple picked (720). Capture 690 (off, its
 ///   count 3) and 780 (A — Personal folder and its 3 subfolders purple);
 /// - `aurora-folder-colors-inherit`: "New folders take their parent's color"
 ///   on, a New Folder made in the green A — Personal folder (700) through the
