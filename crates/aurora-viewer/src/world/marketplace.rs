@@ -41,6 +41,10 @@ pub const STOCK_NOT_EVALUATED: i32 = -2;
 /// updateSLMListingCoro: FORCE_UPDATE_TIMEOUT before reading back a listing
 /// whose update came back empty.
 const FORCE_UPDATE: Duration = Duration::from_secs(5);
+/// How often `reconcile` sends one same correction in a row, and how long it
+/// then leaves it before the next inventory change may send it again.
+const CORRECTION_TRIES: u8 = 2;
+const CORRECTION_REST: Duration = Duration::from_secs(300);
 
 /// The "Marketplace listings" folder of the inventory, if there is one.
 pub fn root(inv: &Inventory) -> Option<Uuid> {
@@ -207,6 +211,13 @@ impl Holds {
     }
 }
 
+/// The last correction `reconcile` sent about a listing, still needed after it.
+struct Correction {
+    request: SlmRequest,
+    times: u8,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub struct MarketplaceData {
     status: Status,
@@ -223,6 +234,8 @@ pub struct MarketplaceData {
     outbox: Vec<SlmRequest>,
     /// Listings read back after an empty update answer.
     delayed: Vec<(Instant, i32)>,
+    /// By listing folder: what the Marketplace refuses is not sent for ever.
+    corrections: HashMap<Uuid, Correction>,
 }
 
 impl MarketplaceData {
@@ -487,6 +500,8 @@ impl MarketplaceData {
         let listing = nested_parent(inv, folder, depth(inv, root, folder));
         let id = self.listing_id(listing);
         if id > 0 && !self.is_updating(inv, root, folder) {
+            // asked by the seller: the corrections are tried again too
+            self.corrections.remove(&listing);
             self.get_slm_listing(id);
         }
     }
@@ -542,8 +557,10 @@ impl MarketplaceData {
         true
     }
 
-    /// updateCountOnHand: the local count is kept at once, so a burst of
-    /// restocking sends one update per change only.
+    /// updateCountOnHand. The reference viewers keep the new count at once, so
+    /// that a burst of restocking sends one update per change only, and show
+    /// it for good when the Marketplace refuses it. Here the listing is left
+    /// alone while its update runs, and the count is the Marketplace's.
     pub fn update_count_on_hand(&mut self, inv: &Inventory, root: Uuid, folder: Uuid) -> bool {
         let listing = nested_parent(inv, folder, depth(inv, root, folder));
         let id = self.listing_id(listing);
@@ -551,7 +568,7 @@ impl MarketplaceData {
             return false;
         }
         let count = self.stock_count(inv, root, folder, false);
-        if count == self.count_on_hand(listing) {
+        if count == self.count_on_hand(listing) || self.pending.contains(&listing) {
             return true;
         }
         if count == STOCK_NOT_EVALUATED {
@@ -566,9 +583,6 @@ impl MarketplaceData {
             is_listed,
             count,
         });
-        if let Some(r) = self.records.get_mut(&listing) {
-            r.count = count;
-        }
         true
     }
 
@@ -626,17 +640,8 @@ impl MarketplaceData {
                     // is read back, on sale meanwhile only if it was and was
                     // asked to be. The reference viewers keep what it had
                     // before, and the next stock would put it back on sale.
-                    // (A new stock alone puts nothing back: not read again.)
-                    SlmRequest::Update {
-                        folder,
-                        id,
-                        version,
-                        is_listed,
-                        ..
-                    } => {
-                        if let Some(r) = self.records.get_mut(folder)
-                            && (r.listed, r.version) != (*is_listed, *version)
-                        {
+                    SlmRequest::Update { folder, id, is_listed, .. } => {
+                        if let Some(r) = self.records.get_mut(folder) {
                             r.listed &= *is_listed;
                             self.read_back(*folder, *id, now);
                         }
@@ -774,6 +779,7 @@ impl MarketplaceData {
             return false;
         };
         self.versions.remove(&r.version);
+        self.corrections.remove(&folder);
         self.set_updating(folder, false);
         true
     }
@@ -782,28 +788,31 @@ impl MarketplaceData {
     /// after the inventory changed: a listing folder moved out of the
     /// listings is disassociated, a version folder moved away is cleared, an
     /// empty listed version is unlisted, and the stock follows the inventory.
-    /// False when requests are on their way: the listing each is about is
-    /// left out, and one being created is not known yet. To be done again
-    /// after the answers (`waiting`), the inventory not having to change.
-    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) -> bool {
+    /// False when requests are on their way, those sent here included: the
+    /// listing each is about is left out, one being created is not known yet,
+    /// and a correction can be refused. To be done again after the answers
+    /// (`waiting`), the inventory not having to change.
+    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid, now: Instant) -> bool {
         if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() {
             return true;
         }
         if self.pending.contains(&root) {
             return false;
         }
-        let complete = !self.waiting();
         let mut folders: Vec<Uuid> = self.records.keys().copied().collect();
         folders.sort();
         for listing in folders {
             if self.pending.contains(&listing) || !inv.folders.contains_key(&listing) {
                 continue;
             }
+            let sent = self.outbox.len();
             let depth = depth(inv, root, listing);
             if depth < 0 {
                 if outside(inv, root, listing) {
-                    log::info!("SLM: disassociate a listing whose folder left the Marketplace listings");
                     self.clear_listing(inv, root, listing);
+                    if self.corrected(listing, sent, now) {
+                        log::info!("SLM: disassociate a listing whose folder left the Marketplace listings");
+                    }
                 }
                 continue;
             }
@@ -812,8 +821,10 @@ impl MarketplaceData {
             }
             let version = self.version_folder(listing);
             if !version.is_nil() && (!below(inv, version, listing) || self::depth(inv, root, version) != 2) {
-                log::info!("SLM: clear a version folder that is no longer in its listing");
                 self.set_version_folder(inv, root, listing, Uuid::nil());
+                if self.corrected(listing, sent, now) {
+                    log::info!("SLM: clear a version folder that is no longer in its listing");
+                }
                 continue;
             }
             // The stock is in subfolders, which load after the version folder.
@@ -824,16 +835,52 @@ impl MarketplaceData {
                 continue;
             }
             if !version.is_nil() && self.activation_state(version) && count_items(inv, version) == 0 {
-                log::info!("SLM: unlist a listing whose version folder is empty");
-                self.alerts.push(Alert::VersionEmpty);
                 self.activate_listing(inv, root, listing, false);
+                if self.corrected(listing, sent, now) {
+                    log::info!("SLM: unlist a listing whose version folder is empty");
+                    // said once, not at each try
+                    if self.corrections.get(&listing).is_none_or(|c| c.times == 1) {
+                        self.alerts.push(Alert::VersionEmpty);
+                    }
+                }
                 continue;
             }
-            if self.stock_count(inv, root, listing, false) != self.count_on_hand(listing) {
-                self.update_count_on_hand(inv, root, listing);
+            self.update_count_on_hand(inv, root, listing);
+            if self.outbox.len() == sent {
+                // in step: the next correction is a new one
+                self.corrections.remove(&listing);
+            } else {
+                self.corrected(listing, sent, now);
             }
         }
-        complete
+        !self.waiting()
+    }
+
+    /// Whether the correction just queued about `listing` (the outbox had
+    /// `sent` requests before it) goes. One the Marketplace keeps refusing, or
+    /// answers with something else, is taken back after CORRECTION_TRIES, for
+    /// CORRECTION_REST: it would be sent, and its failure shown, without end.
+    fn corrected(&mut self, listing: Uuid, sent: usize, now: Instant) -> bool {
+        let Some(request) = self.outbox.get(sent) else {
+            return false;
+        };
+        let times = match self.corrections.get(&listing) {
+            Some(c) if c.request == *request => {
+                if c.times < CORRECTION_TRIES {
+                    c.times + 1
+                } else if now.saturating_duration_since(c.at) < CORRECTION_REST {
+                    self.outbox.truncate(sent);
+                    self.set_updating(listing, false);
+                    return false;
+                } else {
+                    1
+                }
+            }
+            _ => 1,
+        };
+        let request = request.clone();
+        self.corrections.insert(listing, Correction { request, times, at: now });
+        true
     }
 
     /// Requests about listings still wait for their answers.

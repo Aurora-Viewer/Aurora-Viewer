@@ -182,8 +182,8 @@ pub struct ListingsUi {
     pub message: String,
     root_requested: bool,
     reconciled: u64,
-    /// A listing was left out of the last `reconcile`: done again once the
-    /// answers it waited for are in.
+    /// The last `reconcile` left a listing out, or sent a correction: done
+    /// again once the answers are in.
     reconcile_again: bool,
     demo_audited: bool,
     demo_menu: Option<Uuid>,
@@ -330,7 +330,7 @@ impl ListingsUi {
             return;
         }
         self.reconciled = inv.generation;
-        self.reconcile_again = mp::root(inv).is_some_and(|root| !self.data.reconcile(inv, root));
+        self.reconcile_again = mp::root(inv).is_some_and(|root| !self.data.reconcile(inv, root, std::time::Instant::now()));
     }
 
     #[allow(clippy::too_many_arguments)]

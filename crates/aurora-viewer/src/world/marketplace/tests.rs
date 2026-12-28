@@ -283,7 +283,7 @@ fn create_listing_takes_the_only_version_folder() {
     // the stock loads before the answer, which holds the count sent: the
     // inventory is read again after it
     inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Fetched;
-    assert!(data.waiting() && !data.reconcile(&inv, root));
+    assert!(data.waiting() && !data.reconcile(&inv, root, Instant::now()));
     data.apply(
         &inv,
         root,
@@ -294,7 +294,7 @@ fn create_listing_takes_the_only_version_folder() {
     assert_eq!(data.listing_id(id(10)), 9);
     assert!(!data.is_updating(&inv, root, id(10)));
     assert!(!data.create_listing(&inv, root, id(10)), "a folder has one listing");
-    assert!(!data.waiting() && data.reconcile(&inv, root));
+    assert!(!data.waiting() && !data.reconcile(&inv, root, Instant::now()), "a correction goes");
     assert!(matches!(
         data.take_requests(Instant::now())[..],
         [SlmRequest::Update { id: 9, count: 3, .. }]
@@ -370,11 +370,17 @@ fn version_changes_and_stock_updates() {
         data.take_requests(Instant::now()).remove(0),
         SlmRequest::Update { is_listed: true, version, .. } if version == id(12)
     ));
-    // one item sold: the local count changes at once, one update only
+    // one item sold: one update only, whose answer gives the count
+    let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
     inv.remove(&[id(103)]);
     assert!(data.update_count_on_hand(&inv, root, id(10)));
+    let request = data.take_requests(Instant::now()).remove(0);
+    assert!(matches!(request, SlmRequest::Update { count: 2, .. }));
+    assert!(data.update_count_on_hand(&inv, root, id(10)));
+    assert!(data.take_requests(Instant::now()).is_empty());
+    let answer = SlmReply::Listings(vec![listing(7, 10, 11, true, 2)]);
+    data.apply(&inv, root, &request, answer, Instant::now());
     assert_eq!(data.count_on_hand(id(10)), 2);
-    assert_eq!(data.take_requests(Instant::now()).len(), 1);
     assert!(data.update_count_on_hand(&inv, root, id(10)));
     assert!(data.take_requests(Instant::now()).is_empty());
 }
@@ -423,17 +429,17 @@ fn reconcile_keeps_slm_in_step_with_the_inventory() {
     let mut inv = inventory();
     let root = id(LISTINGS_ROOT);
     let mut data = merchant_with(&inv, vec![listing(7, 10, 12, true, -1)]);
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert!(data.take_requests(Instant::now()).is_empty(), "nothing to change");
     // the active version emptied: unlisted, and the merchant is told
     inv.remove(&[id(104)]);
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
     assert!(matches!(
         data.take_requests(Instant::now())[..],
         [SlmRequest::Update { is_listed: false, .. }]
     ));
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert!(data.take_requests(Instant::now()).is_empty(), "not sent again while it runs");
     // the listing folder taken out of the listings: disassociated
     let mut data = merchant_with(&inv, vec![listing(7, 10, 11, false, 3)]);
@@ -448,7 +454,7 @@ fn reconcile_keeps_slm_in_step_with_the_inventory() {
         }],
         Vec::new(),
     );
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert_eq!(data.take_requests(Instant::now()), vec![SlmRequest::Delete { id: 7 }]);
 }
 
@@ -462,7 +468,7 @@ fn reconcile_waits_for_the_stock_folders() {
     let stock = std::mem::take(&mut inv.folders.get_mut(&id(13)).unwrap().items);
     for state in [FetchState::Unknown, FetchState::Fetching] {
         inv.folders.get_mut(&id(13)).unwrap().state = state;
-        data.reconcile(&inv, root);
+        data.reconcile(&inv, root, Instant::now());
         assert!(data.take_alerts().is_empty());
         assert!(data.take_requests(Instant::now()).is_empty());
     }
@@ -470,16 +476,16 @@ fn reconcile_waits_for_the_stock_folders() {
     let folder = inv.folders.get_mut(&id(13)).unwrap();
     folder.items = stock;
     folder.state = FetchState::Fetched;
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert!(data.take_requests(Instant::now()).is_empty());
     // loaded and really empty, a request about the listing on its way: left
     // for after the answer
     inv.folders.get_mut(&id(13)).unwrap().items.clear();
     data.refresh_listing(&inv, root, id(10));
-    assert!(data.waiting() && !data.reconcile(&inv, root));
+    assert!(data.waiting() && !data.reconcile(&inv, root, Instant::now()));
     assert!(data.take_alerts().is_empty());
     data.set_updating(id(10), false);
-    assert!(!data.waiting() && data.reconcile(&inv, root));
+    assert!(!data.waiting() && !data.reconcile(&inv, root, Instant::now()), "a correction goes");
     assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
 }
 
@@ -502,13 +508,13 @@ fn a_stock_correction_never_puts_an_unlisted_listing_back_on_sale() {
         data.apply(&inv, root, &request, answer, now);
         inv.remove(&[id(103)]);
         assert!(data.waiting() && data.is_updating(&inv, root, id(10)));
-        assert!(!data.reconcile(&inv, root), "to be done again");
+        assert!(!data.reconcile(&inv, root, Instant::now()), "to be done again");
         assert!(data.take_requests(now).is_empty());
         // read back, or not
         let read = data.take_requests(now + FORCE_UPDATE).remove(0);
         assert_eq!(read, SlmRequest::Listing { id: 7 });
         data.apply(&inv, root, &read, reply, now);
-        assert!(!data.waiting() && data.reconcile(&inv, root));
+        assert!(!data.waiting() && !data.reconcile(&inv, root, Instant::now()), "a correction goes");
         assert!(matches!(
             data.take_requests(now)[..],
             [SlmRequest::Update {
@@ -537,16 +543,58 @@ fn a_refused_change_is_read_back() {
         data.apply(&inv, root, &read, SlmReply::Listings(vec![listing(7, 10, 11, listed, 3)]), now);
         assert!(data.activation_state(id(10)) == listed && !data.waiting());
     }
-    // a new stock refused leaves the listing on sale, and is not read back
-    let mut inv = inventory();
-    let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
-    inv.remove(&[id(103)]);
-    data.reconcile(&inv, root);
-    let now = Instant::now();
-    let request = data.take_requests(now).remove(0);
-    data.apply(&inv, root, &request, SlmReply::Failed(SlmError::Unprocessable), now);
-    assert!(!data.waiting() && data.activation_state(id(10)));
-    assert!(data.take_requests(now + FORCE_UPDATE).is_empty());
+}
+
+/// A new stock, or the unlisting of an emptied version, that the Marketplace
+/// refuses is read back and tried again, not without end: the inventory not
+/// changing, the pass is then over, and another change tries it later.
+#[test]
+fn a_refused_correction_is_tried_again_and_not_for_ever() {
+    let root = id(LISTINGS_ROOT);
+    let refused = || SlmReply::Failed(SlmError::Unprocessable);
+    // (what is gone, the correction: still on sale, count, alerts)
+    let cases = [(vec![id(103)], true, 2, 0), (vec![id(101), id(102), id(103)], false, 0, 1)];
+    for (gone, on_sale, stock, alerts) in cases {
+        let mut inv = inventory();
+        let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
+        inv.remove(&gone);
+        let now = Instant::now();
+        for _ in 0..CORRECTION_TRIES {
+            assert!(!data.reconcile(&inv, root, now), "to be done again after the answer");
+            let request = data.take_requests(now).remove(0);
+            assert!(
+                matches!(request, SlmRequest::Update { is_listed, count, .. } if (is_listed, count) == (on_sale, stock)),
+                "{request:?}"
+            );
+            data.apply(&inv, root, &request, refused(), now);
+            let read = data.take_requests(now + FORCE_UPDATE).remove(0);
+            data.apply(&inv, root, &read, SlmReply::Listings(vec![listing(7, 10, 11, true, 3)]), now);
+            assert_eq!((data.activation_state(id(10)), data.count_on_hand(id(10))), (true, 3));
+        }
+        let said = data.take_alerts();
+        assert_eq!(said.iter().filter(|a| **a == Alert::VersionEmpty).count(), alerts);
+        // left there, and what the window shows is what is on sale
+        assert!(data.reconcile(&inv, root, now) && !data.waiting());
+        assert!(data.take_requests(now).is_empty() && data.take_alerts().is_empty());
+        // later, or refreshed by the seller, it is tried again
+        assert!(!data.reconcile(&inv, root, now + CORRECTION_REST));
+        assert_eq!(data.take_requests(now).len(), 1);
+        data.set_updating(id(10), false);
+        data.refresh_listing(&inv, root, id(10));
+        let read = data.take_requests(now).remove(0);
+        data.apply(&inv, root, &read, SlmReply::Listings(vec![listing(7, 10, 11, true, 3)]), now);
+        assert!(!data.reconcile(&inv, root, now));
+        let request = data.take_requests(now).remove(0);
+        // accepted: in step, and the same change later is a new one
+        data.apply(
+            &inv,
+            root,
+            &request,
+            SlmReply::Listings(vec![listing(7, 10, 11, on_sale, stock)]),
+            now,
+        );
+        assert!(data.reconcile(&inv, root, now) && data.corrections.is_empty());
+    }
 }
 
 #[test]
@@ -556,7 +604,7 @@ fn reconcile_waits_for_a_complete_parent_chain() {
     let mut data = merchant_with(&inv, vec![listing(7, 10, 11, false, 3)]);
     // a parent the inventory does not know is no proof the listing moved
     inv.folders.get_mut(&id(10)).unwrap().info.parent = id(999);
-    data.reconcile(&inv, root);
+    data.reconcile(&inv, root, Instant::now());
     assert!(data.take_requests(Instant::now()).is_empty());
 }
 
