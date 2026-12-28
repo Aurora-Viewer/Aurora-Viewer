@@ -37,7 +37,7 @@ pub(crate) mod text;
 
 /// Seconds a toast stays: information / waiting for an answer.
 const TOAST_INFO: f64 = 7.0;
-const TOAST_OFFER: f64 = 25.0;
+pub(super) const TOAST_OFFER: f64 = 25.0;
 const MAX_TOASTS: usize = 3;
 const WIDTH: f32 = 320.0;
 /// Side of the picture of a friend's or a message's card.
