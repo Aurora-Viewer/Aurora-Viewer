@@ -88,18 +88,18 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
-    /// The same interface, whatever the interface lock: the lock belongs to
-    /// no interface (`drawers::keep_interface_choices`), and the editor sets
-    /// it aside while a save stores it (`ToolbarUi::suspend_lock`).
+    /// The same interface, whatever the interfaces' eyes, their shortcuts
+    /// and the interface lock: these belong to no interface and stay when
+    /// another one is chosen (`drawers::keep_interface_choices`), so none of
+    /// them is a change of this one. The editor also sets the lock aside
+    /// while a save stores it (`ToolbarUi::suspend_lock`).
     pub(crate) fn same_interface(&self, other: &Self) -> bool {
-        if self.toolbar.locked == other.toolbar.locked {
-            return self == other;
-        }
-        self.base == other.base && {
-            let mut toolbar = self.toolbar.clone();
-            toolbar.locked = other.toolbar.locked;
-            toolbar == other.toolbar
-        }
+        self.base == other.base
+            && (self.toolbar == other.toolbar || {
+                let mut toolbar = self.toolbar.clone();
+                drawers::keep_interface_choices(&mut toolbar, &other.toolbar);
+                toolbar == other.toolbar
+            })
     }
 }
 

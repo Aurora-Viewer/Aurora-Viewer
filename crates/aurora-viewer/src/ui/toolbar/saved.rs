@@ -876,10 +876,11 @@ mod tests {
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
     }
 
-    /// Locking or unlocking the interface is no edit of it: the version
-    /// another account saved still comes in, and the lock stays (#7487).
+    /// Locking the interface, hiding one with its eye or giving it a
+    /// shortcut is no edit of this one: the version another account saved
+    /// still comes in, and these choices stay (#7487).
     #[test]
-    fn the_interface_lock_does_not_hold_back_another_accounts_version() {
+    fn the_users_own_choices_do_not_hold_back_another_accounts_version() {
         let layout = Layout::default();
         for locked in [false, true] {
             let mut library = Library::memory();
@@ -887,14 +888,29 @@ mod tests {
             let mut settings = crate::settings::Settings::default();
             settings.toolbar.get_or_insert_default().locked = !locked;
             selected(&mut settings, &library, studio, Uuid::nil());
-            settings.toolbar.as_mut().expect("bars").locked = locked;
+            // chosen since: the lock, an interface's eye and its shortcut
+            let bars = settings.toolbar.as_mut().expect("bars");
+            bars.locked = locked;
+            bars.hidden_interfaces.insert("legacy".into());
+            bars.shortcuts.insert(
+                "interface:legacy".into(),
+                crate::keybinds::Binding {
+                    input: crate::keybinds::Input::Key("F9".into()),
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                },
+            );
             library.put(Some(studio), "Studio", text(Preset::OldSchool));
             assert_eq!(
                 reconcile(&mut settings, &library, &layout, true),
                 Reconciled::Updated,
                 "locked={locked}"
             );
-            assert_eq!(settings.toolbar.as_ref().expect("bars").locked, locked, "the user's lock stays");
+            let bars = settings.toolbar.as_ref().expect("bars");
+            assert_eq!(bars.locked, locked, "the user's lock stays");
+            assert!(bars.hidden_interfaces.contains("legacy"), "so does the eye");
+            assert!(bars.shortcuts.contains_key("interface:legacy"), "and the shortcut");
         }
     }
 

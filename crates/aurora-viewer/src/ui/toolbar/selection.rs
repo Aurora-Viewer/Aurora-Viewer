@@ -104,7 +104,7 @@ impl View {
         let current = profile::snapshot(toolbar, layout, islands);
         self.inferred = Preset::ALL
             .into_iter()
-            .find(|preset| Selection::builtin(*preset, layout).baseline == current);
+            .find(|preset| current.same_interface(&Selection::builtin(*preset, layout).baseline));
         self.input = Some(toolbar.clone());
         self.skin_buttons = toolbar.buttons(layout).to_vec();
         self.snapshot = Some(current);
@@ -130,6 +130,7 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    use super::super::drawers;
     use super::*;
 
     #[test]
@@ -161,13 +162,50 @@ mod tests {
 
     /// The editor sets the lock aside, a save stores it as the user has it:
     /// an interface saved while locked is saved all the same (#7487).
+    /// The user's own choices, which no interface holds: each alone, then
+    /// all together.
+    fn own_choices() -> Vec<(&'static str, fn(&mut ToolbarSettings))> {
+        fn lock(toolbar: &mut ToolbarSettings) {
+            toolbar.locked = !toolbar.locked;
+        }
+        fn eye(toolbar: &mut ToolbarSettings) {
+            toolbar.hidden_interfaces.insert(Preset::Legacy.key().into());
+        }
+        fn shortcut(toolbar: &mut ToolbarSettings) {
+            toolbar
+                .shortcuts
+                .insert(format!("{}{}", drawers::INTERFACE_PREFIX, Preset::Legacy.key()), key("F9"));
+        }
+        vec![
+            ("none", |_| {}),
+            ("lock", lock),
+            ("eye", eye),
+            ("shortcut", shortcut),
+            ("all", |toolbar| {
+                lock(toolbar);
+                eye(toolbar);
+                shortcut(toolbar);
+            }),
+        ]
+    }
+
+    fn key(name: &str) -> crate::keybinds::Binding {
+        crate::keybinds::Binding {
+            input: crate::keybinds::Input::Key(name.into()),
+            ctrl: true,
+            shift: true,
+            alt: false,
+        }
+    }
+
     #[test]
-    fn the_interface_lock_is_no_unsaved_change() {
+    fn the_users_own_choices_are_no_unsaved_change() {
         let layout = Layout::default();
-        let ctx = egui::Context::default();
-        for saved_locked in [false, true] {
-            let mut toolbar = Preset::OldSchool.layout(&layout);
-            toolbar.locked = saved_locked;
+        let original = Preset::OldSchool.layout(&layout);
+        // saved with each of the choices, then left with each of them
+        for (saved_with, before) in own_choices() {
+            let mut toolbar = original.clone();
+            before(&mut toolbar);
             let mut state = super::super::ToolbarUi {
                 open: true,
                 islands: true,
@@ -176,27 +214,53 @@ mod tests {
             state.notecards.use_library(super::super::saved::Library::memory());
             state.notecards.open_save(None);
             state.notecards.demo_save(&toolbar, &layout, true);
-            let selection = state.notecards.take_selection().expect("saved");
-            assert_eq!(selection.baseline.toolbar.locked, saved_locked);
-            // locked or unlocked since, the editor open or not
-            for locked in [false, true] {
-                for editing in [false, true] {
-                    toolbar.locked = locked;
-                    let suspended = editing && state.suspend_lock(&ctx, &mut toolbar);
-                    let mut view = View::default();
-                    view.refresh(&toolbar, &layout, true);
-                    assert!(
-                        !view.dirty(Some(&selection)),
-                        "saved_locked={saved_locked} locked={locked} editing={editing}"
-                    );
-                    let mut edited = toolbar.clone();
-                    edited.address_visible = Some(!edited.address_visible.unwrap_or(true));
+            let saved = state.notecards.take_selection().expect("saved");
+            let builtin = Selection::builtin(Preset::OldSchool, &layout);
+            for (left_with, after) in own_choices() {
+                let mut toolbar = original.clone();
+                after(&mut toolbar);
+                let mut view = View::default();
+                view.refresh(&toolbar, &layout, true);
+                let case = format!("saved with {saved_with}, left with {left_with}");
+                assert!(!view.dirty(Some(&saved)), "{case}");
+                assert!(!view.dirty(Some(&builtin)), "built-in, {case}");
+                assert!(!view.dirty(None), "never chosen, {case}");
+                assert_eq!(view.source(None), Some(Source::Builtin(Preset::OldSchool)), "{case}");
+                // an edit still is one, a button's shortcut included
+                let mut moved = toolbar.clone();
+                moved.address_visible = Some(!moved.address_visible.unwrap_or(true));
+                let mut bound = toolbar.clone();
+                bound.shortcuts.insert("fly".into(), key("F8"));
+                for edited in [moved, bound] {
                     view.refresh(&edited, &layout, true);
-                    assert!(view.dirty(Some(&selection)), "an edit still is one");
-                    super::super::ToolbarUi::restore_lock(&mut toolbar, suspended);
+                    assert!(view.dirty(Some(&saved)) && view.dirty(Some(&builtin)) && view.dirty(None), "{case}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_save_while_locked_leaves_no_unsaved_change_in_the_editor() {
+        let layout = Layout::default();
+        let ctx = egui::Context::default();
+        let mut toolbar = Preset::OldSchool.layout(&layout);
+        toolbar.locked = true;
+        let mut state = super::super::ToolbarUi {
+            open: true,
+            islands: true,
+            ..Default::default()
+        };
+        state.notecards.use_library(super::super::saved::Library::memory());
+        state.notecards.open_save(None);
+        state.notecards.demo_save(&toolbar, &layout, true);
+        let selection = state.notecards.take_selection().expect("saved");
+        assert!(selection.baseline.toolbar.locked);
+        // the open editor sets the lock aside
+        let suspended = state.suspend_lock(&ctx, &mut toolbar);
+        assert!(suspended && !toolbar.locked);
+        let mut view = View::default();
+        view.refresh(&toolbar, &layout, true);
+        assert!(!view.dirty(Some(&selection)));
     }
 
     #[test]
