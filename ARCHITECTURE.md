@@ -2872,8 +2872,7 @@ palette keystrokes out of movement and chat. The toolbar's `command_search`
 button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
 menus in a keyboard-focused popup and prefers exact labels when selecting
 the initial result. The shared menu search (`ui/menu.rs`) keeps the selected
-row by its path, label and, for saved places and presets, asset
-(`row_identity`), so a list that changes under the same query never lets
+row by its path, label and, for saved places and presets, asset, so a list that changes under the same query never lets
 Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
 the row that query selects. Actions follow the existing bar dispatch.
 The popup also enumerates Preferences pages and tabs (the toolbar's own
@@ -2883,6 +2882,11 @@ inventory generation and lists a landmark once per folder that holds it, so
 a Favorite that links to a landmark of Landmarks is found by either path; it
 reads 500 a frame and keeps the last whole list meanwhile. The app routes map and
 teleport selections through the existing landmark flows.
+These lists are as long as the user made them, so `ui/menu/long_list.rs` draws
+them: it compares the entries with the search once, when the search or the
+inventory changes, and draws the rows in sight only, which look and act as the
+menus' own. In the palette, whose width is set (`menu::fixed_width`), the
+menus' rows out of sight take their room and nothing else either.
 Sky, water and day-cycle results come from an index of the inventory
 (`Items::environments`), by name (`SettingsCatalog::by_name`): the Environment
 selector's own list needs the whole inventory sorted, which the palette's

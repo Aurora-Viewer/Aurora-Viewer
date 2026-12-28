@@ -22968,6 +22968,7 @@ impl App {
                         can_teleport: self.world.rlva_can_teleport_landmark(),
                         can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
                         environments: environment_free.then(|| self.env_ui.by_name(&mut self.world.inventory)),
+                        generation: self.world.inventory.generation,
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
                     if !self.command_search.is_open() {
