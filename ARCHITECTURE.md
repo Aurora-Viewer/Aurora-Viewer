@@ -2554,6 +2554,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ packaging/media-plugins/    patches of Dullahan (Windows, Linux) and of the web page plugin (Windows) that the "Media plugins" workflow applies when it builds the media plugins pack
 ├─ scripts/                     tools for agents and humans (PowerShell)
 │  ├─ automation-window-border.ps1 dashed yellow outline of the automated-test windows (Windows)
+│  ├─ compare-demo-frames.py    two demo frames that must look the same, compared cell by cell (Python, standard library only); run by `.github/workflows/macos.yml` on the frames of the two ways to light the solid faces
 │  ├─ compile-cost.py           LLVM IR of the viewer crate per function, file and crate, and the copies of generic functions; compares two runs (Python, tested by `test-compile-cost.py`, docs/TESTING.md "Compile cost")
 │  ├─ ffmpeg-pack.sh            the Director's ffmpeg pack (bash): its pinned sources, build per system, check, archive and corresponding source; run by `.github/workflows/ffmpeg-pack.yml`
 │  ├─ review-claim.ps1          review claims: a maintainer claims someone else's PR before reviewing it and releases it once the review hands it on, re-reviews held for their previous reviewer (rules in `tools/review-claim.ps1`, tested by `test-review-claim.ps1`)
@@ -2860,6 +2861,29 @@ offset when worn. Late runtime attachment and production disconnect recovery
 remain in progress.
 
 ## `aurora-viewer` in detail
+
+`app/command_search.rs` owns the rebindable world shortcut, enabled by default. It
+yields to every other owner of the key as it is pressed (viewer bindings,
+their fallback without modifiers, Pass through walls' derived shortcut,
+toolbar shortcuts, gestures and the focused inventory list's chords), never
+opens while the interface is hidden and closes when it is hidden, and keeps
+palette keystrokes out of movement and chat. The toolbar's `command_search`
+button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
+menus in a keyboard-focused popup and prefers exact labels when selecting
+the initial result. The shared menu search (`ui/menu.rs`) keeps the selected
+row by its path, label and, for saved places and presets, asset
+(`row_identity`), so a list that changes under the same query never lets
+Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
+the row that query selects. Actions follow the existing bar dispatch.
+The popup also enumerates Preferences pages and tabs (the toolbar's own
+commands are rows of the wolf menu since #5313, so it adds none of them),
+and sky, water and day-cycle presets, and saved destinations. `world/landmarks.rs` caches those destinations by
+inventory generation and lists a landmark once per folder that holds it, so
+a Favorite that links to a landmark of Landmarks is found by either path. The app routes map and
+teleport selections through the existing landmark flows.
+Sky, water and day-cycle results reuse the Environment selector's cached
+catalog and inventory scan. Selection dispatches its existing local environment
+action with the current environment restrictions.
 
 Inventory local-file thumbnails prepare whole-image square scaling
 (LLViewerTextureList::convertToUploadFile with force_square), proportional fit

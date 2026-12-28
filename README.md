@@ -545,6 +545,12 @@ are planned or in progress: they are not in the viewer yet.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
+- **Find commands from the keyboard**: Ctrl+Shift+P opens Command Search,
+  enabled by default. Search menu commands, toolbar actions, Favorites and
+  Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
+  its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
+  it an opacity of its own in Preferences › Appearance › Skin. Without a
+  keyboard (a touch screen), put its button on a toolbar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator
@@ -1455,7 +1461,11 @@ whose How to test section gives the testers their steps. A check lists what
 a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
-complete. Each outside contributor has up to 10 pull requests in review at
+complete. The description also says that a person tried the change in a
+viewer, on what date and how, or why it needs no test; without it, the pull
+request waits, and an outside contributor's is closed after 7 days and can be
+reopened once it was tried.
+Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 
