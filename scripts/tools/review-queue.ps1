@@ -28,9 +28,9 @@
 . "$PSScriptRoot/review-claim.ps1"
 
 # Labels that keep a PR out of the queue: put on hold by a human, waiting
-# for a review slot (Review slots workflow), description incomplete (PR
-# description workflow).
-$ReviewQueueSkipLabels = @('on-hold', 'waiting-for-slot', 'needs-description')
+# for a review slot (Review slots workflow), description incomplete or not
+# tried in a viewer by its author yet (PR description workflow).
+$ReviewQueueSkipLabels = @('on-hold', 'waiting-for-slot', 'needs-description', 'needs-viewer-test')
 
 # What a maintainer's review comment asks: Approved (✅), Changes (the author
 # has work to do: Changes requested, ❌, a "Maintainer review") or Decision

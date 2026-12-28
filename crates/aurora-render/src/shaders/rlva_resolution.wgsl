@@ -28,7 +28,11 @@
 struct Upscale { sharpness: f32 };
 @group(0) @binding(1) var<uniform> upscale: Upscale;
 override spatial_upscale: bool = false;
-override encoded_input: bool = false;
+// The reduced world holds sRGB values. Where the texture is read through an
+// sRGB view the GPU has decoded them already (decode_input off) and only the
+// result is encoded here; into an sRGB target the GPU encodes it too.
+override decode_input: bool = false;
+override encode_output: bool = false;
 struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vs_main(@builtin(vertex_index) index: u32) -> Vertex {
     let p = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
@@ -38,11 +42,11 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
     return v;
 }
 fn decode(c: vec3<f32>) -> vec3<f32> {
-    if (!encoded_input) { return c; }
+    if (!decode_input) { return c; }
     return select(pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 fn encode(c: vec3<f32>) -> vec3<f32> {
-    if (!encoded_input) { return c; }
+    if (!encode_output) { return c; }
     return select(1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 fn load(p: vec2<i32>) -> vec4<f32> {

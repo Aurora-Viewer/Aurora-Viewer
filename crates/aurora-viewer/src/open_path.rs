@@ -14,7 +14,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<()> {
 
 /// The child's process id.
 fn spawn_waited(command: &mut Command) -> std::io::Result<u32> {
-    let mut child = command.spawn()?;
+    let mut child = aurora_child::spawn(command)?;
     let id = child.id();
     let reaper = std::thread::Builder::new().name("aurora-open-wait".into()).spawn(move || {
         let _ = child.wait();

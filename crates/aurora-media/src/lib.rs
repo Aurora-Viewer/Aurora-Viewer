@@ -30,6 +30,8 @@
 //!   profile, removed once its process has ended; [`sweep_browser_profiles`]
 //!   removes at start those no running viewer holds.
 //! * `stream_volume` (Linux): a web page's volume, on the sound server.
+//! * `sandbox` (Linux): no web page without Chromium's sandbox, nor past a
+//!   memory limit.
 //!
 //! Derived from indra/llplugin of the Second Life / Firestorm viewer source,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
@@ -40,6 +42,8 @@ mod file_picker;
 pub mod media;
 pub mod message;
 pub mod process;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod shm;
 #[cfg(target_os = "linux")]
 mod stream_volume;
@@ -50,4 +54,4 @@ pub use media::{
     TIME_MEDIA_PLUGIN, mime_from_scheme, next_power_of_2, plugin_for_mime,
 };
 pub use message::PluginMessage;
-pub use process::{PluginPaths, PluginProcess, ProcState, WebPages};
+pub use process::{PageStop, PluginPaths, PluginProcess, ProcState, WebPages};

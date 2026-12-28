@@ -27,6 +27,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
+    keep_shown(st, drag::navigation::carrying(ui.ctx()));
     // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
     // press on the folder view. Aurora also clears it when the click gives the
     // keyboard to another field (harmless: the prefix only counts while the
@@ -179,7 +180,7 @@ pub(super) fn commands(
 /// Shift+Delete: what is in the Trash is purged after its confirmation,
 /// anything else goes to the Trash as Delete does (see `commands`).
 pub(super) fn purge(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let ids: Vec<Uuid> = st.selection.iter().copied().collect();
+    let ids = shown_selection(st);
     if ids.is_empty() || st.pending.is_some() || st.pending_delete.is_some() {
         return;
     }
@@ -203,6 +204,109 @@ pub(super) enum ShownOrder {
     Plain,
     Flat,
     Results,
+}
+
+/// The list the selection was last kept to (`keep_shown`): which one, the
+/// last rebuild of its rows and the row waiting to be revealed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DrawnList {
+    order: ShownOrder,
+    stamp: u64,
+    reveal: Option<Uuid>,
+}
+
+impl DrawnList {
+    fn of(st: &InventoryUi) -> Self {
+        let stamp = match st.shown_order {
+            ShownOrder::Results => st.result_tree.stamp(),
+            ShownOrder::Flat if !st.aurora.is_some_and(|frame| frame.explorer) => st.flat.stamp(),
+            ShownOrder::Plain | ShownOrder::Flat => st.plain.stamp(),
+        };
+        Self {
+            order: st.shown_order,
+            stamp,
+            reveal: st.reveal,
+        }
+    }
+}
+
+/// LLFolderView::sanitizeSelection: what the list no longer shows leaves the
+/// selection, whatever took it out (another search, filter, tab or folder, a
+/// folder closed over it, an item detached on Worn or moved elsewhere). A
+/// Delete, a cut or a drag acts only on rows the user sees selected. The
+/// reference calls it after a change of the filter only; checked here each
+/// time the rows are listed again. Unlike the reference, no parent folder is
+/// selected in place of the last row gone: a Delete meant for that row would
+/// take its folder. A drag keeps what it carries, whatever folder it closes
+/// on its way, until it ends (`dragging`), and a Delete under way the
+/// selection it recognises its next row by (`delete::reconcile_selection`).
+fn keep_shown(st: &mut InventoryUi, dragging: bool) {
+    if dragging || st.pending_delete.is_some() || st.detach_delete.is_some() || st.list_drawn == Some(DrawnList::of(st)) {
+        return;
+    }
+    // a copied folder left by this change gives its selection back first
+    st.drop_stale_pending();
+    st.list_drawn = Some(DrawnList::of(st));
+    let before = st.copied_pin.as_ref().and_then(|pin| pin.before.as_ref());
+    let kept = |id: &Uuid| {
+        st.selection.contains(id)
+            || st.selected == Some(*id)
+            || before.is_some_and(|(selected, selection, _)| *selected == Some(*id) || selection.contains(id))
+    };
+    // (the row being revealed is chosen by the change itself, and may only
+    // be listed once its folder is read: `shown_selection` leaves it out of
+    // the commands until then)
+    let shown: HashSet<Uuid> = shown_order(st).iter().copied().filter(kept).chain(st.reveal).collect();
+    st.selection.retain(|id| shown.contains(id));
+    st.selected = st.selected.filter(|id| shown.contains(id));
+    // nor does the menu opened on a row stay once that row is gone
+    if let Some((row, _)) = st.row_menu
+        && !st.background_menu
+        && !shown.contains(&row)
+        && !shown_order(st).contains(&row)
+    {
+        st.row_menu = None;
+    }
+    // a copied folder still waiting compares the selection with these: rows
+    // gone from the list are not the user's change
+    if let Some(pin) = &mut st.copied_pin
+        && let Some((selected, selection, _)) = &mut pin.before
+    {
+        selection.retain(|id| shown.contains(id));
+        *selected = selected.filter(|id| shown.contains(id));
+    }
+    for since in st
+        .pending_select
+        .iter_mut()
+        .chain(st.copied_pin.iter_mut().map(|pin| &mut pin.since))
+    {
+        since.selected = st.selected;
+        since.selection.clone_from(&st.selection);
+    }
+}
+
+/// A tab without a list (Received Purchases with no such folder, the
+/// inventory not loaded yet): nothing is shown, so nothing is selected, and
+/// Ctrl+A finds no row of the tab left.
+pub(super) fn nothing_shown(ui: &egui::Ui, st: &mut InventoryUi) {
+    st.shown_order = ShownOrder::Results;
+    st.result_tree.clear();
+    keep_shown(st, drag::navigation::carrying(ui.ctx()));
+}
+
+/// The selected rows a command acts on: those the list shows. A row chosen
+/// to be revealed waits, unseen, until its folder is read, and a Delete under
+/// way holds the selection as it was (`keep_shown`). A list drawn elsewhere
+/// (`hosted_panel`) keeps its own selection.
+pub(super) fn shown_selection(st: &InventoryUi) -> Vec<Uuid> {
+    let all_shown = st
+        .list_drawn
+        .is_none_or(|drawn| drawn.reveal.is_none() && drawn == DrawnList::of(st));
+    if all_shown {
+        st.selection.iter().copied().collect()
+    } else {
+        shown_order(st).iter().copied().filter(|id| st.selection.contains(id)).collect()
+    }
 }
 
 /// Which list holds the rows shown. Only Aurora's explorer keeps its rows in
@@ -265,7 +369,7 @@ pub(super) fn open_shortcut(
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let mut ids: Vec<_> = st.selection.iter().copied().collect();
+    let mut ids = shown_selection(st);
     ids.sort_unstable();
     // The Legacy Viewer checks the whole selection for Marketplace wear before opening anything.
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
@@ -407,6 +511,79 @@ fn step(inv: &Inventory, st: &mut InventoryUi, filtered: bool, down: bool, shift
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows of `tree`, listed again.
+    fn list_results(st: &mut InventoryUi, rows: &[u128]) {
+        st.result_tree.order = rows.iter().copied().map(Uuid::from_u128).collect();
+        st.result_tree.stamp = view::rebuild_stamp();
+    }
+
+    /// Rows a search, a filter or a change of the inventory hides do not stay
+    /// selected, unseen.
+    #[test]
+    fn rows_the_list_no_longer_shows_leave_the_selection() {
+        let id = Uuid::from_u128;
+        let mut st = InventoryUi {
+            shown_order: ShownOrder::Results,
+            ..Default::default()
+        };
+        list_results(&mut st, &[1, 2, 3]);
+        keep_shown(&mut st, false);
+        select_keys::select_all(&mut st);
+        assert_eq!(st.selection.len(), 3);
+        // an item detached on Worn, or moved by the server: the same view
+        list_results(&mut st, &[1, 3]);
+        keep_shown(&mut st, true);
+        assert_eq!(st.selection.len(), 3, "a drag under way keeps its cargo");
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(1), id(3)]));
+        // another search
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(3)]));
+        assert_eq!(st.selected, None, "the first row is hidden");
+        // Select all leaves no hidden row as the current one
+        st.selected = Some(id(1));
+        select_keys::select_all(&mut st);
+        assert_eq!(st.selected, Some(id(3)));
+        // the menu of a row goes with it, that of the empty space stays
+        for (row, background, stays) in [(4, false, true), (5, false, false), (5, true, true)] {
+            st.row_menu = Some((id(row), egui::Pos2::ZERO));
+            st.background_menu = background;
+            list_results(&mut st, &[3, 4]);
+            keep_shown(&mut st, false);
+            assert_eq!(st.row_menu.is_some(), stays, "{row} {background}");
+        }
+    }
+
+    /// The row a change reveals stays selected before its folder is read, but
+    /// no command acts on it until it is listed.
+    #[test]
+    fn a_row_waiting_to_be_revealed_is_not_acted_on_before_it_shows() {
+        let id = Uuid::from_u128;
+        let mut st = InventoryUi {
+            shown_order: ShownOrder::Results,
+            selected: Some(id(7)),
+            reveal: Some(id(7)),
+            selection: HashSet::from([id(7), id(3), id(5)]),
+            ..Default::default()
+        };
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(7), id(3)]));
+        assert_eq!(st.selected, Some(id(7)));
+        assert_eq!(shown_selection(&st), [id(3)]);
+        assert_eq!(st.selected_ids(id(3)), [id(3)], "a drag of the row shown");
+        list_results(&mut st, &[3, 4, 7]);
+        keep_shown(&mut st, false);
+        st.reveal = None;
+        keep_shown(&mut st, false);
+        assert_eq!(st.selected_ids(id(3)), [id(3), id(7)]);
+        // given up without ever being listed: it leaves
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!((st.selection, st.selected), (HashSet::from([id(3)]), None));
+    }
 
     #[test]
     fn shift_skips_descendants_and_stops_at_sibling_boundaries() {

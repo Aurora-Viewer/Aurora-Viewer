@@ -8,11 +8,11 @@ use aurora_net::land::{AL_ACCESS, AL_BAN, LandCommand, OS_LEASE_PENDING};
 const ORIGINAL: &str = "Original parcel";
 const RENAMED: &str = "New parcel";
 
-struct Harness {
+pub(super) struct Harness {
     ctx: egui::Context,
     palette: Palette,
-    land: LandUi,
-    world: World,
+    pub(super) land: LandUi,
+    pub(super) world: World,
     time: f64,
     classic: bool,
     open: bool,
@@ -20,7 +20,7 @@ struct Harness {
     streams: Vec<String>,
 }
 impl Harness {
-    fn new(classic: bool) -> Self {
+    pub(super) fn new(classic: bool) -> Self {
         let ctx = egui::Context::default();
         // the icon-only buttons ("View as") are found by their names
         ctx.enable_accesskit();
@@ -61,7 +61,7 @@ impl Harness {
         harness.world.land.take_commands();
         harness
     }
-    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.1;
         let mut output = self.ctx.run_ui(
             egui::RawInput {
@@ -109,7 +109,11 @@ impl Harness {
             ))
         })
     }
-    fn click(&mut self, label: &str) {
+    /// Whether that text or that button is drawn.
+    pub(super) fn draws(output: &egui::FullOutput, label: &str) -> bool {
+        output.shapes.iter().any(|s| Self::label_rect(&s.shape, label).is_some()) || Self::button_rect(output, label).is_some()
+    }
+    pub(super) fn click(&mut self, label: &str) {
         let output = self.frame(vec![]);
         let pos = output
             .shapes
@@ -158,12 +162,16 @@ impl Harness {
 }
 
 impl Harness {
-    fn parcel(&mut self) -> &mut ParcelInfo {
+    pub(super) fn parcel(&mut self) -> &mut ParcelInfo {
         Arc::make_mut(self.world.land.sel.as_mut().expect("selection").parcel.as_mut().expect("parcel"))
     }
 
     fn close(&mut self) {
-        self.open = false;
+        self.set_open(false);
+    }
+
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
         self.frame(vec![]);
     }
 
@@ -475,7 +483,7 @@ fn a_new_environment_source_drops_the_staged_day() {
     harness
         .world
         .land
-        .environment(Some(10), |local_id| LandCommand::EnvironmentReset { local_id });
+        .environment(Some(10), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
     harness.frame(vec![]);
     assert!(harness.land.stage.day.is_none());
 }
@@ -497,7 +505,7 @@ fn a_staged_stream_is_watched_only_once_saved() {
     harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
     harness.land.save_now = true;
     harness.frame(vec![]);
-    assert_eq!(harness.land.last_music_url, Some((7, "http://radio.example/a".into())));
+    assert_eq!(harness.land.last_music_url, Some(((10, 7), "http://radio.example/a".into())));
 }
 
 /// The viewer's own close (RLVa) keeps a name being typed on Manage: it is
@@ -611,6 +619,25 @@ fn the_stream_watch_waits_for_the_parcel_answer() {
     harness.world.land.sel.as_mut().expect("sel").properties += 1;
     harness.frame(vec![]);
     assert!(harness.land.last_music_url.is_none());
+}
+
+/// Another region has a parcel of the same number: its music is no answer.
+#[test]
+fn a_parcel_of_the_same_number_elsewhere_rejects_no_stream() {
+    let a = "http://radio.example/a";
+    let mut harness = Harness::new(false);
+    harness.streams = vec![a.into()];
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.frame(vec![]);
+    let sel = harness.world.land.sel.as_ref().expect("sel");
+    let rev = sel.properties;
+    harness.land.last_music_url = Some(((sel.handle + 1, 7), a.into()));
+    harness.land.last_music_rev = rev;
+    harness.world.land.sel.as_mut().expect("sel").properties += 1;
+    harness.frame(vec![]);
+    assert_eq!(harness.streams, vec![a.to_owned()]);
+    assert!(harness.land.last_music_url.is_some(), "its own answer is still awaited");
 }
 
 /// The rejected-stream check compares the region's answer, not the stage:

@@ -48,7 +48,8 @@ pub(super) enum Loaded {
 enum Output {
     Listed(Vec<Entry>),
     Loaded(Uuid, Loaded),
-    Overwrite(Document, Arc<SubjectPose>, bool, bool),
+    /// The files a save would replace, to be asked about first.
+    Overwrite(Save, Vec<PathBuf>),
     /// The pose file, and whether its `.bvh` was written beside it.
     Saved(PathBuf, bool),
     /// Saved outside the library by Save as…
@@ -74,8 +75,9 @@ pub(super) fn filter_matches(name: &str, filter: &str) -> bool {
     name.to_lowercase().contains(&filter.to_lowercase())
 }
 /// A save request. `pick` asks for the file in the system dialog (Save as…)
-/// instead of the library; the dialog asks about an existing file itself, so
-/// `confirm` only applies to the library.
+/// instead of the library: the dialog asks about the file of the name typed
+/// itself, and `confirm` only applies to the library.
+#[derive(Clone)]
 pub(super) struct Save {
     pub document: Document,
     pub pose: Arc<SubjectPose>,
@@ -83,6 +85,29 @@ pub(super) struct Save {
     pub unlock: bool,
     pub confirm: bool,
     pub pick: bool,
+    /// The pose file, once the user was asked what it replaces.
+    pub to: Option<PathBuf>,
+    /// The files the user was asked about: Replace is for these alone, not
+    /// for one that appeared beside them while the question was open.
+    pub agreed: Vec<PathBuf>,
+}
+/// The file the system dialog asked about replacing: the name `typed`, if it
+/// is there. It asks nothing about a new one, which may still appear before
+/// the save.
+fn dialog_agreed(typed: &Path) -> Option<PathBuf> {
+    typed.exists().then(|| typed.to_owned())
+}
+/// The existing files that a save to `pose`, and to `bvh` beside it, would
+/// replace, without the `agreed` ones: first the file the system dialog asked
+/// about (it knows neither the extension `pose_file` adds nor the `.bvh`),
+/// then those the viewer asked about.
+fn replaced(pose: &Path, bvh: Option<&Path>, agreed: &[PathBuf]) -> Vec<PathBuf> {
+    [Some(pose), bvh]
+        .into_iter()
+        .flatten()
+        .filter(|path| !agreed.iter().any(|a| a == path) && path.exists())
+        .map(Path::to_owned)
+        .collect()
 }
 /// The pose file a Save as… writes: the chosen name, with
 /// `.aurora-pose.json` added when it does not already end in `.json`, so
@@ -132,7 +157,8 @@ pub(super) struct Service {
     pub job: Option<Job>,
     pub ready: bool,
     pub prepared: Vec<clip::Prepared>,
-    pub overwrite: Option<(Document, Arc<SubjectPose>, bool, bool)>,
+    /// A save waiting for the user to agree to the files it replaces.
+    pub overwrite: Option<(Save, Vec<PathBuf>)>,
     tx: crossbeam_channel::Sender<Output>,
     rx: crossbeam_channel::Receiver<Output>,
 }
@@ -160,12 +186,183 @@ impl Default for Service {
 /// failure leaves no half-written pose in the library.
 pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temp = dir.join(format!("{}.tmp", Uuid::new_v4()));
-    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(&temp, path) {
+    let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        // (a full disk leaves a part of it)
         let _ = std::fs::remove_file(&temp);
-        return Err(e.to_string());
     }
-    Ok(())
+    written.map_err(|e| e.to_string())
+}
+/// The system's own rename that refuses to replace a file: an error of another
+/// kind than `AlreadyExists` where the system or the volume has none.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::from);
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both are NUL-terminated strings that live through the call,
+    // which keeps neither.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live through the
+    // call, which keeps neither.
+    let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if done != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+/// Moves `from` to `to`, never over a file that is there, even since a moment
+/// (`AlreadyExists`): the whole contents appear at once.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let there = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
+    match rename_new(from, to) {
+        Err(e) if !there(&e) => {}
+        done => return done,
+    }
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if there(&e) => Err(e),
+        // a volume with neither: the name is taken with an empty file, which
+        // the library leaves out as it does a missing one, and the contents
+        // take its place at once
+        Err(_) => {
+            drop(std::fs::File::create_new(to)?);
+            std::fs::rename(from, to).inspect_err(|_| {
+                if to.metadata().is_ok_and(|there| there.len() == 0) {
+                    let _ = std::fs::remove_file(to);
+                }
+            })
+        }
+    }
+}
+/// One file of a save being published ([`publish`]).
+struct Staged<'a> {
+    path: &'a Path,
+    bytes: &'a [u8],
+    /// The new contents, whole on the disk before anything is replaced.
+    temp: PathBuf,
+    /// What the file replaced, until every file is there.
+    previous: PathBuf,
+    published: bool,
+}
+impl Staged<'_> {
+    /// Puts the file at its place. `replace`: over the one there; otherwise
+    /// one that is there, even since a moment, is left alone (`AlreadyExists`).
+    fn publish(&mut self, replace: bool) -> std::io::Result<()> {
+        if replace {
+            if self.path.symlink_metadata().is_ok() {
+                // (a copy on a volume without hard links)
+                std::fs::hard_link(self.path, &self.previous).or_else(|_| std::fs::copy(self.path, &self.previous).map(drop))?;
+            }
+            std::fs::rename(&self.temp, self.path)?;
+        } else {
+            move_new(&self.temp, self.path)?;
+        }
+        self.published = true;
+        Ok(())
+    }
+    /// Puts back what was there before. The file at its place is taken away
+    /// first and looked at: one another writer put there since is not ours to
+    /// remove, and goes back. The error names every copy that stays on the
+    /// disk when what was there could not be put back.
+    fn undo(&self) -> Result<(), String> {
+        if !self.published {
+            return Ok(());
+        }
+        // every copy that stays is named: the one given, and what our file
+        // had replaced
+        let left = |kept: &Path, e: std::io::Error| {
+            log::warn!("poser: a failed save could not be undone: {e}");
+            let mut copies = vec![kept.display().to_string()];
+            if kept != self.previous && self.previous.exists() {
+                copies.push(self.previous.display().to_string());
+            }
+            let (path, kept) = (self.path.display().to_string(), copies.join(", "));
+            aurora_i18n::tr!("poser-save-not-undone", path = path.as_str(), kept = kept.as_str()).to_string()
+        };
+        let aside = self.previous.with_extension("aside.tmp");
+        let ours = match std::fs::rename(self.path, &aside) {
+            Ok(()) => std::fs::read(&aside).is_ok_and(|bytes| bytes == self.bytes),
+            // (removed since)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(left(if self.previous.exists() { &self.previous } else { self.path }, e)),
+        };
+        if !ours {
+            move_new(&aside, self.path).map_err(|e| left(&aside, e))?;
+            // (its writer saw our file, not the one we replaced)
+            return if self.previous.exists() {
+                Err(left(&self.previous, std::io::ErrorKind::AlreadyExists.into()))
+            } else {
+                Ok(())
+            };
+        }
+        let _ = std::fs::remove_file(&aside);
+        if self.previous.exists() {
+            move_new(&self.previous, self.path).map_err(|e| left(&self.previous, e))?;
+        }
+        Ok(())
+    }
+}
+/// Writes the files of one save, a pose and its `.bvh`: all of them, or none
+/// and what was there stays. Only the `agreed` ones may be replaced (`None`:
+/// any); the answer is one that appeared since the user was asked, nothing
+/// being written then. What could not be put back is an error, never a
+/// question.
+fn publish(files: &[(&Path, &[u8])], agreed: Option<&[PathBuf]>) -> Result<Option<PathBuf>, String> {
+    let mut staged: Vec<Staged> = files
+        .iter()
+        .map(|&(path, bytes)| {
+            let id = Uuid::new_v4();
+            Staged {
+                path,
+                bytes,
+                temp: path.with_file_name(format!("{id}.tmp")),
+                previous: path.with_file_name(format!("{id}.old.tmp")),
+                published: false,
+            }
+        })
+        .collect();
+    let mut taken = None;
+    let written = staged
+        .iter()
+        .try_for_each(|file| std::fs::write(&file.temp, file.bytes))
+        .and_then(|()| {
+            staged.iter_mut().try_for_each(|file| {
+                let replace = agreed.is_none_or(|agreed| agreed.iter().any(|a| a == file.path));
+                file.publish(replace).inspect_err(|e| {
+                    if !replace && e.kind() == std::io::ErrorKind::AlreadyExists {
+                        taken = Some(file.path.to_owned());
+                    }
+                })
+            })
+        });
+    let mut undone = Ok(());
+    for file in staged.iter().rev() {
+        // (gone already, but after a failure or for a new file)
+        let _ = std::fs::remove_file(&file.temp);
+        let undo = if written.is_err() { file.undo() } else { Ok(()) };
+        if undo.is_ok() {
+            let _ = std::fs::remove_file(&file.previous);
+        }
+        undone = undone.and(undo);
+    }
+    undone?;
+    match written {
+        Err(e) if taken.is_none() => Err(e.to_string()),
+        _ => Ok(taken),
+    }
 }
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
@@ -291,7 +488,7 @@ impl Service {
                     self.ready = true;
                 }
                 Output::Loaded(subject, value) => loaded.push((subject, value)),
-                Output::Overwrite(document, pose, bvh, unlock) => self.overwrite = Some((document, pose, bvh, unlock)),
+                Output::Overwrite(save, files) => self.overwrite = Some((save, files)),
                 Output::Prepared(value) => self.prepared.push(value),
                 Output::Saved(path, bvh) => {
                     self.ready = false;
@@ -392,12 +589,17 @@ impl Service {
                         unlock,
                         confirm,
                         pick,
+                        to,
+                        mut agreed,
                     }) => {
                         if !document.valid(&rig) {
                             return Err(aurora_i18n::tr!("anim-edit-invalid").to_string());
                         }
                         let name = clip::files::basename(&document.name);
-                        let path = if pick {
+                        let asked = to.is_some();
+                        let path = if let Some(path) = to {
+                            path
+                        } else if pick {
                             // Best effort: the dialog opens in the library when it exists.
                             let _ = std::fs::create_dir_all(&root);
                             let Some(path) = rfd::FileDialog::new()
@@ -408,27 +610,45 @@ impl Service {
                             else {
                                 return Ok(Output::Cancelled);
                             };
+                            agreed.extend(dialog_agreed(&path));
                             pose_file(path)
                         } else {
                             root.join(format!("{name}.aurora-pose.json"))
                         };
                         let bvh_path = bvh_file(&path);
-                        if confirm && !pick && (path.exists() || bvh && bvh_path.exists()) {
-                            return Ok(Output::Overwrite(document, pose, bvh, unlock));
-                        }
-                        let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
-                        let bvh = if bvh { Some(bvh::encode(&rig, &pose, unlock)?) } else { None };
-                        let dir = path.parent().unwrap_or(&root);
-                        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                        write_atomic(dir, &path, &bytes)?;
-                        let with_bvh = bvh.is_some();
-                        if let Some(bvh) = bvh {
-                            std::fs::write(&bvh_path, bvh).map_err(|e| e.to_string())?;
-                        }
-                        if pick && dir != root {
-                            Output::SavedTo(path, with_bvh)
+                        let asks = asked || pick || confirm;
+                        let mut files = if asks {
+                            replaced(&path, bvh.then_some(bvh_path.as_path()), &agreed)
                         } else {
-                            Output::Saved(path, with_bvh)
+                            Vec::new()
+                        };
+                        if files.is_empty() {
+                            let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
+                            let motion = if bvh { Some(bvh::encode(&rig, &pose, unlock)?) } else { None };
+                            std::fs::create_dir_all(path.parent().unwrap_or(&root)).map_err(|e| e.to_string())?;
+                            let mut outputs = vec![(path.as_path(), bytes.as_slice())];
+                            outputs.extend(motion.as_ref().map(|motion| (bvh_path.as_path(), motion.as_bytes())));
+                            // (one that appeared since `replaced` looked)
+                            files.extend(publish(&outputs, asks.then_some(agreed.as_slice()))?);
+                        }
+                        if !files.is_empty() {
+                            agreed.extend(files.iter().cloned());
+                            let save = Save {
+                                document,
+                                pose,
+                                bvh,
+                                unlock,
+                                confirm,
+                                pick,
+                                to: Some(path),
+                                agreed,
+                            };
+                            return Ok(Output::Overwrite(save, files));
+                        }
+                        if path.parent().unwrap_or(&root) != root {
+                            Output::SavedTo(path, bvh)
+                        } else {
+                            Output::Saved(path, bvh)
                         }
                     }
                     Job::Import(pose, name, priority) => Output::Prepared(native(&rig, &pose, name, priority)?),
@@ -458,7 +678,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, pose_file};
+    use super::{Staged, bvh_file, dialog_agreed, move_new, pose_file, publish, rename_new, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -470,6 +690,177 @@ mod save_as_tests {
             Path::new("/d/Wave.aurora-pose.json")
         );
         assert_eq!(pose_file(PathBuf::from("/d/Wave.JSON")), Path::new("/d/Wave.JSON"));
+    }
+
+    /// The dialog asked about "Wave" alone: the pose its extension leads to
+    /// and the .bvh beside it are the viewer's to ask about.
+    #[test]
+    fn save_as_asks_about_the_files_the_dialog_did_not() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = dir.join("Wave");
+        let pose = pose_file(typed.clone());
+        let bvh = bvh_file(&pose);
+        let agreed = [typed];
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::write(&pose, "pose").unwrap();
+        std::fs::write(&bvh, "bvh").unwrap();
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), [pose.clone(), bvh.clone()]);
+        assert_eq!(replaced(&pose, None, &agreed), std::slice::from_ref(&pose));
+        // the whole name typed: the dialog asked about the pose
+        let agreed = [pose.clone()];
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), [bvh]);
+        assert!(replaced(&pose, None, &agreed).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replace is for the files the question named: a .bvh that appears
+    /// beside the pose while it is open is asked about too.
+    #[test]
+    fn a_file_that_appears_during_the_question_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let bvh = bvh_file(&pose);
+        std::fs::write(&pose, "pose").unwrap();
+        let mut agreed = replaced(&pose, Some(&bvh), &[]);
+        assert_eq!(agreed, std::slice::from_ref(&pose));
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::write(&bvh, "another program's").unwrap();
+        let more = replaced(&pose, Some(&bvh), &agreed);
+        assert_eq!(more, std::slice::from_ref(&bvh));
+        agreed.extend(more);
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A Save as… to a new name, beside a .bvh to replace: the pose that
+    /// appears while that question is open is asked about, which the dialog
+    /// did not do.
+    #[test]
+    fn a_pose_that_appears_after_the_dialog_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let bvh = bvh_file(&pose);
+        std::fs::write(&bvh, "bvh").unwrap();
+        let mut agreed: Vec<PathBuf> = dialog_agreed(&pose).into_iter().collect();
+        agreed.extend(replaced(&pose, Some(&bvh), &agreed));
+        assert_eq!(agreed, std::slice::from_ref(&bvh));
+        std::fs::write(&pose, "another program's").unwrap();
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), std::slice::from_ref(&pose));
+        // one that was there is the dialog's question
+        assert_eq!(dialog_agreed(&pose), Some(pose));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pose and its .bvh are written both or not at all, and a file that
+    /// appears after the last look is not replaced without a question.
+    #[test]
+    fn a_pose_and_its_bvh_are_published_together() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pose, bvh) = (dir.join("Wave.aurora-pose.json"), dir.join("Wave.bvh"));
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let files: [(&Path, &[u8]); 2] = [(&pose, b"new pose"), (&bvh, b"new bvh")];
+        // the .bvh appeared: the new pose does not stay without it
+        std::fs::write(&bvh, "another program's").unwrap();
+        assert_eq!(publish(&files, Some(&[])), Ok(Some(bvh.clone())));
+        assert!(!pose.exists() && read(&bvh) == "another program's" && count() == 1);
+        // nor over the one it replaces
+        std::fs::write(&pose, "old pose").unwrap();
+        assert_eq!(publish(&files, Some(std::slice::from_ref(&pose))), Ok(Some(bvh.clone())));
+        assert!(read(&pose) == "old pose" && count() == 2);
+        // the .bvh cannot be written (a folder at its place)
+        std::fs::remove_file(&bvh).unwrap();
+        std::fs::create_dir_all(bvh.join("inside")).unwrap();
+        assert!(publish(&files, None).is_err());
+        assert!(read(&pose) == "old pose" && count() == 2);
+        // agreed to, or nothing to ask: both
+        std::fs::remove_dir_all(&bvh).unwrap();
+        assert_eq!(publish(&files, Some(std::slice::from_ref(&pose))), Ok(None));
+        assert!(read(&pose) == "new pose" && read(&bvh) == "new bvh" && count() == 2);
+        std::fs::write(&bvh, "old bvh").unwrap();
+        assert_eq!(publish(&files, None), Ok(None));
+        assert!(read(&bvh) == "new bvh" && count() == 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Undoing a save removes our own file only: one another writer put at its
+    /// place stays, and what ours had replaced is kept and named.
+    #[test]
+    fn undoing_a_save_leaves_another_writers_pose() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let staged = || Staged {
+            path: &pose,
+            bytes: b"ours",
+            temp: dir.join("new.tmp"),
+            previous: dir.join("old.tmp"),
+            published: false,
+        };
+        let publish_ours = |replace: bool| {
+            let mut file = staged();
+            std::fs::write(&file.temp, file.bytes).unwrap();
+            file.publish(replace).unwrap();
+            assert_eq!(read(&pose), "ours");
+            file
+        };
+        // a new pose, ours still: gone
+        assert_eq!(publish_ours(false).undo(), Ok(()));
+        assert_eq!(count(), 0);
+        // a new pose another writer replaced since: theirs stays
+        let file = publish_ours(false);
+        std::fs::write(dir.join("theirs"), "theirs").unwrap();
+        std::fs::rename(dir.join("theirs"), &pose).unwrap();
+        assert_eq!(file.undo(), Ok(()));
+        assert!(read(&pose) == "theirs" && count() == 1);
+        // over an older one: it comes back
+        assert_eq!(publish_ours(true).undo(), Ok(()));
+        assert!(read(&pose) == "theirs" && count() == 1);
+        // over an older one, and replaced since: theirs stays, the older one
+        // is kept beside it and named, as an error
+        let file = publish_ours(true);
+        std::fs::write(dir.join("newer"), "newer").unwrap();
+        std::fs::rename(dir.join("newer"), &pose).unwrap();
+        let error = file.undo().unwrap_err();
+        assert!(error.contains("old.tmp"), "{error}");
+        assert!(read(&pose) == "newer" && read(&file.previous) == "theirs" && count() == 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_never_takes_the_place_of_another() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("new.tmp"), dir.join("Wave.bvh"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "theirs").unwrap();
+        for moved in [rename_new(&from, &to), move_new(&from, &to)] {
+            assert_eq!(moved.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "theirs");
+            assert!(from.exists());
+        }
+        std::fs::remove_file(&to).unwrap();
+        move_new(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        // (a folder at the target's place: nothing can be renamed over it)
+        let target = dir.join("Wave.bvh");
+        std::fs::create_dir_all(target.join("inside")).unwrap();
+        assert!(write_atomic(&dir, &target, b"bvh").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

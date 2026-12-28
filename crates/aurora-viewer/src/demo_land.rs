@@ -58,6 +58,8 @@ pub enum Role {
     GroupOwner,
     /// Someone else's parcel, a group the avatar is not in.
     Visitor,
+    /// An estate manager, on the land of the estate's owner.
+    Manager,
 }
 
 /// What AURORA_DEMO_LAND asks for.
@@ -94,6 +96,7 @@ fn parse(v: &str) -> Scenario {
             "officer" => s.role = Role::Officer,
             "visitor" => s.role = Role::Visitor,
             "groupowner" => s.role = Role::GroupOwner,
+            "manager" => s.role = Role::Manager,
             "classic" => s.classic = true,
             "as-officer" => s.view_as = Some("officer".into()),
             "as-visitor" => s.view_as = Some("visitor".into()),
@@ -124,6 +127,11 @@ fn role() -> Role {
         None if super::env::parcel_scenario() => Role::Owner,
         None => Role::Member,
     }
+}
+
+/// The avatar manages the demo estate (RegionHandshake IsEstateManager).
+pub fn estate_manager() -> bool {
+    scenario().is_some_and(|s| s.role == Role::Manager)
 }
 
 /// The powers an officer has in the owning group: everything of the land
@@ -188,6 +196,8 @@ fn initial(role: Role) -> ParcelInfo {
         Role::Owner => (DEMO_AGENT, DEMO_GROUP1),
         Role::Member | Role::Officer | Role::GroupOwner => (DEMO_GROUP1, DEMO_GROUP1),
         Role::Visitor => (DEMO_NOVA, VISITOR_GROUP),
+        // the demo region's owner (`region::estate_owner`)
+        Role::Manager => (DEMO_LOUP, VISITOR_GROUP),
     };
     ParcelInfo {
         local_id: 1,
@@ -533,6 +543,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             let mut out = Vec::new();
             if flags & AL_ACCESS != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_ACCESS,
                     entries: vec![e(DEMO_NOVA, 0), e(DEMO_TESS, 0), e(DEMO_LOUP, now() + 25 * 60)],
@@ -540,6 +551,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             }
             if flags & AL_BAN != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_BAN,
                     entries: (0..4u128)
@@ -549,6 +561,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             }
             if flags & AL_ALLOW_EXPERIENCE != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_ALLOW_EXPERIENCE,
                     entries: [XP_AURORA, XP_SITTER, XP_INTERACT].into_iter().map(|id| e(id, 0)).collect(),
@@ -572,7 +585,11 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             log::info!("demo action: ParcelBuyPass on parcel {local_id} (simulé)");
             Vec::new()
         }
-        LandCommand::DwellRequest { .. } => vec![ev(LandEvent::Dwell { local_id: 1, dwell: 145.0 })],
+        LandCommand::DwellRequest { .. } => vec![ev(LandEvent::Dwell {
+            handle: super::HANDLE,
+            local_id: 1,
+            dwell: 145.0,
+        })],
         LandCommand::ObjectOwnersRequest { .. } => {
             let o = |id: Uuid, is_group: bool, count: i32, ago: i32| ObjectOwner {
                 id,
@@ -581,11 +598,14 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 online: false,
                 most_recent: (now() - ago) as u32,
             };
-            vec![ev(LandEvent::ObjectOwners(vec![
-                o(DEMO_AGENT, false, 47, 3600),
-                o(DEMO_GROUP1, true, 12, 86400 * 3),
-                o(DEMO_LOUP, false, 2, 86400 * 40),
-            ]))]
+            vec![ev(LandEvent::ObjectOwners {
+                handle: super::HANDLE,
+                owners: vec![
+                    o(DEMO_AGENT, false, 47, 3600),
+                    o(DEMO_GROUP1, true, 12, 86400 * 3),
+                    o(DEMO_LOUP, false, 2, 86400 * 40),
+                ],
+            })]
         }
         LandCommand::CovenantRequest { .. } => {
             // the covenant Region / Estate replaced, else the estate's
@@ -608,17 +628,22 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             out
         }
         LandCommand::ParcelIdRequest { local_id, .. } => vec![ev(LandEvent::ParcelId {
+            handle: super::HANDLE,
             local_id: *local_id,
             id: Some(PARCEL_UUID),
         })],
-        LandCommand::EnvironmentRequest { local_id } => vec![ev(LandEvent::Environment {
+        LandCommand::EnvironmentRequest { local_id, .. } => vec![ev(LandEvent::Environment {
+            handle: super::HANDLE,
             local_id: *local_id,
+            request: None,
             result: Ok(environment()),
         })],
-        LandCommand::EnvironmentReset { local_id } => {
+        LandCommand::EnvironmentReset { local_id, .. } => {
             *DAY.lock() = None;
             vec![ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
+                request: None,
                 result: Ok(environment()),
             })]
         }
@@ -626,6 +651,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             local_id,
             day_length,
             day_offset,
+            ..
         } => {
             if let Some(d) = DAY.lock().as_mut() {
                 if *day_length > 0 {
@@ -636,7 +662,9 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 }
             }
             vec![ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
+                request: None,
                 result: Ok(environment()),
             })]
         }
@@ -645,6 +673,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             track,
             asset,
             name,
+            request,
             ..
         } => {
             let mut out = Vec::new();
@@ -658,7 +687,9 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 apply_environment(*track, *asset, name);
             }
             out.push(ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
+                request: *request,
                 result: Ok(environment()),
             }));
             out
@@ -668,18 +699,23 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             day,
             day_length,
             day_offset,
+            request,
             ..
         } => {
             // AURORA_DEMO_ENV_EDITOR=…-refused: the simulator refuses it
             if super::env::editor().is_some_and(|s| s.ends_with("-refused")) {
                 return vec![ev(LandEvent::Environment {
+                    handle: super::HANDLE,
                     local_id: *local_id,
+                    request: *request,
                     result: Err(aurora_i18n::tr!("demo-env-apply-refused").into()),
                 })];
             }
             let mut out = apply_day_inline(*local_id, day, *day_length, *day_offset);
             out.push(ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
+                request: *request,
                 result: Ok(environment()),
             }));
             out
@@ -911,6 +947,7 @@ mod tests {
         let s = parse("overview:classic:visitor");
         assert_eq!((s.tab.as_str(), s.role, s.classic), ("overview", Role::Visitor, true));
         assert_eq!(parse("access:officer").role, Role::Officer);
+        assert_eq!(parse("general:manager").role, Role::Manager);
         let s = parse("overview:groupowner:as-officer:compact");
         assert_eq!(
             (s.role, s.view_as.as_deref(), s.size.as_deref()),
