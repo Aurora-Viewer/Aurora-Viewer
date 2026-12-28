@@ -360,7 +360,7 @@ fn product_plane_size() -> u32 {
 }
 
 // A zero offset requests the direct path. Check even the unused indices
-// before fetching in pairs so a bad joint never reads another mesh.
+// so a bad joint cannot read a matrix belonging to another mesh.
 fn product_start(info: u32, j: vec4<u32>) -> u32 {
     let start = (info >> 1u) & 0x7ffffu;
     let count = info >> 20u;

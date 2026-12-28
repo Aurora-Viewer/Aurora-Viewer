@@ -387,7 +387,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_columns_match_the_reference_for_full_partial_and_sparse_weights_gpu() {
+    fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
         use crate::blend_tests::{evaluate, shader_function};
         // Keep the previous summation and normalisation as a GPU reference.
         let original = r"fn original(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
@@ -412,13 +412,13 @@ mod tests {
 {current}
 struct Data {{products: array<mat4x4<f32>, 5>}}
 var<private> avatar_data: Data;
-fn rule(v: vec4<f32>) -> f32 {{
+fn compare(v: vec4<f32>, edge: f32) -> bool {{
     for (var k = 1u; k <= 4u; k++) {{
         let a = f32(k) * 0.125 - 0.32;
         avatar_data.products[k] = mat4x4<f32>(
-            vec4<f32>(a, 0.0, -0.5, 0.0),
-            vec4<f32>(0.0, a, 0.25, 0.0),
-            vec4<f32>(-a, 0.9, a, 0.0),
+            vec4<f32>(a, edge, -0.5, 0.0),
+            vec4<f32>(select(edge, -edge, k > 2u && edge > 0.0), a, 0.25, 0.0),
+            vec4<f32>(-a, 0.9, a, select(0.0, -edge, edge > 0.0)),
             vec4<f32>(a * 100.0, -3.1, 0.1, 1.0));
     }}
     let j = vec4<u32>(2u, 3u, 1u, 0u);
@@ -426,9 +426,18 @@ fn rule(v: vec4<f32>) -> f32 {{
     let reference = original(1u, j, v, sum);
     let candidate = weighted_products(1u, j, v, sum);
     for (var k = 0u; k < 4u; k++) {{
-        if (any(bitcast<vec4<u32>>(reference[k]) != bitcast<vec4<u32>>(candidate[k]))) {{ return f32(k + 1u); }}
+        let bits = bitcast<vec4<u32>>(candidate[k]);
+        // Matching infinities or NaNs must not pass the comparison.
+        let exponent = vec4<u32>(0x7f800000u);
+        if (any((bits & exponent) == exponent) || any(bits != bitcast<vec4<u32>>(reference[k]))) {{ return false; }}
     }}
-    return 0.0;
+    return true;
+}}
+fn rule(v: vec4<f32>) -> f32 {{
+    // skin_binds.rs caps both factors at 2^60. A product entry
+    // can reach 4 * (2^60)^2 = 2^122, with either sign.
+    let largest = bitcast<f32>(0x7c800000u);
+    return select(0.0, 1.0, compare(v, 0.0) && compare(v, largest));
 }}"
         );
         let mut cases = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0 / 65535.0, 0.0, 0.0], [0.0; 4]];
@@ -440,10 +449,16 @@ fn rule(v: vec4<f32>) -> f32 {{
             cases.push([a, 0.0, b, 0.0]);
             cases.push([0.5 * a, 0.5 * b, 0.25, 0.25]);
         }
+        // All 4,096 combinations include zero, sparse and unnormalised
+        // weights. 6/65535 and 7/65535 straddle the denominator floor.
+        let steps = [0_u16, 1, 6, 7, 32767, 32768, 65534, 65535];
+        for pattern in 0..steps.len().pow(4) {
+            cases.push(std::array::from_fn(|i| f32::from(steps[(pattern >> (3 * i)) & 7]) / 65535.0));
+        }
         let Some(results) = evaluate(&source, &cases) else { return };
         assert_eq!(results.len(), cases.len());
-        for (case, col) in cases.iter().zip(results) {
-            assert_eq!(col, 0.0, "joint weights {case:?}");
+        for (case, passed) in cases.iter().zip(results) {
+            assert_eq!(passed, 1.0, "joint weights {case:?}");
         }
     }
 
