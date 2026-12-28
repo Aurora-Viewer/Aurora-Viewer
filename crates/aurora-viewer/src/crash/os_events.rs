@@ -38,7 +38,7 @@ fn output_before(command: &mut Command, deadline: Instant) -> std::io::Result<Ou
     // no console window over the crash window for each query
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let mut child = command.spawn()?;
+    let mut child = aurora_child::spawn(command)?;
     let stdout = child.stdout.take();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     if let Err(error) = std::thread::Builder::new().name("aurora-os-read".into()).spawn(move || {
