@@ -1510,7 +1510,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
 }
 
 /// Height of the document tab bar over the editor toolbar.
-const DOCUMENT_TAB_H: f32 = 30.0;
+const DOCUMENT_TAB_H: f32 = 26.0;
 /// Height of the output console's drag handle on its top edge.
 const CONSOLE_HANDLE_H: f32 = 14.0;
 const DOCUMENT_TAB_GAP: f32 = 4.0;
