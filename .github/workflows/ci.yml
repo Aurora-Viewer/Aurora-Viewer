@@ -360,7 +360,7 @@ jobs:
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push' && matrix.part == 'interface'
         env:
           AURORA_SYSTEM_LANGUAGE: fr
-        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests --skip desktop_tests::
+        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests --skip desktop_tests
       # main: build the tests without running them, for the cache only
       # (one part writes it, the others have nothing to do)
       - name: Build the tests (cache)
