@@ -1828,11 +1828,7 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
         ui.available_width().max(natural).min(row_room(ui))
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, VOICE_ROW_H), Sense::hover());
-    let (key, frame) = (
-        keep_open_id(ui.layer_id()),
-        ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
-    );
-    ui.ctx().data_mut(|d| d.insert_temp(key, (frame, rect)));
+    keep_open_on(ui, rect);
     if !ui.is_rect_visible(rect) {
         return false;
     }
@@ -3024,7 +3020,8 @@ mod tests {
     }
 
     /// The see-through slider greyed out (the minimap's objects off) keeps
-    /// its value when clicked; enabled, the same click sets it.
+    /// its value when clicked; enabled, the same click sets it. Either way
+    /// the click keeps the menu open.
     #[test]
     fn a_greyed_out_percent_slider_keeps_its_value() {
         let p = crate::theme::Theme::default().palette();
@@ -3033,6 +3030,7 @@ mod tests {
             crate::theme::Theme::default().apply(&ctx, 1.0);
             let mut value = 0.2;
             let mut row = egui::Rect::NOTHING;
+            let mut kept = false;
             for frame in 0..4 {
                 // near the slider's right end: past the icon, short of the field
                 let at = egui::pos2(row.right() - PAD - PERCENT_FIELD_W - PAD - 6.0, row.center().y);
@@ -3060,11 +3058,13 @@ mod tests {
                 let out = ctx.run_ui(input, |ui| {
                     ui.set_width(300.0);
                     let top = ui.cursor().min;
+                    kept |= clicks_kept_row(ui.ctx(), ui.layer_id().id);
                     percent_slider(ui, &p, "contrast-filled", "See-through", &mut value, enabled);
                     row = egui::Rect::from_min_size(top, egui::vec2(300.0, VOICE_ROW_H));
                 });
                 crate::ui::login::test_output(out);
             }
+            assert!(kept, "a click on the row keeps the menu open");
             value
         };
         assert!(clicked(true) > 0.6, "enabled, the click sets it: {}", clicked(true));

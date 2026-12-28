@@ -135,7 +135,8 @@ pub struct Input<'a> {
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
     /// A photo job has the renderer, which draws no survey then, or a
-    /// teleport or a region crossing is under way: no square is asked for,
+    /// teleport or a region crossing is under way, or while the 3D drawing is
+    /// paused (`App::scene_paused`): no square is asked for,
     /// and the range is still followed (`survey::Around::hold`).
     pub survey_held: bool,
     pub quiet: bool,

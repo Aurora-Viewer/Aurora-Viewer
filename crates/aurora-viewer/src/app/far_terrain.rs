@@ -218,6 +218,9 @@ impl App {
         // (nothing pictured during a teleport or a region crossing: what is
         // around is being left, or still coming)
         let between_regions = self.world.between_regions();
+        // (nor while the 3D drawing is paused, which is there to spare the
+        // graphics card)
+        let paused = self.scene_paused();
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
                 Some(distance) => log::info!("far terrain on: {distance:.0} m"),
@@ -281,7 +284,7 @@ impl App {
                 // square asked for would be waited for until it is given
                 // up, holding the others back: none is asked for, and the
                 // range is still followed)
-                survey_held: photo_job || between_regions,
+                survey_held: photo_job || between_regions || paused,
                 quiet,
                 limits,
                 dt: self.prev_dt,
