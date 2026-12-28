@@ -546,10 +546,18 @@ impl Inventory {
                     if f.parent == parent && !self.pending_folder_repairs.contains(&f.id) {
                         self.repaired_folder_parents.remove(&f.id);
                     } else {
+                        // Keep a Lost and Found (or other) repair in place when a
+                        // delayed parent listing still shows the old parent.
                         f.parent = parent;
                     }
                 }
                 self.upsert_folder(f, library);
+            }
+            // A parent snapshot that supplies a child folder must adopt any
+            // Descendents items waiting on that child before the next deferred
+            // retry removes them without listing them under the folder.
+            for &child in &child_ids {
+                self.adopt_descendents_items(child);
             }
             let mut child_ids = child_ids;
             child_ids.extend(
@@ -861,15 +869,14 @@ impl Inventory {
 
     /// A delayed older InventoryDescendents listing must not overwrite names
     /// or parents already confirmed for a newer version of the same folder.
-    /// Kept active while a refetch is Fetching when the folder already has a
-    /// known version, so a stale partial cannot win mid-refetch.
+    /// Kept active for every fetch state once a version is known, including
+    /// Failed and Unknown after a failed refresh that retained the confirmed
+    /// version and listing watermark. Authoritative HTTP replies still apply
+    /// through [`Self::apply_snapshots`], which does not use this guard.
     pub(crate) fn stale_descendents_listing(&self, folder_id: Uuid, version: i32) -> bool {
         version >= 0
             && !folder_id.is_nil()
-            && self
-                .folders
-                .get(&folder_id)
-                .is_some_and(|f| matches!(f.state, FetchState::Fetched | FetchState::Fetching))
+            && self.folders.contains_key(&folder_id)
             && self.known_descendents_version(folder_id).is_some_and(|known| version < known)
     }
 
@@ -2730,6 +2737,84 @@ mod tests {
         assert_eq!(inv.listing_versions.get(&folder), Some(&3));
     }
 
+    /// A failed refresh retains the confirmed version and listing watermark.
+    /// A delayed older complete UDP listing must still be rejected in Failed
+    /// (and must not lower the confirmed version or mark the folder Fetched).
+    #[test]
+    fn inventory_udp_snapshot_rejects_stale_complete_after_failed_refresh() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let folder = Uuid::from_u128(9865);
+        let item = Uuid::from_u128(9866);
+        let current = InvItem {
+            id: item,
+            parent: folder,
+            name: "Current name".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 6,
+                folders: Vec::new(),
+                items: vec![current.clone()],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        inv.mark_unread([folder]);
+        inv.request(folder);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+        assert_eq!(inv.folders[&folder].info.version, 6);
+        inv.failed(&[folder]);
+        assert_eq!(inv.folders[&folder].state, FetchState::Failed);
+        assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+
+        let udp_stale = inv.apply_udp_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![InvItem {
+                    name: "Stale UDP after fail".into(),
+                    ..current.clone()
+                }],
+            }],
+            true,
+        );
+        assert_eq!(udp_stale, vec![folder]);
+        assert_eq!(inv.items[&item].name, "Current name");
+        assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+        assert_eq!(
+            inv.folders[&folder].state,
+            FetchState::Failed,
+            "older UDP must not mark the folder Fetched again"
+        );
+    }
+
     /// An authoritative HTTP refetch that lowers the confirmed version must
     /// also reset the listing watermark, so a later mid-range UDP listing is
     /// accepted on both the partial and complete UDP paths.
@@ -3200,6 +3285,79 @@ mod tests {
         assert_eq!(inv.items[&item].parent, bought);
         assert!(inv.folders[&bought].items.contains(&item));
         assert!(inv.take_parent_repairs().is_none(), "still no Lost and Found repair");
+    }
+
+    /// A parent HTTP snapshot that supplies a child folder must adopt deferred
+    /// Descendents items for that child before the next deferred-parent retry
+    /// drops them without listing them under the folder.
+    #[test]
+    fn parent_snapshot_adopts_deferred_descendents_for_child_folder() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let lost = Uuid::from_u128(16);
+        inv.folders.insert(
+            lost,
+            Folder {
+                info: InvFolder {
+                    id: lost,
+                    parent: inv.root,
+                    name: "Lost and Found".into(),
+                    type_default: 16,
+                    version: 1,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        if let Some(root) = inv.folders.get_mut(&inv.root) {
+            root.children.push(lost);
+        }
+        let bought = Uuid::from_u128(9880);
+        let item = Uuid::from_u128(9881);
+        let shirt = InvItem {
+            id: item,
+            parent: bought,
+            name: "Shirt".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(bought, 1, Vec::new(), vec![shirt]);
+        assert_eq!(inv.items[&item].parent, bought);
+        assert!(inv.deferred_parents.contains_key(&item));
+        assert!(inv.descendents_parent_stub(bought));
+
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: inv.root,
+                owner_id: inv.owner,
+                version: 5,
+                folders: vec![InvFolder {
+                    id: bought,
+                    parent: inv.root,
+                    name: "Object Contents".into(),
+                    type_default: -1,
+                    version: -1,
+                    ..Default::default()
+                }],
+                items: Vec::new(),
+            }],
+            true,
+        );
+        assert_eq!(inv.items[&item].parent, bought);
+        assert!(
+            inv.folders[&bought].items.contains(&item),
+            "parent snapshot must adopt deferred Descendents items for the child"
+        );
+        assert!(
+            !inv.deferred_parents.contains_key(&item),
+            "deferred entry must be cleared once adopted"
+        );
+        assert!(inv.take_parent_repairs().is_none(), "no Lost and Found repair");
     }
 
     /// A delivered folder whose first read fails is asked again through
