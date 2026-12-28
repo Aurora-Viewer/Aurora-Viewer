@@ -2530,6 +2530,19 @@ impl ObjectStore {
         self.insert(object)
     }
 
+    /// `upsert_preview` of a copy of an object, with its still frame: its
+    /// relief maps follow the frame as on that object.
+    pub fn upsert_preview_copy(&mut self, parent: Option<ObjKey>, update: ObjectUpdate, still: Option<StillFrame>) {
+        let key = ObjKey {
+            region: PREVIEW_REGION,
+            local_id: update.local_id,
+        };
+        self.upsert_preview(parent, update);
+        if let Some(still) = still {
+            self.restore_still_frame(&key, still);
+        }
+    }
+
     /// Put a new object in a slot, under its key and its UUID.
     fn insert(&mut self, mut obj: Object) -> usize {
         let key = obj.key;

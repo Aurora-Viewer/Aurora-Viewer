@@ -155,15 +155,7 @@ impl World {
             next += 1;
         }
         for (parent, update, still) in copies {
-            let key = ObjKey {
-                region: PREVIEW_REGION,
-                local_id: update.local_id,
-            };
-            self.objects.upsert_preview(parent, update);
-            // (its relief maps follow the frame, as on the object copied)
-            if let Some(still) = still {
-                self.objects.restore_still_frame(&key, still);
-            }
+            self.objects.upsert_preview_copy(parent, update, still);
         }
         Some(ObjKey {
             region: PREVIEW_REGION,
