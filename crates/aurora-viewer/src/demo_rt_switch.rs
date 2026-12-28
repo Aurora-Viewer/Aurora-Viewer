@@ -6,6 +6,7 @@
 //! frames go on meanwhile, and the log gives the longest frame before and
 //! after each step.
 
+use crate::settings::Settings;
 use std::time::Instant;
 
 /// Frames watched before the first step, and after each.
@@ -19,6 +20,20 @@ pub enum Step {
     Off,
 }
 
+impl Step {
+    /// For this launch alone: the file keeps the user's own switches.
+    pub fn apply(self, settings: &mut Settings) {
+        settings.hold_over(|s| {
+            let rt = &mut s.ray_tracing;
+            match self {
+                Step::Shadows => rt.enabled = true,
+                Step::Off => rt.enabled = false,
+                Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
+            }
+        });
+    }
+}
+
 /// Wait for actual traced and raster frames so that a slow first
 /// pipeline compilation cannot turn this into a test of idle workers.
 #[derive(Default)]
@@ -26,6 +41,8 @@ struct Stress {
     started: bool,
     on: bool,
     consecutive: u32,
+    /// The last frame counted: a busy render thread gives none for a while.
+    returned: u64,
     completed: u32,
 }
 
@@ -33,11 +50,11 @@ impl Stress {
     const CYCLES: u32 = 6;
     const HOLD: u32 = 30;
 
-    fn tick(&mut self, frame: u64, tracing: bool) -> Option<Step> {
+    fn tick(&mut self, frame: u64, returned: u64, tracing: bool) -> Option<Step> {
         if !std::mem::replace(&mut self.started, true) {
             return Some(Step::Off);
         }
-        if frame < 600 || self.completed >= Self::CYCLES {
+        if std::mem::replace(&mut self.returned, returned) == returned || frame < 600 || self.completed >= Self::CYCLES {
             return None;
         }
         if tracing != self.on {
@@ -104,10 +121,11 @@ fn parse(v: &str) -> Vec<(u64, Step)> {
 
 impl RtSwitch {
     /// Once per frame: `tracing` says the ray tracer drew the last frame
-    /// (`Renderer::rt_tracing`). The step to apply now, if any.
-    pub fn tick(&mut self, frame: u64, now: Instant, tracing: bool) -> Option<Step> {
+    /// (`Renderer::rt_tracing`), `returned` which frame that is
+    /// (`Renderer::frames_returned`). The step to apply now, if any.
+    pub fn tick(&mut self, frame: u64, now: Instant, returned: u64, tracing: bool) -> Option<Step> {
         if let Some(stress) = &mut self.stress {
-            let step = stress.tick(frame, tracing)?;
+            let step = stress.tick(frame, returned, tracing)?;
             log::info!(
                 "demo rt switch: stress {step:?} at frame {frame}, traced={tracing}, {} cycles complete",
                 stress.completed
@@ -185,7 +203,7 @@ mod tests {
         let mut tracing = false;
         let mut steps = Vec::new();
         for frame in 1..2500 {
-            if let Some(step) = s.tick(frame, tracing) {
+            if let Some(step) = s.tick(frame, frame, tracing) {
                 steps.push((frame, step));
                 if step == Step::Off {
                     tracing = false;
@@ -208,6 +226,29 @@ mod tests {
     }
 
     #[test]
+    fn stress_counts_a_frame_that_came_back_once() {
+        let mut s = Stress::default();
+        s.tick(1, 1, false);
+        // a busy render thread: one frame in ten comes back
+        let step = (600..2000).find(|&frame| s.tick(frame, frame / 10, false).is_some());
+        assert_eq!(step, Some(890));
+    }
+
+    #[test]
+    fn the_steps_are_never_saved() {
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.ray_tracing.enabled = enabled;
+            let users = settings.ray_tracing;
+            for step in [Step::Off, Step::Shadows, Step::Effects, Step::Off, Step::Shadows, Step::Off] {
+                step.apply(&mut settings);
+                assert_eq!(settings.ray_tracing.enabled, matches!(step, Step::Shadows | Step::Effects));
+                assert_eq!(settings.own().ray_tracing, users);
+            }
+        }
+    }
+
+    #[test]
     fn each_step_comes_once_at_its_frame() {
         let mut d = RtSwitch {
             steps: parse("700:1000"),
@@ -222,7 +263,7 @@ mod tests {
         for frame in 0..1300u64 {
             // one long frame after the first step
             let ms = frame * 4 + if frame > 705 { 500 } else { 0 };
-            if let Some(step) = d.tick(frame, start + Duration::from_millis(ms), frame > 720) {
+            if let Some(step) = d.tick(frame, start + Duration::from_millis(ms), frame, frame > 720) {
                 steps.push((frame, step));
             }
             if frame == 705 {

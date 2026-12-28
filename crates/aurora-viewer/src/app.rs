@@ -14088,15 +14088,9 @@ impl App {
         if let Some(step) = self
             .rt_switch_demo
             .as_mut()
-            .and_then(|d| d.tick(self.frame_count, Instant::now(), tracing))
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.frames_returned(), tracing))
         {
-            use crate::demo::rt_switch::Step;
-            let rt = &mut self.settings.ray_tracing;
-            match step {
-                Step::Shadows => rt.enabled = true,
-                Step::Off => rt.enabled = false,
-                Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
-            }
+            step.apply(&mut self.settings);
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         if !gfx.renderer.vr_engaged()

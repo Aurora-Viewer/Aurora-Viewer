@@ -478,6 +478,8 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// Frame results come back since the start.
+    returned: u64,
     /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
     probe_slots_seen: u32,
     /// `RenderStats::probe_set` of that frame.
@@ -1198,6 +1200,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
             fresh: false,
@@ -1406,6 +1409,12 @@ impl Renderer {
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
         self.last_stats.traced
+    }
+
+    /// The frames come back so far: the same number twice means that
+    /// [`Self::rt_tracing`] still speaks of the same frame.
+    pub fn frames_returned(&self) -> u64 {
+        self.returned
     }
 
     /// Remember the weather headers and, for ray tracing, the pose itself.
@@ -2037,6 +2046,7 @@ impl Renderer {
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        self.returned += 1;
         if r.stats.probe_slots != 0 {
             self.probe_slots_seen = r.stats.probe_slots;
             self.probe_set_seen = r.stats.probe_set;
