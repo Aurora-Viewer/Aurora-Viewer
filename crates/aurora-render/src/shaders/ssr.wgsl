@@ -168,7 +168,7 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // `shade_pbr` darkens it)
     var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
     if (probes_on()) {
-        let s = sample_probes(p, in.clip.xy, r, rough * probe_max_lod());
+        let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());
         if (s.w > 0.0) {
             env = s.rgb * probe_pass_radiance();
         }

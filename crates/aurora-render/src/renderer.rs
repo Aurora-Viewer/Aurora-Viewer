@@ -27398,6 +27398,22 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
+    /// The traced reflections take the shading's reflection out from the
+    /// place the shading looked it up at, a centimetre in front of the face
+    /// (common.wgsl `probe_point`): from the face itself a box probe's image
+    /// was a little beside the one to take out, and what differed stayed on
+    /// the mirror, pale lines and dashes over the room it shows.
+    #[test]
+    fn the_traced_reflections_take_out_the_probes_from_where_the_shading_read_them() {
+        let common = crate::common_wgsl();
+        assert!(common.contains("let s = sample_probes_pair(probe_point(world_pos, n), frag,"));
+        let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
+        let (_, traced) = ssr.split_once("fn fs_ssr_rt(").expect("the traced reflections' composite");
+        let traced = traced.split_once("\n}\n").map_or(traced, |(body, _)| body);
+        assert!(traced.contains("let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());"));
+        assert!(!traced.contains("sample_probes(p,"));
+    }
+
     /// The temporal anti-aliasing's resolve on a still view, a dark half
     /// beside a bright one, read at the dark pixel that borders the edge
     /// (taa.wgsl `STILL_SIGMA`, `AREA_CHANGE`). A history brighter than the
