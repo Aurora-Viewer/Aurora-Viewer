@@ -630,6 +630,21 @@ fn a_file_that_cannot_be_read_is_not_written_over() {
     assert_eq!(w.kept_friend_offers(), kept);
 }
 
+/// A damaged file that cannot be set aside is not taken for no file.
+#[test]
+fn a_damaged_file_that_cannot_be_set_aside_is_an_error() {
+    let w = world();
+    let path = w.root.join("account").join(file_name("agni"));
+    std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    std::fs::write(&path, b"not json").expect("write");
+    // a folder with a file in it where it would be set aside
+    let aside = damaged_name(&path);
+    std::fs::create_dir(&aside).expect("folder");
+    std::fs::write(aside.join("x"), b"x").expect("write");
+    assert!(load(&path).is_err());
+    assert_eq!(std::fs::read(&path).expect("still there"), b"not json");
+}
+
 /// A failed save of another account is tried again while in the world; the
 /// session's own file is written from the world.
 #[test]

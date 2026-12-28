@@ -149,25 +149,31 @@ fn unix_now() -> u64 {
 
 /// The offers kept by the last session of the account, the ones too old
 /// dropped; none when there is no file or it is damaged. An error when the
-/// file is there and cannot be read: it still holds them.
+/// file is there and cannot be read, or cannot be set aside once found
+/// damaged: it must not be replaced then.
 pub fn load(path: &Path) -> std::io::Result<Vec<Kept>> {
+    use crate::atomic_file::Published;
     crate::saves::wait_for(path, crate::saves::BEFORE_READ);
-    let kept = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Vec<Kept>>(&bytes).unwrap_or_else(|e| {
-            // set aside, not left for the next logout to replace: what it
-            // held can still be read by hand
-            let aside = damaged_name(path);
-            log::warn!(
-                "cannot read the friendship offers kept at the last logout ({e}); file kept as {}",
-                aside.display()
-            );
-            if let Err(e) = std::fs::rename(path, &aside) {
-                log::warn!("cannot set the unreadable friendship offers file aside: {e}");
+    let kept = match crate::atomic_file::read_published(path) {
+        Published::Bytes(bytes) => match serde_json::from_slice::<Vec<Kept>>(&bytes) {
+            Ok(kept) => kept,
+            Err(e) => {
+                // set aside, not left for the next logout to replace: what it
+                // held can still be read by hand
+                let aside = damaged_name(path);
+                log::warn!(
+                    "cannot read the friendship offers kept at the last logout ({e}); file kept as {}",
+                    aside.display()
+                );
+                if let Err(e) = std::fs::rename(path, &aside) {
+                    log::warn!("cannot set the unreadable friendship offers file aside: {e}");
+                    return Err(e);
+                }
+                Vec::new()
             }
-            Vec::new()
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
+        },
+        Published::Absent => Vec::new(),
+        Published::Refused(e) => {
             log::warn!("cannot read the friendship offers kept at the last logout: {e}");
             return Err(e);
         }
