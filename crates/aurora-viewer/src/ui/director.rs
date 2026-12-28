@@ -800,7 +800,7 @@ fn isolate_section(
             let empty = if excluded {
                 aurora_i18n::tr!("photo-isolate-excluded-none")
             } else {
-                aurora_i18n::tr!("photo-isolate-none")
+                aurora_i18n::tr!("photo-isolate-only-none")
             };
             ui.label(RichText::new(empty).size(12.0).color(p.muted));
         }
@@ -822,7 +822,7 @@ fn isolate_section(
         } else if excluded {
             ("pointer-filled", aurora_i18n::tr!("photo-isolate-excluded-pick"), ActionKind::Flat)
         } else {
-            ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"), ActionKind::Flat)
+            ("pointer-filled", aurora_i18n::tr!("photo-isolate-only-pick"), ActionKind::Flat)
         };
         let gap = ui.spacing().item_spacing.x;
         let half = ((ui.available_width() - gap) * 0.5).max(0.0);
@@ -845,7 +845,7 @@ fn isolate_section(
             let hint = if excluded {
                 aurora_i18n::tr!("photo-isolate-excluded-pick-hint")
             } else {
-                aurora_i18n::tr!("photo-isolate-pick-hint")
+                aurora_i18n::tr!("photo-isolate-only-pick-hint")
             };
             ui.label(RichText::new(hint).size(12.0).color(p.muted));
         }

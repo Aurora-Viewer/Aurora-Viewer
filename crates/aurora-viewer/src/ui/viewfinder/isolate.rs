@@ -64,7 +64,7 @@ impl Viewfinder {
                     (
                         Mode::Chosen,
                         aurora_i18n::tr!("photo-isolate-only"),
-                        aurora_i18n::tr!("photo-isolate-chosen-tip"),
+                        aurora_i18n::tr!("photo-isolate-only-tip"),
                     ),
                     (
                         Mode::Excluded,
@@ -85,7 +85,7 @@ impl Viewfinder {
                     } else if iso.mode == Mode::Excluded {
                         ("pointer-filled", aurora_i18n::tr!("photo-isolate-excluded-pick"))
                     } else {
-                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"))
+                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-only-pick"))
                     };
                     let kind = if iso.picking {
                         widgets::ActionKind::Primary
@@ -128,7 +128,7 @@ impl Viewfinder {
                 }
                 let hint = match (iso.mode, iso.picking) {
                     (Mode::Excluded, true) => Some(aurora_i18n::tr!("photo-isolate-excluded-pick-hint")),
-                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-hint")),
+                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-only-pick-hint")),
                     (Mode::Off, _) => Some(aurora_i18n::tr!("photo-show-hide-hint")),
                     (Mode::Excluded, false) => None,
                     _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
@@ -149,7 +149,7 @@ impl Viewfinder {
             let empty = if excluded {
                 aurora_i18n::tr!("photo-isolate-excluded-none")
             } else {
-                aurora_i18n::tr!("photo-isolate-none")
+                aurora_i18n::tr!("photo-isolate-only-none")
             };
             ui.label(egui::RichText::new(empty).size(12.0).color(p.muted));
             return;
