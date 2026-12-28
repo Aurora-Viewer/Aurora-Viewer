@@ -2707,12 +2707,13 @@ fn contact_visibility(frag: vec2<f32>) -> f32 {
 //
 // Where the caster is further than a contact, or the march's ray passed
 // further behind it than its shell, the mask only holds a guess
-// (contact_shadows.wgsl `caster_guess`), and the map settles it. The map is coarse: under a foot its filter, up to six
-// texels wide, is half open where the ground is in full shade, and the
-// shadow began a few centimetres away from the foot. Where the ray would
-// have gone through the caster (`.b`) a map a fifth dark is in the shade,
-// where it went by behind it (`.a`) a map over half dark; and where the map
-// is lit there is no shadow, as beside a thin thing.
+// (contact_shadows.wgsl `caster_guess`), and the map settles it. The map is
+// coarse: under a foot its filter, up to six texels wide, is half open where
+// the ground is in full shade, and the shadow began a few centimetres away
+// from the foot. Where the ray would have gone through the caster (`.b`) a
+// map a fifth dark is in the shade, where it went by behind it (`.a`) a map
+// over half dark; and where the map is lit there is no shadow, as beside a
+// thin thing.
 fn contact_light(light: f32, frag: vec2<f32>) -> f32 {
     if (!SHADOW_PATH || !SCREEN_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
         return light;

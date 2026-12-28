@@ -39,11 +39,12 @@
 //! visible face, and near the pixel, the march is sure, and so it is of a
 //! caster it meets within a centimetre or two. Further off, it guesses the
 //! caster as deep as it is wide along the ray ([`OCCLUDER_DEPTH`],
-//! [`DEPTH_FOR_WIDTH`]) and leaves the guess in the mask: the sun's shadow map, too coarse to draw a contact but not to say
-//! whether the place is in the shade, settles it (`contact_light` in
-//! common.wgsl). Further off than a few centimetres the shadow is the map's
-//! alone. The edges are then softened, more and more with the distance to the
-//! caster (contact_shadows_filter.wgsl).
+//! [`DEPTH_FOR_WIDTH`]) and leaves the guess in the mask: the sun's shadow
+//! map, too coarse to draw a contact but not to say whether the place is in
+//! the shade, settles it (`contact_light` in common.wgsl). Further off than a
+//! few centimetres the shadow is the map's alone. The edges are then softened,
+//! more and more with the distance to the caster
+//! (contact_shadows_filter.wgsl).
 //!
 //! How far the march goes: 60 pixels, and 15 cm at least from 40 cm on: a
 //! pixel near the camera takes its last samples further and further apart
@@ -189,7 +190,7 @@ const DEPTH_FOR_WIDTH: f32 = 1.6;
 /// The shader's `tuning.w`: [`OCCLUDER_DEPTH`] in units of surface
 /// thickness per unit of reversed depth. With an infinite reversed
 /// projection a pixel at `z` metres has the depth `near / z`, so `depth`
-/// metres are `depth / (thickness Ã— z)` units, `depth Ã— d / (thickness Ã—
+/// metres are `depth / (thickness × z)` units, `depth × d / (thickness ×
 /// near)`; 0 (Bend's shell) without a usable near plane.
 pub(crate) fn occluder_units(depth: f32, near: f32) -> f32 {
     if near > 0.0 && depth > 0.0 {
@@ -202,7 +203,7 @@ pub(crate) fn occluder_units(depth: f32, near: f32) -> f32 {
 /// The shader's `caster.x`: the depth of a caster for each pixel of its
 /// width along the ray ([`DEPTH_FOR_WIDTH`]), in units of surface thickness,
 /// through a lens whose pixel is `pixel` metres high a metre away ([`lens`]).
-/// A pixel at `z` metres is `pixel Ã— z` metres high and a unit `thickness Ã—
+/// A pixel at `z` metres is `pixel × z` metres high and a unit `thickness ×
 /// z` metres deep: the distance drops out.
 pub(crate) fn caster_width(pixel: f32) -> f32 {
     let width = DEPTH_FOR_WIDTH * pixel.abs() / SURFACE_THICKNESS;
@@ -1203,7 +1204,7 @@ mod tests {
     const FAR_LIGHT: f32 = 1_048_576.0;
 
     /// The clip height of the direction straight up through a level view of
-    /// 60Â° (cot 30Â°): the sun overhead as mouselook starts.
+    /// 60° (cot 30°): the sun overhead as mouselook starts.
     const STRAIGHT_UP: f32 = 1.732_050_8;
 
     fn coverage(light: [f32; 4], w: i32, h: i32) -> (usize, DispatchList) {
@@ -1363,11 +1364,10 @@ mod tests {
         // up to the workgroup memory the shader has
         assert_eq!(samples(8.0), (480, 32));
         assert_eq!(samples(20.0), (MAX_SAMPLE_COUNT, 32));
-        // the tiles' guard band covers the samples and the filter
-        // (the rays at their longest, the bilinear read, the filter's 2
-        // pixels, then what its
-        // second pass spreads: 7 pixels for a march of 60, over the three
-        // passes of this one, for marches of 60, 120 and 240)
+        // the tiles' guard band covers the samples and the filter: the rays at
+        // their longest, the bilinear read, the filter's 2 pixels, then what
+        // its second pass spreads (7 pixels for a march of 60; three passes at
+        // this scale, for marches of 60, 120 and 240)
         assert_eq!(tile_reach(true, 1.0), 300 + 1 + 2 + 7);
         assert_eq!(tile_reach(true, 4.0), 1200 + 1 + 2 + 49);
     }
