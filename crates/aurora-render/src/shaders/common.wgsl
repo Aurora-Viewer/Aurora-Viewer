@@ -195,6 +195,9 @@ struct Frame {
     // `light_projectors` (x: lights 0..31, y: lights 32..63)
     projectors: array<ProjectorLight, 64>,
     light_projectors: vec4<u32>,
+    // the share of its shadow light i casts in the traced share, four to an
+    // element (lamp_casters.rs); read with LOCAL_TRACED only
+    light_casts: array<vec4<f32>, 16>,
     // shadow maps of the projectors within the configured budget: world to the
     // clip space of each, its light (-1: none), and what it leaves unlit
     // of its shadows (1 - fade)
@@ -2237,9 +2240,9 @@ const BLEND_SCREEN_DEPTH: u32 = 0x10000u;
 const SPECULAR_AA: u32 = 0x8000u;
 // The point lights' share is traced (common.wgsl `local_share`).
 const LOCAL_TRACED: u32 = 0x1000000u;
-// With it: how many of the frame's first lights the share is of, less one,
-// in these bits (Preferences' lamps, 1 to 64, rt_shadows.rs `traced_count`;
-// the others are not shadowed), and whether the projectors' beams take it
+// With it: how many of the frame's first lights hold those the share is of,
+// less one, in these bits (lamp_casters.rs `listed`; `light_cast` tells which
+// of them, and the others are not shadowed), and whether the projectors' beams take it
 // (`projector_at`). The bits above LOCAL_TRACED: those below are flags
 // (types.rs `the_flags_of_the_light_mode_word_share_no_bit`).
 const TRACED_LIGHTS_SHIFT: u32 = 25u;
@@ -2754,16 +2757,20 @@ fn traced_mode(bits: u32) -> bool {
     return TRACE_PATH && (frame_light_mode_w() & bits) != 0u;
 }
 
-// Whether light `i` of the frame is one the traced share is of.
-fn light_traced(i: i32) -> bool {
-    return u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
+// How much of its shadow light `i` of the frame casts in the traced share: 0
+// for a light the share is not of, less than 1 while its shadow comes or goes
+// (lamp_casters.rs). The tracer weighs the light by as much (rt_shadows.rs
+// `shadow_casters`), so the two add up to the light's own.
+fn light_cast(i: i32) -> f32 {
+    let listed = u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
+    return select(0.0, frame.light_casts[i >> 2u][i & 3], listed);
 }
 
 // Point light `i` of the frame with its colour times `share` (local_share),
-// if the share is of it.
+// by as much as the share is of it.
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     var lt = frame.lights[i];
-    let s = select(vec3<f32>(1.0), share, light_traced(i));
+    let s = mix(vec3<f32>(1.0), share, light_cast(i));
     lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * s, lt.color_falloff.w);
     return lt;
 }
@@ -3936,7 +3943,7 @@ fn softbox_prepare(world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>, mirrored
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let light = frame.projectors[i].params.z;
         let slot = frame.projectors[i].tex.y;
-        if (light <= 0.0 || slot == 0u || (traced && light_traced(i))) {
+        if (light <= 0.0 || slot == 0u || (traced && light_cast(i) >= 1.0)) {
             continue;
         }
         // out of reach, or beside the beam (a little more than it, since the
@@ -4074,14 +4081,20 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     let c = projector_diffuse(slot, uv, clamp((l_dist - pj.origin.w) / pj.dir.w, 0.0, 1.0));
     // the beam is shadowed, the ambiance is not (spotLightF): by the traced
     // lights' tint where it is traced (rt_lights.wgsl, which draws the
-    // projectors with the point lights), by its shadow map elsewhere
+    // projectors with the point lights), by its shadow map elsewhere, by
+    // both while its traced shadow comes or goes (`light_cast`)
+    var traced = 0.0;
+    if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u) {
+        traced = light_cast(i);
+    }
     var beam = vec3<f32>(1.0);
-    if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u && light_traced(i)) {
-        beam = local_share(frag);
-        at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
-    } else {
+    if (traced < 1.0) {
         at.shadow = projector_shadow(i, world_pos, n);
         beam = vec3<f32>(at.shadow);
+    }
+    if (traced > 0.0) {
+        beam = mix(beam, local_share(frag), traced);
+        at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     at.color = lt.color_falloff.rgb * c.rgb * c.a * beam;
     at.ambiance = pj.params.y;

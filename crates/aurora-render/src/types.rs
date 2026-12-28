@@ -4444,7 +4444,7 @@ mod tests {
         }
         assert_eq!(sharing_a_bit(&flags), []);
         // the traced lights' count, a number in the word's top bits, takes
-        // none of theirs either (common.wgsl `light_traced`)
+        // none of theirs either (common.wgsl `light_cast`)
         let common = crate::common_wgsl();
         let number = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");
