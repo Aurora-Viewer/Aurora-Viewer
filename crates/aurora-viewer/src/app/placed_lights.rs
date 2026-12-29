@@ -68,6 +68,14 @@ enum Shine {
     Kept,
 }
 
+/// Which lights shine: with the photo mode, the Avatar Studio or their window
+/// `open`, all of those around, else those kept on. The Director's track and
+/// films (`directed`) show the world as it is: what is open beside them does
+/// not count, and a light put there for a photo stays out.
+fn shine(open: bool, directed: bool) -> Shine {
+    if open && !directed { Shine::All } else { Shine::Kept }
+}
+
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
@@ -80,23 +88,33 @@ impl App {
         self.viewfinder_on() || self.avatar_studio.active
     }
 
-    /// The studio lights that shine now, of those around. None in the
-    /// Director's track and films.
+    /// The Director plays its track, or a film is being made.
+    fn placed_directed(&self) -> bool {
+        self.director_playing() || self.director_filming()
+    }
+
+    /// The studio lights that shine now, of those around ([`shine`]).
     fn placed_shine(&self) -> Option<Shine> {
-        let directed = self.director_playing() || self.director_filming();
-        if !self.in_world() || directed || self.placed_locked() {
+        if !self.in_world() || self.placed_locked() {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(if open { Shine::All } else { Shine::Kept })
+        Some(shine(open, self.placed_directed()))
+    }
+
+    /// What edits them over the scene, the handles and the choice of a
+    /// texture, has its place: their page is shown and they shine. Not over
+    /// the Director's track nor a film, which would have it in its picture.
+    fn placed_editing(&self) -> bool {
+        self.placed_page() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// "Only studio lights" holds: the world's lights, prims' and worn, are
     /// left out of the frame, with a studio light placed or without. In the
     /// Avatar Studio, the stage's own lamps and its daylight
-    /// (`avatar_studio::sky`).
+    /// (`avatar_studio::sky`). The Director's track and films keep them.
     pub(super) fn placed_only(&self) -> bool {
-        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some()
+        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// The studio's spots and softboxes cast shadows: the photo's shadows in
@@ -269,7 +287,7 @@ impl App {
     /// The picker of a spot's texture, over the viewfinder, the Avatar Studio
     /// or the world.
     pub(super) fn placed_texture_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        let page = self.placed_page() && self.placed_shine().is_some();
+        let page = self.placed_editing();
         let ui = &mut self.snapshots.ui;
         ui.placed_texture
             .show(ctx, p, &mut self.world, &self.ui_images, &mut ui.placed, page);
@@ -324,7 +342,7 @@ impl App {
     /// The Poser's handles come first while it poses.
     pub(super) fn placed_handles(&mut self, ctx: &egui::Context, p: &Palette, projector: &Projector) {
         let posing = self.ik_editor.open && self.ik_editor.posing();
-        let page = self.placed_page() && self.placed_shine().is_some() && !posing;
+        let page = self.placed_editing() && !posing;
         let Some(stage) = self.placed_on().filter(|_| page) else {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
@@ -761,6 +779,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A light kept on shines at any time, films included; another one while
+    /// its page may be open, and never in a film.
+    #[test]
+    fn a_film_has_the_lights_kept_on_alone() {
+        assert_eq!(shine(true, false), Shine::All);
+        for (open, directed) in [(false, false), (false, true), (true, true)] {
+            assert_eq!(shine(open, directed), Shine::Kept, "open {open}, directed {directed}");
+        }
+    }
 
     /// A light left on in another place is no change to the reflections, and
     /// one when it is turned off from afar.
