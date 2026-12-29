@@ -22,6 +22,8 @@ pub enum Unavailable {
     /// An RLVa restriction holds the camera: a second one would get around
     /// it (no side route around a restriction).
     Restricted,
+    /// Its renderer draws VTuber mode's picture for OBS.
+    Streaming,
 }
 
 /// What the window shows this frame.
@@ -89,6 +91,7 @@ impl SecondCameraUi {
                         Unavailable::NoAvatar => aurora_i18n::tr!("second-camera-no-avatar"),
                         Unavailable::Mouselook => aurora_i18n::tr!("second-camera-mouselook"),
                         Unavailable::Restricted => aurora_i18n::tr!("second-camera-restricted"),
+                        Unavailable::Streaming => aurora_i18n::tr!("second-camera-streaming"),
                     };
                     let inner = rect.shrink(24.0);
                     ui.put(

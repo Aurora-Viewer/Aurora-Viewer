@@ -284,6 +284,11 @@ impl FilmReads {
         }
     }
 
+    /// How many copies are on their way.
+    pub fn on_their_way(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Some readback is on its way: the device is to be polled.
     pub fn busy(&self) -> bool {
         self.pending.iter().any(|p| p.mapping)

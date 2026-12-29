@@ -280,6 +280,7 @@ mod hover_pick;
 mod legacy_lists;
 mod texture_picker;
 mod typing_pointer;
+mod vtuber;
 mod window_drag_cursor;
 use folders::bind_chat_log_folder;
 mod admin_status;
@@ -1628,6 +1629,10 @@ pub struct App {
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
+    /// VTuber mode: the webcam's tracking and its pose (vtuber/).
+    vtuber: crate::vtuber::Vtuber,
+    /// VTuber mode's window opened Avatar Studio once.
+    vtuber_studio_asked: bool,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -3155,6 +3160,8 @@ impl App {
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
+            vtuber: Default::default(),
+            vtuber_studio_asked: false,
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -4815,6 +4822,11 @@ impl App {
         self.animation_explorer_ui = Default::default();
         self.animation_explorer = Default::default();
         self.avatar_render_settings_ui = Default::default();
+        // the webcam and the microphone are let go with the session: the
+        // login screen skips the frame step that would stop them
+        self.vtuber.close();
+        self.panels.vtuber = false;
+        self.vtuber_studio_asked = false;
         self.blender_live.stop();
         self.clear_blender_preview();
         self.blender_live.reset();
@@ -14555,6 +14567,7 @@ impl App {
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
             self.outfit_portrait_pose();
+            self.vtuber_pose(dt);
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
                 self.scene.ik_edit = Default::default();
@@ -16049,7 +16062,7 @@ impl App {
             // the photo's isolation, "show only" on an empty background
             cutout: self.world.photo_isolation.empty_background(),
             // (the Director's green screen, in place of the checkerboard)
-            cutout_key: self.director_key_color(),
+            cutout_key: self.director_key_color().or_else(|| self.vtuber_key()),
             // (a film recorded with its transparency)
             cutout_alpha: self.director_cutout_alpha(),
             // rain or snow: the drops pass draws either
@@ -17277,6 +17290,7 @@ impl App {
             gfx.renderer
                 .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
+        self.vtuber_camera_pictures(std::mem::take(&mut gfx.renderer.second_pictures));
         self.window_hidden.presented(stats.presented);
         self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
@@ -17357,7 +17371,7 @@ impl App {
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed || self.director_filming(),
+            timed || self.director_filming() || self.vtuber_camera_on(),
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
@@ -17368,7 +17382,7 @@ impl App {
             self.seen_in_front(),
             self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
             timed,
-            self.director_filming(),
+            self.director_filming() || self.vtuber_camera_on(),
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
@@ -24721,6 +24735,7 @@ impl App {
                 timed!("show_imports", self.show_imports(&ctx, &p));
                 timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
                 timed!("show_blender_live", self.show_blender_live(&ctx, &p));
+                timed!("show_vtuber", self.show_vtuber(&ctx, &p));
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
                 let mut open = self.panels.inventory;

@@ -331,7 +331,7 @@ impl Exposure {
             &wgpu::util::BufferInitDescriptor {
                 label: Some("auto exposure state"),
                 contents: bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0]),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             },
         );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -503,6 +503,13 @@ impl Exposure {
             self.log(encoder, now);
         }
         eased
+    }
+
+    /// Take the exposure `other` (a renderer of the same device) stands at,
+    /// for a frame that holds its own: one that never measured any holds 0,
+    /// a black picture.
+    pub(crate) fn follow(&self, encoder: &mut wgpu::CommandEncoder, other: &Exposure) {
+        encoder.copy_buffer_to_buffer(&other.state, 0, &self.state, 0, STATE_BYTES);
     }
 
     /// The exposure's state on the GPU, the whole exposure at

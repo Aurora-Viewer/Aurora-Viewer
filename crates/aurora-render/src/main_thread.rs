@@ -629,6 +629,9 @@ pub struct Renderer {
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The second camera's pictures read back (`SecondViewJob::read_back`),
+    /// oldest first: the caller takes them.
+    pub second_pictures: Vec<crate::FilmFrame>,
     /// The window's present gate, for the next frame to take
     /// ([`Renderer::set_present_gate`]).
     present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
@@ -1281,6 +1284,7 @@ impl Renderer {
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
             second_view: None,
+            second_pictures: Vec::new(),
             present_gate: None,
             lost,
             _fault_report: fault_report,
@@ -2077,6 +2081,7 @@ impl Renderer {
         }
         self.films_answered += r.films.len() as u64;
         self.films.append(&mut r.films);
+        self.second_pictures.append(&mut r.second_pictures);
         // (before the owners send them again: a texture given a layer of
         // its own by that frame shows the loading grey meanwhile, not what
         // an earlier texture left in the layer)

@@ -27,6 +27,7 @@ mod avatar_studio;
 mod blender_live;
 #[cfg(any(windows, target_os = "linux"))]
 mod dlss_install;
+mod vtuber;
 // Bug report form, disabled for now: "Report a bug" (login screen, top bar,
 // crash window) opens GitHub's issue chooser in the browser instead
 // (`links::NEW_ISSUE`). Its code stays in the tree, out of the build

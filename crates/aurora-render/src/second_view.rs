@@ -36,6 +36,11 @@ pub struct SecondViewJob {
     /// from its own eye): the main camera's, flown far off, took the rain
     /// and snow from a second camera still near my avatar.
     pub fall_seen: f32,
+    /// Read the picture back too (`Renderer::second_pictures`), for a caller
+    /// that hands it to another program (VTuber mode's camera for OBS). Never
+    /// waited for: it comes a few frames later, or not at all while the ones
+    /// before it are still on their way.
+    pub read_back: bool,
 }
 
 /// Most pixels the picture is drawn with (2560 x 1440): up to that, the

@@ -971,3 +971,6 @@ menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey ava
 prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
 prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when minimised
 prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures
+vtuber-recenter = Recentre
+vtuber-vmc-bones = If your avatar stands bent while you keep still, set your tracking app to send normalised bones (the VRM 1.0 normalised pose): Aurora reads each rotation as movement away from a neutral rest.
+vtuber-obs-key = To remove the background, add a "Chroma Key" filter to that source. Keep Aurora open: minimised, the picture stands still.

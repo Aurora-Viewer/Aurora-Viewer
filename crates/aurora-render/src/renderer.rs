@@ -4246,6 +4246,31 @@ struct SecondView {
     target_backoff: crate::gpu_alloc::Backoff,
     /// Frames since the last one that asked for the view.
     idle: u32,
+    /// Its pictures on their way back (`SecondViewJob::read_back`).
+    reads: crate::film_readback::FilmReads,
+}
+
+impl SecondView {
+    /// Copy the picture just drawn for the caller, when fewer than
+    /// `LIVE_FILM_FRAMES` are still on their way: a GPU that is behind drops
+    /// pictures, it does not queue them.
+    fn read_back(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tag: u64) {
+        let Some(target) = &self.target else { return };
+        if self.reads.on_their_way() >= crate::film_readback::LIVE_FILM_FRAMES {
+            return;
+        }
+        let bgra = matches!(
+            target.texture.format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("second camera read back"),
+        });
+        self.reads.begin(Some(tag));
+        self.reads.encode(device, &mut encoder, &target.texture, bgra, false, true);
+        queue.submit([encoder.finish()]);
+        self.reads.map();
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -15423,6 +15448,8 @@ impl Backend {
             // (`render` fills it once the windows outside are drawn)
             outside: Vec::new(),
             films,
+            // (`render_frame` fills it once the second camera has drawn)
+            second_pictures: Vec::new(),
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
             spent,
@@ -16209,6 +16236,7 @@ impl Backend {
             packet
         };
         let mut packet = packet;
+        let read_back = packet.second_view.is_some_and(|job| job.read_back).then_some(packet.index);
         let second = self.second_view_packet(&mut packet);
         let result = self.render_view(packet);
         // (a frame the headset skipped between those it draws: its session
@@ -16221,7 +16249,15 @@ impl Backend {
             },
             _ => result,
         };
-        self.render_second_view(second);
+        let mut result = result;
+        self.render_second_view(second, read_back);
+        if let Some(second) = &mut self.second {
+            if second.reads.busy() {
+                self.lost.poll(&self.device);
+            }
+            result.second_pictures = second.reads.answers();
+            second.reads.let_go();
+        }
         result
     }
 
@@ -16274,7 +16310,7 @@ impl Backend {
         frame_is_slow(self.last_frame_ms)
     }
 
-    fn render_second_view(&mut self, packet: Option<FramePacket>) {
+    fn render_second_view(&mut self, packet: Option<FramePacket>, read_back: Option<u64>) {
         let Some(mut packet) = packet else {
             if let Some(second) = &mut self.second {
                 second.idle += 1;
@@ -16326,6 +16362,7 @@ impl Backend {
                         target: None,
                         target_backoff: Default::default(),
                         idle: 0,
+                        reads: Default::default(),
                     }));
                     if refused {
                         let size = [packet.surface.width, packet.surface.height];
@@ -16380,12 +16417,24 @@ impl Backend {
         if second.backend.probes.share_cubes(&self.probes) {
             second.backend.remake_frame_groups();
         }
+        // (Avatar Studio, a cut-out view: the exposure is held, and the second
+        // renderer may never have measured one)
+        if packet.params.exposure_lock || packet.params.cutout {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("second camera exposure"),
+            });
+            second.backend.exposure.follow(&mut encoder, &self.exposure);
+            self.queue.submit([encoder.finish()]);
+        }
         let _ = second.backend.render_view(packet);
         // (a renderer waiting to be made again has tried nothing: its
         // refusal is not one more of this size)
         if second.backend.oom.targets && !second.backend.remake {
             self.second_view_refused("the renderer's targets", size);
         } else {
+            if let Some(tag) = read_back {
+                second.read_back(&self.device, &self.queue, tag);
+            }
             self.second_budget.accepted();
         }
     }

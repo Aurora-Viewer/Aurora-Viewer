@@ -1129,6 +1129,28 @@ changed: rewritten in WGSL and Rust.
   (<https://github.com/AlchemyViewer/pnj2k>) gives: Copyright (c) 2026 Rye
   (MIT OR Apache-2.0, used here under Apache-2.0).
 
+## MediaPipe models
+
+VTuber mode's tracking (`crates/aurora-vtuber`) runs Google's MediaPipe
+models, under the Apache License, Version 2.0
+(<http://www.apache.org/licenses/LICENSE-2.0>), Copyright 2023 The
+MediaPipe Authors. They come unchanged from Google's model files
+(`storage.googleapis.com/mediapipe-models`: face_landmarker,
+hand_landmarker, pose_landmarker_full, float16), converted from TFLite to
+ONNX with tf2onnx: `face_detector`, `face_landmarks_detector`,
+`face_blendshapes`, `hand_detector`, `hand_landmarks_detector`,
+`pose_landmarks_detector` (`crates/aurora-vtuber/models`). The pipeline follows MediaPipe's graphs
+(anchors, crops, landmark projection; Apache-2.0), rewritten in Rust.
+
+## OBS Studio's virtual camera
+
+VTuber mode's camera for OBS (`crates/aurora-vtuber/src/virtual_camera.rs`)
+writes pictures for the virtual camera that OBS Studio installs. The layout
+of the shared memory follows OBS Studio's
+[shared-memory-queue.c](https://github.com/obsproject/obs-studio/blob/master/shared/obs-shared-memory-queue/shared-memory-queue.c)
+(GPL-2.0-or-later, the OBS Studio contributors), written again in Rust. No
+part of OBS Studio is distributed with Aurora.
+
 ## MIT notices
 
 The code and data below are under the MIT License. Their copyright notices

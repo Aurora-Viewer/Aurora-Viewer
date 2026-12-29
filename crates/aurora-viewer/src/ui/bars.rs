@@ -2173,6 +2173,9 @@ fn build_menu(
     ) {
         *action = run_command(ui.ctx(), "avatar_studio", panels);
     }
+    if menu::command(ui, p, "vtuber-title").check("mood-smile-filled", aurora_i18n::tr!("vtuber-title"), panels.vtuber, true) {
+        *action = run_command(ui.ctx(), "vtuber", panels);
+    }
     if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {
         *action = BarAction::Poser;
     }
@@ -3270,6 +3273,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "gestures" => toggle("gestures", &mut panels.gestures),
         "appearance" => toggle("appearance", &mut panels.appearance),
         "avatar_studio" => panels.avatar_studio = !panels.avatar_studio,
+        "vtuber" => panels.vtuber = !panels.vtuber,
         "ao" => toggle("ao", &mut panels.ao),
         "ao_mini" => return BarAction::ToggleAoMini,
         "minimap" => panels.minimap = !panels.minimap,
@@ -3428,6 +3432,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "money_tracker" => panels.money_tracker,
         "experiences" => panels.experiences,
         "avatar_studio" => panels.avatar_studio,
+        "vtuber" => panels.vtuber,
         "ao_mini" => panels.ao_mini,
         "minimap" => panels.minimap,
         "worldmap" => panels.world_map,

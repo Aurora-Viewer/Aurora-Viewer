@@ -5165,6 +5165,10 @@ To check with these scenarios:
 | `AURORA_DEMO_GROUND_SIT=float\|sink\|kneel\|squat` | A custom ground sit baked too high or too low; append `-off` for the uncorrected pose |
 | `AURORA_DEMO_AO=<mode>` | Offline AO manager, compact toolbar controls and movement scenarios |
 | `AURORA_DEMO_ANIMESH=1` | Animated objects (animesh); `points`: a bar rigged to an attachment point the animation turns; `far`: an animesh carried far by its animation and one worn far from its point |
+| `AURORA_DEMO_VTUBER=<video file>` | VTuber mode opens with Avatar Studio and tracks the video as if it were the webcam (green background, head and shoulders) |
+| `AURORA_DEMO_VTUBER_SOURCE=vmc` | With `AURORA_DEMO_VTUBER`, the tracking source for that run (never saved): a VMC app on the setting's port (39539) |
+| `AURORA_DEMO_VTUBER_PAGE=movement\|mouth\|stream` | With `AURORA_DEMO_VTUBER`, the page its window opens on (Tracking without it) |
+| `AURORA_DEMO_VTUBER_CAMERA=1` | With `AURORA_DEMO_VTUBER`, the avatar's picture is sent to OBS's virtual camera from the start (Windows, OBS Studio installed, its own virtual camera off) |
 | `AURORA_DEMO_BLENDER_LIVE=1\|objects\|static\|static-hud\|static-attached\|static-detached\|static-linked\|static-linked-child\|static-linked-hud\|static-linked-attached\|static-linked-detached\|static-derez-closed\|static-repaint\|warnings\|static-linked-menu\|static-linked-hud-menu\|upload\|lods\|sleeves\|fit-lab\|fit-lab-walk\|fit-lab-sit\|fit-lab-sit-stand\|fit-lab-clip\|fit-lab-range\|fit-lab-pose-<name>\|shape\|shape-readonly\|shape-apply\|plugins\|installer-choose\|installer-check\|installer-install\|installer-done\|installer-error` | Local Blender bridge, static object placement, LOD import, shape transfer and installer feedback |
 | `AURORA_DEMO_BLENDER_LIVE_TAB=avatar\|setup\|quick-look\|sweep` | Opens the LiveMesh window of the Blender demo on that tab, the selected row opened, or a row's update sweep |
 | `AURORA_DEMO_BLENDER_LIVE_PROGRAM=blender\|maya\|unnamed` | The LiveMesh demo's plug-in connected, naming Blender 4.5 or Maya 2025, or an older plug-in that names nothing |

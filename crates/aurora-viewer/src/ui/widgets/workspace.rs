@@ -718,6 +718,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "controls" | "camera_controls" | "camera_controls_small" => "video-filled",
         "director" => "movie",
         "second_camera" => "device-cctv-filled",
+        "vtuber" => "mood-smile-filled",
         "movement_controls" => "walk",
         "camera_position" => "adjustments-horizontal-filled",
         "display_name" => "id-filled",
