@@ -3673,14 +3673,16 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 #[test]
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
-    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // A row not translated yet is in English: its word is the English one.
+    let hint = aurora_i18n::tr!("ui-options-chat-people-look-hint");
+    let query = if hint == aurora_i18n::text_in("en", "ui-options-chat-people-look-hint") {
+        aurora_i18n::text_in("en", "ui-options-aurora-compact")
+    } else {
+        aurora_i18n::tr!("ui-options-aurora-compact")
+    };
     // The new row itself answers the search (the page already had other
     // rows naming "compact", so the page's hit count alone proves nothing).
-    let row = format!(
-        "{} {}",
-        aurora_i18n::tr!("ui-options-chat-people-look"),
-        aurora_i18n::tr!("ui-options-chat-people-look-hint")
-    );
+    let row = format!("{} {hint}", aurora_i18n::tr!("ui-options-chat-people-look"));
     assert!(cx::found(&row, &cx::words(query)), "{row}");
     // How many of the page's other rows share the word depends on the
     // language ("compacts" does not start with "compacte" in French): the

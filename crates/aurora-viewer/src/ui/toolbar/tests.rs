@@ -1401,7 +1401,7 @@ impl Bench {
 
     /// The window's tile of `command`, filtered to the top of the grid.
     fn tile_rect(&mut self, command: &str) -> Rect {
-        self.state.search = command.into();
+        self.state.search = catalogue::find(command).map_or_else(|| command.into(), |tool| tool.label().into());
         self.frame(vec![]);
         self.frame(vec![]);
         self.ctx

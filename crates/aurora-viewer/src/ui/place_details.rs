@@ -802,8 +802,9 @@ mod tests {
     use glam::Vec3;
 
     /// The standalone window's bar in each Places style: the Legacy style
-    /// keeps its plain Teleport and Map (108 and 85 wide, 3 apart), Aurora's
-    /// look sizes its 26 px action buttons to their labels.
+    /// keeps its plain Teleport and Map (108 and 85 wide or as wide as a
+    /// longer label, 3 apart), Aurora's look sizes its 26 px action buttons
+    /// to their labels.
     #[test]
     fn window_buttons_follow_the_places_style() {
         use crate::world::landmarks::Landmarks;
@@ -829,10 +830,17 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 layer = ui.layer_id();
                 fits = [
-                    (aurora_i18n::tr!("common-teleport-3"), "location-filled"),
-                    (aurora_i18n::tr!("common-map"), "map"),
+                    (aurora_i18n::tr!("common-teleport-3"), "location-filled", 108.0f32),
+                    (aurora_i18n::tr!("common-map"), "map", 85.0),
                 ]
-                .map(|(label, icon)| widgets::action_button_fit(ui, icon, label))
+                .map(|(label, icon, legacy)| {
+                    if aurora {
+                        return widgets::action_button_fit(ui, icon, label);
+                    }
+                    let font = egui::FontId::proportional(12.0);
+                    let text = ui.painter().layout_no_wrap(label.into(), font, p.ink).size().x;
+                    legacy.max(text + 2.0 * ui.spacing().button_padding.x)
+                })
                 .to_vec();
                 window_buttons(ui, &p, &world, &place, aurora, &mut Vec::new());
             });
@@ -849,9 +857,9 @@ mod tests {
             (rects, fits)
         };
 
-        let (legacy, _) = bar(false);
+        let (legacy, fits) = bar(false);
         let widths: Vec<f32> = legacy.iter().map(|r| r.width()).collect();
-        assert_eq!(widths, [108.0, 85.0]);
+        assert_eq!(widths, fits);
         assert_eq!(legacy[1].min.x - legacy[0].max.x, 3.0);
 
         let (aurora, fits) = bar(true);

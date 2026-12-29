@@ -967,6 +967,8 @@ mod tests {
         kit.show_contacts_tab = true;
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
         frames.ctx.set_pixels_per_point(scale);
+        // as the theme: a long title takes no drag for its text
+        frames.ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
         crate::ui::widgets::place_floater(&frames.ctx, "conversations", egui::pos2(520.0, 40.0), egui::vec2(700.0, 650.0));
         crate::ui::widgets::place_floater(&frames.ctx, &floater_id(Some(JANE)), egui::pos2(40.0, 60.0), DEFAULT_SIZE);
         for _ in 0..4 {

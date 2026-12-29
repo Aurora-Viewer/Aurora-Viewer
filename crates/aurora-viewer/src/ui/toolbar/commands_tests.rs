@@ -3621,15 +3621,17 @@ fn compact_drawer_settings_stay_above_the_panel_and_edit_name_and_inherited_disp
     bench.frame(vec![egui::Event::Text("Tools".into())]);
     assert_eq!(bench.settings.left[0].tooltip, "Tools");
     let mode_label = super::mode_rows()[1].2;
-    scroll_window_to(&mut bench, mode_label);
-    let contents = menu_point(&bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    // the last choice of that name above the next heading: the block's own
+    // button has one of the same name in Japanese
+    let next = scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-block-fixed-options"));
     let choice = bench
         .text
         .iter()
-        .find(|(text, rect)| text == mode_label && rect.center().y > contents.y)
-        .expect("icon-only radio")
-        .1
-        .center();
+        .filter(|(text, rect)| text == mode_label && rect.center().y < next.y)
+        .map(|(_, rect)| rect.center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("icon-only radio");
     bench.pointer(choice, Some(true));
     bench.pointer(choice, Some(false));
     assert_eq!(bench.settings.drawers[&id].mode, ButtonMode::IconsOnly);
@@ -4507,8 +4509,9 @@ fn native_aurora_menu_drags_append_beyond_existing_top_buttons() {
                 .read_response(bars::tool_button_id("location_bar"))
                 .expect("existing top button")
                 .rect;
+            // right of the open menu, as wide as its longest entry
             let target = if classic {
-                bar.center()
+                bar.lerp_inside(Vec2::new(0.75, 0.5))
             } else {
                 egui::pos2(bar.right() + 24.0, bar.center().y)
             };

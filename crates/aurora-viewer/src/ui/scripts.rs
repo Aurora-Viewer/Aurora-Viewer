@@ -1655,7 +1655,8 @@ mod tests {
                 search_inline: inline,
                 ..Default::default()
             };
-            super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 100.0), Vec2::new(900.0, 650.0));
+            // wide enough for the inline search in every language
+            super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 100.0), Vec2::new(1200.0, 650.0));
             for _ in 0..4 {
                 frame_settings(&ctx, &mut editors, &mut settings, vec![]);
             }
