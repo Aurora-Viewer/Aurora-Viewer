@@ -32,7 +32,7 @@ use super::{
     ByteLimited, ClassifiedEdit, PictureSlot, ProfileAction, Publish, TAB_CLASSIFIEDS, TabCtx, Window, classified_of, fit_utf8, new_pick,
 };
 use crate::theme::Palette;
-use crate::ui::widgets::{self, flat_button};
+use crate::ui::widgets::{self, ChoiceList as _, flat_button};
 use crate::world::World;
 use aurora_net::profile::{MINIMUM_PRICE_FOR_LISTING, classified_flags, location_text};
 use aurora_net::{ClassifiedInfo, NetCommand};
@@ -482,9 +482,9 @@ fn fields(
             .width(ui.available_width())
             .truncate()
             .selected_text(world.classified_category(e.category))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (id, name) in world.classified_categories() {
-                    ui.selectable_value(&mut e.category, id, name);
+                    widgets::choice_value(ui, &mut e.category, id, name);
                 }
             });
     });
