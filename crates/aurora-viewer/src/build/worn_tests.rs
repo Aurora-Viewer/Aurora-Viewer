@@ -300,6 +300,32 @@ fn what_we_wear_is_selectable_as_an_attachment_and_so_are_other_avatars_things_b
     assert!(!worn_by_other(&world, root) && !worn_by_other(&world, child));
 }
 
+/// LLSelectMgr::canSelectObject: "Can't select orphans". An attachment whose
+/// avatar has not arrived yet, or a linked prim whose root has not, cannot
+/// be selected, nor opened from a right click; it can once its parent comes.
+#[test]
+fn an_orphan_is_not_selectable_until_its_parent_arrives() {
+    let mut world = world();
+    let hat = local(&world, 9100);
+    let (root, child) = worn(&world);
+    let wearer = world.objects.get(hat).unwrap().parent_id;
+    let our_root = world.objects.get(child).unwrap().parent_id;
+    assert!(selectable(&world, hat) && selectable(&world, child));
+    // the parents' local ids point at nothing yet
+    world.objects.get_mut(hat).unwrap().parent_id = 0x7fff_0001;
+    world.objects.get_mut(child).unwrap().parent_id = 0x7fff_0002;
+    for (name, idx) in [("another avatar's attachment", hat), ("our worn object's linked prim", child)] {
+        assert!(!selectable(&world, idx), "{name}");
+        assert!(!selectable_within(&world, idx), "{name}");
+        assert!(!menu_selectable(&world, idx, true), "{name}");
+    }
+    // what still hangs from a known avatar stays selectable
+    assert!(selectable(&world, root));
+    world.objects.get_mut(hat).unwrap().parent_id = wearer;
+    world.objects.get_mut(child).unwrap().parent_id = our_root;
+    assert!(selectable(&world, hat) && selectable(&world, child), "once the parent is known");
+}
+
 #[test]
 fn another_avatars_attachment_stays_locked_whatever_rights_the_simulator_reports() {
     use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
