@@ -10,11 +10,16 @@ use uuid::Uuid;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Preferences(Page, usize),
-    Teleport { asset: Uuid, name: String },
+    Teleport {
+        asset: Uuid,
+        name: String,
+    },
     ShowOnMap(Uuid),
     TeleportHome,
     LogOut,
     Environment(super::environment::EnvAction),
+    /// The toggle of its field: `Settings::command_search_menus`.
+    ShowMenus(bool),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -25,6 +30,8 @@ pub(crate) struct Sources<'a> {
     pub environments: Option<&'a crate::world::env_select::SettingsCatalog>,
     /// Of the inventory they were read from (`Inventory::generation`).
     pub generation: u64,
+    /// Its menus show while nothing is typed (`Settings::command_search_menus`).
+    pub menus: bool,
 }
 
 /// The palette's width, wider than a menu so that long paths stay readable.
@@ -172,12 +179,14 @@ impl CommandSearch {
     ) -> (BarAction, Option<Action>) {
         let mut bar = BarAction::None;
         let mut action = None;
+        let mut menus = sources.menus || demo_menus();
+        let shown = menus;
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             menu::fixed_width(ui, width, |ui| {
-                menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
+                menu::searchable_with_toggle(ui, p, tr!("command-search-title"), true, Some(&mut menus), |ui| {
                     bars::main_menus(ui, p, panels, status, &mut bar, true);
                     preferences(ui, p, &mut action);
                     if let Some(catalog) = sources.environments {
@@ -190,6 +199,9 @@ impl CommandSearch {
             });
         });
         ask_first(&mut bar, &mut action);
+        if menus != shown {
+            action = Some(Action::ShowMenus(menus));
+        }
         if !self.open {
             // a click that chose no row closed it from outside
             // (`PopupCloseBehavior::CloseOnClickOutside`); a row in a
@@ -211,10 +223,10 @@ impl CommandSearch {
         let Some(query) = demo_query().filter(|query| !matches!(*query, "closed" | "off")) else {
             return;
         };
-        let (query, run) = [",run", ",confirm"]
+        let (query, run) = [",run", ",confirm", ",menus"]
             .into_iter()
             .find_map(|suffix| query.strip_suffix(suffix))
-            .map_or((query, false), |q| (q, true));
+            .map_or((query, false), |q| (q, !demo_menus()));
         match frame {
             620 => self.open = true,
             630 => input.events.push(egui::Event::Text(query.to_owned())),
@@ -233,6 +245,11 @@ impl CommandSearch {
 pub(crate) fn demo_query() -> Option<&'static str> {
     static QUERY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     QUERY.get_or_init(|| std::env::var("AURORA_DEMO_COMMAND_SEARCH").ok()).as_deref()
+}
+
+/// `,menus`: the menus show under the empty field, for this run only.
+fn demo_menus() -> bool {
+    demo_query().is_some_and(|query| query.ends_with(",menus"))
 }
 
 pub(crate) fn demo_confirm() -> bool {
@@ -473,7 +490,7 @@ mod tests {
             let last = rows.iter().find(|(name, _)| name == "Kelpmere 79").expect("the last row, lit");
             assert!(palette.contains_rect(last.1), "{font}: {last:?} in {palette:?}");
 
-            let height = 360.0 * font;
+            let height = 320.0 * font;
             let (palette, rows, row) = searched(height, font, "kelpmere", &[]);
             assert!(palette.bottom() <= height, "{font}: {palette:?}");
             assert!(
@@ -510,6 +527,163 @@ mod tests {
             }
             assert!((height / row - most).abs() < 0.01, "{window}, {font}: {} rows", height / row);
         }
+    }
+
+    /// The palette open in a window, over `places`, as the app shows it.
+    struct Bench {
+        run: crate::ui::widgets::elide_tests::Frames,
+        search: super::CommandSearch,
+        panels: super::Panels,
+        /// `Settings::command_search_menus`.
+        menus: bool,
+        /// What it ran, its toggle apart.
+        ran: Vec<Action>,
+    }
+
+    impl Bench {
+        fn new(menus: bool) -> Self {
+            let run = crate::ui::widgets::elide_tests::Frames::new();
+            crate::theme::Theme::default().apply(&run.ctx, 1.0);
+            let mut search = super::CommandSearch::default();
+            search.toggle(&run.ctx, false);
+            let mut bench = Self {
+                run,
+                search,
+                panels: super::Panels::from_settings(&crate::settings::Settings::default()),
+                menus,
+                ran: Vec::new(),
+            };
+            bench.frames(vec![]);
+            bench
+        }
+
+        /// A frame of `events` and three more; the texts of the last.
+        fn frames(&mut self, events: Vec<egui::Event>) -> Vec<String> {
+            let p = crate::theme::Theme::default().palette();
+            let status = crate::ui::bars::islands::tests::status(false, false);
+            let mut texts = Vec::new();
+            for events in [events, vec![], vec![], vec![]] {
+                let sources = super::Sources {
+                    menus: self.menus,
+                    ..Default::default()
+                };
+                let Self {
+                    run,
+                    search,
+                    panels,
+                    menus,
+                    ran,
+                } = self;
+                texts = run.run(events, |ui| {
+                    if search.is_open() {
+                        match search.show(ui.ctx(), &p, panels, &status, sources) {
+                            (_, Some(Action::ShowMenus(on))) => *menus = on,
+                            (super::BarAction::None, action) => ran.extend(action),
+                            _ => panic!("a command ran"),
+                        }
+                    }
+                });
+            }
+            // (an icon not loaded is drawn as its name)
+            let icon = |text: &str| text.is_empty() || text == "menu-2-filled";
+            texts.into_iter().map(|t| t.source).filter(|text| !icon(text)).collect()
+        }
+
+        fn key(&mut self, key: egui::Key) -> Vec<String> {
+            self.frames(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+
+        /// A press and its release there, twice for a double click.
+        fn click(&mut self, pos: egui::Pos2, times: usize) -> Vec<String> {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut texts = self.frames(vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..times {
+                self.frames(vec![press(true)]);
+                texts = self.frames(vec![press(false)]);
+            }
+            texts
+        }
+
+        fn focus(&self) -> Option<egui::Id> {
+            self.run.ctx.memory(|m| m.focused())
+        }
+
+        fn height(&self) -> f32 {
+            let palette = self.run.ctx.memory(|m| m.area_rect(super::popup_id()));
+            palette.expect("the palette").height()
+        }
+    }
+
+    /// The palette opens as its field alone; its menus stand under it once
+    /// they are asked for, and a search finds the same either way.
+    #[test]
+    fn the_menus_show_under_the_empty_field_only_when_asked_for() {
+        let found = [false, true].map(|menus| {
+            let mut bench = Bench::new(menus);
+            let texts = bench.frames(vec![]);
+            let preferences = texts.iter().any(|text| text == super::tr!("common-preferences"));
+            assert_eq!(preferences, menus, "{texts:?}");
+            if !menus {
+                assert_eq!(texts, [super::tr!("command-search-title")], "the field alone");
+                assert!(bench.height() < 50.0, "nothing under it: {}", bench.height());
+                bench.key(egui::Key::Enter);
+                bench.key(egui::Key::ArrowDown);
+                assert!(bench.search.is_open() && bench.ran.is_empty(), "Enter has nothing to run");
+            }
+            bench.frames(vec![egui::Event::Text("e".into())]);
+            crate::ui::menu::listed()
+        });
+        assert!(found[0].len() > 50, "{}", found[0].len());
+        assert_eq!(found[0], found[1]);
+    }
+
+    #[test]
+    fn the_toggle_and_the_clear_button_keep_their_places_and_the_keyboard() {
+        let mut bench = Bench::new(false);
+        let field = bench.focus().expect("the field has the keyboard");
+        let rect = |bench: &Bench, id: egui::Id| bench.run.ctx.read_response(id).map(|r| r.rect);
+        let right = rect(&bench, field).expect("the field").right();
+        let toggle = egui::pos2(right + 13.0, rect(&bench, field).unwrap().center().y);
+        bench.click(toggle, 1);
+        assert!(bench.menus, "shown");
+        assert_eq!(bench.focus(), Some(field), "the next letter is a query");
+        bench.click(toggle, 1);
+        assert!(!bench.menus, "hidden again");
+
+        // under a text it has nothing to show, and stays where it was
+        bench.frames(vec![egui::Event::Text("e".into())]);
+        assert_eq!(rect(&bench, field).unwrap().right(), right);
+        bench.click(toggle, 1);
+        assert!(!bench.menus && bench.search.is_open());
+        // two clicks on the clear button empty the field, and flip nothing
+        let clear = rect(&bench, field.with("clear")).expect("the clear button");
+        assert!(!clear.contains(toggle) && clear.right() <= right);
+        let texts = bench.click(clear.center(), 2);
+        assert_eq!(texts, [super::tr!("command-search-title")], "empty, the menus still hidden");
+        assert!(!bench.menus && bench.search.is_open());
+        assert_eq!(bench.focus(), Some(field));
+
+        // Tab reaches the toggle: Enter is its own there
+        bench.key(egui::Key::Tab);
+        let there = bench.focus();
+        assert!(there.is_some() && there != Some(field), "{there:?}");
+        bench.key(egui::Key::Enter);
+        assert!(bench.menus);
+        bench.key(egui::Key::Enter);
+        assert!(!bench.menus);
+        assert_eq!(bench.focus(), there, "it keeps the keyboard");
+        assert!(bench.ran.is_empty() && bench.search.is_open());
     }
 
     #[test]

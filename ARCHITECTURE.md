@@ -2871,7 +2871,9 @@ opens while the interface is hidden and closes when it is hidden, and keeps
 palette keystrokes out of movement and chat. The toolbar's `command_search`
 button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
 menus in a keyboard-focused popup and prefers exact labels when selecting
-the initial result. The shared menu search (`ui/menu.rs`) keeps the selected
+the initial result. It opens as its field alone: the menus show under the empty
+field once the field's toggle asks for them (`Settings::command_search_menus`),
+and its lists end after 16 rows. The shared menu search (`ui/menu.rs`) keeps the selected
 row by its path, label and, for saved places and presets, asset, so a list that changes under the same query never lets
 Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
 the row that query selects. Actions follow the existing bar dispatch.
