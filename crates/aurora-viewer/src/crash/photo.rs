@@ -69,12 +69,19 @@ words! {
         /// The photo window's preview.
         Preview = "preview",
         PortraitPreview = "portrait-preview",
+        /// An attachable item's automatic picture.
+        InventoryImage = "inventory-image",
+        /// Its preview in the picture editor.
+        InventoryImagePreview = "inventory-image-preview",
     }
 }
 
 impl Kind {
     fn preview(self) -> bool {
-        matches!(self, Kind::Preview | Kind::PortraitPreview)
+        matches!(
+            self,
+            Kind::Preview | Kind::PortraitPreview | Kind::InventoryImagePreview
+        )
     }
 
     fn text(self) -> &'static str {
@@ -89,6 +96,8 @@ impl Kind {
             Kind::Pano => "360 snapshot",
             Kind::Preview => "the photo window's preview",
             Kind::PortraitPreview => "the outfit portrait's preview",
+            Kind::InventoryImage => "an item's automatic picture",
+            Kind::InventoryImagePreview => "its preview",
         }
     }
 }
