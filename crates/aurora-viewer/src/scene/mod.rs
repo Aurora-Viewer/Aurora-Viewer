@@ -599,10 +599,13 @@ pub struct ObjGpu {
     pub material_ids: Vec<Uuid>,
     pub geom: Option<GeomKey>,
     pub wanted_geom: Option<GeomKey>,
-    /// The level as uploaded it shows while the generated geometry it
-    /// wants is not made yet (`Scene::stand_in`, lod_hold.rs); `geom` once
-    /// bound.
+    /// The level it shows while the geometry it wants is not there: the one
+    /// as uploaded, or another version or level on the card already
+    /// (`Scene::stand_in`, lod_hold.rs); `geom` once bound.
     pub stand_in: Option<GeomKey>,
+    /// Worn by our avatar, and drawn from a coarser level or version than
+    /// before: the one it had (`Scene::keep_worn_level`).
+    kept_geom: Option<GeomKey>,
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
@@ -2818,14 +2821,48 @@ impl Scene {
             e.refs -= 1;
             if e.refs == 0 && !matches!(e.state, GeomState::Refused) {
                 e.zero_since = self.frame;
-                if self.geometry_pressure > 0
-                    && let GeomState::Ready(g) = &e.state
+                if let GeomState::Ready(g) = &e.state
+                    && (self.geometry_pressure > 0 || self.idle_geometry.refused_before())
                 {
                     self.idle_geometry.keep(key, self.frame, g, self.meshes.level_history(&key));
                 } else {
                     self.geom_zero.push_back((key, self.frame));
                 }
             }
+        }
+    }
+
+    /// The camera leaves our avatar and object `idx`, that it wears, takes a
+    /// coarser level or version than the one it had `before`: it holds that
+    /// one. Let go, its room went to the avatars the camera visits, and a full
+    /// card had none left when the camera came back: our clothes and hair
+    /// stayed those of an avatar far away. The finest one drawn so far for
+    /// each object, no more than a camera close to our avatar needs, until it
+    /// is drawn again or taken off.
+    fn keep_worn_level(&mut self, idx: usize, own: bool, before: Option<GeomKey>) {
+        let fineness = |k: &GeomKey| match *k {
+            GeomKey::Mesh { lod: 3, alt, .. } => 3 + HIGH_BANDS.saturating_sub(alt),
+            _ => k.level().unwrap_or(0),
+        };
+        let g = &self.gpu[idx];
+        let kept = g.kept_geom;
+        let finest = match g.geom {
+            Some(drawn @ GeomKey::Mesh { id, .. }) if own => [kept, before]
+                .into_iter()
+                .flatten()
+                .filter(|k| matches!(k, GeomKey::Mesh { id: other, .. } if *other == id) && fineness(k) > fineness(&drawn))
+                .max_by_key(fineness),
+            _ => None,
+        };
+        if finest == kept {
+            return;
+        }
+        self.gpu[idx].kept_geom = finest;
+        if let Some(k) = finest {
+            self.geom_ref(k);
+        }
+        if let Some(k) = kept {
+            self.geom_unref(k);
         }
     }
 
@@ -2886,7 +2923,8 @@ impl Scene {
     /// previous region's geometries in a single frame.
     fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
         for _ in 0..self.idle_geometry.remaining_checks() {
-            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms);
+            let retry =
+                (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms, |key| self.meshes.ours(key));
             let Some((key, since)) = retry
                 .or_else(|| {
                     self.geom_zero
@@ -2979,7 +3017,7 @@ impl Scene {
         let previous = std::mem::replace(&mut g.wanted_geom, wanted);
         let fallback = std::mem::replace(&mut g.stand_in, stand_in);
         self.mesh_demand_changed(previous, wanted);
-        self.mesh_demand_changed(fallback, stand_in);
+        self.stand_in_changed(fallback, stand_in);
     }
 
     /// Ensure a geometry is (being) built. Returns true when ready.
@@ -3551,7 +3589,7 @@ impl Scene {
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
         }
-        if let Some(k) = g.geom.take() {
+        for k in [g.geom.take(), g.kept_geom.take()].into_iter().flatten() {
             self.geom_unref(k);
         }
         for k in g.morph_geoms.drain(..) {
@@ -3559,7 +3597,7 @@ impl Scene {
         }
         g.morph_pending = false;
         self.mesh_demand_changed(g.wanted_geom.take(), None);
-        self.mesh_demand_changed(g.stand_in.take(), None);
+        self.stand_in_changed(g.stand_in.take(), None);
         g.material_ids.clear();
     }
 
@@ -5593,17 +5631,20 @@ impl Scene {
         if let Some(k) = bind_new {
             // (another level of the same shape may fade: lod_fade.rs keeps
             // the old geometry referenced until the fade is over)
-            if let Some(old) = self.gpu[idx].geom
-                && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
-            {
-                self.geom_unref(old);
-            }
+            let old = self.gpu[idx].geom;
+            let fades = old.is_some_and(|old| self.start_lod_fade(renderer, idx, (old, k), hud, now));
             self.gpu[idx].geom = Some(k);
             self.geom_ref(k);
+            self.keep_worn_level(idx, own, old);
+            if let Some(old) = old.filter(|_| !fades) {
+                self.geom_unref(old);
+            }
             self.gpu[idx].lod = lod;
             if self.gpu[idx].sculpt_wait.is_some() && matches!(k, GeomKey::Sculpt { .. }) {
                 self.gpu[idx].sculpt_wait = None;
             }
+        } else if !own && self.gpu[idx].kept_geom.is_some() {
+            self.keep_worn_level(idx, own, None);
         }
 
         // ---- records

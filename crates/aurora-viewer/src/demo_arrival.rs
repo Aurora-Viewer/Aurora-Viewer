@@ -35,7 +35,7 @@
 //! sent (`demo arrival: done`).
 
 use super::{HANDLE, height, prim, shape, te};
-use crate::scene::Scene;
+use crate::scene::{GeomKey, Scene};
 use crate::world::World;
 use crate::world::eep;
 use aurora_net::NetEvent;
@@ -64,6 +64,10 @@ const RIGGED: usize = 300;
 /// Local ids of the objects, of the avatars and of what they wear.
 const FIRST_LOCAL_ID: u32 = 120_000;
 const FIRST_AVATAR_ID: u32 = 125_000;
+/// `away=`: how far the others stand from our avatar, in metres.
+const AWAY: f32 = 60.0;
+/// ... and how long the camera takes to go there, and to come back.
+const FLIGHT: f32 = 1.5;
 const FIRST_WORN_ID: u32 = 130_000;
 /// Half the angle of what counts as in front after the turn.
 const FRONT_COS: f32 = 0.707;
@@ -188,6 +192,9 @@ struct Run {
     turned: bool,
     /// What the avatars wear: object and texture ids.
     worn: Vec<(Uuid, Uuid)>,
+    /// `own=`: what ours wears, and the second last told.
+    own: Vec<Uuid>,
+    told_own: u32,
     told: [usize; 4],
     done: bool,
     served: Arc<Served>,
@@ -203,6 +210,10 @@ pub struct ArrivalDemo {
     /// `avatars=`, and `worn=` rigged meshes each.
     avatars: u32,
     worn: u32,
+    /// `own=`: rigged meshes our avatar wears.
+    own: u32,
+    /// `away=<from>-<to>`: seconds between which the camera is far from it.
+    away: Option<(f32, f32)>,
     /// `pbr=1`: PBR materials on one object in twelve.
     pbr: bool,
     /// `meshfail=`: seconds during which the server refuses mesh requests.
@@ -218,7 +229,87 @@ fn option<T: std::str::FromStr>(value: &str, name: &str) -> Option<T> {
         .find_map(|p| p.trim().strip_prefix(name)?.strip_prefix('=')?.trim().parse().ok())
 }
 
+/// The `w`th thing worn: a rigged mesh of the folder with its texture, on
+/// the avatar `wearer`.
+fn rigged_mesh(wearer: u32, w: u32, objects: u32) -> super::ObjectUpdate {
+    let mesh = SculptParams {
+        texture: id(KIND_RIGGED, w),
+        sculpt_type: LL_SCULPT_TYPE_MESH,
+    };
+    let mut t = (*te([1.0; 4], 0, false, 0.0)).clone();
+    for f in &mut t.faces {
+        f.texture = id(KIND_TEXTURE, objects + w);
+    }
+    let mut o = prim(
+        FIRST_WORN_ID + w,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::splat(1.0),
+        aurora_prim::VolumeParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        Arc::new(t),
+        ExtraParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        "",
+    );
+    o.parent_id = wearer;
+    o.state = 0x10; // chest (a rigged mesh follows the skeleton)
+    o
+}
+
 impl ArrivalDemo {
+    /// With `away=`, the camera: three metres from our avatar, but among
+    /// the others for a while, turning round.
+    pub fn view(&self, world: &World) -> Option<(Vec3, Vec3)> {
+        let (from, to) = self.away?;
+        let at = self.run.as_ref()?.started.elapsed().as_secs_f32();
+        let me = world.objects.get(world.objects.index_of_uuid(&world.agent_id)?)?;
+        let ours = me.position + Vec3::Z * 0.4;
+        let near = ours + Vec3::new(-3.0, 0.0, 0.3);
+        let far = ours + Vec3::X * AWAY;
+        let round = far + Vec3::new((at * 0.6).cos(), (at * 0.6).sin(), 0.0);
+        let share = ((at - from).min(to - at) / FLIGHT).clamp(0.0, 1.0);
+        let share = share * share * (3.0 - 2.0 * share);
+        Some((near.lerp(far, share), ours.lerp(round, share)))
+    }
+
+    /// With `own=`, once a second: what our outfit is drawn with.
+    fn tell_own(run: &mut Run, scene: &Scene, world: &World) {
+        let second = run.started.elapsed().as_secs() as u32;
+        if run.own.is_empty() || std::mem::replace(&mut run.told_own, second) == second {
+            return;
+        }
+        let (mut levels, mut asked, mut lower) = ([0; 5], 0, 0);
+        for id in &run.own {
+            let g = world.objects.index_of_uuid(id).and_then(|i| scene.gpu.get(i));
+            let drawn = g.and_then(|g| g.geom).and_then(|k| k.level());
+            let wants = g.and_then(|g| g.wanted_geom).and_then(|k| k.level());
+            levels[drawn.map_or(4, usize::from)] += 1;
+            asked += usize::from(wants == Some(3));
+            lower += usize::from(wants > drawn);
+        }
+        let others = scene
+            .gpu
+            .iter()
+            .filter(|g| g.rigged && matches!(g.wanted_geom, Some(GeomKey::Mesh { .. })));
+        let short = others
+            .filter(|g| g.wanted_geom.and_then(|k| k.level()) > g.geom.and_then(|k| k.level()))
+            .count();
+        log::info!("demo arrival: {short} worn meshes in all below their level at {second} s");
+        log::info!(
+            "demo arrival: our outfit at {second} s: lowest {} low {} medium {} high {} none {}; {asked} ask for the high level, {lower} drawn below what they ask for",
+            levels[0],
+            levels[1],
+            levels[2],
+            levels[3],
+            levels[4]
+        );
+    }
+
     pub fn from_env() -> Option<Self> {
         let value = std::env::var("AURORA_DEMO_ARRIVAL").ok()?;
         let folder = PathBuf::from(value.split(',').next()?.trim());
@@ -231,11 +322,12 @@ impl ArrivalDemo {
         let objects = n as usize;
         let avatars = option::<u32>(&value, "avatars").unwrap_or(AVATARS).clamp(1, 200);
         let worn = option::<u32>(&value, "worn").unwrap_or(0).min(32);
+        let own = option::<u32>(&value, "own").unwrap_or(0).min(64);
         let pbr = option::<u32>(&value, "pbr").is_some_and(|p| p > 0);
         let spawned = std::thread::Builder::new().name("demo-arrival-files".into()).spawn(move || {
             let textures = list_files(&folder.join("tex"), "j2c", 4096..8 << 20, objects, |_| true);
             let meshes = list_files(&folder.join("mesh"), "mesh", 4096..512 << 10, MESHES, |p| mesh_with_skin(p, false));
-            let rigged = if worn > 0 {
+            let rigged = if worn + own > 0 {
                 list_files(&folder.join("mesh"), "mesh", 4096..2 << 20, RIGGED, |p| mesh_with_skin(p, true))
             } else {
                 Vec::new()
@@ -280,6 +372,11 @@ impl ArrivalDemo {
             turn: Duration::from_secs_f32(option::<f32>(&value, "turn").unwrap_or(3.0).max(0.0)),
             avatars,
             worn,
+            own,
+            away: option::<String>(&value, "away").and_then(|v| {
+                let (from, to) = v.split_once('-')?;
+                Some((from.parse().ok()?, to.parse().ok()?))
+            }),
             pbr,
             mesh_outage: option::<f32>(&value, "meshfail").map(|s| Duration::from_secs_f32(s.max(0.0))),
             files,
@@ -294,7 +391,7 @@ impl ArrivalDemo {
         if files.textures.is_empty()
             || files.meshes.is_empty()
             || files.anims.is_empty()
-            || (self.worn > 0 && files.rigged.is_empty())
+            || (self.worn + self.own > 0 && files.rigged.is_empty())
             || (self.pbr && files.materials.is_empty())
         {
             log::warn!("demo arrival: textures, meshes or animations missing from the folder");
@@ -382,7 +479,9 @@ impl ArrivalDemo {
         for k in 0..count {
             let a = k as f32 * std::f32::consts::TAU / count as f32;
             let d = 5.0 + (k % 4) as f32 * 5.0;
-            let (x, y) = (start.x + a.cos() * d, start.y + a.sin() * d);
+            // (with `away=`, the crowd is where the camera goes)
+            let far = if self.away.is_some() { AWAY } else { 0.0 };
+            let (x, y) = (start.x + far + a.cos() * d, start.y + a.sin() * d);
             let mut o = prim(
                 FIRST_AVATAR_ID + k,
                 Vec3::new(x, y, height(x, y) + 0.85),
@@ -400,35 +499,8 @@ impl ArrivalDemo {
             // what it wears: rigged meshes, each with its texture
             for j in 0..self.worn {
                 let w = k * self.worn + j;
-                let mesh = SculptParams {
-                    texture: id(KIND_RIGGED, w),
-                    sculpt_type: LL_SCULPT_TYPE_MESH,
-                };
-                let texture = id(KIND_TEXTURE, n as u32 + w);
-                let mut t = (*te([1.0; 4], 0, false, 0.0)).clone();
-                for f in &mut t.faces {
-                    f.texture = texture;
-                }
-                let mut o = prim(
-                    FIRST_WORN_ID + w,
-                    Vec3::ZERO,
-                    Quat::IDENTITY,
-                    Vec3::splat(1.0),
-                    aurora_prim::VolumeParams {
-                        sculpt: Some(mesh),
-                        ..Default::default()
-                    },
-                    Arc::new(t),
-                    ExtraParams {
-                        sculpt: Some(mesh),
-                        ..Default::default()
-                    },
-                    "",
-                );
-                o.parent_id = FIRST_AVATAR_ID + k;
-                o.state = 0x10; // chest (a rigged mesh follows the skeleton)
-                worn.push((o.full_id, texture));
-                avatars.push(o);
+                avatars.push(rigged_mesh(FIRST_AVATAR_ID + k, w, n as u32));
+                worn.push((avatars[avatars.len() - 1].full_id, id(KIND_TEXTURE, n as u32 + w)));
             }
             let list: Vec<(Uuid, i32)> = (0..ANIMS_EACH).map(|j| (id(KIND_ANIM, k * ANIMS_EACH + j), j as i32 + 1)).collect();
             anims.extend(list.iter().map(|(a, _)| *a));
@@ -441,6 +513,20 @@ impl ArrivalDemo {
                 avatar: id(KIND_AVATAR, k),
                 anims: playing,
             });
+        }
+        // ours, dressed as one more of them
+        let mut own = Vec::new();
+        if let Some(me) = world
+            .objects
+            .index_of_uuid(&world.agent_id)
+            .and_then(|i| world.objects.get(i))
+            .map(|o| o.key.local_id)
+        {
+            for j in 0..self.own {
+                let o = rigged_mesh(me, count * self.worn + j, n as u32);
+                own.push(o.full_id);
+                avatars.push(o);
+            }
         }
         world.apply(NetEvent::ObjectUpdates {
             handle: HANDLE,
@@ -472,6 +558,8 @@ impl ArrivalDemo {
             front: Vec2::new(yaw.cos(), yaw.sin()),
             turned: false,
             worn,
+            own,
+            told_own: 0,
             told: [0; 4],
             done: false,
             served,
@@ -499,6 +587,7 @@ impl ArrivalDemo {
         let Some(run) = self.run.as_mut() else {
             return;
         };
+        Self::tell_own(run, scene, world);
         if run.done {
             return;
         }

@@ -1540,6 +1540,11 @@ impl MeshStreamer {
         }
     }
 
+    /// Whether our avatar wears the mesh of a level.
+    pub(super) fn ours(&self, key: &GeomKey) -> bool {
+        matches!(key, GeomKey::Mesh { id, .. } if self.entries.get(id).is_some_and(|e| e.own))
+    }
+
     /// The scene let the last geometry of the mesh go. An export or
     /// inspector may still need the asset: neither owns a geometry cache
     /// entry, and its requests stay.

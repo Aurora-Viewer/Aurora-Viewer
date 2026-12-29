@@ -26,7 +26,7 @@
 //! Cached repairs can supply the first geometry of a lower level.
 //! Lighter high versions are probed on disk before joining the hold.
 //! A miss schedules the full job if still wanted. An object can draw
-//! the original or a finer resident high version in the meantime.
+//! the original or another resident high version in the meantime.
 //! See `MeshStreamer::want_variant` and `Scene::stand_in`.
 
 mod load;
@@ -173,6 +173,19 @@ impl LodHold {
     }
 }
 
+/// A version of the high level that is on the card already, for an object of
+/// mesh `id` that shows less while it waits for the version `alt`: a finer one
+/// first, then a lighter one in place of a coarser level.
+fn resident_high(id: uuid::Uuid, alt: u8, drawn: Option<GeomKey>, ready: impl Fn(&GeomKey) -> bool) -> Option<GeomKey> {
+    let lightest = match drawn {
+        Some(GeomKey::Mesh { id: shown, lod: 0..3, .. }) if shown == id => super::HIGH_BANDS,
+        Some(GeomKey::Mesh { id: shown, alt: band, .. }) if shown == id && band > alt => alt,
+        _ => return None,
+    };
+    let version = |alt| GeomKey::Mesh { id, lod: 3, alt };
+    (0..alt).rev().chain(alt + 1..=lightest).map(version).find(ready)
+}
+
 /// Find the nearest complete uploaded level without starting another
 /// download. The waiting list and the binding path must agree on it.
 pub(super) fn available_level(
@@ -180,7 +193,7 @@ pub(super) fn available_level(
     wanted: GeomKey,
     drawn: Option<GeomKey>,
 ) -> Option<GeomKey> {
-    let GeomKey::Mesh { id, lod, .. } = wanted else { return None };
+    let GeomKey::Mesh { id, lod, alt } = wanted else { return None };
     let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
     let ready = |key: &GeomKey| matches!(geoms.get(key).map(|e| &e.state), Some(super::GeomState::Ready(_)));
     if id != crate::demo::CROWD_DENSE_MESH
@@ -194,6 +207,11 @@ pub(super) fn available_level(
         && previous == id
         && ready(&shown)
     {
+        if lod == 3
+            && let Some(high) = resident_high(id, alt, drawn, ready)
+        {
+            return Some(high);
+        }
         // On zooming in, a refused high level need not leave the coarsest
         // one on screen. Never overshoot the request or trade the current
         // variant for another at the same or a lower level.
@@ -325,6 +343,11 @@ impl Scene {
         let GeomKey::Mesh { id, lod, alt } = wanted else {
             return None;
         };
+        if lod == 3
+            && let Some(high) = resident_high(id, alt, drawn, |k| self.geom_drawn(k))
+        {
+            return Some(high);
+        }
         // Generated crowd shirts have no backing asset to fetch again.
         // Use the nearest complete level after a failed arena upload.
         // A streamed mesh under pressure can also lose an arena allocation.

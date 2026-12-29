@@ -7073,7 +7073,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_REZ_EFFECT=1\|loop\|styles\|cold` | The rez effect: objects and an avatar appearing, dressing and leaving in front of the camera; `styles`: its three looks side by side; `cold`: a cold arrival with slow textures |
 | `AURORA_REZ_EFFECT=0\|1` | The rez effect off or on, whatever the setting (Preferences › Aurora) |
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
-| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
+| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,own=<n>][,away=<from>-<to>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
@@ -8557,7 +8557,7 @@ both open states and the selection count. Capture at frame 620.
     shown again … s after the GPU recovery`; the objects show their
     checkers again instead of the loading look. After `,leave`, the
     released textures are not brought back.
-- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]`**:
+- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,own=<n>][,away=<from>-<to>][,pbr=1][,meshfail=<s>][,run=<number>]`**:
   an arrival in a busy region, to measure what the loading shows first.
   With `meshfail=`, the server answers 403 to every mesh request for that
   many seconds, then serves them: the meshes that failed four times are
@@ -8605,6 +8605,16 @@ both open states and the selection count. Capture at frame 620.
   `turn` seconds after the first
   objects (3 by default) the avatar turns round: what was behind is now in
   front, and the loading must follow.
+  With `own=<n>`, our own avatar wears that many rigged meshes too. With
+  `away=<from>-<to>`, the others stand 60 m from it, and the camera, three
+  metres from our avatar, is among them between these two seconds, a second
+  and a half of flight each way included. Once a second, `demo arrival: our outfit at … s` tells the
+  levels our clothes are drawn with, and how many are below the level they
+  ask for. With `AURORA_GPU_OOM=1,100,20` the card gives the meshes no more
+  memory from the 20th second on: nothing of ours may be below its level at
+  the return, with `AURORA_MAX_TEXTURE_RES=2048` (the readings of the card
+  are not followed) or with `1024` and an `AURORA_VRAM_BUDGET_MB` low
+  enough for `geometry policy: pressure=2`.
   - The log tells when half, nine tenths and all of what is in front after
     the turn showed, weighted by its size on screen (`demo arrival: front
     50% shown after … s`; an object counts once its geometry is built and
