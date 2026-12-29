@@ -2870,31 +2870,58 @@ their fallback without modifiers, Pass through walls' derived shortcut,
 toolbar shortcuts, gestures and the focused inventory list's chords), never
 opens while the interface is hidden and closes when it is hidden, and keeps
 palette keystrokes out of movement and chat. The toolbar's `command_search`
-button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
-menus in a keyboard-focused popup and prefers exact labels when selecting
-the initial result. It opens as its field alone: the menus show under the empty
-field once the field's toggle asks for them (`Settings::command_search_menus`),
-and its lists end after 16 rows. The shared menu search (`ui/menu.rs`) keeps the selected
-row by its path, label and, for saved places and presets, asset, so a list that changes under the same query never lets
-Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
-the row that query selects. Actions follow the existing bar dispatch.
+button opens it without a keyboard. `ui/command_search.rs` opens it as a popup
+and answers with a bar action or one of its own. With nothing typed it is its
+field alone: the shared main menus, and above them what is used often, show
+once the field's toggle asks for them (`Settings::command_search_menus`). The landmarks and environments of those menus are as
+many as the user made, so `ui/menu/long_list.rs` draws them: the rows in sight
+only, which look and act as the menus' own.
+`ui/command_search/list.rs` is the field, the ranked list and the keyboard: the
+selected row is kept by what it is (`RowKey`: where it lives, its name and what
+it stands for, a setting's key or a landmark's asset), so a list that changes
+under the same query never lets Enter run another row, not even a namesake: a
+lit row that goes lights nothing. An Enter typed with the query's last key runs
+the row that query selects.
+`ui/command_search/entries.rs` lists everything but the settings; the menus list
+their own entries (`ui/toolbar/commands.rs`, `scope`) and run the one chosen, so a
+command keeps its rules and its handler.
+Landmarks and environments are listed again only when they change, by a thread
+of their own when there are more than 200. What they are listed from does not
+wait on the size of the inventory (see below). The rows that fit
+are matched when the query or a list changes, not on every frame, and only those
+in sight are written. The list ends after 9 of its rows (`list::MOST_ROWS`), as
+high as the 16 rows a long sub-menu shows at most.
+`ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
+its start, its words, inside it, where it lives, its help or choices, and when
+next to nothing fits, a few letters in order. Log Out comes after everything
+else until its whole name is typed (`entries.rs`, `leaves`); it and Teleport home
+ask first when chosen there (`ui/command_search.rs`, `asks_first`), not in the
+wolf menu.
+`ui/command_search/usage.rs` counts what is chosen (at most 64 short ids, a use
+fading by half in two weeks, never what was typed) in
+`command_search_usage.json` in the account's folder, loaded at its login, for the
+order among entries that fit alike and the few shown above the menus;
+Preferences › Shortcuts › Windows switches it off, or empties that account's.
+The settings are the rows of Preferences themselves: the thread that builds its
+link table keeps each row's name, help, choices and place
+(`ui/options.rs`, `palette_index`), and `palette_rows` runs a page with only the
+rows asked for drawn, each control in the room the palette gives it
+(`ui/options/cx.rs`, `Slot`), so its limits, its locks and what it changes are
+its page's. `Cx::row` controls all work there; a `row_with` control says so with
+`Cx::anywhere`, and the others open Preferences on their row.
 The popup also enumerates Preferences pages and tabs (the toolbar's own
 commands are rows of the wolf menu since #5313, so it adds none of them),
-and sky, water and day-cycle presets, and saved destinations. `world/landmarks.rs` caches those destinations by
+sky, water and day-cycle presets, and saved destinations. `world/landmarks.rs` caches those destinations by
 inventory generation and lists a landmark once per folder that holds it, so
 a Favorite that links to a landmark of Landmarks is found by either path; it
 reads 500 a frame and keeps the last whole list meanwhile. The app routes map and
 teleport selections through the existing landmark flows.
-These lists are as long as the user made them, so `ui/menu/long_list.rs` draws
-them: it compares the entries with the search once, when the search or the
-inventory changes, and draws the rows in sight only, which look and act as the
-menus' own. In the palette, whose width is set (`menu::fixed_width`), the
-menus' rows out of sight take their room and nothing else either.
 Sky, water and day-cycle results come from an index of the inventory
 (`Items::environments`), by name (`SettingsCatalog::by_name`): the Environment
 selector's own list needs the whole inventory sorted, which the palette's
-first frame would wait for. They reuse the selector's inventory scan. Selection dispatches its existing local environment
-action with the current environment restrictions.
+first frame would wait for. They reuse the selector's inventory scan. Selection
+dispatches its existing local environment action with the current environment
+restrictions.
 
 Inventory local-file thumbnails prepare whole-image square scaling
 (LLViewerTextureList::convertToUploadFile with force_square), proportional fit
