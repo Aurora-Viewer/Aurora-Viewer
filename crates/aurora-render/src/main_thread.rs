@@ -2385,6 +2385,14 @@ impl Renderer {
             .lists
             .blend_coverage
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+        if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
+            let (slots, _) = self.records.gpu_slots();
+            spent.lists.blend_color_only.extend(
+                rigged.iter().map(|cmd| {
+                    (cmd.record as usize) < slots && self.records.get(cmd.record).is_some_and(|record| record.blend_color_only())
+                }),
+            );
+        }
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let mut film_begins = false;

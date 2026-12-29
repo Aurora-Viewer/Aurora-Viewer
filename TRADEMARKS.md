@@ -43,8 +43,8 @@ and when (section 5(a)).
 ## Official downloads
 
 The only official builds are those linked from
-[auroraviewer.com](https://auroraviewer.com), the same site at
-[aurora-viewer.org](https://aurora-viewer.org), and the
+[auroraviewer.com](https://auroraviewer.com) (its former address,
+aurora-viewer.org, leads there too) and the
 [releases of this repository](https://github.com/Aurora-Viewer/Aurora-Viewer/releases).
 
 ## Questions

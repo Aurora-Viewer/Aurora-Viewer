@@ -155,10 +155,10 @@ const TRUSTED: &[&str] = &[
     // viewers
     "firestormviewer.org",
     "phoenixviewer.com",
-    // the project's own domains, both held by the team: the same website
-    // answers on the two, the Hub is on a subdomain of the first and the
-    // feedback board on one of the second. A domain the team gives up leaves
-    // this list: anyone could own it then
+    // the project's own domains, both held by the team: the website and the
+    // Hub are on the first; the second, the former address of the website,
+    // redirects there and holds the feedback board. A domain the team gives
+    // up leaves this list: anyone could own it then
     "auroraviewer.com",
     "aurora-viewer.org",
     // OpenSimulator
