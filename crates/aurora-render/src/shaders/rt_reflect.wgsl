@@ -152,9 +152,11 @@ fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
 // facing `n` (rgb), and how surely it sees it (a): 0 off screen or behind
 // something else, 1 on it, between the two over the screen's last twentieth
 // and where the depth leaves `p`. The four pixels around `p` are weighed as
-// a texture filter would, each by whether its depth is `p`'s: the eye's
-// distance to within 5 cm and 1 %, more on a face seen at a slant, where
-// a pixel's step along the face is as much deeper. The nearest of them
+// a texture filter would, each by whether it shows `p`'s own face: the eye's
+// distance to within 1 cm and 0.2 %, more on a face seen at a slant, where
+// a pixel's step along the face is as much deeper, and no farther than 5 mm
+// and 0.1 % off the face's plane. Looser, the far side of a leg or an arm
+// passed for the near one, and a mirror drew skin over a stocking. The nearest of them
 // alone makes the view sure of `p`: beside an outline, the pixels of the
 // face in front leave the colour and take nothing from the sureness (the
 // rim of a glossy face mirrors what is right behind it, and came in specks
@@ -178,11 +180,17 @@ fn seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let f = at - floor(at);
     let to_p = p - params.camera.xyz;
     let dist = length(to_p);
-    let facing = abs(dot(n, to_p / dist));
+    // the side the ray met turned from the eye: the view shows the other
+    // one, however near it is through an arm or a leg
+    let facing = -dot(n, to_p / dist);
+    if (facing <= 0.0) {
+        return vec4<f32>(0.0);
+    }
     // a pixel's width at `p`, and how much farther the face is a pixel on
     let across = pixel_width(corner, ndc.z);
     let slope = across * sqrt(max(1.0 - facing * facing, 0.0)) / max(facing, 0.05);
-    let near = 0.05 + 0.01 * dist + slope;
+    let near = 0.01 + 0.002 * dist + 3.0 * slope;
+    let flat = 0.005 + 0.001 * dist;
     var sum = vec4<f32>(0.0);
     var sure = 0.0;
     for (var i = 0u; i < 4u; i++) {
@@ -195,9 +203,11 @@ fn seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         if (d <= 0.0) {
             continue;
         }
-        let off = abs(distance(unproject(px, d), params.camera.xyz) - dist);
+        let shown = unproject(px, d);
+        let off = abs(distance(shown, params.camera.xyz) - dist);
+        let aside = abs(dot(shown - p, n));
         let share = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
-        let same = 1.0 - smoothstep(near, 1.5 * near, off);
+        let same = (1.0 - smoothstep(near, 1.5 * near, off)) * (1.0 - smoothstep(flat, 2.0 * flat, aside));
         sum += vec4<f32>(textureLoad(scene_tex, px, 0).rgb, 1.0) * (share * same);
         // the nearest pixel has a quarter of the filter at least
         sure = max(sure, same * min(4.0 * share, 1.0));
@@ -205,7 +215,7 @@ fn seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (sum.a <= 1e-4) {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(sum.rgb / sum.a, sure * smoothstep(0.0, 0.1, edge));
+    return vec4<f32>(sum.rgb / sum.a, sure * smoothstep(0.0, 0.1, edge) * smoothstep(0.0, 0.3, facing));
 }
 
 // What a hit the view does not show sends back along the ray that met it
@@ -367,14 +377,24 @@ fn beside_unpacked(v: vec4<u32>) -> BesideAt {
     return BesideAt(Beside(light, k.x, k.y), oct_decode(unpack4x8unorm(v.w >> 16u).xy), unpack2x16float(v.w & 0xffffu).x, v.w != 0u);
 }
 
-fn beside_same(b: BesideAt, n: vec3<f32>, plane: f32) -> bool {
-    return b.hit && dot(b.normal, n) > 0.95 && abs(b.plane - plane) < 0.02 + 0.004 * abs(plane);
+// A normal as `beside_packed` holds it: its plane is measured along that one.
+fn beside_normal(n: vec3<f32>) -> vec3<f32> {
+    return oct_decode(unpack4x8unorm(pack4x8unorm(vec4<f32>(oct_encode(n), 0.0, 0.0))).xy);
+}
+
+// Whether `b`'s hit lies on the face of `from_eye`, a hit's place from the
+// eye: how far that place is off `b`'s plane. The two planes' distances from
+// the eye would not tell on a round face: a degree between their normals
+// moves one by 7 cm at 4 m, and a body's hits then found their neighbours at
+// one pixel in two, a grid of light and dark.
+fn beside_same(b: BesideAt, n: vec3<f32>, from_eye: vec3<f32>) -> bool {
+    return b.hit && dot(b.normal, n) > 0.95 && abs(dot(from_eye, b.normal) - b.plane) < 0.02 + 0.004 * abs(b.plane);
 }
 
 // The smoothed image at `pixel`, a mirror's, whose hit is `p`: its four
 // pixels there, those of the same face.
 fn beside_at(pixel: vec2<i32>, p: vec3<f32>, n: vec3<f32>) -> Beside {
-    let plane = dot(p - params.camera.xyz, n);
+    let from_eye = p - params.camera.xyz;
     let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
     // (a half pixel is the first of its 2x2: `cs_beside`)
     let corner = pixel / 2;
@@ -386,7 +406,7 @@ fn beside_at(pixel: vec2<i32>, p: vec3<f32>, n: vec3<f32>) -> Beside {
     for (var i = 0u; i < 4u; i++) {
         let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
         let b = beside_unpacked(textureLoad(beside_tex, min(corner + o, last), 0));
-        if (!beside_same(b, n, plane)) {
+        if (!beside_same(b, n, from_eye)) {
             continue;
         }
         // (a pixel of the face counts, however far: an outline has few)
@@ -848,7 +868,8 @@ fn cs_beside(@builtin(global_invocation_id) id: vec3<u32>) {
             let hit = ray.origin + ray.dir * near.t;
             let n = surface_at(near.record, near.primitive, near.bary, ray.dir).normal;
             let noise = vec2<f32>(beside_noise(vec2<f32>(hp)), beside_noise(vec2<f32>(hp.yx) + vec2<f32>(47.0, 17.0)));
-            found = BesideAt(beside(hit, n, noise, BESIDE_TAPS), n, dot(hit - params.camera.xyz, n), true);
+            let held = beside_normal(n);
+            found = BesideAt(beside(hit, n, noise, BESIDE_TAPS), held, dot(hit - params.camera.xyz, held), true);
         }
     }
     textureStore(out_beside, hp, beside_packed(found));
@@ -863,7 +884,13 @@ fn beside_smoothed(hp: vec2<i32>, apart: i32) {
     }
     let own = beside_unpacked(textureLoad(beside_tex, hp, 0));
     var out = own;
-    if (own.hit) {
+    let pixel = hp * 2;
+    let depth = textureLoad(depth_tex, pixel, 0);
+    if (own.hit && depth > 0.0) {
+        // where this pixel's ray met its plane
+        let ray = mirror_ray(pixel, depth, textureLoad(gbuf_tex, pixel, 0));
+        let from_eye = ray.origin - params.camera.xyz;
+        let at = from_eye + ray.dir * ((own.plane - dot(from_eye, own.normal)) / min(dot(ray.dir, own.normal), -0.02));
         let taps = array<f32, 3>(0.375, 0.25, 0.0625);
         var light = vec4<f32>(0.0);
         var open = 0.0;
@@ -876,7 +903,7 @@ fn beside_smoothed(hp: vec2<i32>, apart: i32) {
                     continue;
                 }
                 let b = beside_unpacked(textureLoad(beside_tex, q, 0));
-                if (!beside_same(b, own.normal, own.plane)) {
+                if (!beside_same(b, own.normal, at)) {
                     continue;
                 }
                 let w = taps[abs(x)] * taps[abs(y)];

@@ -7099,6 +7099,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass`, `lamps` or `colours` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
 | `AURORA_DEMO_NEON_MIRROR=1\|tilted` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections); `tilted`: turned and leant a few degrees |
+| `AURORA_DEMO_NEON_STAND=<x>,<y>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar starts, metres east and north of the room's middle, at least 0.5 m from its walls; anything else: the room's own start |
 | `AURORA_DEMO_NEON_PROBE=0` | With `AURORA_DEMO_NEON_ROOM`: the room without its reflection probe |
 | `AURORA_DEMO_NEON_LIFT=<metres>` | With `AURORA_DEMO_NEON_ROOM`: the room that much higher, 0 to 4000 (a skybox) |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
@@ -19240,6 +19241,11 @@ What the inventory must show with these scenarios:
   them from the camera (the places the reflections light themselves,
   rt_reflect.wgsl `beside`). `AURORA_RT_REFLECT_OWN=1` lights every place
   that way: the mirror must hardly change.
+  A body in the mirror: add `AURORA_DEMO_MESH_BODY=1`,
+  `AURORA_DEMO_NEON_STAND=0.6,-1.4` and `AURORA_DEMO_NEON_LOOK=290`. The
+  reflected body is one smooth surface and its stockings are whole: no skin
+  over their tops, no grid of light and dark on its side (the second also with
+  `AURORA_RT_REFLECT_OWN=1`).
 - **`AURORA_DEMO_NEON_PROBE=0`** and **`AURORA_DEMO_NEON_LIFT=<metres>`**
   (with `AURORA_DEMO_NEON_ROOM`): the room as a resident may have built it,
   without a reflection probe of its own, or up in a skybox (0 to 4000 m,

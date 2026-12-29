@@ -6888,6 +6888,10 @@ impl Reflect {
         let smooth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt reflections beside smoothing"),
             entries: &[
+                uniform_entry::<ReflectU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(8, unfiltered),
                 storage_texture_entry(29, MID_FORMAT),
                 texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
@@ -9638,7 +9642,14 @@ impl RtShadows {
                 let smooth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("rt reflections beside smoothing"),
                     layout: &r.smooth_layout,
-                    entries: &[view(29, &rt.beside[to]), view(30, &rt.beside[from])],
+                    entries: &[
+                        params.clone(),
+                        view(1, depth),
+                        view(2, gbuf),
+                        view(8, motion),
+                        view(29, &rt.beside[to]),
+                        view(30, &rt.beside[from]),
+                    ],
                 });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &smooth_group, &[]);
@@ -11665,6 +11676,9 @@ fn rule(v: vec4<f32>) -> f32 {{
             "bounce = mix(bounce, shown.light.rgb, lit_there);",
             "sky = mix(sky, shown.light.a, lit_there);",
             "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",
+            // on a round face too: by how far a hit is off its neighbour's
+            // plane, not by the two planes' distances from the eye
+            "abs(dot(from_eye, b.normal) - b.plane) < 0.02 + 0.004 * abs(b.plane)",
         ] {
             assert!(shader.contains(line), "{line}");
         }
@@ -11675,6 +11689,21 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
         // a mirror seen in a mirror is as whole as the first one
         assert!(shader.contains("let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);"));
+    }
+
+    /// A mirror takes a hit's colour from the screen only where the view
+    /// shows that side of the face: the other side of a leg, a few
+    /// centimetres behind, gave skin where the stocking is.
+    #[test]
+    fn a_mirror_takes_no_colour_from_the_other_side_of_a_limb() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "let facing = -dot(n, to_p / dist);\n    if (facing <= 0.0) {\n        return vec4<f32>(0.0);",
+            "let near = 0.01 + 0.002 * dist + 3.0 * slope;",
+            "let aside = abs(dot(shown - p, n));",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
     }
 
     // The traced shaders read a draw record as plain vec4s, each part by its

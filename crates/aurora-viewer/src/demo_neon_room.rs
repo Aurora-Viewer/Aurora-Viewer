@@ -320,7 +320,17 @@ pub fn start() -> (Vec3, Vec3) {
     };
     // (`lamps`: half way between its two ends)
     let x = if variant() == Some(Variant::Lamps) { 0.0 } else { -1.0 };
-    (at(x, 0.0, 0.05 + 0.84), look)
+    let (x, y) = stand(std::env::var("AURORA_DEMO_NEON_STAND").ok().as_deref()).unwrap_or((x, 0.0));
+    (at(x, y, 0.05 + 0.84), look)
+}
+
+/// `AURORA_DEMO_NEON_STAND=<x>,<y>`: where the avatar starts, in metres east
+/// and north of the room's middle, at least 0.5 m from its walls. Anything
+/// else: the room's own start.
+fn stand(value: Option<&str>) -> Option<(f32, f32)> {
+    let (x, y) = value?.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?);
+    (x.abs() <= LENGTH * 0.5 - 0.5 && y.abs() <= WIDTH * 0.5 - 0.5).then_some((x, y))
 }
 
 /// `AURORA_DEMO_NEON_LOOK=<degrees>`: where the avatar looks from its start,
@@ -1010,6 +1020,10 @@ mod tests {
         for (x, z) in [(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)] {
             let corner = tilted.position + tilted.rotation * (tilted.scale * Vec3::new(x, -0.5, z)) - at(0.0, 0.0, 0.0);
             assert!(corner.y > -WIDTH * 0.5 && corner.z > 0.0 && corner.z < HEIGHT, "{corner}");
+        }
+        assert_eq!(stand(Some(" 0.6, -1.4")), Some((0.6, -1.4)));
+        for away in [None, Some("1"), Some("a,b"), Some("nan,0"), Some("4.2,0"), Some("0,-3.1")] {
+            assert_eq!(stand(away), None, "{away:?}");
         }
         let (id, material) = mirror_material();
         assert_eq!((id, material.metallic_factor, material.roughness_factor), (MIRROR, 1.0, 0.0));
