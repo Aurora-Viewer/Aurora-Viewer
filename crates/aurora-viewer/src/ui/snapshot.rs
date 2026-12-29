@@ -75,8 +75,9 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
-    /// The studio lights placed around the subject (never saved but in a
-    /// camera preset; they last until the logout).
+    /// The studio lights of the session, in the world and in the Avatar
+    /// Studio. They last until the logout, but for those kept on
+    /// (`snapshot::kept_lights`).
     pub placed: crate::snapshot::placed_lights::PlacedLights,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
@@ -1464,7 +1465,7 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
     ui.horizontal(|ui| {
         if s.resolution == Resolution::Custom {
             let (mut w, mut h) = (s.custom[0], s.custom[1]);
-            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::MAX_SIDE;
+            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::CUSTOM_MAX_SIDE;
             let wc = ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(4.0)).changed();
             let lock = if s.keep_ratio { "lock-filled" } else { "lock-open" };
             if widgets::icon_toggle(ui, p, lock, aurora_i18n::tr!("photo-keep-ratio"), s.keep_ratio) {
@@ -2489,7 +2490,9 @@ pub(crate) fn tall_level_row(
 /// A `level_row` of a switch, small enough to leave its hint most of the row.
 pub(crate) fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
     level_row_dyn(ui, p, label, Some(hint), LEVEL_SWITCH, &mut |ui| {
-        widgets::switch(ui, p, on);
+        let switch = widgets::switch(ui, p, on);
+        let (enabled, on) = (ui.is_enabled(), *on);
+        switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
     });
 }
 
@@ -2535,6 +2538,15 @@ fn level_row_dyn(
     .inner
 }
 
+/// How wide `chip` draws these texts.
+pub(crate) fn chip_width(ui: &egui::Ui, label: &str, sub: Option<&str>) -> f32 {
+    let width = |text: &str, size: f32| {
+        let font = egui::FontId::proportional(size);
+        ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size().x
+    };
+    width(label, 12.0) + sub.map_or(0.0, |t| width(t, 10.0) + 4.0) + 16.0
+}
+
 /// A choice among several shown side by side: the accent when chosen.
 pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str>, on: bool, enabled: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.0);
@@ -2543,12 +2555,13 @@ pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str
     let width = main.size().x + sub.as_ref().map_or(0.0, |g| g.size().x + 4.0) + 16.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), if enabled { Sense::click() } else { Sense::hover() });
     let fill = match (on, resp.hovered() && enabled) {
+        (true, _) if !enabled => p.violet.gamma_multiply(0.3),
         (true, _) => p.violet,
         (false, true) => p.raised,
         (false, false) => p.bar,
     };
     ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
-    let text = if on {
+    let text = if on && enabled {
         p.on_accent
     } else if enabled {
         p.muted
@@ -2558,11 +2571,19 @@ pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str
     let mut x = rect.left() + 8.0;
     let main_w = main.size().x;
     let at = crate::ui::widgets::row_text_origin(ui.painter(), &main, x, rect.center().y);
-    ui.painter().galley(at, main, if on { text } else { p.ink });
+    if enabled {
+        ui.painter().galley(at, main, if on { text } else { p.ink });
+    } else {
+        ui.painter().galley_with_override_text_color(at, main, text);
+    }
     x += main_w + 4.0;
     if let Some(g) = sub {
         let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, x, rect.center().y);
-        ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        if enabled {
+            ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        } else {
+            ui.painter().galley_with_override_text_color(at, g, text);
+        }
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, label));
     resp

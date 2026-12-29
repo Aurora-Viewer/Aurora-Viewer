@@ -76,7 +76,9 @@ fn water_ocean_weights(chop: f32) -> vec2<f32> {
 // its way (m: which of the open sea's rays reaches here, water_shelter.rs
 // `refract`); `seam`: 0 to 1 where its two arms cross in an island's lee.
 // (0, open water, is what a point read without the grid takes.)
-struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32, along: f32, seam: f32 };
+// `far`: how far past the sea grid it is (0..1): there, on the far sea's
+// 16 m cells, the waves end at the shore without breaking.
+struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32, along: f32, seam: f32, far: f32 };
 // `breaking` and `crest`: the main swell's as it breaks; `surf`: the
 // beach's surf similarity (water_surf_similarity: spilling, plunging, crashing).
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
@@ -349,7 +351,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // room: water_depth_cap)
     let cap=0.28*max(shallow,0.0);
     // (a wave a few centimetres high laps, it does not break white)
-    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,shallow),1e-3))*dry*smoothstep(0.03,0.15,grown);
+    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,shallow),1e-3))*dry*smoothstep(0.03,0.15,grown)*(1.0-at.far);
     // (the spectrum's: the open sea's or a lake's chop, by the fetch here;
     // `ocean` is read with the same shares, water_fx_ocean)
     let weights=water_ocean_weights(at.chop);
@@ -378,7 +380,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // against what stands steep (rocks, a cliff, a wall) the swell is
     // thrown back on itself and stands up the face instead of shoaling out:
     // higher, and less held down by the depth (Sea::local)
-    let wall=crash*(1.0-smoothstep(0.5,6.0,shallow));
+    let wall=crash*(1.0-smoothstep(0.5,6.0,shallow))*(1.0-at.far);
     let main=min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*calm;
     // (and the chop dies out over the last two metres of the real bed, and
     // the swell's sway over the last metre and a half: Sea::local's `chop`
@@ -427,11 +429,16 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     let local=p-sea.frame.xy;
     var linger=0.0;
     var scaled=0.0;
+    // the chop as the light sees it. On the distant shores the wind still
+    // ruffles the water its waves have left: as smooth as they are low, a
+    // strip some 20 m wide along the shore mirrored the sun, white from above
+    var ruffled=0.0;
     if(sea.shore.w>0.0){
         scaled=left*sea.look.y;
+        ruffled=mix(scaled,sqrt(shelter)*(1.0-m.take)*sea.look.y,at.far);
         linger=ocean.foam*scaled;
         offset+=vec3<f32>(ocean.offset.xy*scaled*water_chop_sway(ocean.jacobian*scaled),ocean.offset.z*scaled);
-        gradient+=ocean.slope*scaled;
+        gradient+=ocean.slope*ruffled;
         jacobian+=ocean.jacobian*scaled;
     }
     for(var i=1u;i<select(min(quality+2u,4u),1u,sea.shore.w>0.0);i++) {
@@ -473,7 +480,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // texture's bubbles dotted: the human, 2026-11-27)
     out.breakers=chop_fold+max(chop_fold,0.0)*4.0*clamp(swell_fold,0.0,0.25);
     out.linger=linger;
-    out.chop=scaled;
+    out.chop=ruffled;
     // the breakers whiten; the swash's foam is its own lace (env's
     // water_swash_foam), as far as it really runs up: a calm lake's
     // centimetre ripples draw none (by the beach's shape alone they drew

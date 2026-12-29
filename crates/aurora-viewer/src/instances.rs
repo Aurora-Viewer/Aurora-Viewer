@@ -22,8 +22,12 @@
 //!   another viewer is in front, unless the user turned the background cap
 //!   off ([`throttle`]): two viewers
 //!   drawing a busy scene at full rate kept the GPU so busy that frames took
-//!   73 ms before the driver gave up on it. The Legacy Viewer has neither: it
-//!   does not know that another viewer is running.
+//!   73 ms before the driver gave up on it. Nor while the Director records or
+//!   renders a film in the window behind (`app.rs` `shared_card_cap`): on
+//!   purpose, though the card then has two viewers at full rate. Firestorm
+//!   and the Second Life viewer have neither: they look for another viewer
+//!   once, at the start (`mSecondInstance`, llappviewer.cpp), and do not
+//!   share the card with it.
 //!
 //! Whatever card each of them draws on, the viewers write in the same disk
 //! cache: what it holds is not known from memory alone while there is another
@@ -374,10 +378,18 @@ pub fn share_cap(budget: u64, peers: &Peers) -> u64 {
     (budget as u128).saturating_sub(room).max(slice) as u64
 }
 
+/// `AURORA_DEMO_PEER_FRONT=1`: the demo, which looks for no other viewer,
+/// draws as if one were in front ([`throttle`]).
+pub fn demo_peer_front() -> bool {
+    static FRONT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("AURORA_DEMO_PEER_FRONT").as_deref() == Ok("1"));
+    *FRONT
+}
+
 /// The frame cap (0 = none) with the card shared (`shared`: another viewer is
 /// in front): a window that is not in front draws at [`BEHIND_FPS`] at most. `exempt` leaves the cap
 /// alone: `timed` runs (captures, profiles) are measured in windows that
-/// never had the focus, and the user may have turned the background cap off.
+/// never had the focus, a film of the Director is made of what is drawn, and
+/// the user may have turned the background cap off.
 pub fn throttle(cap: f32, focused: bool, shared: bool, exempt: bool) -> f32 {
     if focused || exempt || !shared {
         return cap;

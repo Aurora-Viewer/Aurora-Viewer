@@ -329,8 +329,8 @@ are planned or in progress: they are not in the viewer yet.
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
   on-screen camera pad, and a 2 s or 10 s self-timer to get into your pose.
-- **Up to 8K**: 4K by default, in PNG, JPEG or BMP, to disk, inventory or the
-  profile feed ([how to use it](#photos)).
+- **Up to 8K, or 16K with a custom size**: 4K by default, in PNG, JPEG or BMP,
+  to disk, inventory or the profile feed ([how to use it](#photos)).
 - **A photo roll**: the session's last 10 photos pile up in a small stack in
   the viewfinder; look through them, then upload, e-mail or delete one
   without taking another.
@@ -546,6 +546,12 @@ are planned or in progress: they are not in the viewer yet.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
+- **Find commands from the keyboard**: Ctrl+Shift+P opens Command Search,
+  enabled by default. Search menu commands, toolbar actions, Favorites and
+  Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
+  its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
+  it an opacity of its own in Preferences › Appearance › Skin. Without a
+  keyboard (a touch screen), put its button on a toolbar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator
@@ -702,7 +708,7 @@ frame on your own PC.
   grids without AIS.
 - **Photos and camera** — a full-screen viewfinder with face autofocus, lens
   rings, focus peaking, a live histogram, exposure lock and a self-timer;
-  group focus, HUDs and the poser in the viewfinder; snapshots up to 8K to
+  group focus, HUDs and the poser in the viewfinder; snapshots up to 16K to
   disk, inventory or the profile feed; isolation of your avatar or chosen subjects on a
   transparent background; 66 stackable filters and effects with their own
   sliders, and your `.cube` LUTs; camera presets, a frozen world, quiet
@@ -943,7 +949,8 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
-resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default).
+resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
@@ -1455,7 +1462,11 @@ whose How to test section gives the testers their steps. A check lists what
 a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
-complete. Each outside contributor has up to 10 pull requests in review at
+complete. The description also says that a person tried the change in a
+viewer, on what date and how, or why it needs no test; without it, the pull
+request waits, and an outside contributor's is closed after 7 days and can be
+reopened once it was tried.
+Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 

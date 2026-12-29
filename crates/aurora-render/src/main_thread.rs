@@ -413,6 +413,8 @@ pub struct Renderer {
     rt_waiting: (u32, f32),
     /// The next frame starts the motion history again (`cut_motion_history`).
     motion_cut: bool,
+    /// `FrameParams::exposure_cut` of a frame not sent, kept for the next.
+    exposure_cut: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
     /// `rebase_world` was called since the last frame.
@@ -1155,6 +1157,7 @@ impl Renderer {
             palette_buffer,
             prev_palette_buffer,
             motion_cut: false,
+            exposure_cut: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
             rt_gathered: false,
@@ -1543,6 +1546,11 @@ impl Renderer {
     /// (blend_exact.rs): a binding of the device holds them.
     pub fn blend_lists_fit(&self, pixels: u64) -> bool {
         crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
     }
 
     /// The window was resized: the swapchain and the render targets follow
@@ -2234,6 +2242,8 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
+        let mut params = params;
+        self.exposure_cut |= params.exposure_cut;
         self.far_pick = params.far_terrain.clone().map(|far| (params.camera_pos, far));
         if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
             && let Some((_, queue)) = self.demo_hang.take()
@@ -2272,6 +2282,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 ..Default::default()
             };
         }
@@ -2355,6 +2366,7 @@ impl Renderer {
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
+        let mut film_begins = false;
         let capture = match self.snapshot_request {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
@@ -2367,6 +2379,8 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    params.film_dt = film.dt;
+                    film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {
@@ -2380,6 +2394,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                         id: 0,
+                        preview: false,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2400,7 +2415,8 @@ impl Renderer {
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
+        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2446,6 +2462,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
@@ -2472,6 +2489,7 @@ impl Renderer {
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
             capture_under_way,
+            film_begins,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
@@ -2583,6 +2601,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
@@ -2602,6 +2621,7 @@ impl Renderer {
                 far_terrain: self.last_stats.far_terrain,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_exposure: self.last_stats.gpu_exposure,
                 gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
@@ -3478,9 +3498,27 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// The teleport's cut for the frame about to be sent, taken from `pending`:
+/// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
+/// picture is not the new place's, so the local exposure starts from the
+/// first frame that shows it.
+fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
+    !scene_paused && std::mem::take(pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {
+        let mut pending = true;
+        assert!(!cut_for(&mut pending, true));
+        assert!(pending);
+        assert!(cut_for(&mut pending, false));
+        assert!(!pending);
+        assert!(!cut_for(&mut pending, false));
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it

@@ -768,7 +768,7 @@ mod tests {
         let cache = crate::scene::texture_pack::Bench::new();
         cache.keep(id, &jpeg, 0, false);
         let mut source = scene.textures.preview_source(&id);
-        source.pack = Some(cache.pack());
+        source.pack = Some(cache.textures());
         std::fs::remove_file(source.jpeg.with_extension("part")).expect("only its record remains");
         let image = source.image(id).expect("cache-only pixels");
         assert_eq!(image.size, [64, 64]);

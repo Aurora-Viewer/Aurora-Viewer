@@ -1064,6 +1064,21 @@ fn keep_aside(
     Preset::Potato.apply(settings);
 }
 
+/// Photo quality and its switch off, the user's own values back; whether
+/// either was on. After two GPU losses, whatever "Disable photo quality
+/// after a crash" says: with the switch left on, an open photo window would
+/// raise everything over the Potato level at the next frame, and one more
+/// loss closes the viewer.
+fn end_photo_quality(s: &mut crate::settings::Settings) -> bool {
+    let switched_on = std::mem::take(&mut s.snapshot.quality);
+    let Some(mut held) = s.photo_held.take() else {
+        return switched_on;
+    };
+    held.sync(s);
+    held.restore(s);
+    true
+}
+
 /// The login card's Use but the save of the settings, which the caller asks
 /// when this returns true (`files`: the save queue and the file). The user's
 /// settings are written to the file, and the Potato level applies once they
@@ -1208,7 +1223,12 @@ impl App {
     /// level, the settings before kept aside as the login card's choice does,
     /// so it offers them back. Settings already kept aside stay as they are
     /// while the level is still Potato (the first ones are the user's).
+    /// Photo quality goes off with it ([`end_photo_quality`]).
     pub(super) fn safe_graphics_after_losses(&mut self) {
+        if end_photo_quality(&mut self.settings) {
+            log::info!("photo quality: switched off, the graphics card was lost twice within minutes");
+            self.snapshots.photo_quality_ended();
+        }
         self.safe_graphics_forced("after GPU losses");
     }
 
@@ -1692,6 +1712,43 @@ mod tests {
         assert!(!left_by_hand(true, Preset::matching(&saved)));
         assert_eq!(read_backup(&path).expect("kept aside").values.draw_distance, user);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two GPU losses with Photo quality on, whole or lowered for want of
+    /// video memory: nothing is left for it to raise again over the Potato
+    /// level, its switch is off, also where the user keeps it on after a
+    /// crash, and the settings kept aside are the user's own.
+    #[test]
+    fn photo_quality_ends_with_the_safe_graphics_after_losses() {
+        use crate::snapshot::quality;
+        let mut own = crate::settings::Settings::default();
+        Preset::Low.apply(&mut own);
+        (own.snapshot.quality, own.snapshot.quality_off_after_crash) = (true, false);
+        for lowered in [false, true] {
+            let (dir, queue, path) = files();
+            let mut settings = own.clone();
+            let mut held = quality::boost(&mut settings);
+            if lowered {
+                let steps = quality::ladder(held.user());
+                held.retarget(&mut settings, steps[steps.len() - 1]);
+            }
+            settings.photo_held = Some(held);
+            assert!(end_photo_quality(&mut settings));
+            let (mut job, mut card) = (Job::default(), None);
+            let (done, woke) = woken();
+            force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+            woke.recv_timeout(Duration::from_secs(10)).expect("written");
+            assert_eq!(settings.photo_held, None, "lowered {lowered}");
+            assert!(!settings.snapshot.quality, "lowered {lowered}");
+            assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "lowered {lowered}");
+            assert_eq!(read_backup(&path).expect("kept aside"), Backup::read(&own), "lowered {lowered}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // the photo window closed: the switch goes off all the same
+        let mut closed = own.clone();
+        assert!(end_photo_quality(&mut closed) && !closed.snapshot.quality);
+        assert_eq!(Values::read(&closed), Values::read(&own));
+        assert!(!end_photo_quality(&mut closed), "off already");
     }
 
     /// A user on Potato since earlier safe graphics: values the viewer holds

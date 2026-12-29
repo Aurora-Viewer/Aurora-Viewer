@@ -222,6 +222,8 @@ fn modules() -> Vec<Module> {
             crate::soft_shadows::source().to_owned()
         }),
         plain!("shadow_merge.wgsl"),
+        plain!("shadow_occlusion.wgsl"),
+        plain!("shadow_occlusion_check.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
         plain!("taa.wgsl"),
@@ -233,6 +235,7 @@ fn modules() -> Vec<Module> {
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
+        plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),
         plain!("looks.wgsl"),
@@ -298,6 +301,7 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("pick_bounds.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
             crate::contact_shadows::variant_source(crate::contact_shadows::Variant::Bend)
@@ -532,6 +536,19 @@ fn production_shaders_pass_on_a_bare_device() {
 fn production_shaders_pass_on_metal() {
     let (modules, entries) = check_all("metal", metal(), false);
     assert!(modules > 60 && entries > 150, "{modules} modules, {entries} entry points");
+}
+
+/// The scene with one walk of the lamps on a legacy face, and with the two
+/// a Mac keeps (`one_lamp_walk`): this set is checked on every system.
+#[test]
+fn the_scene_passes_on_metal_with_one_walk_of_the_lamps_and_with_two() {
+    let scene = crate::renderer::scene_shader_source(metal(), ShaderPaths::ALL);
+    let two = crate::two_lamp_walks(&scene);
+    let one = two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK);
+    assert!(one != two, "the scene lights its legacy faces with the lamps");
+    for source in [one, two] {
+        check(&source, capabilities(metal())).unwrap_or_else(|failures| panic!("{}", failures.join("\n")));
+    }
 }
 
 #[test]
