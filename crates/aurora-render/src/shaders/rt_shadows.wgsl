@@ -88,13 +88,8 @@ struct Params {
 @group(0) @binding(12) var<storage, read> miss_list: array<u32>;
 const GLASS_SLOTS: u32 = 8u;
 
-// Smooth-normal thresholds for back-facing early-out and curved terminator rays.
-// `object.wgsl` `depth_normal` flips vertex normals on back-facing double-sided
-// faces so `smooth_n` always faces the camera. When both `smooth_n` and `flat_n`
-// face firmly away from the sun (>110 deg / >104 deg), neither normal maps nor
-// curved terminators can catch unshadowed direct sun, skipping ray traversal.
-const BACK_SMOOTH_DOT: f32 = -0.35;
-const BACK_FLAT_DOT: f32 = -0.25;
+// The mask also serves normal-mapped and blended surfaces. Use the prepass
+// normals to choose the ray test, never to assume a blocker.
 // Margin past `dot(smooth_n, dir) == 0` where terminator sorting (`curved`)
 // still runs so normal-mapped curved silhouettes stay seamless without forcing
 // `RAY_FLAG_FORCE_NO_OPAQUE` on back-facing pixels firmly past the terminator.
@@ -137,19 +132,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = sun_direction(params.light.xyz, params.soft.x, disc_point(id.xy, u32(params.soft.y)));
     let nl_flat = dot(n, dir);
     let nl_smooth = dot(sm.xyz, dir);
-    if (sm.w > 0.5 && nl_smooth <= BACK_SMOOTH_DOT && nl_flat <= BACK_FLAT_DOT) {
-        var contact = 0.0;
-        if (soft && params.mode.y > 0.5) {
-            contact = textureLoad(contact_tex, pixel, 0).r;
-        }
-        textureStore(out_glass, pixel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
-        textureStore(
-            out_tex,
-            pixel,
-            vec4<f32>(select(1.0, contact, soft), 1.0, select(0.0, pack_penumbra(0.0), soft), 0.0),
-        );
-        return;
-    }
     let curved = nl_flat <= 0.0 && (sm.w < 0.5 || nl_smooth > CURVED_SMOOTH_DOT);
     var world = unproject(pixel, depth);
     let dist = distance(world, params.camera.xyz);
@@ -238,11 +220,6 @@ fn cs_trace_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = params.light.xyz;
     let nl_flat = dot(n, dir);
     let nl_smooth = dot(sm.xyz, dir);
-    if (sm.w > 0.5 && nl_smooth <= BACK_SMOOTH_DOT && nl_flat <= BACK_FLAT_DOT) {
-        textureStore(out_glass, pixel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
-        textureStore(out_tex, pixel, vec4<f32>(1.0, 1.0, 0.0, 0.0));
-        return;
-    }
     let curved = nl_flat <= 0.0 && (sm.w < 0.5 || nl_smooth > CURVED_SMOOTH_DOT);
     let world = unproject(pixel, depth);
     let dist = distance(world, params.camera.xyz);
@@ -339,14 +316,11 @@ fn trace_sharp_half_at(hp: vec2<i32>, size: vec2<i32>) {
     let dir = params.light.xyz;
     let nl_flat = dot(n, dir);
     let nl_smooth = dot(sm.xyz, dir);
-    var shadow = 1.0;
-    if (!(sm.w > 0.5 && nl_smooth <= BACK_SMOOTH_DOT && nl_flat <= BACK_FLAT_DOT)) {
-        let curved = nl_flat <= 0.0 && (sm.w < 0.5 || nl_smooth > CURVED_SMOOTH_DOT);
-        let world = unproject(pixel, depth);
-        let dist = distance(world, params.camera.xyz);
-        let origin = ray_origin(world, n, dist);
-        shadow = sun_ray_sharp_solid(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, curved);
-    }
+    let curved = nl_flat <= 0.0 && (sm.w < 0.5 || nl_smooth > CURVED_SMOOTH_DOT);
+    let world = unproject(pixel, depth);
+    let dist = distance(world, params.camera.xyz);
+    let origin = ray_origin(world, n, dist);
+    let shadow = sun_ray_sharp_solid(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, curved);
     textureStore(out_tex, hp, vec4<f32>(shadow, picked.y, picked.z, 1.0));
     if (params.checker.z > 0.5) {
         let oct = normal_tex_oct(pixel);

@@ -21015,7 +21015,6 @@ impl Backend {
                 traced_light_up(f.sun_dir),
                 rt_shadows_has_normals,
                 self.contact_now,
-                f.far,
                 self.settings.rt_tuning,
             );
             rt.write_texture_clock(&self.queue, [self.anim_now[2], self.anim_now[3]]);
@@ -23042,115 +23041,83 @@ impl Backend {
                 tex.as_image_copy(),
                 self.targets.depth_ss_tex.size(),
             );
-            let fast_occlusion =
-                self.rt_now && !self.settings.rt_tuning.translucent_shadows && !self.contact_now && !self.soft_now && !rt_layer_direct;
             if blend_in_ao_depth {
-                if let (true, Some((solid_tex, _)), true) = (fast_occlusion, &self.targets.solid_depth, normals.is_some()) {
-                    // At Low RT quality without screen-space contact/soft
-                    // shadows or translucent layer receivers, draw the single
-                    // `occlusion depth` pass (alpha >= 0.88 + smooth
-                    // normals/motion) and copy into `solid_depth`, skipping
-                    // `pre_solid` and the rising-texel passes.
-                    {
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("occlusion depth (low rt)"),
-                            color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view,
-                                depth_ops: Some(wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                }),
-                                stencil_ops: None,
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("occlusion depth"),
+                    color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                // With AO, FSR or contact shadows, keep the solid texels
+                // apart for fading layers below. RT alone only needs the
+                // nearest receiver opaque to the eye (alpha >= 0.88): no
+                // solid depth is kept, and a layer lying on the surface
+                // behind it stands in this depth (object.wgsl `texel_lies`
+                // measures against nothing), which the occlusion and the
+                // contact shadows alone would show.
+                let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
+                    (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
+                    (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
+                    (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
+                    (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
+                };
+                bind_mesh(&mut pass, group);
+                draw_receivers(&mut pass, pipeline);
+            }
+            if let (true, Some((solid_tex, _))) = (blend_in_ao_depth, &self.targets.solid_depth) {
+                encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
+                // then those opaque to the eye, with their normals
+                if normals.is_some() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("occlusion depth, fading texels"),
+                        color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
                             }),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        bind_mesh(&mut pass, &self.groups.a);
-                        draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
-                    }
-                    encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
-                } else {
-                    {
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("occlusion depth"),
-                            color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view,
-                                depth_ops: Some(wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                }),
-                                stencil_ops: None,
-                            }),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        // With AO, FSR or contact shadows, keep the solid texels
-                        // apart for fading layers below. RT alone only needs the
-                        // nearest receiver opaque to the eye (alpha >= 0.88): no
-                        // solid depth is kept, and a layer lying on the surface
-                        // behind it stands in this depth (object.wgsl `texel_lies`
-                        // measures against nothing), which the occlusion and the
-                        // contact shadows alone would show.
-                        let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
-                            (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
-                            (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
-                            (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
-                            (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
-                        };
-                        bind_mesh(&mut pass, group);
-                        draw_receivers(&mut pass, pipeline);
-                    }
-                    if let Some((solid_tex, _)) = &self.targets.solid_depth {
-                        encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
-                        // then those opaque to the eye, with their normals
-                        if normals.is_some() {
-                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("occlusion depth, fading texels"),
-                                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                    view,
-                                    depth_ops: Some(wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
-                                    }),
-                                    stencil_ops: None,
-                                }),
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
-                            // (with the solid depth, against which they are
-                            // measured: object.wgsl `texel_lies`)
-                            bind_mesh(&mut pass, &self.groups.blend);
-                            draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
-                        }
-                        // and the fainter ones that rise out of a solid surface,
-                        // which they read (object.wgsl `risen_depth`): the depth
-                        // alone, the surface keeps its normal (without normals,
-                        // those opaque to the eye are drawn here too)
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("occlusion depth, rising texels"),
-                            color_attachments: &[],
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view,
-                                depth_ops: Some(wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                }),
-                                stencil_ops: None,
-                            }),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        bind_mesh(&mut pass, &self.groups.blend);
-                        draw_receivers(&mut pass, &self.pipelines.pre_contact);
-                    }
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    // (with the solid depth, against which they are
+                    // measured: object.wgsl `texel_lies`)
+                    bind_mesh(&mut pass, &self.groups.blend);
+                    draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
                 }
+                // and the fainter ones that rise out of a solid surface,
+                // which they read (object.wgsl `risen_depth`): the depth
+                // alone, the surface keeps its normal (without normals,
+                // those opaque to the eye are drawn here too)
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("occlusion depth, rising texels"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.blend);
+                draw_receivers(&mut pass, &self.pipelines.pre_contact);
             }
         }
         // ---- SSAO
@@ -23387,18 +23354,6 @@ impl Backend {
                 self.prepass_motion.as_ref().map(|(_, v)| v),
             );
             let rt_shadows_normals = rt_motion_drawn.filter(|_| rt_normals_match_mask);
-            rt.encode(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                t,
-                rt_mask_depth,
-                contact,
-                rt_shadows_normals,
-                &self.dummies.black,
-                &scene,
-                faces,
-            );
             // A photo (a tile of one, a 360° face, an offline film's frame)
             // has no frame before it: its passes run their rounds over its
             // view (rt_shadows.rs `STILL_ROUNDS`). The small frame that
@@ -23446,7 +23401,21 @@ impl Backend {
                 } else {
                     crate::rt_shadows::Round::Live
                 };
-                if n > 0 {
+                if round.first() {
+                    rt.encode(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        faces,
+                        round,
+                    );
+                } else {
                     rt.retrace(
                         &self.device,
                         &self.queue,

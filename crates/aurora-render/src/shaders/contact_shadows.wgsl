@@ -566,14 +566,14 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let second_at = pixel_distance + f32(WAVE_SIZE) * direction;
     let second_depth = (second_read.y - params.light.z) / second_at;
     depth_data[WAVE_SIZE + i32(tid)] = select(1e10, second_depth, second_at > 0.0);
-    if ((live & 2u) != 0u) {
-        // a pixel of the wavefront looks further on than these
-        for (var i = READ_COUNT; i < READ_MOST; i++) {
-            let at = pixel_distance + f32(WAVE_SIZE * i) * direction;
-            let stored_depth = (read_depth(pixel_xy, x_axis_major, z_sign).y - params.light.z) / at;
-            depth_data[i * WAVE_SIZE + i32(tid)] = select(1e10, stored_depth, at > 0.0);
-            pixel_xy += xy_delta * direction;
-        }
+    // A photo can need more than two blocks even without stretching.
+    // Continue from the second read for both the base and stretched march.
+    let read_end = select(READ_COUNT, READ_MOST, (live & 2u) != 0u);
+    for (var i = 2; i < read_end; i++) {
+        let at = pixel_distance + f32(WAVE_SIZE * i) * direction;
+        let stored_depth = (read_depth(pixel_xy, x_axis_major, z_sign).y - params.light.z) / at;
+        depth_data[i * WAVE_SIZE + i32(tid)] = select(1e10, stored_depth, at > 0.0);
+        pixel_xy += xy_delta * direction;
     }
     workgroupBarrier();
     if (skip_pixel) {

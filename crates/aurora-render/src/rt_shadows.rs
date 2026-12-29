@@ -540,9 +540,8 @@ const LOW_SKELETON_MID_OTHER_DRIFT: f32 = 0.05;
 /// Distance (m) beyond which non-own already-built skeletons at Low RT quality
 /// pace slow-motion rebuilds to every 5th frame.
 const LOW_SKELETON_FAR_DIST: f32 = 12.0;
-const LOW_SKELETON_FAR_DRIFT: f32 = 0.12;
-/// Drift above which an already-built skeleton bypasses Low-quality per-frame
-/// staggering and rebuilds immediately (fast walking, jumps, big gestures).
+/// Drift above which even distant skeletons bypass Low-quality pacing
+/// and staggering (fast walking, jumps, big gestures).
 const LOW_FAST_DRIFT: f32 = 0.08;
 /// Maximum number of already-built gentle-motion skeletons rebuilt in a single
 /// frame at Low RT quality so multi-attachment avatars stagger BLAS refits
@@ -2743,7 +2742,7 @@ fn choose_rebuilds_with_quality(
         let is_own = own.is_some_and(|base| key / stride as u32 == base / stride as u32);
         let pace_cap = if low_quality && s.built {
             if !is_own && distance > LOW_SKELETON_FAR_DIST && s.waited < 4 {
-                LOW_SKELETON_FAR_DRIFT
+                LOW_FAST_DRIFT
             } else if !is_own && distance >= LOW_SKELETON_CLOSE_DIST && s.waited < 3 {
                 LOW_SKELETON_MID_OTHER_DRIFT
             } else if is_own && distance >= LOW_SKELETON_CLOSE_DIST && s.waited < 2 {
@@ -6691,28 +6690,14 @@ pub(crate) fn is_low_quality(tuning: crate::RtTuning) -> bool {
     q.reuse <= LampQuality::LOW.reuse && q.sun_more <= LampQuality::LOW.sun_more
 }
 
-/// RT sun ray reach (m), clamped from the viewer's draw distance so rays do
-/// not traverse 512 m of BVH geometry far beyond the visible scene.
-pub(crate) fn sun_reach(draw_distance: f32) -> f32 {
-    if draw_distance.is_finite() && draw_distance > 0.0 {
-        (draw_distance * 1.25).clamp(128.0, REACH)
-    } else {
-        REACH
-    }
-}
-
 /// Packs `Params.mode` (`[has_normals, has_contact, reach, has_posed]`) for
 /// `rt_shadows.wgsl`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn sun_mode(has_normals: bool, contact: bool, posed_live: bool) -> [f32; 4] {
-    sun_mode_with_reach(has_normals, contact, REACH, posed_live)
-}
-
-fn sun_mode_with_reach(has_normals: bool, contact: bool, reach: f32, posed_live: bool) -> [f32; 4] {
     [
         if has_normals { 1.0 } else { 0.0 },
         if contact { 1.0 } else { 0.0 },
-        reach,
+        // The receiver and caster can be on opposite sides of the camera.
+        REACH,
         if posed_live { 1.0 } else { 0.0 },
     ]
 }
@@ -6787,7 +6772,6 @@ impl RtShadows {
         light_up: bool,
         has_normals: bool,
         contact: bool,
-        draw_distance: f32,
         tuning: crate::RtTuning,
     ) {
         let half_res = tuning.half_res_shadows;
@@ -6823,7 +6807,7 @@ impl RtShadows {
                 .extend(if light_up { 1.0 } else { 0.0 })
                 .to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
-            mode: sun_mode_with_reach(has_normals, contact, sun_reach(draw_distance), false),
+            mode: sun_mode(has_normals, contact, false),
             // soft where the lights' passes average and filter it, as
             // Preferences set it (0: sharp, its ray to the sun's centre);
             // then how the glass is traced (-1: skipped at Low RT quality)
@@ -6888,6 +6872,7 @@ impl RtShadows {
         black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         faces: &Faces,
+        round: Round,
     ) {
         let started = std::time::Instant::now();
         let (vertices, indices) = (&scene.vertices, &scene.indices);
@@ -7441,7 +7426,7 @@ impl RtShadows {
             skeletons,
             skeletons_built,
         };
-        self.trace(device, encoder, t, depth, contact, normals, black, scene, Round::Live);
+        self.trace(device, encoder, t, depth, contact, normals, black, scene, round);
         part(4);
         let us = started.elapsed().as_micros() as u64;
         self.cpu.frames += 1;
@@ -7467,6 +7452,8 @@ impl RtShadows {
     /// budgets allow, as for a region that comes: a submit was rejected
     /// for one never built, which the top levels would go on placing.
     fn start_afresh(&mut self) {
+        // A rejected encoder never wrote its half-resolution history.
+        self.prev_half_serial = None;
         self.drain_levels();
         crate::rt_levels::lose_skeletons();
         self.tlas = None;
@@ -16917,14 +16904,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             ..LampQuality::LOW.apply(default)
         }));
 
-        assert_eq!(sun_reach(64.0), 128.0);
-        assert_eq!(sun_reach(96.0), 128.0);
-        assert_eq!(sun_reach(128.0), 160.0);
-        assert_eq!(sun_reach(256.0), 320.0);
-        assert_eq!(sun_reach(512.0), REACH);
-        assert_eq!(sun_reach(0.0), REACH);
-        assert_eq!(sun_reach(f32::NAN), REACH);
-
         // cs_trace_sharp_half parses, validates, and compiles to MSL without glass traversal
         let src = source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]);
         let module = naga::front::wgsl::parse_str(&src).expect("rt_shadows parses");
@@ -17001,6 +16980,30 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let (umsl, _) = naga::back::msl::write_string(&umod, &uinfo, &options, &upipe)
                 .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) MSL failed: {e:?}"));
             assert_eq!(umsl.contains("half3"), f16, "rt_shadows_upsample (f16={f16}) half usage mismatch");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_stationary_representatives_keep_their_history_block_gpu() {
+        let shader = include_str!("shaders/rt_shadows_reproject.wgsl");
+        let source = crate::blend_tests::shader_function(shader, "history_block", &[])
+            + "fn rule(v: vec4<f32>) -> f32 {
+                let hp = history_block((v.xy + vec2<f32>(0.5)) / v.zw, vec2<i32>(v.zw));
+                return f32(hp.x + 10 * hp.y);
+            }";
+        let mut pixels = Vec::new();
+        for (w, h) in [(8, 6), (7, 5), (1, 1)] {
+            for y in 0..h {
+                for x in 0..w {
+                    pixels.push([x as f32, y as f32, w as f32, h as f32]);
+                }
+            }
+        }
+        let Some(blocks) = crate::blend_tests::evaluate(&source, &pixels) else {
+            return;
+        };
+        for ([x, y, w, h], block) in pixels.into_iter().zip(blocks) {
+            assert_eq!(block, (x / 2.0).floor() + 10.0 * (y / 2.0).floor(), "{x},{y} in {w}x{h}");
         }
     }
 
@@ -17148,6 +17151,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             "distant rebuilds on 5th frame"
         );
         assert_eq!(out.late, None, "paced skips should not engage LIFT_LATE");
+
+        // The distant avatar has just rebuilt at 3 cm. Another 9 cm must
+        // bypass pacing even on the first frame after that rebuild.
+        palettes[far_key as usize + 1] = at(0.12);
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &palettes,
+            &written,
+            eye,
+            Some(own_key),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut skels,
+            &mut out,
+        );
+        assert!(out.groups.iter().find(|g| g.key == far_key).unwrap().rebuild, "fast distant motion");
 
         // Multi-attachment stagger cap: 6 already-built skeletons with moderate drift (5 cm)
         // stagger to at most LOW_MAX_PACED_SKELETONS per frame without triggering LIFT_LATE.

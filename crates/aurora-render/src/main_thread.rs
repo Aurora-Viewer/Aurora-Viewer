@@ -2740,7 +2740,7 @@ impl Renderer {
                     rt_far,
                     rt_shifted,
                     crate::rt_shadows::posed_ceiling(&self.device.limits()),
-                    !whole_poses && self.settings.rt_tuning.skeleton_pacing,
+                    !whole_poses && !capture_under_way && capture.is_none() && self.settings.rt_tuning.skeleton_pacing,
                     whole_poses,
                     &mut self.rt_poses,
                     &mut faces,
