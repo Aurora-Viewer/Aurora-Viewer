@@ -757,6 +757,9 @@ pub fn hit(rows: &[Row], pos: Pos2) -> Option<(Point, &str)> {
     Some((Point::text(row.seq, at), &row.text))
 }
 
+/// How far around a piece of a line's head a press still counts as on it.
+pub const HEAD_MARGIN: f32 = 2.0;
+
 /// Whether `pos` is on a line's head, before its text, as the head starts
 /// the line in Firestorm's transcript: on a piece of it, above the text's
 /// first row (the head of a group, its picture), or left of the head on
@@ -777,7 +780,7 @@ fn on_head(row: &Row, pos: Pos2) -> bool {
     }
     row.heads
         .iter()
-        .any(|h| h.expand(2.0).contains(pos) || (h.y_range().contains(pos.y) && pos.x <= h.right()))
+        .any(|h| h.expand(HEAD_MARGIN).contains(pos) || (h.y_range().contains(pos.y) && pos.x <= h.right()))
 }
 
 /// What a double click at `pos` selects, like LLTextEditor::handleDoubleClick

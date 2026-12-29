@@ -245,13 +245,20 @@ fn zero_bounds(out: &[Vertex], low: Vec3, high: Vec3, min: &mut Vec3, max: &mut 
     *max = Vec3::from_array(std::array::from_fn(|k| settle(high[k], b[k], k)));
 }
 
-/// An infinite or NaN position: what the box keeps depends on the order, and the short sum of a bind shape no longer holds.
+/// The box with one more vertex. What is not a number is left out: the vertices met before must stay in the box, which says where the
+/// mesh may be drawn, and a triangle with such a corner is not.
+fn grow(min: &mut Vec3, max: &mut Vec3, p: Vec3) {
+    let lost = p.is_nan_mask();
+    (*min, *max) = (Vec3::select(lost, *min, min.min(p)), Vec3::select(lost, *max, max.max(p)));
+}
+
+/// An infinite or NaN position: the short sum of a bind shape no longer holds.
 #[cold]
 fn extreme(face: &MeshFace, bind: Option<&Bind>, min: &mut Vec3, max: &mut Vec3, out: &mut [Vertex]) {
     for (v, &p) in out.iter_mut().zip(&face.positions) {
         let p = Vec3::from_array(p);
         let p = bind.map_or(p, |b| b.matrix.transform_point3(p));
-        (*min, *max) = (min.min(p), max.max(p));
+        grow(min, max, p);
         v.pos = p.to_array();
     }
 }
@@ -292,7 +299,7 @@ pub fn plain(face: &MeshFace, bind: Option<Mat4>, min: &mut Vec3, max: &mut Vec3
         if let Some(b) = &bind {
             (p, m) = (b.matrix.transform_point3(p), b.normal * m);
         }
-        (*min, *max) = (min.min(p), max.max(p));
+        grow(min, max, p);
         Vertex {
             pos: p.to_array(),
             normal: code(m.to_array()),

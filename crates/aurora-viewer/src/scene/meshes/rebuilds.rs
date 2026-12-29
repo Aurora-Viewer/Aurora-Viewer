@@ -128,9 +128,11 @@ impl MeshStreamer {
             if self.held.back() == Some(&ticket) {
                 self.held.pop_back();
                 self.local_cursor = self.local_cursor.min(self.held.len());
+                self.oldest_cursor = self.oldest_cursor.min(self.held.len());
             } else if self.held.front() == Some(&ticket) {
                 self.held.pop_front();
                 self.local_cursor = self.local_cursor.saturating_sub(1);
+                self.oldest_cursor = self.oldest_cursor.saturating_sub(1);
             }
         }
         e.kept_tries &= !(1 << code);

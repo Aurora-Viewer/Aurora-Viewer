@@ -163,7 +163,15 @@ struct Backup {
 }
 
 impl Backup {
+    /// What to keep aside of `s`: the user's own values, never those a test
+    /// variable of this launch holds, nor those the viewer holds for a while
+    /// (a photo's quality, the draw distance steps, Autotune).
     fn read(s: &crate::settings::Settings) -> Backup {
+        Self::live(&s.own())
+    }
+
+    /// The values `s` draws with.
+    fn live(s: &crate::settings::Settings) -> Backup {
         let saved_profile = s.graphics_saved_active.clone();
         Backup {
             values: Values::read(s),
@@ -180,16 +188,19 @@ impl Backup {
             saved_profile,
             saved_profile_entry,
         } = self;
-        values.write(s);
-        if let Some(quality) = weather_quality {
-            s.weather.quality = quality;
-        }
-        // the profile selected then, only if it is still that one: a
-        // profile deleted since, another saved under its name, or the same
-        // saved over since, is not selected (Preferences would show it
-        // changed and save over it); the values come back all the same
-        s.graphics_saved_active =
-            saved_profile.filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
+        s.choose(|s| {
+            values.write(s);
+            if let Some(quality) = weather_quality {
+                s.weather.quality = quality;
+            }
+            // the profile selected then, only if it is still that one: a
+            // profile deleted since, another saved under its name, or the same
+            // saved over since, is not selected (Preferences would show it
+            // changed and save over it); the values come back all the same
+            s.graphics_saved_active = saved_profile
+                .clone()
+                .filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
+        });
     }
 }
 
@@ -296,6 +307,27 @@ pub(super) struct Job {
     /// ones kept before stay: Restore gives back those older ones, and the
     /// card says so (`SafeGraphics::Older`), after a restart too ([`OLDER`]).
     older: bool,
+    /// The user's own values at the click of the Use or Restore under way
+    /// ([`own_beside_live`]).
+    own_at_click: Option<Box<Backup>>,
+}
+
+/// The user's own values ([`Backup::read`]) where a test variable of this
+/// launch, or the viewer for a while, may hold others; `None` without either:
+/// they are those drawn with.
+fn own_beside_live(s: &crate::settings::Settings) -> Option<Box<Backup>> {
+    match s.own() {
+        std::borrow::Cow::Owned(own) => Some(Box::new(Backup::live(&own))),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
+}
+
+/// Whether the user changed the graphics settings since the click of a Use
+/// or a Restore: what is drawn with (`live`, then) or their own values
+/// (`own`, then). With a test variable's Low over a saved High, High chosen
+/// changes only the first, and Low only the second.
+fn changed_since(s: &crate::settings::Settings, live: &Backup, own: Option<&Backup>) -> bool {
+    Backup::live(s) != *live || own.is_some_and(|own| Backup::read(s) != *own)
 }
 
 /// What the safe graphics asked of the file on the settings' save queue
@@ -336,8 +368,9 @@ enum Step {
     /// level, which is applied already and stays whatever the answer
     /// ([`keep_aside`]).
     KeepAside { answer: std::sync::mpsc::Receiver<Forced> },
-    /// The login card's Use: the settings as they were at the click
-    /// (`at_click`) written to the file ([`queue_backup`]); the Potato level
+    /// The login card's Use: the user's settings at the click written to
+    /// the file ([`queue_backup`]), with what was drawn then (`at_click`,
+    /// [`Backup::live`]) to see a change since ([`changed_since`]); the Potato level
     /// applies only once they are, so no save of the settings (another
     /// option, the one at exit) ever holds it without them. `overtaken`:
     /// forced safe graphics asked since, which settle the card and keep
@@ -347,8 +380,8 @@ enum Step {
         at_click: Box<Backup>,
         overtaken: bool,
     },
-    /// Restore's read of the file ([`queue_restore`]), from the settings as
-    /// they were at the click (`at_click`). `overtaken`: forced safe graphics
+    /// Restore's read of the file ([`queue_restore`]), with what was drawn
+    /// at the click (`at_click`, [`Backup::live`]). `overtaken`: forced safe graphics
     /// asked since, whose Potato level the restored settings would undo.
     Restore {
         answer: std::sync::mpsc::Receiver<Restored>,
@@ -510,7 +543,7 @@ impl Job {
                         // it stays, the user's own settings of a moment ago
                         // (the next start lets it go once the level is not
                         // Potato, [`left_by_hand`])
-                        Ok(()) if Backup::read(settings) != **at_click => {
+                        Ok(()) if changed_since(settings, at_click, self.own_at_click.as_deref()) => {
                             log::info!("safe graphics not applied: the graphics settings changed while {FILE} was written");
                             waiting.card = None;
                         }
@@ -536,7 +569,7 @@ impl Job {
                     };
                     if *overtaken {
                         log::info!("graphics settings not restored: the safe graphics were forced meanwhile");
-                    } else if Backup::read(settings) != **at_click {
+                    } else if changed_since(settings, at_click, self.own_at_click.as_deref()) {
                         // the card as it was: the file is still there
                         log::info!("graphics settings not restored: they changed while {FILE} was read");
                     } else {
@@ -962,7 +995,7 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
 fn potato_changes_nothing(s: &crate::settings::Settings) -> bool {
     let mut after = s.clone();
     Preset::Potato.apply(&mut after);
-    Backup::read(&after) == Backup::read(s)
+    Backup::live(&after) == Backup::live(s)
 }
 
 /// The login card once the safe graphics are forced: the way back whenever
@@ -1018,11 +1051,89 @@ fn keep_aside(
     done: impl FnOnce() + Send + 'static,
 ) {
     let (queue, path) = files;
-    // read before the level is applied: what it replaces
-    let on_potato = potato_changes_nothing(settings);
+    // read before the level is applied: what it replaces in the file, the
+    // user's own settings where a test variable gives this launch others,
+    // or the viewer holds others for a while
+    let on_potato = potato_changes_nothing(&settings.own());
     let answer = queue_keep_aside(queue, path, on_potato, Backup::read(settings), why, done);
     job.queued(Step::KeepAside { answer }, card);
+    // the draw distance steps end here: at 64 m, the level's own distance,
+    // they would climb on to the user's, and a save before the next frame
+    // would write that one over the level's
+    settings.draw_stepping = None;
     Preset::Potato.apply(settings);
+}
+
+/// Photo quality and its switch off, the user's own values back; whether
+/// either was on. After two GPU losses, whatever "Disable photo quality
+/// after a crash" says: with the switch left on, an open photo window would
+/// raise everything over the Potato level at the next frame, and one more
+/// loss closes the viewer.
+fn end_photo_quality(s: &mut crate::settings::Settings) -> bool {
+    let switched_on = std::mem::take(&mut s.snapshot.quality);
+    let Some(mut held) = s.photo_held.take() else {
+        return switched_on;
+    };
+    held.sync(s);
+    held.restore(s);
+    true
+}
+
+/// The login card's Use but the save of the settings, which the caller asks
+/// when this returns true (`files`: the save queue and the file). The user's
+/// settings are written to the file, and the Potato level applies once they
+/// are on the disk ([`Job::settle`]). A user already on Potato has nothing to
+/// keep aside ([`use_on_potato`]; `asked`: `--safe`): a backup would replace
+/// the settings kept before by the Potato level. A test variable may still
+/// have this launch draw with more: the level then applies at once.
+fn use_safe_graphics(
+    settings: &mut crate::settings::Settings,
+    job: &mut Job,
+    card: &mut Option<SafeGraphics>,
+    files: (&std::path::Path, &std::path::Path),
+    asked: bool,
+    done: impl FnOnce() + Send + 'static,
+) -> bool {
+    let (queue, path) = files;
+    if potato_changes_nothing(&settings.own()) {
+        log::info!("safe graphics: the settings are on the Potato level already, the ones kept aside stay");
+        let answer = queue_check(queue, path.to_owned(), done);
+        job.queued(Step::Check { answer, asked }, card);
+        let drawn_with_more = !potato_changes_nothing(settings);
+        if drawn_with_more {
+            Preset::Potato.apply(settings);
+        }
+        return drawn_with_more;
+    }
+    let answer = queue_backup(queue, path.to_owned(), Backup::read(settings), done);
+    let use_it = Step::Use {
+        answer,
+        at_click: Box::new(Backup::live(settings)),
+        overtaken: false,
+    };
+    job.own_at_click = own_beside_live(settings);
+    job.queued(use_it, card);
+    false
+}
+
+/// The login card's Restore: the file read on the save queue, after the
+/// saves of it asked before; the settings come back when it answers
+/// ([`Job::settle`]).
+fn restore_kept(
+    settings: &crate::settings::Settings,
+    job: &mut Job,
+    card: &mut Option<SafeGraphics>,
+    files: (&std::path::Path, &std::path::Path),
+    done: impl FnOnce() + Send + 'static,
+) {
+    let (queue, path) = files;
+    let restore = Step::Restore {
+        answer: queue_restore(queue, path.to_owned(), done),
+        at_click: Box::new(Backup::live(settings)),
+        overtaken: false,
+    };
+    job.own_at_click = own_beside_live(settings);
+    job.queued(restore, card);
 }
 
 /// `poll` (the answers taken in: whether a step is still unanswered) until
@@ -1088,7 +1199,8 @@ impl App {
         let found = read_seen(&path);
         let mut kept = found != Seen::None;
         note_found(&queue_path(), path.clone(), found);
-        if left_by_hand(kept, Preset::matching(&self.settings)) {
+        // (the user's own level: a test variable's is not one left by hand)
+        if left_by_hand(kept, Preset::matching(&self.settings.own())) {
             log::info!("safe graphics left by hand: the settings kept aside to be dropped");
             remove_backup(&queue_path(), path.clone());
             kept = false;
@@ -1111,7 +1223,12 @@ impl App {
     /// level, the settings before kept aside as the login card's choice does,
     /// so it offers them back. Settings already kept aside stay as they are
     /// while the level is still Potato (the first ones are the user's).
+    /// Photo quality goes off with it ([`end_photo_quality`]).
     pub(super) fn safe_graphics_after_losses(&mut self) {
+        if end_photo_quality(&mut self.settings) {
+            log::info!("photo quality: switched off, the graphics card was lost twice within minutes");
+            self.snapshots.photo_quality_ended();
+        }
         self.safe_graphics_forced("after GPU losses");
     }
 
@@ -1162,26 +1279,12 @@ impl App {
         let repaint = move || ctx.request_repaint();
         match choice {
             Choice::Use => {
-                if potato_changes_nothing(&self.settings) {
-                    log::info!("safe graphics not applied: the Potato level would change nothing, the settings kept aside stay");
-                    let answer = queue_check(&queue, path, repaint);
-                    let asked = crate::cli::get().safe;
-                    self.safe_graphics
-                        .queued(Step::Check { answer, asked }, &mut self.login_form.safe_graphics);
-                    return;
+                let asked = crate::cli::get().safe;
+                let (job, card) = (&mut self.safe_graphics, &mut self.login_form.safe_graphics);
+                if use_safe_graphics(&mut self.settings, job, card, (&queue, &path), asked, repaint) {
+                    self.settings.save();
+                    self.snapshots.settings_changed = true;
                 }
-                // the settings as they are at the click, written on the save
-                // queue: the Potato level once they are on the disk
-                let at_click = Backup::read(&self.settings);
-                let answer = queue_backup(&queue, path, at_click.clone(), repaint);
-                self.safe_graphics.queued(
-                    Step::Use {
-                        answer,
-                        at_click: Box::new(at_click),
-                        overtaken: false,
-                    },
-                    &mut self.login_form.safe_graphics,
-                );
             }
             Choice::Keep => {
                 log::info!("safe graphics declined");
@@ -1193,18 +1296,8 @@ impl App {
                 self.login_form.safe_graphics = None;
             }
             Choice::Restore => {
-                // read on the save queue, after the saves of the file asked
-                // before; the settings come back when it answers
-                let answer = queue_restore(&queue, path, repaint);
-                let at_click = Box::new(Backup::read(&self.settings));
-                self.safe_graphics.queued(
-                    Step::Restore {
-                        answer,
-                        at_click,
-                        overtaken: false,
-                    },
-                    &mut self.login_form.safe_graphics,
-                );
+                let (job, card) = (&mut self.safe_graphics, &mut self.login_form.safe_graphics);
+                restore_kept(&self.settings, job, card, (&queue, &path), repaint);
             }
             Choice::Stay => {
                 self.safe_graphics = Job::default();
@@ -1468,6 +1561,301 @@ mod tests {
         backup.write(&mut settings);
         assert_eq!(Preset::matching(&settings), Some(Preset::High));
         assert_eq!(settings.weather.quality, WeatherQuality::Low, "not in the file: left as it is");
+    }
+
+    /// A launch with `AURORA_GRAPHICS_PRESET`: what the safe graphics keep
+    /// aside, compare and give back is the user's own.
+    #[test]
+    fn a_test_variables_level_is_never_taken_for_the_users() {
+        let (dir, queue, path) = files();
+        let mut own = crate::settings::Settings::default();
+        Preset::High.apply(&mut own);
+        let mut settings = own.clone();
+        settings.hold_over(|s| Preset::Potato.apply(s));
+        assert!(potato_changes_nothing(&settings), "nothing to offer: drawn with Potato");
+        assert_eq!(Preset::matching(&settings.own()), Some(Preset::High), "the level in the file");
+        // forced: the file takes Potato, the user's level is kept aside
+        let (mut job, mut card) = (Job::default(), None);
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        woke.recv_timeout(std::time::Duration::from_secs(10)).expect("written");
+        assert_eq!(Preset::matching(&settings.to_saved()), Some(Preset::Potato));
+        let kept = read_backup(&path).expect("kept aside");
+        assert_eq!(kept, Backup::read(&own));
+        // given back over another variable's level: the user's again
+        settings.hold_over(|s| Preset::Low.apply(s));
+        kept.write(&mut settings);
+        assert_eq!(Backup::read(&settings), Backup::read(&own));
+        assert_eq!(Backup::live(&settings), Backup::read(&own));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `own` in each state where the viewer draws with other values for a
+    /// while: a photo's quality, the draw distance steps, Autotune.
+    fn held_for_a_while(own: &crate::settings::Settings) -> [(&'static str, crate::settings::Settings); 3] {
+        use crate::settings::{autotune, draw_stepping};
+        let mut photo = own.clone();
+        photo.photo_held = Some(crate::snapshot::quality::boost(&mut photo));
+        let mut stepped = own.clone();
+        let (steps, first) = draw_stepping::start(None, own.draw_distance, Duration::from_secs(20), Instant::now());
+        (stepped.draw_stepping, stepped.draw_distance) = (Some(steps), first);
+        let mut tuned = own.clone();
+        let mut hold = autotune::Hold::new(&tuned);
+        let lower = autotune::Tuned {
+            draw_distance: 48.0,
+            max_avatars: 2,
+        };
+        hold.write(&mut tuned, lower);
+        tuned.autotune_hold = Some(hold);
+        for held in [&photo, &stepped, &tuned] {
+            assert_ne!(held.draw_distance, own.draw_distance, "drawn with another");
+        }
+        [("photo quality", photo), ("draw distance steps", stepped), ("Autotune", tuned)]
+    }
+
+    /// The safe graphics, forced or chosen (Use), while the viewer holds
+    /// other values than the user's for a while: the user's own are kept
+    /// aside, and Restore gives those back, never a photo's 512 m or the
+    /// first step's 32 m.
+    #[test]
+    fn values_held_for_a_while_are_never_kept_aside() {
+        let mut own = crate::settings::Settings::default();
+        Preset::High.apply(&mut own);
+        (own.draw_distance, own.max_complexity) = (200.0, 123_000);
+        for (what, held) in held_for_a_while(&own) {
+            for forced in [true, false] {
+                let (dir, queue, path) = files();
+                let mut settings = held.clone();
+                let (mut job, mut card) = (Job::default(), None);
+                let (done, woke) = woken();
+                if forced {
+                    force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+                } else {
+                    assert!(!use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done));
+                }
+                woke.recv_timeout(Duration::from_secs(10)).expect("written");
+                job.settle(&mut settings, &mut card, safe_start);
+                assert_eq!(card, Some(SafeGraphics::Active), "{what}, forced {forced}");
+                let kept = read_backup(&path).expect("kept aside");
+                assert_eq!(kept, Backup::read(&own), "{what}, forced {forced}");
+                // given back at the next start
+                let mut next = crate::settings::Settings::default();
+                Preset::Potato.apply(&mut next);
+                kept.write(&mut next);
+                assert_eq!(Values::read(&next), Values::read(&own), "{what}, forced {forced}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    /// A graphics level chosen while the draw distance climbs, and the safe
+    /// graphics forced before the next frame's step has seen it: the level's
+    /// own distance is saved and kept aside, not the one the steps climbed
+    /// to, also over an Autotune.
+    #[test]
+    fn a_level_chosen_during_the_steps_is_kept_aside_as_chosen() {
+        use crate::settings::{autotune, draw_stepping};
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        for tuned in [false, true] {
+            let mut settings = crate::settings::Settings::default();
+            Preset::Medium.apply(&mut settings);
+            settings.draw_distance = 256.0;
+            if tuned {
+                let mut hold = autotune::Hold::new(&settings);
+                let to = autotune::Tuned {
+                    draw_distance: 100.0,
+                    max_avatars: settings.max_avatars,
+                };
+                hold.write(&mut settings, to);
+                settings.autotune_hold = Some(hold);
+            }
+            let (steps, first) = draw_stepping::start(None, settings.draw_distance, Duration::from_secs(20), Instant::now());
+            (settings.draw_stepping, settings.draw_distance) = (Some(steps), first);
+            Preset::High.apply(&mut settings);
+            assert_eq!(settings.to_saved().draw_distance, high.draw_distance, "in the file, tuned {tuned}");
+            let (dir, queue, path) = files();
+            let (mut job, mut card) = (Job::default(), None);
+            let (done, woke) = woken();
+            force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+            woke.recv_timeout(Duration::from_secs(10)).expect("written");
+            let kept = read_backup(&path).expect("kept aside");
+            assert_eq!(kept.values, Values::read(&high), "tuned {tuned}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The safe graphics forced while the draw distance climbs, at 64 m, the
+    /// Potato level's own distance: the steps end, and the file has the
+    /// level's distance at once, or the next start would find the level left
+    /// by hand and drop the settings kept aside.
+    #[test]
+    fn the_draw_distance_steps_end_with_the_forced_safe_graphics() {
+        use crate::settings::draw_stepping::Stepping;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let (user, step) = (256.0, 64.0);
+        settings.draw_stepping = Some(Stepping {
+            user,
+            step,
+            next: Instant::now(),
+        });
+        settings.draw_distance = step;
+        let (mut job, mut card) = (Job::default(), None);
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        woke.recv_timeout(Duration::from_secs(10)).expect("written");
+        assert_eq!(settings.draw_stepping, None);
+        let saved = settings.to_saved();
+        assert_eq!(saved.draw_distance, step);
+        assert!(!left_by_hand(true, Preset::matching(&saved)));
+        assert_eq!(read_backup(&path).expect("kept aside").values.draw_distance, user);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two GPU losses with Photo quality on, whole or lowered for want of
+    /// video memory: nothing is left for it to raise again over the Potato
+    /// level, its switch is off, also where the user keeps it on after a
+    /// crash, and the settings kept aside are the user's own.
+    #[test]
+    fn photo_quality_ends_with_the_safe_graphics_after_losses() {
+        use crate::snapshot::quality;
+        let mut own = crate::settings::Settings::default();
+        Preset::Low.apply(&mut own);
+        (own.snapshot.quality, own.snapshot.quality_off_after_crash) = (true, false);
+        for lowered in [false, true] {
+            let (dir, queue, path) = files();
+            let mut settings = own.clone();
+            let mut held = quality::boost(&mut settings);
+            if lowered {
+                let steps = quality::ladder(held.user());
+                held.retarget(&mut settings, steps[steps.len() - 1]);
+            }
+            settings.photo_held = Some(held);
+            assert!(end_photo_quality(&mut settings));
+            let (mut job, mut card) = (Job::default(), None);
+            let (done, woke) = woken();
+            force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+            woke.recv_timeout(Duration::from_secs(10)).expect("written");
+            assert_eq!(settings.photo_held, None, "lowered {lowered}");
+            assert!(!settings.snapshot.quality, "lowered {lowered}");
+            assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "lowered {lowered}");
+            assert_eq!(read_backup(&path).expect("kept aside"), Backup::read(&own), "lowered {lowered}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // the photo window closed: the switch goes off all the same
+        let mut closed = own.clone();
+        assert!(end_photo_quality(&mut closed) && !closed.snapshot.quality);
+        assert_eq!(Values::read(&closed), Values::read(&own));
+        assert!(!end_photo_quality(&mut closed), "off already");
+    }
+
+    /// A user on Potato since earlier safe graphics: values the viewer holds
+    /// for a while are no change of theirs, and the settings kept aside then
+    /// stay.
+    #[test]
+    fn values_held_for_a_while_never_replace_the_settings_kept_aside() {
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        let mut own = crate::settings::Settings::default();
+        Preset::Potato.apply(&mut own);
+        for (what, held) in held_for_a_while(&own) {
+            for forced in [true, false] {
+                let (dir, queue, path) = files();
+                write_backup(&path, &Backup::read(&high)).unwrap();
+                let mut settings = held.clone();
+                let (mut job, mut card) = (Job::default(), None);
+                let (done, woke) = woken();
+                if forced {
+                    force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+                } else {
+                    use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done);
+                }
+                woke.recv_timeout(Duration::from_secs(10)).expect("checked");
+                job.settle(&mut settings, &mut card, safe_start);
+                assert_eq!(read_backup(&path), Some(Backup::read(&high)), "{what}, forced {forced}");
+                assert_eq!(card, Some(SafeGraphics::Active), "{what}, forced {forced}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    /// A launch with `AURORA_GRAPHICS_PRESET=low`, High saved: a level chosen
+    /// while the save queue is busy with a Use or a Restore is a newer choice,
+    /// also High, which leaves the user's own values as they were, and Low,
+    /// which leaves what is drawn with as it was.
+    #[test]
+    fn the_users_own_level_chosen_over_a_variables_cancels_use_and_restore() {
+        let (dir, queue, path) = files();
+        let mut own = crate::settings::Settings::default();
+        Preset::High.apply(&mut own);
+        for restoring in [false, true] {
+            if restoring {
+                let mut medium = crate::settings::Settings::default();
+                Preset::Medium.apply(&mut medium);
+                write_backup(&path, &Backup::read(&medium)).unwrap();
+            }
+            for chosen in [None, Some(Preset::High), Some(Preset::Low)] {
+                let mut settings = own.clone();
+                settings.hold_over(|s| Preset::Low.apply(s));
+                let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+                let go = hold(&queue);
+                let (done, woke) = woken();
+                if restoring {
+                    restore_kept(&settings, &mut job, &mut card, (&queue, &path), done);
+                } else {
+                    assert!(!use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done));
+                }
+                if let Some(level) = chosen {
+                    let live = Backup::live(&settings);
+                    level.apply(&mut settings);
+                    let same = (Backup::live(&settings) == live, Backup::read(&settings) == Backup::read(&own));
+                    assert_eq!(same, (level == Preset::Low, level == Preset::High), "one side alone changed");
+                }
+                go.send(()).unwrap();
+                woke.recv_timeout(std::time::Duration::from_secs(10)).expect("the frame is woken");
+                let settled = job.settle(&mut settings, &mut card, safe_start);
+                let level = chosen.unwrap_or(if restoring { Preset::Medium } else { Preset::Potato });
+                let what = format!("restoring {restoring}, chosen {chosen:?}");
+                assert_eq!(settled.save.is_none(), chosen.is_some(), "{what}");
+                assert_eq!(Preset::matching(&settings), Some(level), "drawn with, {what}");
+                assert_eq!(Preset::matching(&settings.to_saved()), Some(level), "saved, {what}");
+                if !restoring {
+                    assert_eq!(read_backup(&path), Some(Backup::read(&own)), "the user's own kept aside, {what}");
+                }
+            }
+        }
+        assert!(crate::saves::wait_for(&queue, std::time::Duration::from_secs(10)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A user on Potato since an earlier Use, in a launch a test variable
+    /// draws with more: Use never writes their Potato level over the settings
+    /// that Use kept aside.
+    #[test]
+    fn use_over_a_variables_level_never_keeps_the_users_potato_aside() {
+        let (dir, queue, path) = files();
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        for kept in [false, true] {
+            if kept {
+                write_backup(&path, &Backup::read(&high)).unwrap();
+            }
+            let mut settings = crate::settings::Settings::default();
+            Preset::Potato.apply(&mut settings);
+            settings.hold_over(|s| Preset::Medium.apply(s));
+            let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+            let (done, woke) = woken();
+            assert!(use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done));
+            woke.recv_timeout(std::time::Duration::from_secs(10)).expect("the frame is woken");
+            assert!(job.settle(&mut settings, &mut card, safe_start).shown);
+            assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "this launch too");
+            assert_eq!(Preset::matching(&settings.to_saved()), Some(Preset::Potato));
+            assert_eq!(read_backup(&path), kept.then(|| Backup::read(&high)), "nothing written");
+            assert_eq!(card, kept.then_some(SafeGraphics::Active), "the way back to what is kept");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The safe graphics forced (GPU losses, `--safe`) keep the settings

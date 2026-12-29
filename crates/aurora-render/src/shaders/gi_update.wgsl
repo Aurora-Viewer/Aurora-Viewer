@@ -206,8 +206,9 @@ fn cs_blend_depth(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocatio
 
 // A probe's new offset (xyz) and whether it is inside a wall (w), from
 // its fixed rays (gi.rs `relocate`, the CPU twin: RTXGI's
-// ProbeRelocationCS, written from the 2021 paper).
-fn gi_relocate(k: u32, offset: vec3<f32>, spacing: f32) -> vec4<f32> {
+// ProbeRelocationCS, written from the 2021 paper; once `settled`, a probe
+// never moves back towards its grid point).
+fn gi_relocate(k: u32, offset: vec3<f32>, spacing: f32, settled: bool) -> vec4<f32> {
     let far = 1.0e6;
     var backfaces = 0u;
     var closest_back = vec4<f32>(0.0, 0.0, 0.0, far);
@@ -240,10 +241,11 @@ fn gi_relocate(k: u32, offset: vec3<f32>, spacing: f32) -> vec4<f32> {
         full = offset + closest_back.xyz * (closest_back.w + min_front * 0.5);
     } else if (closest_front.w < min_front) {
         // away from the face it is too near, never through the farthest
-        if (dot(closest_front.xyz, farthest_front.xyz) <= 0.0) {
+        let outward = !settled || dot(farthest_front.xyz, offset) >= 0.0;
+        if (outward && dot(closest_front.xyz, farthest_front.xyz) <= 0.0) {
             full = offset + farthest_front.xyz * min(farthest_front.w, 0.25 * spacing);
         }
-    } else {
+    } else if (!settled) {
         // nothing near: back towards its grid point
         let len = length(offset);
         if (len > 1e-5) {
@@ -281,7 +283,8 @@ fn cs_settle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let global = probe.x * gi.dims.w + probe.y;
     let age = min((gi_state[global] & GI_AGE) + 1u, GI_AGE);
-    let moved = gi_relocate(id.x, gi_offsets[global].xyz, gi.cascades[probe.x].spacing.x);
+    let settled = age > GI_SETTLED;
+    let moved = gi_relocate(id.x, gi_offsets[global].xyz, gi.cascades[probe.x].spacing.x, settled);
     // (w: the openness, blended as the sky's share, `gi_blend_sky`)
     let open = gi_blend_sky(gi_offsets[global].w, gi_openness(id.x), gi_state[global]);
     gi_offsets[global] = vec4<f32>(moved.xyz, open);

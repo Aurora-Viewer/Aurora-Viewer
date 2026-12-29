@@ -11,7 +11,8 @@
 //! Mutter) gets no gate: Mesa uses that protocol there, which a hidden
 //! window does not block.
 //!
-//! The render thread reads it under a lock, which [`WindowGate::close`]
+//! The render thread, or the thread of sl-ngx's presenter while DLSS frame
+//! generation presents, reads it under a lock, which [`WindowGate::close`]
 //! takes the queue from: before winit's event loop ends (`App::exiting`),
 //! and when the renderer is replaced.
 

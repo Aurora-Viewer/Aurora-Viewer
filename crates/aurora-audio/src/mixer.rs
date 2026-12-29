@@ -943,6 +943,11 @@ pub(crate) enum Command {
     Reverb(Option<ReverbParams>),
     /// Fade a world voice out and drop it.
     StopWorld(u64),
+    /// Fade out every looped world voice of this channel whose id is not in
+    /// the (sorted) list: the loops its one producer no longer owns. A
+    /// one-shot ends by itself, and may outlive its producer's record of it
+    /// (start latency, a slowed Doppler rate), so it plays on.
+    RetainWorld(Channel, Box<[u64]>),
     /// The Director's film takes the mix of these channels (record.rs),
     /// or no longer.
     Record(Option<Box<crate::record::RecordSink>>),
@@ -1110,6 +1115,16 @@ impl Mixer {
                 Ok(Command::Record(sink)) => self.record = sink,
                 Ok(Command::StopWorld(id)) => {
                     for w in self.world.iter_mut().filter(|w| w.id == id) {
+                        w.stopping = true;
+                    }
+                }
+                Ok(Command::RetainWorld(channel, keep)) => {
+                    let bus = channel.bus().unwrap_or(0);
+                    for w in self
+                        .world
+                        .iter_mut()
+                        .filter(|w| w.looped && w.bus == bus && keep.binary_search(&w.id).is_err())
+                    {
                         w.stopping = true;
                     }
                 }
@@ -1324,6 +1339,52 @@ mod tests {
         let mut combined = vec![0.0; 2_048];
         same.render(&mut combined);
         assert!(combined[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
+    }
+
+    /// Issue #6248: a looped voice its producer no longer owns (its stop
+    /// lost) is faded out by the next retain list of its channel, which
+    /// leaves the voices it names, the one-shots (they end by themselves)
+    /// and the other channels' voices alone.
+    #[test]
+    fn retain_world_stops_only_the_unlisted_loops_of_its_channel() {
+        let (mut m, _p, tx) = mixer();
+        settle(&mut m);
+        let data: Arc<[f32]> = vec![0.5f32; 9_600].into();
+        for id in [1, 2] {
+            tx.send(Command::PlayWorld(WorldVoice::new(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                (1.0, 1.0),
+            )))
+            .unwrap();
+        }
+        tx.send(Command::PlayWorld(WorldVoice::new(
+            3,
+            Channel::Ambient,
+            data.clone(),
+            true,
+            (1.0, 1.0),
+        )))
+        .unwrap();
+        // a 5 s one-shot on the same channel, unlisted
+        let long: Arc<[f32]> = vec![0.5f32; 240_000].into();
+        tx.send(Command::PlayWorld(WorldVoice::new(4, Channel::Sfx, long, false, (1.0, 1.0))))
+            .unwrap();
+        let mut buf = vec![0.0; 48_000];
+        m.render(&mut buf);
+        assert_eq!(m.source_count(), 4);
+        tx.send(Command::RetainWorld(Channel::Sfx, vec![2].into())).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [2, 3, 4], "the orphaned Sfx loop fades out, the others play on");
+        tx.send(Command::RetainWorld(Channel::Sfx, Box::new([]))).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [3, 4]);
     }
 
     #[test]

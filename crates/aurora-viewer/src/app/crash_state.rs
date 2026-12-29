@@ -464,6 +464,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
     word(rt && rt_indirect, "rt-indirect", None);
     word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
+    word(
+        rt && rt_indirect && s.rt_gi_probes,
+        "rt-sky-kept",
+        Some(hundredths(s.rt_gi_sky_kept)),
+    );
     word(rt && rt_reflections && s.ssr, "rt-reflections", None);
     // Anti-aliasing, graphics card, frames per second, parcels
     // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
@@ -481,6 +486,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
     word(s.vsync, "vsync", None);
+    word(!s.vsync && s.direct_present, "direct-present", None);
     word(s.window_fullscreen, "fullscreen", None);
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
@@ -542,6 +548,9 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // greyed without HDR, as tone mapping and sharpening below
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
+    word(hdr && s.exposure_steady_dark, "exposure-steady", None);
+    let local = hdr && s.local_exposure;
+    word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
     word(s.glow, "glow", None);
     word(s.bloom, "bloom", None);
     word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));
@@ -833,7 +842,7 @@ impl App {
             "minimized"
         } else if self.occluded {
             "occluded"
-        } else if !self.in_front() {
+        } else if !self.seen_in_front() {
             "background"
         } else {
             "focused"
@@ -980,12 +989,13 @@ mod tests {
             rt_lamp_softness: 4.0,
             rt_shadow_lamps: 64,
             rt_gi_probes: true,
+            rt_gi_sky_kept: 1.0,
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
-            vsync: true,
+            direct_present: true,
             window_fullscreen: true,
             fps_cap: true,
             fps_limit: 360,
@@ -1106,12 +1116,14 @@ mod tests {
                 },
                 false,
             ),
-            // TAA with the render scale chosen by hand
+            // TAA with the render scale chosen by hand, and vsync in
+            // direct presentation's place
             options(
                 &Settings {
                     antialiasing: 5,
                     dlss: false,
                     render_scale_auto: false,
+                    vsync: true,
                     ..every_option_on()
                 },
                 true,
@@ -1156,6 +1168,12 @@ mod tests {
         assert!(has(&longest, "water-ripples"), "{longest}");
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        assert!(has(&longest, "direct-present") && !has(&longest, "vsync"), "{longest}");
+        assert!(
+            has(&variants[2], "vsync") && !has(&variants[2], "direct-present"),
+            "{}",
+            variants[2]
+        );
         // a switch off hides what sits under it
         let water_off = options(
             &Settings {
