@@ -498,11 +498,9 @@ fn binding_row(cx: &mut Cx, mode: Mode, axis: bool, action: Action) {
     let roll_off = mode == Mode::Flycam && action.is_roll() && !cx.s.game_control.flycam_allow_roll;
     let this = Capture { mode, axis, action };
     // one link per binding: the row shares its mode's mappings with the others
-    cx.link_as(format_args!("{}.{}", mode_path(mode), LinkPart(label))).row_with(
-        action_name(mode, action),
-        hint,
-        &track,
-        |ui, s, st, _| {
+    cx.link_as(format_args!("{}.{}", mode_path(mode), LinkPart(label)))
+        .binding()
+        .row_with(action_name(mode, action), hint, &track, |ui, s, st, _| {
             let current = bound(&map(s), label, none);
             let mut chosen: Option<String> = None;
             ui.horizontal(|ui| {
@@ -590,8 +588,7 @@ fn binding_row(cx: &mut Cx, mode: Mode, axis: bool, action: Action) {
             }
             s.game_control.bind_exclusive(mode, axis, label, &input);
             true
-        },
-    );
+        });
 }
 
 /// The devices a tab lists: the connected ones, and with `all` the ones
@@ -687,7 +684,7 @@ fn device_mappings_tab(cx: &mut Cx) {
     cx.group(tr!("game-control-axes"), |cx| {
         for phys in 0..NUM_AXES {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.link_as(format_args!("game_controls.device_axis_map.{phys}")).row(
+            cx.link_as(format_args!("game_controls.device_axis_map.{phys}")).binding().row(
                 axis_input_name(phys),
                 tr!("game-control-device-axis-hint"),
                 &Nothing,
@@ -716,7 +713,7 @@ fn device_mappings_tab(cx: &mut Cx) {
     cx.group(tr!("game-control-buttons"), |cx| {
         for phys in 0..NUM_BUTTONS {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.link_as(format_args!("game_controls.device_button_map.{phys}")).row(
+            cx.link_as(format_args!("game_controls.device_button_map.{phys}")).binding().row(
                 &button_input_name(phys),
                 tr!("game-control-device-button-hint"),
                 &Nothing,

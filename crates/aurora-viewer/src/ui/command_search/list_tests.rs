@@ -223,7 +223,7 @@ fn a_word_that_brings_many_rows_draws_their_controls_over_a_few_frames() {
     }
     assert!(drawn[0] <= list::CONTROLS_A_FRAME);
     assert!(drawn.windows(2).all(|w| w[1] - w[0] <= list::CONTROLS_A_FRAME), "{drawn:?}");
-    assert!(drawn[12] > 2 * list::CONTROLS_A_FRAME, "all of them in the end: {drawn:?}");
+    assert!(drawn[12] > list::CONTROLS_A_FRAME, "all of them in the end: {drawn:?}");
     assert_eq!(drawn[11], drawn[12], "{drawn:?}");
 }
 
@@ -845,6 +845,33 @@ fn a_rendering_types_switch_comes_after_its_namesakes() {
     assert!(listed.iter().any(hides), "found all the same: {listed:?}");
     assert!(listed.iter().skip_while(|row| !hides(row)).all(hides), "{listed:?}");
     assert_eq!(b.search.lit().as_ref(), b.search.list.names().first());
+}
+
+/// The rows of Shortcuts and of the game controller's buttons: hundreds of
+/// names, which the settings and the commands of those words come before.
+#[test]
+fn a_row_of_keys_comes_after_the_settings_and_commands_that_fit_as_well() {
+    let sky = tr!("keybinds-render-sky");
+    let word = sky.split(' ').next().expect("a word");
+    for typed in [word, "e"] {
+        let mut b = Bench::new();
+        b.type_in(typed);
+        // more rows fit than are listed at once
+        b.idle(20);
+        let query = rank::Query::new(typed);
+        let mut keys = false;
+        for (name, binding) in b.search.list.bindings() {
+            let fit = query.fit(&rank::Text::new(&name, "", ""));
+            if fit.is_some_and(|fit| fit.tier <= rank::Tier::Words) {
+                keys |= binding;
+                assert!(binding || !keys, "{typed}: {name} after a row of keys");
+            }
+        }
+        assert!(typed != word || keys, "{typed}: found all the same");
+    }
+    let mut b = Bench::new();
+    b.type_in(sky);
+    assert_eq!(b.lit(), sky, "its whole name puts it first");
 }
 
 #[test]

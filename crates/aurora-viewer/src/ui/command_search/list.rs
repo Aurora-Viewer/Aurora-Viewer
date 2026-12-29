@@ -41,6 +41,18 @@ fn beside(size: Vec2, row_h: f32) -> bool {
 /// field get in it.
 const MOST_ROWS: f32 = 9.0;
 
+/// What comes first among the rows that fit: a whole name, then a name that
+/// has the words at the start of its own, then such a row that only gives a
+/// key or a button to a command (there are hundreds, most with a namesake
+/// that runs it), then the rest.
+fn group(fit: Fit, binding: bool) -> u8 {
+    match fit.tier {
+        Tier::Equals => 0,
+        Tier::Starts | Tier::Words => 1 + u8::from(binding),
+        _ => 3,
+    }
+}
+
 /// The height of a row, whose two lines fit their fonts at any size of the
 /// text.
 fn row_height(ui: &egui::Ui) -> f32 {
@@ -266,6 +278,23 @@ impl List {
             Hit::Setting(i) => self.index.as_ref().map(|index| index[*i].row.label.clone()).unwrap_or_default(),
         };
         self.hits.iter().map(name).collect()
+    }
+
+    /// The same, and whether each gives a key or a button to a command;
+    /// without the ones that come last whatever they are called.
+    #[cfg(test)]
+    pub(super) fn bindings(&self) -> Vec<(String, bool)> {
+        let row = |hit: &Hit| match hit {
+            Hit::Entry(i) => self
+                .entry(*i)
+                .filter(|e| !e.hides() && !e.leaves())
+                .map(|e| (e.name.clone(), false)),
+            Hit::Setting(i) => self
+                .index
+                .as_ref()
+                .map(|index| (index[*i].row.label.clone(), index[*i].row.binding)),
+        };
+        self.hits.iter().filter_map(row).collect()
     }
 
     /// The rows whose control was drawn since the opening.
@@ -529,20 +558,24 @@ impl List {
             let used = |key: &str| scores.get(key).copied().unwrap_or_default();
             let entries = self.entries().enumerate();
             let rows = index.iter().enumerate();
-            let mut found: Vec<((bool, Fit), f64, usize, Hit)> = entries
+            let mut found: Vec<((bool, u8, Fit), f64, usize, Hit)> = entries
                 .filter_map(|(i, e)| {
                     let fit = fit(&e.text)?;
                     let last = e.leaves() && fit.tier != Tier::Equals || e.hides();
-                    Some(((last, fit), used(&e.key), e.text.len(), Hit::Entry(i)))
+                    Some(((last, group(fit, false), fit), used(&e.key), e.text.len(), Hit::Entry(i)))
                 })
-                .chain(rows.filter_map(|(i, r)| Some(((false, fit(&r.text)?), used(&r.row.key), r.text.len(), Hit::Setting(i)))))
+                .chain(rows.filter_map(|(i, r)| {
+                    let fit = fit(&r.text)?;
+                    let order = (false, group(fit, r.row.binding), fit);
+                    Some((order, used(&r.row.key), r.text.len(), Hit::Setting(i)))
+                }))
                 .filter(|(_, _, _, hit)| !self.hits.contains(hit))
                 .collect();
             // (a stable sort: the menus' own order last, commands first)
             found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
             // (what comes last keeps a place in a list that is full)
-            let kept = found.iter().filter(|((last, _), ..)| *last).count().min(MOST / 2);
-            for ((last, _), _, _, hit) in found {
+            let kept = found.iter().filter(|((last, ..), ..)| *last).count().min(MOST / 2);
+            for ((last, ..), _, _, hit) in found {
                 if self.hits.len() >= if last { MOST } else { MOST - kept } {
                     continue;
                 }

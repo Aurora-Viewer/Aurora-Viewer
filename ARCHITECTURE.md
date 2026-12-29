@@ -2893,7 +2893,10 @@ in sight are written. The list ends after 9 of its rows (`list::MOST_ROWS`), as
 high as the 16 rows a long sub-menu shows at most.
 `ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
 its start, its words, inside it, where it lives, its help or choices, and when
-next to nothing fits, a few letters in order. Log Out comes after everything
+next to nothing fits, a few letters in order. A row that only gives a key or a
+button to a command (`Cx::binding`: Shortcuts, Game controls) comes after the
+settings and commands that have the words at the start of their own
+(`list.rs`, `group`), its whole name first all the same. Log Out comes after everything
 else until its whole name is typed (`entries.rs`, `leaves`); it and Teleport home
 ask first when chosen there (`ui/command_search.rs`, `asks_first`), not in the
 wolf menu.

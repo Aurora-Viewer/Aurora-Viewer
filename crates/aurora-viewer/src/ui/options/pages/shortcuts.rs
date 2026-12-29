@@ -103,6 +103,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 }
                 // one link per action: the row shares `keybinds` with the others
                 cx.link_as(format_args!("keybinds.{a:?}"))
+                    .binding()
                     .wide()
                     .row_with(label, "", &t, |ui, s, st, _| {
                         for slot in 0..2 {

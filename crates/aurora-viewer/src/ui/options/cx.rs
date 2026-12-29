@@ -412,6 +412,8 @@ struct Next {
     below: bool,
     /// The enclosing group already names this full-width control.
     section_body: bool,
+    /// It gives a key or a button to a command (`binding`).
+    binding: bool,
     /// Its `subs` always show under it, without a cog.
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
@@ -446,6 +448,8 @@ pub(crate) struct SettingRow {
     /// Its control can be drawn outside the Preferences window: it only
     /// touches the settings, or needs nothing the window alone has.
     pub inline: bool,
+    /// It gives a key or a button to a command (`Cx::binding`).
+    pub binding: bool,
 }
 
 /// Where the command palette draws the control of a row, and what the row
@@ -767,6 +771,13 @@ impl<'a> Cx<'a> {
     pub fn keywords(&mut self, words: &str) -> &mut Self {
         self.next.keywords.push(' ');
         self.next.keywords.push_str(words);
+        self
+    }
+
+    /// The next row gives a key or a button to a command: the palette lists
+    /// it after the settings and the commands of that name.
+    pub fn binding(&mut self) -> &mut Self {
+        self.next.binding = true;
         self
     }
 
@@ -1123,6 +1134,7 @@ impl<'a> Cx<'a> {
             keywords: next.keywords.trim().to_owned(),
             key: format!("{}.{}:{what}", self.page.key(), self.tab),
             inline: next.anywhere && !next.below && !next.section_body,
+            binding: next.binding,
         });
     }
 
