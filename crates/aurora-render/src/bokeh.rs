@@ -365,6 +365,8 @@ mod tests {
         y: f32,
         size: f32,
         light: f32,
+        /// How blue it is, for its light of 1.
+        blue: f32,
         /// Positive in front of the focus.
         circle: f32,
         /// The scene says it is a light.
@@ -386,6 +388,7 @@ mod tests {
             y,
             size,
             light: 1.0,
+            blue: 1.0,
             circle: -FAR,
             lamp: true,
             own: None,
@@ -403,10 +406,13 @@ mod tests {
         scale: u32,
         /// The part of the image drawn: its corner, its sides (its pixels).
         part: (u32, u32),
+        /// How blue the wall is, for its light of 1.
+        blue: f32,
     }
 
     struct Image {
         light: Vec<f32>,
+        blue: Vec<f32>,
         side: u32,
         scale: f32,
     }
@@ -414,11 +420,15 @@ mod tests {
     impl Image {
         /// The light around a place of the view (its pixels), over 3 of them.
         fn at(&self, x: f32, y: f32) -> f32 {
+            self.mean(&self.light, x, y)
+        }
+
+        fn mean(&self, of: &[f32], x: f32, y: f32) -> f32 {
             let around = |v: f32| ((v - 1.5) * self.scale) as u32..((v + 1.5) * self.scale) as u32;
             let mut sum = (0.0, 0.0);
             for y in around(y) {
                 for x in around(x) {
-                    sum.0 += self.light[(y * self.side + x) as usize];
+                    sum.0 += of[(y * self.side + x) as usize];
                     sum.1 += 1.0;
                 }
             }
@@ -452,6 +462,7 @@ mod tests {
             squares,
             scale: 1,
             part: (0, SIDE),
+            blue: 1.0,
         }
     }
 
@@ -472,8 +483,8 @@ mod tests {
         };
         let mut pixels = Vec::with_capacity((side * side * 4) as usize);
         for i in 0..side * side {
-            let light = square_at(i % side, i / side).map_or(scene.wall, |s| s.light);
-            pixels.extend([light, light, light, 0.0]);
+            let (light, blue) = square_at(i % side, i / side).map_or((scene.wall, scene.blue), |s| (s.light, s.blue));
+            pixels.extend([light, light, light * blue, 0.0]);
         }
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         let (lights, lights_view) = crate::renderer::make_view(
@@ -561,12 +572,12 @@ fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(image, vec2<i32>(at.xy), 0);
 }
-@group(0) @binding(1) var<storage, read_write> light: array<f32>;
+@group(0) @binding(1) var<storage, read_write> light: array<vec2<f32>>;
 @compute @workgroup_size(8, 8)
 fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(image);
     if (all(id.xy < size)) {
-        light[id.y * size.x + id.x] = textureLoad(image, id.xy, 0).r;
+        light[id.y * size.x + id.x] = textureLoad(image, id.xy, 0).rb;
     }
 }"#
                 .into(),
@@ -727,7 +738,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             cache: None,
         });
         let light = buffer(
-            u64::from(side * side) * 4,
+            u64::from(side * side) * 8,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -751,9 +762,10 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
         }
         queue.submit([encoder.finish()]);
-        let light: Vec<f32> = crate::test_gpu::read(device, queue, &light);
-        assert!(light.iter().all(|v| v.is_finite()), "not a number");
-        Image { light, side, scale }
+        let read: Vec<[f32; 2]> = crate::test_gpu::read(device, queue, &light);
+        assert!(read.iter().flatten().all(|v| v.is_finite()), "not a number");
+        let (light, blue) = read.into_iter().map(|[r, b]| (r, b)).unzip();
+        Image { light, blue, side, scale }
     }
 
     fn discs(blades: u32, rim: f32) -> DepthOfField {
@@ -846,6 +858,100 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         let (plain, with) = (drawn(&gpu, &dark, &PLAIN), drawn(&gpu, &dark, &discs(0, 0.0)));
         let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(most < 0.01, "{most} apart");
+    }
+
+    /// The disc of a small lamp has its colour, over a sky as bright: not that of
+    /// the sky right beside it, which is looked at for the lamps too thin to be
+    /// where the mask has them.
+    #[test]
+    fn a_small_lamp_over_a_bright_sky_keeps_its_colour() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        for size in [2.0, 3.0, 5.0] {
+            for off in [0.0, 1.0] {
+                let from = MIDDLE - (size * 0.5_f32).floor() + off;
+                let amber = [Square {
+                    light: 1.3,
+                    blue: 0.2,
+                    ..lamp(from, from, size)
+                }];
+                let scene = Scene {
+                    blue: 1.6,
+                    ..whole(0.6, &amber)
+                };
+                let image = drawn(&gpu, &scene, &discs(0, 0.0));
+                let at = MIDDLE + 14.0;
+                let (red, blue) = (image.at(at, at), image.mean(&image.blue, at, at));
+                assert!(red > 1.0 && blue < 0.4 * red, "{size} px, {off}: red {red}, blue {blue}");
+            }
+        }
+    }
+
+    /// Faint glass has its disc, over a wall almost as bright, beside a lamp of
+    /// another colour too: that it is hardly there does not make it a part of
+    /// what is behind it.
+    #[test]
+    fn a_lamp_of_faint_glass_keeps_its_disc_beside_another() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let beside = Square {
+            light: 0.3,
+            blue: 4.0,
+            ..lamp(MIDDLE - 8.0, MIDDLE, 4.0)
+        };
+        let glass = Square {
+            light: 0.84,
+            blue: 0.5,
+            glass: Some(-FAR),
+            cover: 0.2,
+            ..lamp(MIDDLE, MIDDLE, 4.0)
+        };
+        // How much less blue its disc makes the wall, at its far side, out of
+        // the other's.
+        let disc = |others: &[Square]| {
+            let blue = |lamp: bool| {
+                let squares = [others, &[Square { lamp, ..glass }]].concat();
+                let image = drawn(&gpu, &whole(0.8, &squares), &discs(0, 0.0));
+                image.mean(&image.blue, MIDDLE + FAR - 1.0, MIDDLE + 2.0)
+            };
+            blue(false) - blue(true)
+        };
+        let (alone, both) = (disc(&[]), disc(&[beside]));
+        // (less of one there: lamps side by side share the light)
+        assert!(alone > 0.05 && both > 0.01, "{alone} alone, {both} beside another");
+    }
+
+    /// The bright side of a panel, a pixel wide and half of it lost between the
+    /// pixels of the mask, is one even strip: what is beside it there has its
+    /// colour, and is its light.
+    #[test]
+    fn a_thin_lamp_its_mask_has_in_part_is_an_even_strip() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let strip = |known: &dyn Fn(i32) -> bool| {
+            let pixels: Vec<Square> = (-60..60)
+                .map(|i| Square {
+                    light: 0.9,
+                    lamp: known(i),
+                    ..lamp(MIDDLE, MIDDLE + i as f32, 1.0)
+                })
+                .collect();
+            let lens = DepthOfField { highlights: 0.6, ..PLAIN };
+            let image = drawn(&gpu, &whole(0.7, &pixels), &lens);
+            (-30..30).map(|i| image.at(MIDDLE + 10.0, MIDDLE + i as f32)).collect::<Vec<_>>()
+        };
+        let all = strip(&|_| true);
+        // (runs of the mask's pixels missed, as those of an upscaled image are)
+        let part = strip(&|i| i.rem_euclid(3) == 0);
+        for (i, (a, b)) in all.iter().zip(&part).enumerate() {
+            assert!((a - b).abs() < 0.05 * a, "{i}: {b} for {a}");
+        }
     }
 
     /// An emissive face is a light by its own light: the part of a screen that
@@ -1014,6 +1120,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             y: 40.0,
             size: 100.0,
             light: 0.3,
+            blue: 1.0,
             circle: 0.0,
             lamp: false,
             own: None,
@@ -1171,6 +1278,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 y: 60.0,
                 size: 100.0,
                 light: 1.0,
+                blue: 1.0,
                 circle: 0.0,
                 // (worn full bright, it is a light itself)
                 lamp: true,

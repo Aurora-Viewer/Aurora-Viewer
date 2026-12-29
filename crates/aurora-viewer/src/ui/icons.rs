@@ -332,6 +332,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "circle-check",
     "circle-plus",
     "circle-x",
+    "circles",
     "click",
     "clipboard-data",
     "clipboard-text",

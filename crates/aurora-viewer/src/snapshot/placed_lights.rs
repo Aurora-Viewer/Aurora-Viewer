@@ -22,6 +22,8 @@
 //! written anew here, and so do the lights that stay on and follow the
 //! avatar ("My Lights"; NOTICE.md).
 
+pub mod cloud;
+
 use crate::camera::presets::{HELD_REACH, from_global, to_global};
 use aurora_render::{PointLight, Projector};
 use glam::{DVec3, Mat3, Quat, Vec3};
@@ -99,12 +101,14 @@ pub enum Kind {
     Spot,
     /// A wide beam from a light with a size, whose shadows are soft.
     Softbox,
+    /// A cloud of small glowing points, which lights nothing ([`cloud`]).
+    Bokeh,
 }
 
 impl Kind {
     /// Whether it shines in a beam, which is a projector.
     pub fn beams(self) -> bool {
-        self != Kind::Bulb
+        matches!(self, Kind::Spot | Kind::Softbox)
     }
 }
 
@@ -342,6 +346,13 @@ pub struct PlacedLight {
     pub roll: f32,
     /// How blurred its texture is ([`BLUR`]).
     pub blur: f32,
+    /// What a cloud of bokeh lights is like.
+    pub cloud: cloud::Cloud,
+    /// Where it was before it became a cloud, or was one no more: the one is
+    /// behind the subject and the other lights it, and comparing the types
+    /// loses neither place. Of the session only.
+    #[serde(skip)]
+    pub other_place: Option<[f64; 3]>,
     #[serde(default = "nowhere")]
     pub position: [f64; 3],
     /// What it is aimed at, and what it turns around.
@@ -375,6 +386,8 @@ impl Default for PlacedLight {
             texture: None,
             roll: 0.0,
             blur: 0.0,
+            cloud: cloud::Cloud::default(),
+            other_place: None,
             position: [0.0; 3],
             target: [0.0; 3],
         }
@@ -421,9 +434,13 @@ fn level_right(ahead: Vec3) -> Option<Vec3> {
 
 impl PlacedLight {
     /// How far it shines (m): 1.5 times its reach, as a prim light
-    /// (`Scene::light_candidates`).
+    /// (`Scene::light_candidates`). A cloud is seen, however far.
     fn radius(&self) -> f32 {
-        self.reach * 1.5
+        if self.kind == Kind::Bokeh {
+            self.cloud.spread * 0.5
+        } else {
+            self.reach * 1.5
+        }
     }
 
     /// What follows its light from a frame to the next
@@ -444,9 +461,14 @@ impl PlacedLight {
         }
     }
 
-    /// Whether it gives light: it is on, and neither dark nor black.
+    /// Whether it shines: it is on, and neither dark nor black.
     pub fn shines(&self) -> bool {
         self.on && (tint_linear(self.tint) * self.brightness).max_element() >= 0.001
+    }
+
+    /// Whether what is around it has light of it: a cloud is only seen.
+    pub fn gives_light(&self) -> bool {
+        self.shines() && self.kind != Kind::Bokeh
     }
 
     /// From the subject to the light; the camera's side of nowhere when the
@@ -533,7 +555,23 @@ impl PlacedLight {
     pub fn beam_mut(&mut self) -> &mut f32 {
         match self.kind {
             Kind::Softbox => &mut self.softbox_beam,
-            Kind::Bulb | Kind::Spot => &mut self.beam,
+            Kind::Bulb | Kind::Spot | Kind::Bokeh => &mut self.beam,
+        }
+    }
+
+    /// Make it a light of type `kind`, the camera at `eye`. One that becomes a
+    /// cloud goes behind its subject, and one that is no longer a cloud back to
+    /// the camera's side: where it was the last time, if it was.
+    pub fn become_kind(&mut self, kind: Kind, eye: [f64; 3]) {
+        let turns = (self.kind == Kind::Bokeh) != (kind == Kind::Bokeh);
+        self.kind = kind;
+        if !turns {
+            return;
+        }
+        match self.other_place.replace(self.position) {
+            Some(back) => self.move_to(back),
+            None if kind == Kind::Bokeh => self.move_behind(eye, cloud::BEHIND),
+            None => self.move_to_camera(eye),
         }
     }
 
@@ -569,6 +607,7 @@ impl PlacedLight {
         self.part_from_subject();
         let rotation = turn * self.rotation();
         (self.position, self.target) = (place(self.position), place(self.target));
+        self.other_place = self.other_place.map(&place);
         self.point(rotation);
         self
     }
@@ -598,11 +637,11 @@ impl PlacedLight {
     /// The frame's light, its positions in `space`, a spot through
     /// `texture`, else the round beam, in texture slot `beam` (the scene
     /// gives the texture its own slot); None for one that is off or gives
-    /// no light. The arithmetic of a prim's light
+    /// no light, as a cloud. The arithmetic of a prim's light
     /// (`Scene::light_candidates`): 1.5 times its radius, 3.25 for the PBR
     /// intensity.
     pub fn frame_light(&self, space: &Space, beam: u32, texture: Option<Uuid>) -> Option<FrameLight> {
-        if !self.shines() {
+        if !self.gives_light() {
             return None;
         }
         let color = tint_linear(self.tint) * self.brightness;
@@ -888,10 +927,36 @@ impl PlacedLights {
         taken.contains(&false)
     }
 
+    /// The lights that shine around, kept ones alone with `kept_only`, and what
+    /// each one's place is measured in; the nearest [`MAX`].
+    fn shining(&self, stage: &Stage, kept_only: bool) -> impl Iterator<Item = (&PlacedLight, Space)> {
+        let shines = |l: &'_ PlacedLight| stage.away(l).filter(|_| l.shines() && (l.keep || !kept_only));
+        let mut lights: Vec<_> = self
+            .lights
+            .iter()
+            .filter_map(|l| Some((shines(l)?, l, stage.space(l.stays)?)))
+            .collect();
+        if lights.len() > MAX {
+            lights.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lights.truncate(MAX);
+        }
+        lights.into_iter().map(|(_, light, space)| (light, space))
+    }
+
+    /// The points of the frame's clouds of bokeh lights, of those that shine
+    /// ([`PlacedLights::frame_lights`]).
+    pub fn glows(&self, stage: &Stage, kept_only: bool) -> Vec<cloud::Glow> {
+        let mut points = Vec::new();
+        for (light, space) in self.shining(stage, kept_only) {
+            light.glows(&space, &mut points);
+        }
+        points
+    }
+
     /// The frame's lights (`PlacedLight::frame_light`): those that shine
     /// around, kept ones alone with `kept_only`, as the world's lights
-    /// (`Scene::light_candidates`); the nearest [`MAX`]. `texture` looks up
-    /// what a spot projects.
+    /// (`Scene::light_candidates`); the nearest [`MAX`], a cloud being one of
+    /// them. `texture` looks up what a spot projects.
     pub fn frame_lights(
         &self,
         stage: &Stage,
@@ -899,17 +964,9 @@ impl PlacedLights {
         kept_only: bool,
         texture: &dyn Fn(LightTexture) -> Option<Uuid>,
     ) -> Vec<FrameLight> {
-        let shines = |l: &PlacedLight| {
-            let away = stage.away(l).filter(|_| l.keep || !kept_only)?;
-            let space = stage.space(l.stays)?;
-            Some((away, l.frame_light(&space, beam, l.texture.and_then(texture))?))
-        };
-        let mut lights: Vec<_> = self.lights.iter().filter_map(shines).collect();
-        if lights.len() > MAX {
-            lights.sort_by(|a, b| a.0.total_cmp(&b.0));
-            lights.truncate(MAX);
-        }
-        lights.into_iter().map(|(_, light)| light).collect()
+        self.shining(stage, kept_only)
+            .filter_map(|(l, space)| l.frame_light(&space, beam, l.texture.and_then(texture)))
+            .collect()
     }
 }
 
@@ -956,6 +1013,7 @@ fn mend(lights: &mut Vec<PlacedLight>) {
         l.turn = within(l.turn, ANGLE, fresh.turn);
         l.roll = within(l.roll, ROLL, fresh.roll);
         l.blur = within(l.blur, BLUR, fresh.blur);
+        l.cloud.mend();
         l.texture = l.texture.filter(LightTexture::lasts);
         if let Tint::Kelvin(k) = &mut l.tint {
             *k = within(*k, KELVIN, DAYLIGHT);

@@ -29,12 +29,14 @@ pub struct Pack {
 
 /// The pack this viewer uses, built by the "Media plugins" workflow
 /// (.github/workflows/media-plugins.yml) and published under the tag
-/// `media-plugins-<version>`, one archive per system.
+/// `media-plugins-<version>`, one archive per system. Each system moves to a
+/// new pack once it has been tried there.
+// Pack 5 is the first without LibVLC: the browser plays video and sound.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub const PACK: Pack = Pack {
-    version: "4",
-    size: 254_704_345,
-    sha256: "284a19fa87926cb3cc36502acce74a5bbc2c5cbe8d30ea1ae3c2e23932956e60",
+    version: "5",
+    size: 191_143_486,
+    sha256: "252e9a5d65e78df74a5df178564713a81711ea5a7c2b9704e07bee2017911204",
 };
 // Pack 4 is the first whose browser starts Chromium's sandbox: with an older
 // one no web page shows (aurora-media's sandbox.rs).
