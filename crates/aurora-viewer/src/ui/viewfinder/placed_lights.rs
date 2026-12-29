@@ -13,6 +13,7 @@
 mod head;
 
 use crate::snapshot::gobos;
+use crate::snapshot::placed_lights::cloud;
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Space, Stage, Stays, Tint};
 use crate::theme::Palette;
 use crate::ui::snapshot::{chip, level_row, level_switch, tall_level_row};
@@ -26,6 +27,19 @@ use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
+
+/// What the points of a bokeh light are seen through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lens {
+    /// The photo's lens makes discs of them.
+    Discs,
+    /// It blurs them alone: its highlights are at 0.
+    Plain,
+    /// The photo's depth of field is off.
+    Off,
+    /// The photo mode is closed.
+    Away,
+}
 
 /// What the section is given of the stage on screen, its places in render
 /// space.
@@ -49,6 +63,7 @@ pub struct PlacedView {
     pub world_out: bool,
     /// The photo mode is open.
     pub photo: bool,
+    pub lens: Lens,
 }
 
 impl PlacedView {
@@ -429,7 +444,7 @@ fn opened(
     };
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        type_row(ui, p, light, view);
+        type_row(ui, p, light, view, seen);
         keep_row(ui, p, light, room);
         group(ui, p, tr!("photo-section-light"), |ui| shine_rows(ui, p, light, textures));
         group(ui, p, tr!("photo-placed-position"), |ui| {
@@ -488,9 +503,20 @@ fn stays_row(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, view: &PlacedV
     chosen
 }
 
-/// Bring it to the camera, aim it, take it away (true).
+/// Bring it to the camera, or a cloud behind the subject, aim it, take it away
+/// (true).
 fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Seen) -> bool {
     let buttons = |ui: &mut egui::Ui| {
+        if light.kind == Kind::Bokeh {
+            if widgets::flat_button(ui, p, tr!("photo-placed-behind"))
+                .on_hover_text(tr!("photo-placed-behind-tip"))
+                .clicked()
+            {
+                light.aim_at(seen.subject);
+                light.bring_behind(seen.eye);
+            }
+            return;
+        }
         if widgets::flat_button(ui, p, tr!("photo-placed-to-camera"))
             .on_hover_text(tr!("studio-lights-to-camera-tip"))
             .clicked()
@@ -548,8 +574,9 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
 
 /// What it is, and under the types, over the whole row, that it casts no
 /// shadow now: in the label's column, the three types would cover the hint
-/// where their names are long (Japanese).
-fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
+/// where their names are long (Japanese). Of a cloud, that its points are small
+/// dots, and what makes discs of them.
+fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView, seen: &Seen) {
     // (nothing is ray traced on the Avatar Studio's stage)
     let bulb = if view.studio() {
         tr!("avatar-studio-lights-bulb-tip")
@@ -558,14 +585,15 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
     };
     level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        // (right to left: the bulb first, the softbox last)
+        // (right to left: the bulb first, the cloud last)
         for (kind, label, tip) in [
+            (Kind::Bokeh, tr!("photo-placed-bokeh"), tr!("photo-placed-bokeh-tip")),
             (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
             (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
             (Kind::Bulb, tr!("photo-placed-bulb"), bulb),
         ] {
             if chip(ui, p, label, None, light.kind == kind, true).on_hover_text(tip).clicked() {
-                light.kind = kind;
+                light.become_kind(kind, seen.eye);
             }
         }
     });
@@ -580,6 +608,13 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
         hint(ui, p, off);
     } else if light.kind == Kind::Softbox && !view.soft {
         hint(ui, p, tr!("studio-lights-softbox-plain"));
+    } else if light.kind == Kind::Bokeh {
+        match view.lens {
+            Lens::Discs => {}
+            Lens::Plain => hint(ui, p, tr!("photo-placed-cloud-plain")),
+            Lens::Off => hint(ui, p, tr!("photo-placed-cloud-off")),
+            Lens::Away => hint(ui, p, tr!("photo-placed-cloud-away")),
+        }
     }
 }
 
@@ -603,6 +638,10 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
         });
     });
     warmth_row(ui, p, light);
+    if light.kind == Kind::Bokeh {
+        cloud_rows(ui, p, &mut light.cloud);
+        return;
+    }
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
     if light.kind == Kind::Softbox {
         slider(ui, p, tr!("photo-placed-size"), &mut light.size, placed::SIZE, " m", 1);
@@ -612,6 +651,25 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
     }
     if light.kind == Kind::Spot {
         texture_rows(ui, p, light, textures);
+    }
+}
+
+/// What a cloud of bokeh lights is like, under its brightness and its colour.
+fn cloud_rows(ui: &mut egui::Ui, p: &Palette, cloud: &mut cloud::Cloud) {
+    let mut percent = cloud.mix * 100.0;
+    if slider(ui, p, tr!("photo-placed-cloud-mix"), &mut percent, 0.0..=100.0, "%", 0) {
+        cloud.mix = percent / 100.0;
+    }
+    let mut count = f32::from(cloud.count);
+    let counts = f32::from(*cloud::COUNT.start())..=f32::from(*cloud::COUNT.end());
+    if slider(ui, p, tr!("photo-placed-cloud-count"), &mut count, counts, "", 0) {
+        cloud.count = count.round() as u16;
+    }
+    slider(ui, p, tr!("photo-placed-cloud-spread"), &mut cloud.spread, cloud::SPREAD, " m", 1);
+    let mut cm = cloud.point * 100.0;
+    let sizes = *cloud::POINT.start() * 100.0..=*cloud::POINT.end() * 100.0;
+    if slider(ui, p, tr!("photo-placed-cloud-point"), &mut cm, sizes, " cm", 1) {
+        cloud.point = cm / 100.0;
     }
 }
 
@@ -686,7 +744,7 @@ fn place_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Se
 /// Shares the control's side of a row between a slider and its value: the
 /// value's box as wide on every row, for the widest of them.
 fn slider_room(ui: &mut egui::Ui, p: &Palette) {
-    let widest = ["-180°", "20.0 m", "400%", "10000 K"].map(|v| {
+    let widest = ["-180°", "20.0 m", "20.0 cm", "400%", "10000 K"].map(|v| {
         let font = egui::TextStyle::Button.resolve(ui.style());
         ui.painter().layout_no_wrap(v.to_owned(), font, p.ink).size().x
     });
@@ -744,6 +802,7 @@ mod tests {
         soft: true,
         world_out: false,
         photo: true,
+        lens: Lens::Discs,
     };
     const FLOOR: Vec3 = Vec3::new(128.0, 128.0, 23.0);
     /// The Avatar Studio's window.
@@ -1190,12 +1249,13 @@ mod tests {
     /// camera.
     #[test]
     fn only_a_beam_is_aimed() {
-        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh] {
             let mut page = three();
             page.lights.current().expect("the third").kind = kind;
             page.frame(&VIEW, Vec::new());
             page.frame(&VIEW, Vec::new());
-            assert!(page.has(tr!("photo-placed-to-camera")), "{kind:?}");
+            assert_eq!(page.has(tr!("photo-placed-to-camera")), kind != Kind::Bokeh, "{kind:?}");
+            assert_eq!(page.has(tr!("photo-placed-behind")), kind == Kind::Bokeh, "{kind:?}");
             assert_eq!(page.has(tr!("photo-placed-aim")), kind.beams(), "{kind:?}");
         }
     }
@@ -1297,7 +1357,7 @@ mod tests {
     #[test]
     fn every_row_fits_in_the_panel() {
         for text in [1.0, 2.0] {
-            for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+            for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh] {
                 let mut lights = PlacedLights::default();
                 for _ in 0..placed::MAX {
                     add(&mut lights, &VIEW).expect("room");
@@ -1379,10 +1439,10 @@ mod tests {
     /// place worked out each frame, and must not write it back rounded.
     #[test]
     fn drawing_the_section_changes_no_light() {
-        const KINDS: [Kind; 3] = [Kind::Bulb, Kind::Spot, Kind::Softbox];
+        const KINDS: [Kind; 4] = [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh];
         let pages = [(0, true), (1, true), (placed::MAX, true), (3, false)];
         // (the row open is that of the last light: each type in turn)
-        for ((count, open), first) in pages.into_iter().flat_map(|page| [(page, 0), (page, 1), (page, 2)]) {
+        for ((count, open), first) in pages.into_iter().flat_map(|page| [(page, 0), (page, 1), (page, 2), (page, 3)]) {
             let mut lights = PlacedLights::default();
             for _ in 0..count {
                 add(&mut lights, &VIEW);
@@ -1397,7 +1457,13 @@ mod tests {
                     },
                     eye(),
                 );
-                l.kind = KINDS[(i + first) % 3];
+                l.kind = KINDS[(i + first) % 4];
+                l.cloud = cloud::Cloud {
+                    count: 33,
+                    spread: 7.654,
+                    point: 0.0321,
+                    mix: 0.4567,
+                };
                 (l.size, l.beam, l.softbox_beam) = (1.2345, 45.678, 91.234);
                 l.texture = Some(LightTexture::Item(ITEM));
                 (l.roll, l.blur) = (12.345, 0.333);
@@ -1649,6 +1715,7 @@ mod tests {
             (tr!("photo-placed-bulb"), Kind::Bulb),
             (tr!("photo-placed-softbox"), Kind::Softbox),
             (tr!("photo-placed-spot"), Kind::Spot),
+            (tr!("photo-placed-bokeh"), Kind::Bokeh),
         ] {
             page.press_at(page.type_at(label).center());
             page.settle();
@@ -1657,6 +1724,15 @@ mod tests {
             assert_eq!(page.has(tr!("photo-placed-texture")), kind == Kind::Spot, "{kind:?}");
             for row in [tr!("photo-placed-beam"), tr!("photo-placed-tilt"), tr!("photo-placed-turn")] {
                 assert_eq!(page.has(row), kind.beams(), "{kind:?}: {row}");
+            }
+            assert_eq!(page.has(tr!("photo-placed-reach")), kind != Kind::Bokeh, "{kind:?}");
+            for row in [
+                tr!("photo-placed-cloud-mix"),
+                tr!("photo-placed-cloud-count"),
+                tr!("photo-placed-cloud-spread"),
+                tr!("photo-placed-cloud-point"),
+            ] {
+                assert_eq!(page.has(row), kind == Kind::Bokeh, "{kind:?}: {row}");
             }
         }
 
@@ -1670,7 +1746,45 @@ mod tests {
         }
     }
 
-    /// The three types stay beside their label: they are laid out from the
+    /// A click on "Bokeh" puts the light behind the subject, and says what the
+    /// points are without the lens that makes discs of them. Its button brings
+    /// the cloud back there from the side, as far as it was.
+    #[test]
+    fn a_cloud_goes_behind_the_subject_and_tells_what_its_lens_lacks() {
+        let mut lights = PlacedLights::default();
+        add(&mut lights, &VIEW).expect("room");
+        let mut page = Page::new(lights, 1.0);
+        page.settle();
+        page.press_at(page.type_at(tr!("photo-placed-bokeh")).center());
+        page.settle();
+        let orbit = |page: &Page| page.lights.lights[0].orbit(eye());
+        let behind = orbit(&page);
+        assert!(behind.around.abs() > 179.0 && behind.distance > 5.0, "{behind:?}");
+        for lens in [Lens::Discs, Lens::Plain, Lens::Off, Lens::Away] {
+            let view = PlacedView { lens, ..VIEW };
+            page.frame(&view, Vec::new());
+            page.frame(&view, Vec::new());
+            for (text, of) in [
+                (tr!("photo-placed-cloud-plain"), Lens::Plain),
+                (tr!("photo-placed-cloud-off"), Lens::Off),
+                (tr!("photo-placed-cloud-away"), Lens::Away),
+            ] {
+                assert_eq!(page.has(text), lens == of, "{lens:?}: {text}");
+            }
+        }
+        let aside = Orbit {
+            around: 80.0,
+            height: 20.0,
+            distance: 9.0,
+        };
+        page.lights.lights[0].set_orbit(aside, eye());
+        page.settle();
+        page.press_at(page.text(|t| t == tr!("photo-placed-behind")).center());
+        let back = orbit(&page);
+        assert!(back.around.abs() > 179.0 && (back.distance - 9.0).abs() < 1e-3, "{back:?}");
+    }
+
+    /// The four types stay beside their label: they are laid out from the
     /// right, so that too wide a row would run over it, not out of the panel.
     /// What casts no shadow while the photo's are off says so under them, a
     /// spot and a softbox, never a bulb, which casts none: on a line of its
@@ -1680,7 +1794,7 @@ mod tests {
         let mut lights = PlacedLights::default();
         add(&mut lights, &VIEW).expect("room");
         let mut page = Page::new(lights, 1.0);
-        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh] {
             page.lights.lights[0].kind = kind;
             for shadows in [true, false] {
                 let view = PlacedView {
@@ -1713,15 +1827,16 @@ mod tests {
             }
         }
         let start = page.type_at(tr!("photo-placed-type")).left();
-        let end = page.type_at(tr!("photo-placed-softbox")).right() + 8.0;
+        let end = page.type_at(tr!("photo-placed-bokeh")).right() + 8.0;
         for language in ["en", "fr", "ja"] {
             let types = [
                 aurora_i18n::tr_in!(language, "photo-placed-bulb"),
                 aurora_i18n::tr_in!(language, "photo-placed-spot"),
                 aurora_i18n::tr_in!(language, "photo-placed-softbox"),
+                aurora_i18n::tr_in!(language, "photo-placed-bokeh"),
             ];
             let font = super::super::regular(12.0);
-            let types_w = types.map(|label| page.width_of(label, &font) + 16.0).iter().sum::<f32>() + 2.0 * 4.0;
+            let types_w = types.map(|label| page.width_of(label, &font) + 16.0).iter().sum::<f32>() + 3.0 * 4.0;
             let body = egui::TextStyle::Body.resolve(&page.ctx.global_style());
             let label_w = page.width_of(aurora_i18n::tr_in!(language, "photo-placed-type"), &body);
             let (first, label) = (end - types_w, start + label_w);

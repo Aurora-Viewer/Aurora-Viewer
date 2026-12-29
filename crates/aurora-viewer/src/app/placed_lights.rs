@@ -15,10 +15,11 @@ use super::App;
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
+use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::{PlacedView, ShownTexture, Textures, window};
+use crate::ui::viewfinder::placed_lights::{Lens, PlacedView, ShownTexture, Textures, window};
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_render::Renderer;
@@ -263,7 +264,21 @@ impl App {
             soft: self.placed_soft(),
             world_out: stage.podium.is_none() && self.placed_only(),
             photo: self.viewfinder_on(),
+            lens: self.placed_lens(),
         })
+    }
+
+    /// What the lens makes of the points of a bokeh light now.
+    fn placed_lens(&self) -> Lens {
+        if self.lens_draws_discs() {
+            Lens::Discs
+        } else if !self.viewfinder_on() {
+            Lens::Away
+        } else if self.settings.snapshot.dof.enabled {
+            Lens::Plain
+        } else {
+            Lens::Off
+        }
     }
 
     /// The texture of the spot that the light panel shows, and its name.
@@ -335,8 +350,8 @@ impl App {
         }
     }
 
-    /// The studio lights over the scene while their page is open: a bulb
-    /// where each one in view stands, and the build tools' move handles on
+    /// The studio lights over the scene while their page is open: a bulb, or
+    /// the mark of a cloud, where each one in view stands, and the build tools' move handles on
     /// the one the panel shows. Drawn with the viewfinder, the Avatar
     /// Studio's bar or the world's windows, so in no photo.
     /// The Poser's handles come first while it poses.
@@ -355,8 +370,9 @@ impl App {
             if let Some((at, _)) = place.and_then(|place| projector.project(place)) {
                 let glyph = egui::Rect::from_center_size(at, egui::Vec2::splat(18.0));
                 let tint = if l.on { p.ink } else { p.muted };
-                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph.translate(egui::vec2(0.0, 1.0)), p.navy);
-                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph, tint);
+                let mark = if l.kind == Kind::Bokeh { "circles-filled" } else { "bulb-filled" };
+                crate::ui::viewfinder::icon(&painter, mark, glyph.translate(egui::vec2(0.0, 1.0)), p.navy);
+                crate::ui::viewfinder::icon(&painter, mark, glyph, tint);
             }
         }
         let light = snapshots.ui.placed.current().filter(|l| stage.has(l));
@@ -484,7 +500,8 @@ impl App {
     /// the viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`), at frame 605, or
     /// in the Avatar Studio (`AURORA_DEMO_AVATAR_STUDIO`), at frame 720, a
     /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
-    /// softbox far from it over a wide floor (`softbox-far`), a spot through a
+    /// softbox far from it over a wide floor (`softbox-far`), bokeh lights behind
+    /// it (`bokeh`, `bokeh-colors`, `bokeh-plain`, `bokeh-most`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets) or a gobo of the viewer
     /// (`gobo`: the window, `gobo-<name>`: another, `gobo-dappled-leaves`),
@@ -588,6 +605,16 @@ impl App {
             brightness: 1.0,
             ..front
         };
+        let cloud = PlacedLight {
+            kind: Kind::Bokeh,
+            brightness: 1.0,
+            tint: Tint::Kelvin(3000.0),
+            ..front
+        };
+        let with_mix = |mix: f32| PlacedLight {
+            cloud: Cloud { mix, ..cloud.cloud },
+            ..cloud
+        };
         // on the avatar and the wall behind it (demo.rs)
         let textured = PlacedLight {
             beam: 60.0,
@@ -610,6 +637,23 @@ impl App {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
             "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
+            // behind our avatar, where "Bokeh" puts one: in the light's own
+            // colour and about it, in all of them, or in that one alone
+            "bokeh" => vec![(cloud, [180.0, 4.0, 6.0])],
+            "bokeh-colors" => vec![(with_mix(1.0), [180.0, 4.0, 6.0])],
+            "bokeh-plain" => vec![(with_mix(0.0), [180.0, 4.0, 6.0])],
+            // the most there can be: eight clouds of all their points
+            "bokeh-most" => (0..8u8)
+                .map(|i| {
+                    let i = f32::from(i);
+                    let light = PlacedLight {
+                        tint: Tint::Kelvin(2500.0 + 900.0 * i),
+                        cloud: Cloud { count: 150, ..cloud.cloud },
+                        ..cloud
+                    };
+                    (light, [150.0 + 8.0 * i, 6.0, 5.0 + i])
+                })
+                .collect(),
             // as far as it reaches, for a wide floor under it
             "softbox-far" => vec![(
                 PlacedLight {
@@ -686,7 +730,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }
@@ -762,6 +806,14 @@ impl App {
             lights.iter_mut().filter_map(|l| l.light.projector.as_mut()).for_each(harden);
         }
         lights
+    }
+
+    /// The points of the bokeh lights that shine here.
+    pub(super) fn placed_glows(&self) -> Vec<Glow> {
+        match (self.placed_shine(), self.placed_on()) {
+            (Some(shine), Some(stage)) => self.snapshots.ui.placed.glows(&stage, shine == Shine::Kept),
+            _ => Vec::new(),
+        }
     }
 
     /// The frame's studio lights (the beam's image is made with the first

@@ -480,6 +480,8 @@ photo-placed-color = Colour
 
 photo-placed-color-tip = Choose any colour
 
+photo-placed-cloud-mix = Colour mix
+
 studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
 
 photo-look-colors-1970 = 1970s colours
