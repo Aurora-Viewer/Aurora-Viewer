@@ -160,7 +160,9 @@ const SHADOW_STATS: usize = 9;
 /// light being hidden from them, then their triangles (written by
 /// shadow_occlusion.wgsl, after this shader).
 pub(crate) const COUNT_SHADOW_LEFT: usize = 53;
-const COUNTS: usize = 59;
+/// Triangles of the main draws the occlusion hides.
+const COUNT_HIDDEN_TRIS: usize = 59;
+const COUNTS: usize = 60;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -1271,6 +1273,8 @@ pub struct CullCounts {
     pub triangles: u32,
     /// Main-bin draws hidden by the occlusion.
     pub hidden: u32,
+    /// Their triangles, all in `triangles`.
+    pub hidden_triangles: u32,
     /// Faces drawn this frame whose index range was past the index buffer
     /// (drawn with no index, each counted once).
     pub clamped_faces: u32,
@@ -1295,6 +1299,11 @@ pub struct CullCounts {
 }
 
 impl CullCounts {
+    /// Triangles of the solid faces in view and not hidden.
+    pub fn solid_triangles(&self) -> u64 {
+        u64::from(self.triangles.saturating_sub(self.hidden_triangles))
+    }
+
     pub fn main_draws(&self) -> u32 {
         self.bins[..MAIN_BINS].iter().sum()
     }
@@ -1832,6 +1841,7 @@ impl GpuCull {
                     c.visible_objects = n[COUNT_VISIBLE];
                     c.triangles = n[COUNT_TRIANGLES];
                     c.hidden = n[COUNT_HIDDEN];
+                    c.hidden_triangles = n[COUNT_HIDDEN_TRIS];
                     c.clamped_faces = n[COUNT_CLAMPED];
                     let stat = |i: usize| std::array::from_fn(|k| n[COUNT_SHADOW + i * 3 + k]);
                     c.shadow_triangles = stat(0);
@@ -1916,6 +1926,18 @@ mod tests {
             .collect();
         assert_eq!(seen, [false, true, false, false, false, false, true, false, false, false]);
         assert_eq!(logged, 2);
+    }
+
+    #[test]
+    fn hidden_triangles_leave_the_solid_ones_in_view() {
+        let counts = |triangles, hidden_triangles| CullCounts {
+            triangles,
+            hidden_triangles,
+            ..Default::default()
+        };
+        assert_eq!(counts(500, 200).solid_triangles(), 300);
+        assert_eq!(counts(500, 500).solid_triangles(), 0);
+        assert_eq!(counts(0, 7).solid_triangles(), 0);
     }
 
     #[test]
@@ -2042,7 +2064,7 @@ mod tests {
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
-        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNTS) };
+        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNT_HIDDEN_TRIS && COUNT_HIDDEN_TRIS < COUNTS) };
     }
 
     #[test]
@@ -2135,7 +2157,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 55] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -2190,6 +2212,7 @@ mod tests {
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
             ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
+            ("COUNT_HIDDEN_TRIS", COUNT_HIDDEN_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
