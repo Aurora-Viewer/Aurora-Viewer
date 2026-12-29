@@ -196,3 +196,25 @@ fn admitting_a_source_folder_preserves_the_current_tab_and_selects_the_first_fil
         assert_eq!(imports.active, Some(id));
     }
 }
+
+#[test]
+fn every_type_has_a_folder_name_the_inventory_can_hold_whole() {
+    let names = [
+        (Some(Kind::Texture), "import-folders-textures"),
+        (Some(Kind::Sound), "import-folders-sounds"),
+        (Some(Kind::Animation), "import-folders-animations"),
+        (Some(Kind::Material), "import-folders-materials"),
+        (Some(Kind::Mesh), "import-folders-meshes"),
+        (None, "import-folders-other"),
+    ]
+    .map(|(kind, key)| {
+        let name = type_folder(kind);
+        assert!(
+            name == aurora_i18n::text(key) || name == aurora_i18n::text_in("en", key),
+            "{key}: {name:?} is a part of the word"
+        );
+        name
+    });
+    assert!(valid_path(&names), "{names:?}");
+    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len(), "{names:?}");
+}

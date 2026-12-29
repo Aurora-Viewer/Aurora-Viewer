@@ -16984,6 +16984,9 @@ import-folders-failed = Could not create the folders. Confirmed folders are kept
 import-folders-empty = This folder contains no supported bulk upload files.
 import-folders-read-failed = Could not read the entire source folder. Check its access permissions and try again.
 import-folders-scan-limit = This folder tree is too large or too deep to scan. Select a smaller source folder.
+# Names of the folders created in the inventory, down to import-folders-other.
+# An inventory name takes letters without accents, digits and punctuation other
+# than "|": a translation with any other character gives the English name.
 import-folders-textures = Textures
 import-folders-sounds = Sounds
 import-folders-animations = Animations
