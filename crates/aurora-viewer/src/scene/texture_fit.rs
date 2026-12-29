@@ -96,7 +96,7 @@ impl Entry {
             coming: None,
             floor: self.held_level(),
             kept: self.spared(),
-            bake: matches!(self.source, TexSource::Bake { .. }),
+            bake: self.source.is_bake(),
             own: self.slot,
             shows: None,
         }

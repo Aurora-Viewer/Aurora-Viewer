@@ -188,7 +188,7 @@ pub fn group_fee_line(fee: i32) -> String {
 /// The binary bucket of a group invitation (invite_bucket_t,
 /// process_improved_im in indra/newview/llimprocessing.cpp, originally
 /// LGPL 2.1): the membership fee, a big-endian S32, then the role id.
-/// None when it is not that size.
+/// None when it is not that size: the invitation is dropped then.
 pub fn group_invite_fee(bucket: &[u8]) -> Option<i32> {
     if bucket.len() != 20 {
         return None;

@@ -396,6 +396,15 @@ impl Default for DrawRecord {
 }
 
 impl DrawRecord {
+    /// Facts baked into the split colour pipelines. Only the reserved
+    /// constant maps qualify, even while a real texture is still loading.
+    pub(crate) fn blend_color_only(&self) -> bool {
+        use flags::*;
+        let excluded = PBR | LEGACY_MAT | EMISSIVE_MASK | PORTAL_EFFECT | ALPHA_MASK | TERRAIN;
+        self.flags[0] & (SKINNED | ALPHA_BLEND | excluded) == (SKINNED | ALPHA_BLEND)
+            && self.tex[1..] == [crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE]
+    }
+
     /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
@@ -824,6 +833,9 @@ pub struct DrawLists {
     /// Filled at packet submission from this frame's draw records, in
     /// the order of the rigged prefix. Missing entries keep every face.
     pub blend_coverage: Vec<RiggedCoverage>,
+    /// Colour-only material eligibility in the submitted rigged prefix.
+    /// Empty outside the two split passes and before packet submission.
+    pub blend_color_only: Vec<bool>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
@@ -999,6 +1011,19 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// An Exact view can temporarily arrive sorted while short of memory.
+    pub(crate) fn split_materials(&self) -> bool {
+        !self.blend_exact_held && matches!(self.blend_depth_mode, RiggedBlendDepth::Split | RiggedBlendDepth::Layers)
+    }
+
+    /// Keep a mixed or incomplete indirect draw on the full shader. Never
+    /// turn alternating materials into extra commands to switch pipelines.
+    pub(crate) fn color_only_run(&self, run: std::ops::Range<u32>) -> bool {
+        self.blend_color_only
+            .get(run.start as usize..run.end as usize)
+            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&plain| plain))
+    }
+
     /// Remove build object decorations from a photo while retaining HUD
     /// attachments and the other lists used by photo tools.
     pub(crate) fn clear_object_highlights(&mut self) {
@@ -1066,6 +1091,8 @@ impl DrawLists {
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
+        // Classification belongs to the submitted records of this packet.
+        self.blend_color_only.clear();
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_exact_held = src.blend_exact_held;
         self.blend_precision = src.blend_precision;
@@ -1143,6 +1170,7 @@ impl DrawLists {
         self.blend_under_water.clear();
         self.blend_depth = 0;
         self.blend_coverage.clear();
+        self.blend_color_only.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_exact_held = false;
         self.blend_precision = BlendPrecision::default();
@@ -3739,6 +3767,64 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_rigged_blends_with_reserved_maps_qualify() {
+        use super::{DrawRecord, flags::*};
+        let mut r = DrawRecord::default();
+        r.flags[0] = SKINNED | ALPHA_BLEND;
+        r.tex[0] = 18;
+        assert!(r.blend_color_only());
+        let ordinary = r;
+        for flag in [
+            PBR,
+            LEGACY_MAT,
+            EMISSIVE_MASK,
+            PORTAL_EFFECT,
+            ALPHA_MASK,
+            TERRAIN,
+            SKINNED,
+            ALPHA_BLEND,
+        ] {
+            r = ordinary;
+            r.flags[0] ^= flag;
+            assert!(!r.blend_color_only(), "flag {flag}");
+        }
+        for map in 1..=3 {
+            r = ordinary;
+            r.tex[map] = 23;
+            assert!(!r.blend_color_only(), "texture {map}");
+        }
+        r = ordinary;
+        r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | PORTAL_CLIP;
+        r.emissive[3] = 0.1;
+        assert!(r.blend_color_only());
+    }
+
+    #[test]
+    fn split_materials_are_local_to_a_complete_draw_and_a_single_packet() {
+        use super::{DrawLists, RiggedBlendDepth::*};
+        let mut packet = DrawLists::default();
+        for order in [Write, HalfCovered, Layered, Runs, Split, Layers, Exact] {
+            packet.blend_depth_mode = order;
+            packet.blend_exact_held = false;
+            assert_eq!(packet.split_materials(), matches!(order, Split | Layers));
+            packet.blend_exact_held = true;
+            assert!(!packet.split_materials());
+        }
+        packet.blend_color_only.extend([false, true, true, false, true]);
+        assert!(packet.color_only_run(1..3));
+        assert!(packet.color_only_run(4..5));
+        for range in [0..3, 1..4, 2..5, 4..6, 1..1] {
+            assert!(!packet.color_only_run(range));
+        }
+        let mut other = DrawLists::default();
+        other.blend_color_only.push(true);
+        packet.copy_from(&other);
+        assert!(packet.blend_color_only.is_empty());
+        other.clear();
+        assert!(other.blend_color_only.is_empty());
+    }
+
     #[test]
     fn a_projector_size_is_read_in_metres_edge_to_edge() {
         use super::radius_of_size;

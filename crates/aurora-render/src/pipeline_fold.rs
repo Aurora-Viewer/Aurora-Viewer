@@ -14,9 +14,10 @@
 //! (`FOLD_*`, common.wgsl), on worker threads, and drawn in the place of the
 //! generic ones while the frame's switches are the ones they were made for.
 //!
-//! - **The image is the generic pipelines'.** Only switches are folded: each
-//!   constant holds the very value the uniform has, read by the same code
-//!   ([`Switches`]). The vertex stage takes none of them
+//! - **The image is the generic pipelines'.** Each frame constant holds the
+//!   value of its uniform ([`Switches`]). The optional split colour passes
+//!   also fold material inputs shared by an entire draw ([`color_only_source`]).
+//!   The vertex stage takes none of them
 //!   (`make_pipeline_folded`), so a folded pipeline's positions and depths
 //!   are those of the prepass and of the generic pipeline.
 //! - **The frame never waits.** A combination of switches is compiled once it
@@ -523,6 +524,8 @@ pub(super) enum Blend {
     #[default]
     Exact,
     Sorted,
+    /// Sorted with the optional solid and fringe variants for Layers / Split.
+    Split,
     Stochastic(u32),
 }
 
@@ -533,7 +536,7 @@ impl Blend {
         }
         match self {
             Self::Exact => i < Slot::Colour as usize,
-            Self::Sorted => i >= Slot::Colour as usize,
+            Self::Sorted | Self::Split => i >= Slot::Colour as usize,
             Self::Stochastic(_) => (Slot::Colour as usize..Slot::Solid as usize).contains(&i),
         }
     }
@@ -580,7 +583,7 @@ impl Recorder {
     /// ([`foldable`]).
     /// `read`: the scene's module as `shader_prune` read it, for the sets'
     /// own fragment modules (none: the pruning is off).
-    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
+    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>, paths: super::ShaderPaths) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
         let water = self.water.into_inner();
         let whole = foldable && sources.len() == SLOTS && !water.is_empty();
@@ -589,6 +592,7 @@ impl Recorder {
             log::warn!("pipeline fold: the scene's module or a pipeline to fold is missing, nothing is folded");
         }
         Folder {
+            paths,
             sources: whole.then(|| Arc::from(sources)),
             water_sources: whole.then(|| Arc::from(water)),
             read,
@@ -618,6 +622,10 @@ pub(super) struct Set {
     pub blend: Blended,
 }
 
+/// The split passes' pipelines for faces with only a colour texture: solid
+/// then fringe, with their original culling choices.
+type ColorOnly = Box<[SidedPipelines; 2]>;
+
 /// Only substitute a pair for its own draw. A target allocation can
 /// fail after the set was chosen, sending a frame to another method.
 pub(super) enum Blended {
@@ -626,15 +634,17 @@ pub(super) enum Blended {
         colour: SidedPipelines,
         solid: SidedPipelines,
         fringe: SidedPipelines,
+        color_only: Option<ColorOnly>,
     },
     Stochastic(u32, SidedPipelines),
 }
 
 impl Blended {
-    fn new(made: &mut impl Iterator<Item = wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+    fn new(made: &mut impl Iterator<Item = wgpu::RenderPipeline>, blend: Blend, color_only: Option<ColorOnly>) -> Option<Self> {
         Some(match blend {
             Blend::Exact => Self::Exact([made.next()?, made.next()?]),
-            Blend::Sorted => Self::Sorted {
+            Blend::Sorted | Blend::Split => Self::Sorted {
+                color_only,
                 colour: [made.next()?, made.next()?],
                 solid: [made.next()?, made.next()?],
                 fringe: [made.next()?, made.next()?],
@@ -650,10 +660,17 @@ impl Blended {
             _ => None,
         }
     }
+
+    pub fn color_only(&self) -> Option<&[SidedPipelines; 2]> {
+        match self {
+            Self::Sorted { color_only, .. } => color_only.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl Set {
-    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend, color_only: Option<ColorOnly>) -> Option<Self> {
         let mut made = made.into_iter();
         let set = Self {
             sky: made.next()?,
@@ -665,7 +682,7 @@ impl Set {
             mask_2s: made.next()?,
             once: made.next()?,
             once_planes: made.next()?,
-            blend: Blended::new(&mut made, blend)?,
+            blend: Blended::new(&mut made, blend, color_only)?,
         };
         made.next().is_none().then_some(set)
     }
@@ -684,11 +701,11 @@ impl WeatherSet {
         i >= Slot::Opaque as usize && i != Slot::Once as usize && i != Slot::OncePlanes as usize && blend.includes(i)
     }
 
-    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend, color_only: Option<ColorOnly>) -> Option<Self> {
         let mut made = made.into_iter();
         let set = Self {
             solid: [made.next()?, made.next()?, made.next()?, made.next()?],
-            blend: Blended::new(&mut made, blend)?,
+            blend: Blended::new(&mut made, blend, color_only)?,
         };
         made.next().is_none().then_some(set)
     }
@@ -892,6 +909,113 @@ impl Break {
     }
 }
 
+/// Only for the split fragment stages. Substitute the facts guaranteed by
+/// DrawRecord::blend_color_only before pruning, leaving the full shader
+/// (including its vertex stage) intact. The shader tests check these
+/// predicates on the baked source with and without optional paths.
+fn color_only_source(mut s: String) -> Option<String> {
+    const _: () = assert!(crate::textures::FLAT_NORMAL == 1 && crate::textures::WHITE == 0);
+    fn patch(s: &mut String, entry: &str, values: &[(&str, &str)]) -> Option<()> {
+        let start = s.find(&format!("fn {entry}("))?;
+        let end = start + s[start..].find("\n}")?;
+        let mut part = s[start..end].to_owned();
+        if !part.contains("let rec = records[in.record];") {
+            return None;
+        }
+        for &(from, to) in values {
+            if !part.contains(from) {
+                return None;
+            }
+            part = part.replace(from, to);
+        }
+        s.replace_range(start..end, &part);
+        Some(())
+    }
+    patch(
+        &mut s,
+        "eval_material_base",
+        &[
+            ("rec.tex.y", "1u"),
+            ("rec.tex.z", "0u"),
+            ("rec.tex.w", "0u"),
+            ("(rec.flags.x & FLAG_PBR) != 0u", "false"),
+            ("(rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR", "false"),
+            ("(rec.flags.x & FLAG_LEGACY_MAT) != 0u", "false"),
+            ("(rec.flags.x & FLAG_LEGACY_MAT) == 0u", "true"),
+            ("(rec.flags.x & FLAG_EMISSIVE_MASK) != 0u", "false"),
+        ],
+    )?;
+    patch(
+        &mut s,
+        "shade_material",
+        &[
+            ("(rec.flags.x & FLAG_ALPHA_BLEND) != 0u", "true"),
+            ("(rec.flags.x & FLAG_SKINNED) != 0u", "true"),
+            ("(rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0", "false"),
+            (
+                "(rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)",
+                "false",
+            ),
+        ],
+    )?;
+    patch(
+        &mut s,
+        "fs_blend",
+        &[
+            ("(records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u", "false"),
+            ("(rec.flags.x & FLAG_ALPHA_MASK) != 0u", "false"),
+            ("legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)", "false"),
+        ],
+    )?;
+    Some(s)
+}
+
+/// The work of [`compile_color_only`] for a set of `switches`, to run on its
+/// worker: none unless its frame splits the blended faces.
+fn color_only_work(
+    device: &wgpu::Device,
+    sources: &Arc<[Source]>,
+    paths: super::ShaderPaths,
+    switches: Switches,
+) -> impl FnOnce() -> Option<ColorOnly> + Send + use<> {
+    let split = (switches.blend == Blend::Split).then(|| (device.clone(), sources.clone()));
+    move || split.and_then(|(device, sources)| compile_color_only(&device, &sources, paths, switches))
+}
+
+// Already on the folded set's worker. A refused optional pair must not
+// take the normal folded set down with it.
+fn compile_color_only(device: &wgpu::Device, sources: &[Source], paths: super::ShaderPaths, switches: Switches) -> Option<ColorOnly> {
+    let scene = super::scene_shader_source(device.features(), paths);
+    // Only the baked source is reproducible. Check after assembly in case
+    // a developer reloaded the shaders while the worker was running.
+    if crate::shader_reload::active() || std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() == Ok("1") {
+        return None;
+    }
+    let source = color_only_source(scene)?;
+    let constants = switches.constants();
+    let (pipes, error) = crate::gpu_alloc::scoped_error(device, || {
+        let (module, read) = crate::shader_prune::create_shader_module_read(device, "split colour", &source);
+        let pruned = read
+            .as_deref()
+            .filter(|_| switches.pruned)
+            .and_then(|r| crate::shader_prune::folded_module(device, "split colour folded", r, &constants));
+        let fragment = pruned.as_ref().unwrap_or(&module);
+        let batch = pipeline_batch::Batch::default();
+        let slots = [Slot::Solid, Slot::Fringe].map(|first| {
+            std::array::from_fn(|side| {
+                let s = &sources[first as usize + side];
+                batch.add_folded(&s.module, Some(fragment), &s.layout, &s.desc, &constants)
+            })
+        });
+        slots.resolve(&mut batch.run(device))
+    });
+    if let Some(error) = error {
+        log::warn!("pipeline fold: split colour pipelines refused, using full materials: {error}");
+        return None;
+    }
+    Some(Box::new(pipes))
+}
+
 /// On a worker: the pipelines of `sources` folded for `switches`, or none
 /// when the device refused one of them (a validation, memory or internal
 /// error: Metal's compiler failing is an internal one,
@@ -1065,6 +1189,9 @@ impl<P> Fold<P> {
 /// The folding of one `Pipelines`: dropped and made again with them (a
 /// settings change, a shader reload), its sets with it.
 pub(super) struct Folder {
+    /// Rebuild the split fragments on their worker only, without retaining
+    /// another copy of the scene source for every transparency method.
+    paths: super::ShaderPaths,
     /// None: nothing is folded (`Recorder::finish`).
     sources: Option<Arc<[Source]>>,
     water_sources: Option<Arc<[Source]>>,
@@ -1139,8 +1266,9 @@ impl Folder {
                 broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
                 takes: |i, blend| blend.includes(i),
             };
+            let color_only = color_only_work(device, sources, self.paths, switches);
             let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
-                Set::new(made, switches.blend)
+                Set::new(made, switches.blend, color_only())
             })?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
@@ -1176,8 +1304,9 @@ impl Folder {
                 broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
                 takes: WeatherSet::takes,
             };
+            let color_only = color_only_work(device, sources, self.paths, switches);
             let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
-                WeatherSet::new(made, switches.blend)
+                WeatherSet::new(made, switches.blend, color_only())
             })?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
@@ -1391,9 +1520,58 @@ mod tests {
     }
 
     #[test]
+    fn split_color_only_keeps_the_fragment_interface_and_removes_unused_paths() {
+        use crate::shader_prune::{prune, prune_given, staged};
+        let check = |m: &naga::Module| {
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(m)
+                .expect("valid scene module")
+        };
+        let build = |src: &str| {
+            let mut module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            check(&module);
+            prune(&mut module);
+            let generic = check(&module);
+            let constants = switches(0x0903).constants();
+            let sizes = |module: &naga::Module, info: &naga::valid::ModuleInfo| {
+                [1., 2.].map(|part| {
+                    let mut values = constants.clone();
+                    values.extend([("WATER_CLIP", 1.), ("BLEND_EARLY_DISCARD", 1.), ("BLEND_SPLIT", part)]);
+                    staged(module, info, naga::ShaderStage::Fragment, "fs_blend", &values).1
+                })
+            };
+            let full = sizes(&module, &generic);
+            prune_given(&mut module, &constants);
+            (full, sizes(&module, &check(&module)))
+        };
+        for (f, paths) in [
+            (wgpu::Features::SHADER_EARLY_DEPTH_TEST, super::super::ShaderPaths::ALL),
+            (wgpu::Features::empty(), super::super::ShaderPaths::NONE),
+        ] {
+            let scene = super::super::scene_shader_source(f, paths);
+            assert!(color_only_source(scene.replace("fn shade_material(", "fn other(")).is_none());
+            assert!(color_only_source(scene.replace("rec.tex.z", "other.tex.z")).is_none());
+            let plain = color_only_source(scene.clone()).expect("split fragment inputs");
+            let (generic, folded) = build(&plain);
+            let (_, normal) = build(&scene);
+            for i in 0..2 {
+                assert!(generic[i] > 0 && folded[i] > 0 && folded[i] < normal[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn split_color_only_translates_to_metal() {
+        crate::metal_shader_tests::check_split_pair(color_only_source, &switches(0x0903).constants());
+    }
+
+    #[test]
     fn blend_sets_only_compile_their_own_colour_passes() {
         let selected = |mode: Blend| (Slot::BlendOnce as usize..SLOTS).filter(|&i| mode.includes(i)).collect::<Vec<_>>();
         assert_eq!(selected(Blend::Exact), [Slot::BlendOnce as usize, Slot::BlendOnce2s as usize]);
+        assert_eq!(selected(Blend::Split), selected(Blend::Sorted));
+        assert_eq!(Slot::Solid as usize + 1, Slot::Solid2s as usize);
+        assert_eq!(Slot::Fringe as usize + 1, Slot::Fringe2s as usize);
         assert_eq!(selected(Blend::Stochastic(4)), [Slot::Colour as usize, Slot::Colour2s as usize]);
         assert_eq!(
             selected(Blend::Sorted),
@@ -1408,7 +1586,13 @@ mod tests {
         );
         let mut sets = Fold::default();
         let mut switches = Vec::new();
-        for blend in [Blend::Exact, Blend::Sorted, Blend::Stochastic(4), Blend::Stochastic(8)] {
+        for blend in [
+            Blend::Exact,
+            Blend::Sorted,
+            Blend::Split,
+            Blend::Stochastic(4),
+            Blend::Stochastic(8),
+        ] {
             let key = of(&Words { blend, ..words() }).unwrap();
             assert!(!switches.contains(&key));
             assert_eq!(
@@ -1706,6 +1890,7 @@ mod tests {
             Slot::Fringe2s,
         ];
         assert_eq!(taken(Blend::Sorted), slots(&sorted));
+        assert_eq!(taken(Blend::Split), slots(&sorted));
     }
 
     #[test]

@@ -99,6 +99,7 @@ fn read(bytes: &[u8]) -> (Vec<PlacedLight>, bool) {
 fn stored(light: &PlacedLight) -> PlacedLight {
     PlacedLight {
         texture: light.texture.filter(LightTexture::lasts),
+        other_place: None,
         ..*light
     }
 }
