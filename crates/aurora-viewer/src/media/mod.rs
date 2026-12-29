@@ -61,6 +61,7 @@ pub mod nearby;
 pub mod openid;
 pub mod pack;
 pub mod pick;
+mod picture;
 pub mod private_profile;
 mod update;
 pub use update::{debug_on, set_debug};
