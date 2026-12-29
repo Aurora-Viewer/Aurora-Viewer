@@ -198,9 +198,16 @@ impl BuildTool {
 
     pub fn cancel_color_picker(&mut self, world: &mut World) {
         self.ui.color_picker.close();
-        let Some(session) = self.ui.color_edit.take() else {
+        let Some(mut session) = self.ui.color_edit.take() else {
             return;
         };
+        // an edit refused while the colour was tried is not sent again with
+        // the old colour
+        let mut before = self.ui.before_preview.values();
+        if before.any(|(_, request)| request.as_ref().is_some_and(|request| request.failed)) {
+            self.take_back_preview();
+            session.applied &= self.ui.color_sent;
+        }
         self.discard_color_edit();
         if session.applied {
             self.set_session_color(world, &session, None);
@@ -1286,6 +1293,84 @@ mod tests {
                     };
                     assert_eq!(sent, expected, "{case}");
                 }
+            }
+        }
+    }
+
+    /// An edit sent before the colour being tried is refused: it counts no
+    /// more, neither for a material from elsewhere nor once the colour is
+    /// taken back.
+    #[test]
+    fn a_refused_edit_does_not_come_back_with_the_specular_colour_tried_after_it() {
+        let theirs = LegacyMaterial {
+            specular_color: [7, 8, 9, 255],
+            ..glossy(70)
+        };
+        for refused in [true, false] {
+            for loaded in [true, false] {
+                let case = format!("refused: {refused}, loaded: {loaded}");
+                let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                let edit = |exp| LegacyMaterial {
+                    specular_exp: exp,
+                    ..glossy(0)
+                };
+                let edits = vec![(prims[0], 0, Some(edit(90))), (prims[1], 0, Some(edit(91)))];
+                tool.legacy_put(&world, edits);
+                let tag = materials_put(&mut tool).0[0];
+                tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+                assert_eq!(tool.color_preview.len(), 1, "{case}");
+                if refused {
+                    tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+                }
+
+                // face 0 gets a new material: after a refusal, not the edit's
+                give(&mut world, prims[0], 760);
+                if loaded {
+                    scene.legacy_mats.insert(Uuid::from_u128(760), theirs.clone());
+                }
+                frame(&mut tool, &mut world, &scene);
+                assert_eq!(tool.color_preview.is_empty(), refused, "{case}");
+                if refused {
+                    let now = shown(&mut tool, &world, &scene, prims[0]);
+                    assert_eq!(now, loaded.then(|| theirs.clone()), "{case}");
+                    let other = shown(&mut tool, &world, &scene, prims[1]);
+                    assert_eq!(other, Some(glossy(1)), "{case}: the refused edit is back");
+                }
+                tool.commit_color_edit();
+                assert_eq!(materials_put(&mut tool).1.is_empty(), refused, "{case}");
+            }
+        }
+    }
+
+    /// An edit is refused while a colour is tried after it, and the picker is
+    /// cancelled: the refused edit is not sent again. One not refused stays.
+    #[test]
+    fn cancel_of_a_specular_colour_does_not_send_a_refused_edit_again() {
+        for refused in [true, false] {
+            let (mut world, mut tool, prims, scene) = two_loaded_faces();
+            let edit = LegacyMaterial {
+                specular_color: [1, 2, 3, 255],
+                specular_exp: 90,
+                ..glossy(0)
+            };
+            tool.legacy_put(&world, prims.iter().map(|&idx| (idx, 0, Some(edit.clone()))).collect());
+            let tag = materials_put(&mut tool).0[0];
+            // the picker was opened after the edit
+            for saved in &mut tool.ui.color_edit.as_mut().unwrap().saved {
+                saved.original = Original::Specular(Some(edit.clone()));
+            }
+            tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+            if refused {
+                tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+            }
+            tool.color_event(&mut world, Event::Cancel);
+            tool.commit_color_edit();
+            if refused {
+                assert_eq!(materials_put(&mut tool).1, []);
+            }
+            for (n, &idx) in prims.iter().enumerate() {
+                let expected = if refused { glossy(n as u8) } else { edit.clone() };
+                assert_eq!(shown(&mut tool, &world, &scene, idx), Some(expected), "refused: {refused}");
             }
         }
     }

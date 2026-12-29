@@ -168,16 +168,25 @@ impl BuildTool {
     /// of view, an object comes back with what the region has.
     pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
         for face in faces {
-            let Some(request) = self.ui.legacy_requests.get_mut(face).filter(|request| request.tag == tag) else {
-                continue;
-            };
-            request.failed = result.is_err();
             let id = world
                 .objects
                 .index_of_uuid(&face.0)
                 .and_then(|idx| world.objects.get(idx)?.te.as_ref()?.faces.get(face.1 as usize))
                 .map(|te| te.material_id);
             let replaced = |sent_for: Uuid| id.is_some_and(|id| id != sent_for);
+            // (while a colour is being tried, an edit sent before it waits here)
+            if let Some((sent, Some(request))) = self.ui.before_preview.get_mut(face)
+                && request.tag == tag
+            {
+                request.failed = result.is_err();
+                if result.is_err() {
+                    sent.take_if(|(sent_for, _)| !replaced(*sent_for));
+                }
+            }
+            let Some(request) = self.ui.legacy_requests.get_mut(face).filter(|request| request.tag == tag) else {
+                continue;
+            };
+            request.failed = result.is_err();
             if result.is_err() && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for)) {
                 self.ui.legacy_pending.remove(face);
             }

@@ -387,7 +387,7 @@ pub struct FloaterState {
     pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
     color_materials: material_wait::LoadedMaterials,
     /// What `take_back_preview` puts back.
-    before_preview: material_wait::BeforePreview,
+    pub(super) before_preview: material_wait::BeforePreview,
     /// The materials the faces had when the specular colour picker was opened.
     color_opened_on: HashMap<(Uuid, u8), Uuid>,
     /// A colour tried since the colour picker was opened was sent.
