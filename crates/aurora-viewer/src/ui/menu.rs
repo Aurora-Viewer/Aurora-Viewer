@@ -30,6 +30,7 @@
 //! the arrow keys select among them and Enter clicks the selected one.
 
 mod command;
+pub(crate) mod long_list;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
@@ -265,12 +266,18 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 /// (`popup_at`: the Command Search palette, its top fixed under the top of
 /// the screen) has the room under that top: as tall as the screen, its list
 /// would push it up to the top for a broad query and back down for a narrow
-/// one.
+/// one. The palette's list takes no more than its `MOST_ROWS` rows of it,
+/// headings included.
 fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().bottom() - ui.max_rect().top(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();
-    (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H)
+    let room = (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H);
+    if ui.layer_id() == super::command_search::layer() {
+        room.min(super::command_search::MOST_ROWS * row_height(ui))
+    } else {
+        room
+    }
 }
 
 /// Least width a row is cut to: its icon, a few letters and its right end.
@@ -294,13 +301,18 @@ pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) 
     .inner
 }
 
+/// `ui` is in a menu of a set width ([`fixed_width`]).
+fn has_fixed_width(ui: &Ui) -> bool {
+    ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG))
+}
+
 /// The room a row has: its window's ([`window_room`]), and in a menu of a
 /// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
 /// menu's there (elsewhere it is the menu's last size, which a longer row
 /// is free to widen).
 fn row_room(ui: &Ui) -> f32 {
     let window = window_room(ui.ctx()).x;
-    if ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG)) {
+    if has_fixed_width(ui) {
         ui.available_width().clamp(MIN_FIT_W, window)
     } else {
         window
@@ -989,6 +1001,28 @@ fn row_presented(
     } else {
         None
     };
+    drawn_row(ui, p, lead, display, enabled, end, open, sense, keyed)
+}
+
+/// The height of a row, whose label fits its font.
+pub(crate) fn row_height(ui: &Ui) -> f32 {
+    let line = |size: f32| ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
+    ROW_H.max((line(12.5).max(line(11.5)) + 6.0).ceil())
+}
+
+/// A row the search keeps, `keyed` when the arrows can select it.
+#[allow(clippy::too_many_arguments)]
+fn drawn_row(
+    ui: &mut Ui,
+    p: &Palette,
+    lead: Lead,
+    display: &str,
+    enabled: bool,
+    end: End,
+    open: bool,
+    sense: Sense,
+    keyed: Option<KeyRow>,
+) -> egui::Response {
     let font = FontId::proportional(12.5);
     // thousands of places in the palette's list: a row out of view takes its
     // height and nothing is laid out for it (the lit one is, to scroll to it)
@@ -1006,12 +1040,26 @@ fn row_presented(
             return resp;
         }
     }
+    #[cfg(test)]
+    long_list::count(|work| work.drawn += 1);
     let ink = if enabled { p.ink } else { p.muted_dim };
     let galley = ui.painter().layout_no_wrap(display.to_owned(), font.clone(), ink);
+    let mut detail_cut = "";
     let keys = match end {
         End::Keys(keys) | End::CheckKeys(_, keys) => {
             let color = if enabled { p.muted } else { p.muted_dim };
-            Some(ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color))
+            let whole = ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color);
+            // a long detail (the folders of a landmark) leaves the label
+            // half of a menu of a set width
+            let room = row_room(ui) - TEXT_INDENT - PAD * 3.0;
+            let most = (room - galley.size().x).max(room / 2.0);
+            if whole.size().x > most && has_fixed_width(ui) {
+                detail_cut = keys;
+                let text = egui::RichText::new(keys).font(FontId::proportional(11.5)).color(color);
+                Some(super::widgets::elided_galley(ui, text, most))
+            } else {
+                Some(whole)
+            }
         }
         End::Tag(tag) => Some(ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(10.5), p.teal)),
         _ => None,
@@ -1050,7 +1098,9 @@ fn row_presented(
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
     // a cut label shows whole on hover, as the other cut texts do
     // (`widgets::elided_label`)
-    if galley.elided {
+    if !detail_cut.is_empty() {
+        resp = resp.on_hover_text(format!("{display}\n{detail_cut}"));
+    } else if galley.elided {
         resp = resp.on_hover_text(display);
     }
     // a filtered row lights up when the arrow keys or the pointer select it,
@@ -1427,16 +1477,12 @@ const SWITCH_ROOM: f32 = super::widgets::SWITCH_SIZE.x + PAD * 2.0;
 /// Entry with a detail at its right end (where a landmark leads); true when
 /// clicked (the menu closes).
 pub fn item_detail(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str) -> bool {
-    item_detail_if(ui, p, icon, label, detail, true)
-}
-
-pub(crate) fn item_detail_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str, enabled: bool) -> bool {
     let p = &p.window();
-    let clicked = row(ui, p, icon, label, enabled, End::Keys(detail), false).clicked();
+    let clicked = row(ui, p, icon, label, true, End::Keys(detail), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
     }
-    clicked && enabled
+    clicked
 }
 
 /// Entry with a small teal tag at its right end (a suggestion); true when
@@ -2055,10 +2101,7 @@ pub fn separator(ui: &mut Ui, p: &Palette) {
     if filtering() {
         return;
     }
-    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
+    divider_line(ui, p);
 }
 
 /// Muted line that is not an action (an avatar's complexity…).
@@ -2133,16 +2176,31 @@ pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
     }
 }
 
+fn heading_height(ui: &Ui) -> f32 {
+    let font = FontId::new(10.5, super::fonts::semibold(ui.ctx()));
+    21.0_f32.max(ui.fonts_mut(|f| f.row_height(&font)) + 4.0)
+}
+
 fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
     let font = FontId::new(10.5, super::fonts::semibold(ui.ctx()));
-    let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, p.muted_dim);
-    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(row_room(ui));
+    let mut galley = ui.painter().layout_no_wrap(text.ui_upper(), font.clone(), p.muted_dim);
+    // the folders of a landmark, longer than the menu
+    let room = row_room(ui);
+    let cut = PAD + galley.size().x + PAD > room;
+    if cut {
+        let whole = egui::RichText::new(text.ui_upper()).font(font).color(p.muted_dim);
+        galley = super::widgets::elided_galley(ui, whole, room - PAD * 2.0);
+    }
+    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(room);
     let w = if ui.is_sizing_pass() {
         natural
     } else {
         ui.available_width().max(natural)
     };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 21.0_f32.max(galley.size().y + 4.0)), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, heading_height(ui)), Sense::hover());
+    if cut {
+        resp.on_hover_text(text);
+    }
     ui.painter().galley(
         egui::pos2(rect.left() + PAD, rect.bottom() - 3.0 - galley.size().y),
         galley,
@@ -2156,7 +2214,7 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 /// keyboard selection: the rows that can be selected so far, the selected
 /// one, the one the pointer moved onto, and whether Enter clicks it or the
 /// arrows moved it this frame. The selected row is found by what it is (its
-/// path, label and `row_identity`, `keys`) rather than by its place, so that a list that
+/// path, label and asset, `keys`) rather than by its place, so that a list that
 /// changes under an unchanged query (a landmark or a preset arriving) never
 /// lets Enter run another row than the one lit.
 struct Filter {
@@ -2167,12 +2225,13 @@ struct Filter {
     matches: usize,
     selectable: usize,
     selected: Selected,
-    /// The rows drawn so far, by what they are.
-    keys: Vec<RowKey>,
+    /// Where the selected row was on the last frame.
+    place: usize,
+    /// The rows drawn so far, by what they are; of a [`long_list`], those
+    /// this search may select.
+    keys: std::collections::HashMap<usize, RowKey>,
     /// How many rows drawn so far had each path, label and identity.
     repeats: std::collections::HashMap<RowKey, usize>,
-    /// The identity of the rows being drawn (`row_identity`).
-    identity: Option<String>,
     /// The row found for `selected` this frame.
     found: Option<usize>,
     pointed: Option<usize>,
@@ -2186,13 +2245,13 @@ struct Filter {
 }
 
 /// What a selectable row is: its sub-menus, its label, what it stands for
-/// when its label may be shared (a landmark's asset, `row_identity`), and
-/// how many rows before it had the same ones.
+/// when its label may be shared (a landmark's or a preset's asset,
+/// `long_list`), and how many rows before it had the same ones.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct RowKey {
     path: Vec<String>,
     label: String,
-    identity: Option<String>,
+    asset: Option<uuid::Uuid>,
     repeat: usize,
 }
 
@@ -2231,8 +2290,7 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
             let hides = aurora_i18n::tr!("render-types-menu");
             if !f.path.iter().any(|part| part == hides) {
                 f.first.get_or_insert(index);
-                // "Appearance…" is named "appearance"
-                if f.exact.is_none() && query_words(label.trim_end_matches('…')) == f.words {
+                if f.exact.is_none() && names(&f.words, label) {
                     f.exact = Some(index);
                 }
             }
@@ -2240,7 +2298,7 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         let mut key = RowKey {
             path: f.path.clone(),
             label: label.to_owned(),
-            identity: f.identity.clone(),
+            asset: None,
             repeat: 0,
         };
         let seen = f.repeats.entry(key.clone()).or_insert(0);
@@ -2256,7 +2314,7 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
             #[cfg(test)]
             LIT.with_borrow_mut(|lit| *lit = Some(label.to_owned()));
         }
-        f.keys.push(key);
+        f.keys.insert(index, key);
         Some(KeyRow {
             index,
             selected,
@@ -2344,17 +2402,6 @@ pub(crate) fn filtering() -> bool {
     FILTER.with_borrow(Option::is_some)
 }
 
-/// The rows `body` draws stand for `identity` (a landmark's or a preset's
-/// asset): the selection follows that, so Enter never runs another place
-/// of the same name and folder in its stead.
-pub(crate) fn row_identity(identity: &str, body: impl FnOnce()) {
-    let before = FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity.replace(identity.to_owned())));
-    body();
-    if let Some(before) = before {
-        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity = before));
-    }
-}
-
 pub(crate) fn search_path(label: &str, body: impl FnOnce()) {
     let pushed = !label.is_empty() && filtering();
     if pushed {
@@ -2372,6 +2419,12 @@ fn query_words(query: &str) -> Vec<String> {
     fold(query).split_whitespace().map(str::to_owned).collect()
 }
 
+/// The words of the query are the whole name `label`: "Appearance…" is named
+/// "appearance".
+fn names(words: &[String], label: &str) -> bool {
+    query_words(label.trim_end_matches('…')) == words
+}
+
 /// Every word of the query is in the entry's label or in the name of one of
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
 /// map" the Map of World).
@@ -2382,8 +2435,8 @@ fn entry_matches(words: &[String], path: &[String], label: &str) -> bool {
         .all(|w| label.contains(w.as_str()) || path.iter().any(|s| folded(s).contains(w.as_str())))
 }
 
-/// `fold`, kept from frame to frame: a search folds every row's name and
-/// sub-menus on each frame, with thousands of saved places.
+/// `fold`, kept from frame to frame: a search folds the name and the
+/// sub-menus of the menus' own rows on each frame.
 fn folded(text: &str) -> std::rc::Rc<str> {
     thread_local! {
         static KEPT: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> = Default::default();
@@ -2456,13 +2509,17 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
             true
         }
         Some(Above::Divider) => {
-            let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
-            ui.painter()
-                .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
+            divider_line(ui, p);
             true
         }
     }
+}
+
+fn divider_line(ui: &mut Ui, p: &Palette) {
+    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
 }
 
 /// The response of a row a search hides: it takes no room and is never
@@ -2494,6 +2551,20 @@ fn search_state_id(popup: Id) -> Id {
 }
 
 pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, prefer_exact: bool, body: impl FnOnce(&mut Ui)) {
+    searchable_with_toggle(ui, p, prompt, prefer_exact, None, body);
+}
+
+/// [`searchable_with_prompt`] with a toggle in its field, `menus`: whether
+/// the menu's entries show while nothing is typed (Command Search); without
+/// them the menu is its field alone. A search finds the same either way.
+pub(crate) fn searchable_with_toggle(
+    ui: &mut Ui,
+    p: &Palette,
+    prompt: &str,
+    prefer_exact: bool,
+    mut menus: Option<&mut bool>,
+    body: impl FnOnce(&mut Ui),
+) {
     let p = &p.window();
     let id = search_state_id(ui.layer_id().id);
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -2503,7 +2574,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         state = SearchState::default();
     }
     // taken before the field sees them, and only while it has the keyboard
-    // (Tab onto its clear button leaves Enter to that button): a one-line
+    // (Tab onto its toggle leaves Enter to that button): a one-line
     // field has no use for the arrows, and Enter, even on an empty query or
     // with nothing found, would only drop its focus; the arrows only move
     // through a filtered list
@@ -2521,7 +2592,13 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     };
     let before = state.query.clone();
     let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w));
+    let field = ui.horizontal(|ui| match menus.as_deref_mut() {
+        None => super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w),
+        Some(on) => {
+            let toggle = ("menu-2-filled", aurora_i18n::tr!("command-search-menus"));
+            super::widgets::clearable_search_box_with_toggle(ui, p, &mut state.query, prompt, w, toggle, on)
+        }
+    });
     if opened {
         field.inner.request_focus();
     }
@@ -2555,8 +2632,11 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     state.frame = frame;
     keep_open_on(ui, field.response.rect);
     ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
-    ui.add_space(4.0);
     let words = query_words(&state.query);
+    if words.is_empty() && menus.is_some_and(|on| !*on) {
+        return;
+    }
+    ui.add_space(4.0);
     if words.is_empty() {
         body(ui);
         return;
@@ -2573,9 +2653,9 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         matches: 0,
         selectable: 0,
         selected,
-        keys: Vec::new(),
+        place: state.selected,
+        keys: Default::default(),
         repeats: Default::default(),
-        identity: None,
         found: None,
         pointed: None,
         prefer_exact,
@@ -2600,12 +2680,12 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
     if let Some(f) = filter {
         state.count = f.selectable;
-        // a lit destination (`row_identity`) that is gone lights nothing:
+        // a lit destination (its asset) that is gone lights nothing:
         // the arrows start again from its place, and Enter clicks nothing
         // (not a place of the same name, nor the one that moved up) until
         // the arrows, the pointer or a new query light one; another row
         // that is gone (a label that changed) leaves its place lit
-        let lost = f.pointed.is_none() && f.found.is_none() && matches!(&f.selected, Selected::Row(row) if row.identity.is_some());
+        let lost = f.pointed.is_none() && f.found.is_none() && matches!(&f.selected, Selected::Row(row) if row.asset.is_some());
         state.selected =
             f.pointed
                 .or(f.exact.filter(|_| query_changed))
@@ -2618,7 +2698,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
                     state.selected.min(f.selectable.saturating_sub(1))
                 });
         if !lost {
-            state.selected_row = f.keys.get(state.selected).cloned();
+            state.selected_row = f.keys.get(&state.selected).cloned();
         }
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
@@ -2665,6 +2745,9 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod long_list_tests;
 
 #[cfg(test)]
 mod search_tests;

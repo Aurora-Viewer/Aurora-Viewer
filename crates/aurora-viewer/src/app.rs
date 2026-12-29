@@ -4041,6 +4041,11 @@ impl App {
             }
             if let NetCommand::UpdateOutfit { request, change } = &cmd {
                 let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
+                if result.is_ok()
+                    && let Some(folder) = &change.create
+                {
+                    self.on_app_event(NetEvent::OutfitFolderCreated(folder.clone()));
+                }
                 self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
                 return;
             }
@@ -4819,6 +4824,26 @@ impl App {
             return;
         }
         if self.login_cancel_event(&ev) {
+            return;
+        }
+        // Folders created inside colored ones take their color, whoever made
+        // them: RLVa's replies and the other early handlers below return before
+        // the general InventoryEdited handler.
+        let created_folders = match &ev {
+            NetEvent::InventoryEdited { result: Ok(reply), .. } => reply.folders.as_slice(),
+            NetEvent::OutfitFolderCreated(folder) => std::slice::from_ref(folder),
+            _ => &[],
+        };
+        if !created_folders.is_empty() {
+            if self.demo && std::env::var("AURORA_DEMO_INVENTORY").as_deref() == Ok("aurora-folder-colors-inherit") {
+                self.settings.for_this_launch(|settings| {
+                    ui::inventory::folder_colors_inherit(&mut settings.inventory, created_folders);
+                });
+            } else if ui::inventory::folder_colors_inherit(&mut self.settings.inventory, created_folders) {
+                self.inventory_ui.preferences_dirty = true;
+            }
+        }
+        if matches!(&ev, NetEvent::OutfitFolderCreated(_)) {
             return;
         }
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
@@ -13641,7 +13666,7 @@ impl App {
                     crate::world::env_select::SettingsKind::Day,
                 ]
                 .iter()
-                .find_map(|k| self.env_ui.catalog().name_of(*k, id).map(str::to_owned))
+                .find_map(|k| self.env_ui.name_of(*k, id).map(str::to_owned))
                 .unwrap_or_else(|| id.to_string());
                 self.world.system_message(aurora_i18n::tr!(
                     "app-could-not-load-settings-from-the-database",
@@ -14132,14 +14157,9 @@ impl App {
         if let Some(step) = self
             .rt_switch_demo
             .as_mut()
-            .and_then(|d| d.tick(self.frame_count, Instant::now(), tracing))
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.frames_returned(), tracing))
         {
-            use crate::demo::rt_switch::Step;
-            let rt = &mut self.settings.ray_tracing;
-            match step {
-                Step::Shadows => rt.enabled = true,
-                Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
-            }
+            step.apply(&mut self.settings);
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         if !gfx.renderer.vr_engaged()
@@ -14922,6 +14942,7 @@ impl App {
                 let far = self.far_drawn.as_ref().filter(|_| self.far_terrain_shown(studio_view.is_some()));
                 self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
+                self.scene.lens_lights = self.lens_draws_discs();
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -16313,7 +16334,15 @@ impl App {
             raw.events
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
-            ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            if let Some(action) = ui::inventory::folder_colors_demo_frame(
+                &ctx,
+                &self.world.inventory,
+                &mut self.inventory_ui,
+                &mut self.settings,
+                self.frame_count,
+            ) {
+                self.apply_inventory_action(action);
+            }
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -22998,12 +23027,9 @@ impl App {
                 }
                 if self.command_search.is_open() {
                     let environment_free = !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere");
-                    if environment_free {
-                        if !self.env_scan {
-                            self.env_scan = true;
-                            self.env_ui.scan_left = usize::MAX;
-                        }
-                        self.env_ui.refresh(&ctx, &self.world.inventory);
+                    if environment_free && !self.env_scan {
+                        self.env_scan = true;
+                        self.env_ui.scan_left = usize::MAX;
                     }
                     let places = if status.location_hidden {
                         Default::default()
@@ -23014,7 +23040,9 @@ impl App {
                         places: &places,
                         can_teleport: self.world.rlva_can_teleport_landmark(),
                         can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
-                        environments: environment_free.then(|| self.env_ui.catalog()),
+                        environments: environment_free.then(|| self.env_ui.by_name(&mut self.world.inventory)),
+                        generation: self.world.inventory.generation,
+                        menus: self.settings.command_search_menus,
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
                     if !self.command_search.is_open() {
@@ -28553,6 +28581,8 @@ impl ApplicationHandler for App {
                         | "aurora-folder-colors"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
+                        | "aurora-folder-colors-subfolders"
+                        | "aurora-folder-colors-inherit"
                         | "aurora-explorer"
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
@@ -28578,7 +28608,15 @@ impl ApplicationHandler for App {
                             || view.starts_with("search-selection")
                             || view.contains("keyboard-click-"),
                     );
-                    self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    if view.contains("folder-colors") {
+                        self.settings.for_this_launch(|settings| {
+                            settings.inventory = ui::inventory::InventoryPreferences::default();
+                            ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut settings.inventory);
+                            settings.inventory.folder_colors_inherit = view == "aurora-folder-colors-inherit";
+                        });
+                    } else {
+                        self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    }
                     self.inventory_ui.show_original(&self.world.inventory, self.world.inventory.root);
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);
@@ -28586,9 +28624,6 @@ impl ApplicationHandler for App {
                         self.inventory_ui
                             .show_original(&self.world.inventory, crate::world::inventory::demo::LOST_FOLDER);
                         self.inventory_ui.expand_all = Some(true);
-                    }
-                    if view.contains("folder-colors") {
-                        ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut self.settings.inventory);
                     }
                     self.inventory_ui.filters_open = view == "filters";
                     self.inventory_ui.preferences_open = view == "preferences";
@@ -29752,8 +29787,8 @@ impl ApplicationHandler for App {
                 };
                 if let Some(parcel) = self.world.parcel.as_mut() {
                     let pc = Arc::make_mut(parcel);
+                    pc.media.mime = crate::demo::media_type(&url).into();
                     pc.media_url = url;
-                    pc.media.mime = "text/html".into();
                     pc.media.media_id = crate::demo::parcel_media_texture();
                     pc.media.auto_scale = true;
                 }

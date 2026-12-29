@@ -180,12 +180,21 @@ const WINDOW_SIZE: egui::Vec2 = egui::vec2(384.0, 560.0);
 const WINDOW_TOP: f32 = 104.0;
 
 /// The page in a window of its own, at the right of the stage the first time.
-pub fn window(ctx: &egui::Context, p: &Palette, open: &mut bool, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) {
+/// True as for [`section`].
+pub fn window(
+    ctx: &egui::Context,
+    p: &Palette,
+    open: &mut bool,
+    lights: &mut PlacedLights,
+    view: &PlacedView,
+    textures: &mut Textures,
+) -> bool {
     let screen = ctx.content_rect();
     let left = (screen.right() - WINDOW_SIZE.x - 16.0).max(screen.left());
     let pos = egui::pos2(left, screen.top() + WINDOW_TOP);
     let mut floater = widgets::Floater::new(WINDOW, tr!("photo-placed-title"), pos, WINDOW_SIZE);
     floater.min_size = egui::vec2(340.0, 200.0);
+    let mut settings = false;
     floater.show(ctx, p, open, |ui| {
         let width = widgets::scrolled_width(ui);
         crate::ui::scroll_area::ScrollArea::vertical()
@@ -193,9 +202,10 @@ pub fn window(ctx: &egui::Context, p: &Palette, open: &mut bool, lights: &mut Pl
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(width);
-                section(ui, p, lights, view, textures);
+                settings = section(ui, p, lights, view, textures);
             });
     });
+    settings
 }
 
 /// What the page shows and chooses a spot's texture with.
@@ -218,12 +228,14 @@ fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(11.0).color(p.muted)).wrap());
 }
 
-/// The page.
-pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) {
+/// The page. True when it asks for the settings of the lights and of their
+/// shadows (`App::light_settings`).
+pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> bool {
+    let mut settings = false;
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.add_enabled_ui(!view.locked, |ui| {
         let around = lights.here(&view.stage).count();
-        header(ui, p, lights, view, around);
+        settings = header(ui, p, lights, view, around);
         if around == 0 {
             hint(
                 ui,
@@ -305,6 +317,7 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
     })
     .response
     .on_disabled_hover_text(tr!("rlva-blocked"));
+    settings
 }
 
 fn reveal_id() -> egui::Id {
@@ -430,14 +443,14 @@ fn opened(
     ask
 }
 
-/// "Keep on": it shines when nothing of the page is open, and is back after
-/// the next login. One of the Avatar Studio is seen there alone, where they
+/// "Keep on": it shines when nothing of the page is open, in the Director's
+/// films too, and is back after the next login. One of the Avatar Studio is seen there alone, where they
 /// all shine: it is back there.
 fn keep_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, room: bool) {
     let told = if light.stays == Stays::Studio {
         tr!("studio-lights-keep-hint-studio")
     } else {
-        tr!("studio-lights-keep-hint")
+        tr!("studio-lights-keep-films-hint")
     };
     ui.add_enabled_ui(room || light.keep, |ui| {
         level_switch(ui, p, tr!("studio-lights-keep"), told, &mut light.keep);
@@ -479,7 +492,7 @@ fn stays_row(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, view: &PlacedV
 fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Seen) -> bool {
     let buttons = |ui: &mut egui::Ui| {
         if widgets::flat_button(ui, p, tr!("photo-placed-to-camera"))
-            .on_hover_text(tr!("photo-placed-to-camera-tip"))
+            .on_hover_text(tr!("studio-lights-to-camera-tip"))
             .clicked()
         {
             // (with the subject of now: around the one it had, a light
@@ -487,9 +500,11 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: 
             light.aim_at(seen.subject);
             light.move_to_camera(seen.eye);
         }
-        if widgets::flat_button(ui, p, tr!("photo-placed-aim"))
-            .on_hover_text(tr!("photo-placed-aim-tip"))
-            .clicked()
+        // (a bulb shines all round: there is nothing to aim)
+        if light.kind.beams()
+            && widgets::flat_button(ui, p, tr!("photo-placed-aim"))
+                .on_hover_text(tr!("photo-placed-aim-tip"))
+                .clicked()
         {
             light.aim_at(seen.subject);
         }
@@ -506,8 +521,10 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: 
     .inner
 }
 
-/// How many lights there are `around`, and "Add light".
-fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, around: usize) {
+/// How many lights there are `around`, "Add light", and the way to the
+/// settings they share with the lights of the world: true when it is taken.
+fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, around: usize) -> bool {
+    let mut settings = false;
     ui.horizontal(|ui| {
         let count = tr!("photo-placed-count", count = around, most = placed::MAX);
         ui.label(RichText::new(count).color(p.muted));
@@ -515,8 +532,10 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
             let add = ui
                 .add_enabled_ui(around < placed::MAX, |ui| widgets::flat_button(ui, p, tr!("photo-placed-add")))
                 .inner
-                .on_hover_text(tr!("photo-placed-add-tip"))
+                .on_hover_text(tr!("studio-lights-add-tip"))
                 .on_disabled_hover_text(tr!("photo-placed-most", most = placed::MAX));
+            let side = add.rect.height();
+            settings = widgets::icon_button_sized(ui, p, "settings-filled", tr!("studio-lights-settings"), true, side);
             if add.clicked()
                 && let Some(slot) = lights.add(&view.stage, view.eye, view.subject)
             {
@@ -524,6 +543,7 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
             }
         });
     });
+    settings
 }
 
 /// What it is, and under the types, over the whole row, that it casts no
@@ -572,18 +592,6 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
     }
     level_row(ui, p, tr!("photo-placed-color"), None, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            // (a colour of one's own: the slider waits in the middle)
-            let mut kelvin = match light.tint {
-                Tint::Kelvin(k) => k,
-                Tint::Rgb(_) => placed::DAYLIGHT,
-            };
-            let swatch = ui.spacing().interact_size.x + ui.spacing().item_spacing.x;
-            ui.spacing_mut().slider_width = (ui.available_width() - swatch).max(40.0);
-            let tip = tr!("photo-placed-warmth", kelvin = kelvin.round() as i64);
-            let warmth = egui::Slider::new(&mut kelvin, placed::KELVIN).show_value(false);
-            if ui.add(warmth).on_hover_text(tip).changed() {
-                light.tint = Tint::Kelvin(kelvin);
-            }
             let [r, g, b] = placed::tint_srgb(light.tint);
             let mut color = [r, g, b, 255];
             if widgets::color_button(ui, p, "placed_light_color", &mut color, false)
@@ -594,6 +602,7 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
             }
         });
     });
+    warmth_row(ui, p, light);
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
     if light.kind == Kind::Softbox {
         slider(ui, p, tr!("photo-placed-size"), &mut light.size, placed::SIZE, " m", 1);
@@ -604,6 +613,33 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
     if light.kind == Kind::Spot {
         texture_rows(ui, p, light, textures);
     }
+}
+
+/// The colour as a lamp's, from warm to cool, in a row of its own: beside the
+/// swatch it passed for a slider of the colour chosen there. With such a
+/// colour it has no value, and waits in the middle; moved, it takes its place.
+fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight) {
+    let (mut kelvin, own) = match light.tint {
+        Tint::Kelvin(k) => (k, false),
+        Tint::Rgb(_) => (placed::DAYLIGHT, true),
+    };
+    level_row(ui, p, tr!("photo-knob-warmth"), None, |ui| {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            slider_room(ui, p);
+            let mut slider = egui::Slider::new(&mut kelvin, placed::KELVIN)
+                .fixed_decimals(0)
+                .clamping(egui::SliderClamping::Edits)
+                .custom_parser(aurora_i18n::parse_number);
+            slider = if own {
+                slider.custom_formatter(|_, _| "–".to_owned())
+            } else {
+                slider.suffix(" K")
+            };
+            if ui.add(slider).on_hover_text(tr!("studio-lights-warmth-tip")).changed() {
+                light.tint = Tint::Kelvin(kelvin);
+            }
+        });
+    });
 }
 
 /// What a spot projects: a click on the swatch opens the picker.
@@ -647,21 +683,33 @@ fn place_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Se
     }
 }
 
+/// Shares the control's side of a row between a slider and its value: the
+/// value's box as wide on every row, for the widest of them.
+fn slider_room(ui: &mut egui::Ui, p: &Palette) {
+    let widest = ["-180°", "20.0 m", "400%", "10000 K"].map(|v| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        ui.painter().layout_no_wrap(v.to_owned(), font, p.ink).size().x
+    });
+    let value_w = widest.into_iter().fold(0.0, f32::max) + 2.0 * ui.spacing().button_padding.x + 2.0;
+    ui.spacing_mut().interact_size.x = value_w;
+    ui.spacing_mut().slider_width = (ui.available_width() - value_w - ui.spacing().item_spacing.x).max(40.0);
+}
+
 /// A row with a slider and its value; true when it was moved. A value out of
 /// `range` (a light aimed at another subject) shows as it is until then.
 fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
     let mut changed = false;
+    // (a hair under zero, as a new light may be around its subject, would
+    // read "-0")
+    let mut shown = if value.abs() < 0.5 * 0.1f32.powi(decimals as i32) {
+        0.0
+    } else {
+        *value
+    };
     level_row(ui, p, label, None, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            // the value's box as wide on every row, for the widest of them
-            let widest = ["-180°", "20.0 m", "400%"].map(|v| {
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                ui.painter().layout_no_wrap(v.to_owned(), font, p.ink).size().x
-            });
-            let value_w = widest.into_iter().fold(0.0, f32::max) + 2.0 * ui.spacing().button_padding.x + 2.0;
-            ui.spacing_mut().interact_size.x = value_w;
-            ui.spacing_mut().slider_width = (ui.available_width() - value_w - ui.spacing().item_spacing.x).max(40.0);
-            let slider = egui::Slider::new(value, range)
+            slider_room(ui, p);
+            let slider = egui::Slider::new(&mut shown, range)
                 .fixed_decimals(decimals)
                 .suffix(unit)
                 .clamping(egui::SliderClamping::Edits)
@@ -669,6 +717,9 @@ fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: R
             changed = ui.add(slider).changed();
         });
     });
+    if changed {
+        *value = shown;
+    }
     changed
 }
 
@@ -926,6 +977,8 @@ mod tests {
         sight: egui::Rect,
         /// The texts it shows whole, in the order they are drawn.
         texts: Vec<(String, egui::Rect)>,
+        /// It asked for the settings of the lights, in any frame.
+        settings: bool,
     }
 
     impl Page {
@@ -942,6 +995,7 @@ mod tests {
                 width: 0.0,
                 sight: egui::Rect::NOTHING,
                 texts: Vec::new(),
+                settings: false,
             }
         }
 
@@ -964,6 +1018,7 @@ mod tests {
                 width,
                 sight,
                 texts,
+                settings,
             } = self;
             let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 ui.set_width(360.0);
@@ -974,7 +1029,7 @@ mod tests {
                 };
                 let area = crate::ui::scroll_area::ScrollArea::vertical().max_height(*room);
                 let out = area.show(ui, |ui| {
-                    section(ui, p, lights, view, &mut textures);
+                    *settings |= section(ui, p, lights, view, &mut textures);
                     ui.min_rect().width()
                 });
                 (*width, *sight) = (out.inner, out.inner_rect);
@@ -1129,6 +1184,86 @@ mod tests {
             assert!(!page.lights.only, "{count} lights, off again");
             add(&mut page.lights, &VIEW);
         }
+    }
+
+    /// A bulb shines all round: it has nothing to aim, and still goes to the
+    /// camera.
+    #[test]
+    fn only_a_beam_is_aimed() {
+        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+            let mut page = three();
+            page.lights.current().expect("the third").kind = kind;
+            page.frame(&VIEW, Vec::new());
+            page.frame(&VIEW, Vec::new());
+            assert!(page.has(tr!("photo-placed-to-camera")), "{kind:?}");
+            assert_eq!(page.has(tr!("photo-placed-aim")), kind.beams(), "{kind:?}");
+        }
+    }
+
+    /// The warmth has its name and its value, but for a colour of one's own:
+    /// it has none then, and takes the colour's place once it is moved.
+    #[test]
+    fn the_warmth_has_a_row_and_gives_way_to_a_chosen_colour() {
+        let mut page = three();
+        let tint = |page: &mut Page| page.lights.current().expect("the third").tint;
+        page.lights.current().expect("the third").tint = Tint::Kelvin(3200.0);
+        page.frame(&VIEW, Vec::new());
+        page.frame(&VIEW, Vec::new());
+        // (the value and its unit are drawn one after the other)
+        let told = page.has(tr!("photo-knob-warmth")) && page.has("3200") && page.has(" K");
+        assert!(told, "{:?}", page.texts);
+        let own = Tint::Rgb([150, 60, 255]);
+        page.lights.current().expect("the third").tint = own;
+        page.frame(&VIEW, Vec::new());
+        page.frame(&VIEW, Vec::new());
+        assert!(!page.has(" K") && page.has(tr!("photo-knob-warmth")), "{:?}", page.texts);
+        assert_eq!(tint(&mut page), own, "drawn, it changes nothing");
+        // (on the slider, at the left of the value: towards the cool)
+        let value = page.text(|t| t == "–");
+        page.press_at(egui::pos2(value.left() - 60.0, value.center().y));
+        let moved = tint(&mut page);
+        assert!(matches!(moved, Tint::Kelvin(k) if k > placed::DAYLIGHT), "{moved:?}");
+    }
+
+    /// The cog beside "Add light" asks for the settings of the lights, with
+    /// a light or without, and adds none.
+    #[test]
+    fn the_cog_asks_for_the_light_settings() {
+        for lights in [PlacedLights::default(), three().lights] {
+            let mut page = Page::new(lights, 1.0);
+            page.frame(&VIEW, Vec::new());
+            page.frame(&VIEW, Vec::new());
+            let before = page.lights.clone();
+            assert!(!page.settings);
+            // (from outside "Add light", whose button is wider than its text,
+            // to its left)
+            let add = page.text(|t| t == tr!("photo-placed-add"));
+            let count = page.text(|t| t == tr!("photo-placed-count", count = before.lights.len(), most = placed::MAX));
+            let mut x = add.left() - 20.0;
+            while !page.settings && x > count.right() {
+                page.press_at(egui::pos2(x, add.center().y));
+                x -= 4.0;
+            }
+            assert!(page.settings);
+            assert_eq!(page.lights, before);
+        }
+    }
+
+    /// A light a hair to the left of its subject reads 0°, and stays there.
+    #[test]
+    fn no_slider_reads_minus_zero() {
+        let mut page = three();
+        let orbit = Orbit {
+            around: -0.01,
+            height: -0.01,
+            distance: 3.0,
+        };
+        page.lights.current().expect("the third").set_orbit(orbit, eye());
+        let before = page.lights.clone();
+        page.frame(&VIEW, Vec::new());
+        page.frame(&VIEW, Vec::new());
+        assert!(!page.has("-0") && page.has("0"), "{:?}", page.texts);
+        assert_eq!(page.lights, before);
     }
 
     /// The bin is at the right edge, away from "Aim at subject": a light
@@ -1394,8 +1529,8 @@ mod tests {
         assert_eq!((lights.lights.len(), lights.selected), (1, Some(0)));
         let [x, y, z] = lights.lights[0].position;
         assert!(
-            (x - 4.0).abs() < 1e-3 && y.abs() < 1e-3 && (z - 1.2).abs() < 1e-3,
-            "at the camera, from the podium: {x} {y} {z}"
+            (x - 3.6).abs() < 1e-3 && y.abs() < 1e-3 && (z - 1.24).abs() < 1e-3,
+            "just before the camera, from the podium: {x} {y} {z}"
         );
     }
 
