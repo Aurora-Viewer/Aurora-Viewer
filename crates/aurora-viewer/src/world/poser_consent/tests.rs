@@ -74,11 +74,97 @@ fn outgoing_consent_requires_matching_nonce_and_expires_on_withdraw_departure_or
     world.objects.remove_idx(index);
     state.sync(&world, now);
     assert!(!state.can_pose(&world, peer));
-    // the resident left: our bridge forgets their consent
+    // the resident left (neither loaded nor listed): our bridge forgets
+    // their consent
     assert_eq!(sent(&mut state), [(id, peer, false)]);
     world.main_region = Some(2);
     state.sync(&world, now);
     assert!(state.accepted.is_empty() && state.outgoing.is_empty());
+}
+/// The fixture's peer, who accepted, with their loaded avatar's object.
+fn accepted() -> (World, Uuid, State, Uuid) {
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    assert!(state.request(&world, peer, now));
+    let id = state.outgoing[&peer].id;
+    state.receive(&world, &wire(id, PoseKind::Accept, peer), now);
+    assert!(state.can_pose(&world, peer));
+    sent(&mut state);
+    (world, peer, state, id)
+}
+/// The region's list of who is in it, as the mini-map gets it.
+fn listed(world: &mut World, handle: u64, here: &[Uuid]) {
+    world.apply(NetEvent::CoarseLocations {
+        handle,
+        positions: here.iter().map(|id| (*id, glam::Vec3::splat(200.0))).collect(),
+    });
+}
+#[test]
+fn a_consent_outlives_an_unloaded_avatar_until_they_leave_the_region() {
+    let (mut world, peer, mut state, id) = accepted();
+    let now = Instant::now();
+    let agent = world.agent_id;
+    listed(&mut world, 1, &[agent, peer]);
+    // too far to be sent, still in the region: kept, though not posable
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    world.objects.remove_idx(index);
+    state.sync(&world, now);
+    assert!(matches!(state.status(peer), Status::Accepted));
+    assert!(!state.can_pose(&world, peer), "nothing to pose while away");
+    assert!(sent(&mut state).is_empty() && state.notice.is_none());
+    // back beside us: posable again, nothing asked
+    world.apply(NetEvent::ObjectUpdates {
+        handle: 1,
+        objects: vec![demo::poser::peer()],
+    });
+    state.sync(&world, now);
+    assert!(state.can_pose(&world, peer));
+    assert!(sent(&mut state).is_empty());
+    // away again, then gone: another region's list does not count
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    world.objects.remove_idx(index);
+    listed(&mut world, 1, &[agent]);
+    listed(&mut world, 2, &[peer]);
+    state.sync(&world, now);
+    assert!(state.accepted.is_empty());
+    assert_eq!(state.notice, Some("poser-consent-ended"));
+    assert_eq!(sent(&mut state), [(id, peer, false)]);
+}
+#[test]
+fn a_neighbour_region_ends_a_consent_before_the_list_is_updated() {
+    let (mut world, peer, mut state, _) = accepted();
+    listed(&mut world, 1, &[peer]);
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    world.objects.remove_idx(index);
+    world.apply(NetEvent::ObjectUpdates {
+        handle: 2,
+        objects: vec![demo::poser::peer()],
+    });
+    state.sync(&world, Instant::now());
+    assert!(state.accepted.is_empty());
+}
+#[test]
+fn stop_and_mute_end_a_consent_while_the_avatar_is_unloaded() {
+    for mute in [false, true] {
+        let (mut world, peer, mut state, id) = accepted();
+        let now = Instant::now();
+        listed(&mut world, 1, &[peer]);
+        let index = world.objects.index_of_uuid(&peer).unwrap();
+        world.objects.remove_idx(index);
+        state.sync(&world, now);
+        assert!(matches!(state.status(peer), Status::Accepted));
+        if mute {
+            world.mutes.add(muted(peer), 0).unwrap();
+            state.sync(&world, now);
+        } else {
+            // only the consent they gave: a stranger's nonce stops nothing
+            state.receive(&world, &wire(Uuid::new_v4(), PoseKind::Withdraw, peer), now);
+            assert!(matches!(state.status(peer), Status::Accepted));
+            state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now);
+        }
+        assert!(state.accepted.is_empty(), "mute: {mute}");
+        assert_eq!(state.notice, Some("poser-consent-ended"));
+    }
 }
 #[test]
 fn request_timeouts_and_refusals_enforce_one_pending_request_and_ten_minute_cooldown() {
@@ -222,6 +308,14 @@ fn malformed_or_untrusted_messages_never_grant_consent_and_no_viewer_is_spoken_t
         assert!(!lsl.contains(gone), "{gone}");
     }
 }
+fn muted(id: Uuid) -> crate::world::mutes::Mute {
+    crate::world::mutes::Mute {
+        id,
+        name: "Fixture resident".into(),
+        kind: crate::world::mutes::MuteType::Agent,
+        flags: 0,
+    }
+}
 #[test]
 fn mutes_distance_and_withdrawal_revoke_access() {
     let (mut world, peer, mut state) = fixture();
@@ -237,19 +331,7 @@ fn mutes_distance_and_withdrawal_revoke_access() {
     state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now);
     assert!(state.accepted.is_empty());
     world.objects.get_mut(index).unwrap().position = original;
-    use crate::world::mutes::{Mute, MuteType};
-    world
-        .mutes
-        .add(
-            Mute {
-                id: peer,
-                name: "Fixture resident".into(),
-                kind: MuteType::Agent,
-                flags: 0,
-            },
-            0,
-        )
-        .unwrap();
+    world.mutes.add(muted(peer), 0).unwrap();
     assert!(!state.request(&world, peer, now));
 }
 #[test]

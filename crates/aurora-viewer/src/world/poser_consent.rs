@@ -6,7 +6,8 @@
 //! viewer to theirs (Second Life's shared experience policy; AGENTS.md, "No
 //! data of our own in shared places"). The pose itself is drawn on our
 //! screen only (`ik_edit::poser`). A consent holds while both stay in the
-//! region: it ends when either leaves, when they stop it, or when we cancel.
+//! region, their avatar loaded or not ([`in_region`]): it ends when either
+//! leaves, when they stop it, when we mute them, or when we cancel.
 use super::World;
 use aurora_net::{
     NetCommand,
@@ -76,6 +77,17 @@ pub fn present(world: &World, peer: Uuid) -> bool {
         && Some(other.key.region) == world.main_region
         && !world.mutes.is_muted_id(&peer)
 }
+/// Whether `peer` is in our region, their avatar loaded or not: the region
+/// stops sending an avatar that is far away or out of view, and still lists
+/// everyone it holds in its coarse locations, as the mini-map shows them. The
+/// loaded avatar comes first: one who crossed the border shows it at once.
+fn in_region(world: &World, peer: Uuid) -> bool {
+    let Some(region) = world.main_region else { return false };
+    match world.objects.index_of_uuid(&peer).and_then(|i| world.objects.get(i)) {
+        Some(object) => object.key.region == region,
+        None => world.coarse.get(&region).is_some_and(|here| here.iter().any(|(id, _)| *id == peer)),
+    }
+}
 pub fn distance(world: &World, peer: Uuid) -> Option<f32> {
     let own = world.objects.index_of_uuid(&world.agent_id)?;
     let other = world.objects.index_of_uuid(&peer)?;
@@ -118,7 +130,12 @@ impl State {
                 ..Default::default()
             };
         }
-        let departed: Vec<_> = self.accepted.keys().copied().filter(|p| !present(world, *p)).collect();
+        let departed: Vec<_> = self
+            .accepted
+            .keys()
+            .copied()
+            .filter(|p| !in_region(world, *p) || world.mutes.is_muted_id(p))
+            .collect();
         for p in departed {
             self.cancel(p);
             self.notice = Some("poser-consent-ended");
@@ -205,7 +222,9 @@ impl State {
         let (Ok(id), Some(kind), Ok(peer)) = (Uuid::parse_str(fields[0]), PoseKind::parse(fields[1]), Uuid::parse_str(fields[2])) else {
             return;
         };
-        if id.is_nil() || !present(world, peer) {
+        // Their Stop counts wherever they are: the bridge hears the dialog's
+        // button from the whole region, where their avatar may not be loaded.
+        if id.is_nil() || kind != PoseKind::Withdraw && !present(world, peer) {
             return;
         }
         match kind {
