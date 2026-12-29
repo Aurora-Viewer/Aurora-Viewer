@@ -9,6 +9,12 @@ later version** (see [LICENSE](LICENSE)). A modified version must keep these
 notices, including where the viewer shows them in its About window, and say
 that it was modified (sections 4 and 5 of the licence).
 
+Craeton is one of the Aurora Viewer contributors, for code that the Git history
+shows under another name: the owner's name on the link and menu cards of
+scripts, the site shown on links and web pages, the saved objects kept per grid
+and the check of an object before paying it, the viewer side of the web pages,
+and the patches of the media plugins ("Media plugins" below).
+
 The licence covers the code and Aurora's own assets (the third-party files
 named under "Second Life viewer artwork" and "Bundled assets" keep their own
 licences); it grants no right to the name
@@ -392,17 +398,17 @@ Web pages and video on media faces go through a separate pack, built by the
 as the GitHub releases `media-plugins-<n>`. The viewer downloads it when media
 need it and installs it in the user's data folder. Each release attaches the
 license texts (`LICENSES\` in the archive) and the corresponding source of the
-Linden Lab code. On Linux, video plays through the system's GStreamer, which
-the pack does not include.
+Linden Lab code. On Windows, video plays in the built-in browser. On Linux, it
+plays through the system's GStreamer, which the pack does not include.
 
 | Component | License |
 |---|---|
-| `SLPlugin.exe`, `media_plugin_cef.dll`, `media_plugin_libvlc.dll` (Windows), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built from a pinned commit of the Firestorm sources, on Windows with the patches named below | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
+| `SLPlugin.exe`, `media_plugin_cef.dll` (Windows; the packs up to 4 also `media_plugin_libvlc.dll`), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built from a pinned commit of the Firestorm sources, on Windows with the patches named below | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
 | `media_plugin_cef.exe` (Windows): CEF's `bootstrap.exe`, renamed | BSD-3-Clause and the licenses of Chromium's third-party code |
 | The patches of `packaging/media-plugins/`, by Craeton; those for Windows are in part after Alchemy Viewer's web page host (AlchemyViewer/Alchemy 35695a1b37 and AlchemyViewer/dullahan 5bfd90bbbd, Copyright (C) 2026, Alchemy Viewer Project) | LGPL 2.1 for the Firestorm sources, MIT for Dullahan |
 | Dullahan, Copyright (c) 2016, Linden Research, Inc. (built from its source with those patches on Windows and Linux; Linden Lab's prebuilt package on macOS) | MIT |
 | Chromium Embedded Framework (Linden Lab's prebuilt package) | BSD-3-Clause and the licenses of Chromium's third-party code |
-| LibVLC and its modules (Linden Lab's prebuilt package of VLC 3.0) | LGPL 2.1 or later; some modules GPL 2 or later |
+| LibVLC and its modules (Linden Lab's prebuilt package of VLC 3.0; macOS, and Windows in the packs up to 4) | LGPL 2.1 or later; some modules GPL 2 or later |
 | Microsoft Visual C++ runtime (`msvcp140.dll`, `vcruntime140*.dll`) | Redistributable under the Visual Studio license terms |
 
 ## FFmpeg pack
