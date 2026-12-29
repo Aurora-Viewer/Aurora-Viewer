@@ -207,9 +207,10 @@ impl SunShafts {
                 })
             })
             .collect();
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sun shafts"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::renderer::f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
         });
         // (group 1, the bloom's, is not read)
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

@@ -56,6 +56,15 @@
 // A neighbour whose share is too far from the pixel's to be the same
 // share's chance is left out (`alike`), so a shadow's edge stays.
 
+// Default portable precision; `rt_shadows.rs::denoise_source(true)` switches
+// these aliases to native `f16` (with `enable f16;`) when the device supports
+// `wgpu::Features::SHADER_F16`. Depth, variance/moments, `dithered`, and
+// `cs_atrous_shares` ray counts remain `f32` throughout.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
 struct Params {
     // width, height of the image, z: this pass's step (pixels), w: the
     // variance under which a pixel has no noise worth filtering
@@ -96,15 +105,15 @@ const NORMAL_POWER: f32 = 64.0;
 // `variance_at`: 48), and takes the others' at its depth for what it lacks.
 const ALONE: f32 = 1.0;
 
-fn luma(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+fn luma(c: h3) -> h1 {
+    return dot(c, h3(0.2126, 0.7152, 0.0722));
 }
 
-fn unpack_normal(e: vec2<f32>) -> vec3<f32> {
-    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
-    if (n.z < 0.0) {
-        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
-        n = vec3<f32>((vec2<f32>(1.0) - abs(n.yx)) * s, n.z);
+fn unpack_normal(e: h2) -> h3 {
+    var n = h3(e, h1(1.0) - abs(e.x) - abs(e.y));
+    if (n.z < h1(0.0)) {
+        let s = select(h2(-1.0), h2(1.0), n.xy >= h2(0.0));
+        n = h3((h2(1.0) - abs(n.yx)) * s, n.z);
     }
     return normalize(n);
 }
@@ -162,16 +171,24 @@ fn depth_slope(p: vec2<i32>, d: f32) -> f32 {
 
 // The edge stops between the pixel (normal `n`, distance `d`, slope `slope`)
 // and one `pixels` away with guide `g`: x the normals', y the distance's.
-fn geometry_stops(n: vec3<f32>, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> vec2<f32> {
+fn geometry_stops(n: h3, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> h2 {
     if (g.z <= 0.0) {
-        return vec2<f32>(0.0);
+        return h2(0.0);
     }
-    let w_n = pow(max(dot(n, unpack_normal(g.xy)), 0.0), NORMAL_POWER);
-    let w_z = exp(-abs(g.z - d) / (slope * pixels + 0.002 * d + 1e-3));
-    return vec2<f32>(w_n, w_z);
+    // `NORMAL_POWER` is 64 (2^6): six squarings avoid `pow` SFU latency and
+    // stay NaN-free in `f16` when the dot product clamps to zero.
+    var w_n = max(dot(n, unpack_normal(h2(g.xy))), h1(0.0));
+    w_n *= w_n;
+    w_n *= w_n;
+    w_n *= w_n;
+    w_n *= w_n;
+    w_n *= w_n;
+    w_n *= w_n;
+    let w_z = h1(exp(-abs(g.z - d) / (slope * pixels + 0.002 * d + 1e-3)));
+    return h2(w_n, w_z);
 }
 
-fn geometry_weight(n: vec3<f32>, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> f32 {
+fn geometry_weight(n: h3, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> h1 {
     let stops = geometry_stops(n, d, slope, g, pixels);
     return stops.x * stops.y;
 }
@@ -186,8 +203,8 @@ fn geometry_weight(n: vec3<f32>, d: f32, slope: f32, g: vec4<f32>, pixels: f32) 
 // the edges sparkled, most of all with the view moving. Such a pixel takes
 // the pixels at its depth whatever they face, by as much as it lacks its
 // own: the light on an edge is between the lights of the faces it joins.
-fn alone(friends: f32) -> f32 {
-    return clamp(1.0 - friends / ALONE, 0.0, 1.0);
+fn alone(friends: h1) -> h1 {
+    return clamp(h1(1.0) - friends / h1(ALONE), h1(0.0), h1(1.0));
 }
 
 fn tiles_wide() -> u32 {
@@ -202,12 +219,12 @@ fn variance_at(p: vec2<i32>) -> f32 {
         textureStore(output, p, vec4<f32>(c.rgb, 0.0));
         return 0.0;
     }
-    let mean = luma(c.rgb);
+    let mean = f32(luma(h3(c.rgb)));
     var variance = max(g.w - mean * mean, 0.0);
     if (c.a < SHORT_HISTORY) {
         // SVGF's spatial estimate: the moments of the neighbours on the
         // same surface, 7×7
-        let n = unpack_normal(g.xy);
+        let n = unpack_normal(h2(g.xy));
         let slope = depth_slope(p, g.z);
         // x: of its surface, y: of the others at its depth (`alone`)
         var m1 = vec2<f32>(0.0);
@@ -221,17 +238,17 @@ fn variance_at(p: vec2<i32>) -> f32 {
                 }
                 let gq = textureLoad(guide, q, 0);
                 let stops = geometry_stops(n, g.z, slope, gq, length(vec2<f32>(f32(x), f32(y))));
-                if (stops.y <= 0.0) {
+                if (stops.y <= h1(0.0)) {
                     continue;
                 }
-                let w = vec2<f32>(stops.x, 1.0 - stops.x) * stops.y;
-                m1 += luma(textureLoad(input, q, 0).rgb) * w;
+                let w = vec2<f32>(h2(stops.x, h1(1.0) - stops.x) * stops.y);
+                m1 += f32(luma(h3(textureLoad(input, q, 0).rgb))) * w;
                 m2 += gq.w * w;
                 w_sum += w;
             }
         }
         // (the pixel itself weighs 1)
-        let mix_in = vec2<f32>(1.0, alone(w_sum.x - 1.0));
+        let mix_in = vec2<f32>(1.0, f32(alone(h1(w_sum.x - 1.0))));
         let weight = dot(w_sum, mix_in);
         if (weight > 0.0) {
             let mean1 = dot(m1, mix_in) / weight;
@@ -316,17 +333,17 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
     }
     let sigma = SIGMA_LUMA * sqrt(max(v / v_w, 0.0)) + 1e-4;
     let step = i32(params.size.z);
-    let n = unpack_normal(g.xy);
+    let n = unpack_normal(h2(g.xy));
     let slope = depth_slope(p, g.z);
-    let l = luma(c.rgb);
+    let l = f32(luma(h3(c.rgb)));
 
     // of its surface, and of the others at its depth (`alone`); the
     // variances' sums: own by own, own by other, other by other
-    var sum = vec3<f32>(0.0);
-    var sum_other = vec3<f32>(0.0);
-    var w_sum = vec2<f32>(0.0);
+    var sum = h3(0.0);
+    var sum_other = h3(0.0);
+    var w_sum = h2(0.0);
     var variance = vec3<f32>(0.0);
-    var friends = 0.0;
+    var friends = h1(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = p + vec2<i32>(x, y) * step;
@@ -334,14 +351,17 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
                 continue;
             }
             let cq = textureLoad(input, q, 0);
+            let cq_rgb = h3(cq.rgb);
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
-            let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
+            let k = select(h1(0.5), h1(1.0), x == 0) * select(h1(0.5), h1(1.0), y == 0);
             let stops = geometry_stops(n, g.z, slope, gq, pixels);
-            let w = k * stops.y * exp(-abs(luma(cq.rgb) - l) / sigma) * vec2<f32>(stops.x, 1.0 - stops.x);
-            sum += cq.rgb * w.x;
-            sum_other += cq.rgb * w.y;
-            variance += cq.a * vec3<f32>(w.x * w.x, w.x * w.y, w.y * w.y);
+            let w_luma = h1(exp(-abs(f32(luma(cq_rgb)) - l) / sigma));
+            let w = k * stops.y * w_luma * h2(stops.x, h1(1.0) - stops.x);
+            let w_f = vec2<f32>(w);
+            sum += cq_rgb * w.x;
+            sum_other += cq_rgb * w.y;
+            variance += cq.a * vec3<f32>(w_f.x * w_f.x, w_f.x * w_f.y, w_f.y * w_f.y);
             w_sum += w;
             if (x != 0 || y != 0) {
                 friends += k * stops.x * stops.y;
@@ -349,16 +369,17 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
         }
     }
     let lack = alone(friends);
-    let weight = w_sum.x + lack * w_sum.y;
+    let lack_f = f32(lack);
+    let weight = f32(w_sum.x) + lack_f * f32(w_sum.y);
     if (weight <= 1e-6) {
         textureStore(output, p, c);
         return;
     }
-    var value = (sum + sum_other * lack) / weight;
+    var value = vec3<f32>(sum + sum_other * lack) / weight;
     if (params.mode.y > 0.5) {
         value = dithered(value, vec2<u32>(id.xy), u32(params.mode.y));
     }
-    let spread = variance.x + 2.0 * lack * variance.y + lack * lack * variance.z;
+    let spread = variance.x + 2.0 * lack_f * variance.y + lack_f * lack_f * variance.z;
     textureStore(output, p, vec4<f32>(value, spread / (weight * weight)));
 }
 
@@ -380,7 +401,7 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
     let sun_frames = floor(abs(c.b));
     var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), select(c.g * (1.0 - c.g), 0.0, sharp));
     if (min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY) {
-        let n = unpack_normal(g.xy);
+        let n = unpack_normal(h2(g.xy));
         let slope = depth_slope(p, g.z);
         var m1 = vec2<f32>(0.0);
         var m2 = 0.0;
@@ -392,7 +413,7 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
                     continue;
                 }
                 let gq = textureLoad(guide, q, 0);
-                let w = geometry_weight(n, g.z, slope, gq, length(vec2<f32>(f32(x), f32(y))));
+                let w = f32(geometry_weight(n, g.z, slope, gq, length(vec2<f32>(f32(x), f32(y)))));
                 if (w <= 0.0) {
                     continue;
                 }
@@ -508,13 +529,13 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
     }
     let sigma = SIGMA_LUMA * sqrt(max(v / v_w, vec2<f32>(0.0))) + vec2<f32>(1e-4);
     let step = i32(params.size.z);
-    let n = unpack_normal(g.xy);
+    let n = unpack_normal(h2(g.xy));
     let slope = depth_slope(p, g.z);
 
-    var sum = vec2<f32>(0.0);
+    var sum = h2(0.0);
     var variance = vec2<f32>(0.0);
-    var w_sum = vec2<f32>(0.0);
-    var tint = vec3<f32>(0.0);
+    var w_sum = h2(0.0);
+    var tint = h3(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = p + vec2<i32>(x, y) * step;
@@ -524,23 +545,26 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
             let cq = textureLoad(input, q, 0);
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
-            let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let w = k * geometry_weight(n, g.z, slope, gq, pixels) * exp(-abs(cq.rg - c.rg) / sigma);
-            sum += cq.rg * w;
-            variance += cq.ba * w * w;
+            let k = select(h1(0.5), h1(1.0), x == 0) * select(h1(0.5), h1(1.0), y == 0);
+            let w_val = h2(exp(-abs(cq.rg - c.rg) / sigma));
+            let w = k * geometry_weight(n, g.z, slope, gq, pixels) * w_val;
+            let w_f = vec2<f32>(w);
+            sum += h2(cq.rg) * w;
+            variance += cq.ba * w_f * w_f;
             w_sum += w;
             // the colours are the share's own samples: its weights are theirs
             if (tinted && noisy.x) {
-                tint += textureLoad(input_tint, q, 0).rgb * w.x;
+                tint += h3(textureLoad(input_tint, q, 0).rgb) * w.x;
             }
         }
     }
-    let filtered = vec2<bool>(noisy.x && w_sum.x > 1e-6, noisy.y && w_sum.y > 1e-6);
-    let safe = max(w_sum, vec2<f32>(1e-6));
+    let w_sum_f = vec2<f32>(w_sum);
+    let filtered = vec2<bool>(noisy.x && w_sum_f.x > 1e-6, noisy.y && w_sum_f.y > 1e-6);
+    let safe = max(w_sum_f, vec2<f32>(1e-6));
     store_pair(
         p,
-        vec4<f32>(select(c.rg, sum / safe, filtered), select(c.ba, variance / (safe * safe), filtered)),
-        vec4<f32>(select(t.rgb, tint / safe.x, filtered.x), t.a),
+        vec4<f32>(select(c.rg, vec2<f32>(sum) / safe, filtered), select(c.ba, variance / (safe * safe), filtered)),
+        vec4<f32>(select(t.rgb, vec3<f32>(tint) / safe.x, filtered.x), t.a),
     );
 }
 
@@ -597,7 +621,7 @@ fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workg
         return;
     }
     let step = i32(params.size.z);
-    let n = unpack_normal(g.xy);
+    let n = unpack_normal(h2(g.xy));
     let slope = depth_slope(p, g.z);
     // the rays that passed, the rays, and the rays by their weights squared
     // (the pixel's own weigh 1)
@@ -612,7 +636,7 @@ fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workg
             }
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let near = k * geometry_weight(n, g.z, slope, textureLoad(guide, q, 0), pixels);
+            let near = k * f32(geometry_weight(n, g.z, slope, textureLoad(guide, q, 0), pixels));
             if (near <= 0.0) {
                 continue;
             }

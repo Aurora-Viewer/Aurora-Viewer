@@ -7625,6 +7625,24 @@ fn sun_more_named(value: Option<&str>) -> Option<u32> {
     value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
 }
 
+const DENOISE_F32_ALIASES: &str = "alias h1 = f32;\nalias h2 = vec2<f32>;\nalias h3 = vec3<f32>;\nalias h4 = vec4<f32>;";
+const DENOISE_F16_ALIASES: &str = "alias h1 = f16;\nalias h2 = vec2<f16>;\nalias h3 = vec3<f16>;\nalias h4 = vec4<f16>;";
+
+/// Returns `rt_denoise.wgsl` with native `f16` intermediates when `f16` is
+/// true (`wgpu::Features::SHADER_F16`) and portable `f32` otherwise.
+fn denoise_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    let raw = include_str!("shaders/rt_denoise.wgsl");
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(normalized.contains(DENOISE_F32_ALIASES), "rt_denoise.wgsl missing f16 alias block");
+    std::borrow::Cow::Owned(format!(
+        "enable f16;\n{}",
+        normalized.replacen(DENOISE_F32_ALIASES, DENOISE_F16_ALIASES, 1)
+    ))
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
@@ -7667,9 +7685,10 @@ impl Denoise {
         atrous: &'static str,
         passes: usize,
     ) -> Self {
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let mut entries = vec![
@@ -15470,6 +15489,39 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // a pass that did not run this frame keeps an earlier frame's time
         assert!(!one_frame(&[50, 60, 25, 40]));
         assert!(!one_frame(&[10, 20, 0, 0]));
+    }
+
+    #[test]
+    fn rt_denoise_f32_and_f16_shaders_validate_and_emit_msl() {
+        for (f16, caps) in [
+            (false, naga::valid::Capabilities::empty()),
+            (true, naga::valid::Capabilities::SHADER_FLOAT16),
+        ] {
+            let src = denoise_source(f16);
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut atrous_has_half = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "cs_atrous_pair" {
+                    atrous_has_half = msl.contains("half");
+                }
+            }
+            assert_eq!(atrous_has_half, f16, "rt_denoise (f16={f16}) half usage mismatch in cs_atrous_pair");
+        }
     }
 
     /// A device with timestamps, for [`Timer`]'s test: none (skipped)
