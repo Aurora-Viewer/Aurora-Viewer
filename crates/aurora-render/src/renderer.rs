@@ -17831,6 +17831,10 @@ impl Backend {
             && self.rt.as_ref().is_some_and(|rt| rt.reflects())
         {
             main.light_sets.mode[3] |= 0x4000;
+            // (common.wgsl GBUF_FLOAT)
+            if self.targets.gbuf.as_ref().is_some_and(|g| g.texture().format() == HDR_FORMAT) {
+                main.light_sets.mode[3] |= 0x40000;
+            }
         }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
@@ -22055,6 +22059,12 @@ impl Backend {
         let rt_reflect = rt_reflect
             && match (&mut self.rt, &self.targets.rt, &self.targets.gbuf) {
                 (Some(rt), Some(t), Some(gbuf)) if rt.reflects() => {
+                    // (the occlusion the view's shading read this frame)
+                    let shown_ao = if self.targets.gtao_shown {
+                        self.targets.gtao.as_ref().map(|g| &g.result)
+                    } else {
+                        self.targets.ao.as_ref().map(|a| &a.1)
+                    };
                     let light = crate::rt_shadows::TraceLight {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
@@ -22091,6 +22101,7 @@ impl Backend {
                         ),
                         &self.dummies.black,
                         &self.targets.scene_copy,
+                        shown_ao,
                         &scene,
                         &self.probes,
                         rt_still,
@@ -27950,6 +27961,41 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {
             assert!(common.contains(line), "common.wgsl lacks `{line}`");
+        }
+    }
+
+    /// The traced reflections take the shading's reflection out from the
+    /// place the shading looked it up at, a centimetre in front of the face
+    /// (common.wgsl `probe_point`): from the face itself a box probe's image
+    /// was a little beside the one to take out, and what differed stayed on
+    /// the mirror, pale lines and dashes over the room it shows.
+    #[test]
+    fn the_traced_reflections_take_out_the_probes_from_where_the_shading_read_them() {
+        let common = crate::common_wgsl();
+        assert!(common.contains("let s = sample_probes_pair(probe_point(world_pos, n), frag,"));
+        let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
+        let (_, traced) = ssr.split_once("fn fs_ssr_rt(").expect("the traced reflections' composite");
+        let traced = traced.split_once("\n}\n").map_or(traced, |(body, _)| body);
+        assert!(traced.contains("let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());"));
+        assert!(!traced.contains("sample_probes(p,"));
+        // the place itself, the same on both sides
+        assert!(traced.contains("let away = view_ray_to(in.clip.xy, d);"));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains("let away = view_ray_to(clip.xy, clip.z);"));
+        // and the normal as the G-buffer holds it, in each of its formats
+        assert!(object.contains("-normalize(away), held_normal(m.n));"));
+        assert!(object.contains("return oct_decode(unpack2x16unorm(pack2x16unorm(e)));"));
+        assert_eq!(
+            (gbuf_format(true, true), gbuf_format(true, false)),
+            (wgpu::TextureFormat::Rgba16Unorm, HDR_FORMAT)
+        );
+        assert!(common.contains("const GBUF_FLOAT: u32 = 0x40000u;"));
+        for shading in ["ll_classic_pbr", "shade_pbr"] {
+            let call = format!("col = {shading}(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at,");
+            assert!(
+                object.contains(&call),
+                "{shading} is not lit from where the traced reflections look"
+            );
         }
     }
 

@@ -1729,6 +1729,32 @@ fn env_roughness(m: Material) -> f32 {
     return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));
 }
 
+// Where a polished face is shaded from, while the traced reflections take
+// the place of its own: the point, the way to the eye and the normal they
+// find again from the depth and the G-buffer (`view_ray_to`, `fs_ssr_rt`),
+// rather than the vertices' own, a rounding away: the probes' image was
+// taken out that far beside where it was given, which left pale lines.
+struct TracedView { at: vec3<f32>, v: vec3<f32>, n: vec3<f32> }
+
+// `n` as the G-buffer gives it back: a normal along no axis is rounded there,
+// and a mirror doubles what it is off by. At the Standard precision (8 bits)
+// the shading keeps the finer normal: its lamps' highlights would step too.
+fn held_normal(n: vec3<f32>) -> vec3<f32> {
+    let e = oct_encode(normalize(n));
+    if ((frame_light_mode_w() & GBUF_FLOAT) != 0u) {
+        return oct_decode(unpack2x16float(pack2x16float(e)));
+    }
+    return oct_decode(unpack2x16unorm(pack2x16unorm(e)));
+}
+
+fn seen_as_traced(m: Material, clip: vec4<f32>, world_pos: vec3<f32>) -> TracedView {
+    if (!traced_mode(TRACED_REFLECTIONS) || m.own_roughness > 0.6) {
+        return TracedView(world_pos, normalize(frame.camera_pos.xyz - world_pos), m.n);
+    }
+    let away = view_ray_to(clip.xy, clip.z);
+    return TracedView(frame.camera_pos.xyz + away, -normalize(away), held_normal(m.n));
+}
+
 // The normal that moves a fragment's shadow lookup off its surface. The
 // Legacy Viewer moves it towards the light (sampleDirectionalShadow,
 // deferred/shadowUtil.glsl), which leaves the place read in the map
@@ -3555,7 +3581,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if (pbr_lit) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            let seen = seen_as_traced(m, in.clip, in.world_pos);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -3586,7 +3613,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = !pbr_lit;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        let seen = seen_as_traced(m, in.clip, in.world_pos);
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
@@ -3671,6 +3699,16 @@ fn oct_encode(n: vec3<f32>) -> vec2<f32> {
         e = (vec2<f32>(1.0) - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
     }
     return e * 0.5 + vec2<f32>(0.5);
+}
+
+fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
+    let e = e_in * 2.0 - vec2<f32>(1.0);
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
+        n = vec3<f32>((vec2<f32>(1.0) - abs(n.yx)) * s, n.z);
+    }
+    return normalize(n);
 }
 
 fn gbuffer(s: Shaded) -> vec4<f32> {
