@@ -259,8 +259,17 @@ impl History {
                         }
                     }
                     Ok(Err(_)) => {
+                        // Publication failed, but the clear itself may
+                        // still land: queue it anyway and drain what is
+                        // left of the budget. (If it succeeds, no marker
+                        // is needed; if it fails, its worker-side note
+                        // is the last chance to publish one.)
                         log::warn!("script history: could not publish the clear marker at exit");
-                        self.clear_failed_scope = Some(scope);
+                        self.clear_failed_scope = Some(scope.clone());
+                        if std::mem::take(&mut self.clear_after_marker) {
+                            self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+                            drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+                        }
                     }
                     _ => log::warn!("script history: clear marker still publishing at exit"),
                 }
