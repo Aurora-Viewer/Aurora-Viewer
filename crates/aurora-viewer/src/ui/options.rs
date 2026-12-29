@@ -533,6 +533,8 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// What the search under way says of each row (`Cx::hit`).
+    answers: cx::Answers,
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,

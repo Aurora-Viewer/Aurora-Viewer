@@ -2706,7 +2706,7 @@ pub(crate) fn searchable_with_toggle(
     LIT.set(None);
     // forgiving a letter off only once nothing is found as typed keeps a
     // near word from adding entries to those the query finds; never where
-    // Enter takes the best name (Command Search): a guess is no best name
+    // Enter takes the best name (Quick Find): a guess is no best name
     let typos = !prefer_exact && !query_changed && state.as_typed == 0;
     FILTER.set(Some(Filter {
         words,

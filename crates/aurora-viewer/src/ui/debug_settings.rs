@@ -28,6 +28,7 @@
 //! is refused with the reason. No sanity warning (SanityCheck): the bounds
 //! already apply.
 
+use super::options::cx::fold;
 use super::widgets::{self, ActionKind, Floater};
 use crate::settings::Settings;
 use crate::settings::registry::{self, Entry, Kind, Locks};
@@ -68,6 +69,8 @@ pub struct DebugSettingsUi {
     /// By path, in the language `words_language` (`describe_settings`).
     words: HashMap<String, Words>,
     words_language: String,
+    /// The settings the search finds, whatever their values.
+    found: Option<Found>,
     /// The warning was answered since the window opened.
     warned: bool,
     was_open: bool,
@@ -76,6 +79,16 @@ pub struct DebugSettingsUi {
     /// Why the last value was refused.
     refused: Option<String>,
     copied: Option<Instant>,
+}
+
+/// What a search finds, kept until the search, the settings or the language
+/// change: indices of `entries`.
+struct Found {
+    /// The search, folded.
+    query: String,
+    typed: Vec<usize>,
+    /// The second look (`near`), taken once nothing listed matches as typed.
+    near: Option<Vec<usize>>,
 }
 
 /// The words of `key`: its own row's, or those of the nearest row that edits
@@ -92,14 +105,13 @@ fn words_of<'a>(words: &'a HashMap<String, Words>, key: &str) -> Option<&'a Word
 
 /// `onUpdateFilter`: the name or the comment holds the search, in any case.
 /// Aurora also reads the other names Preferences' search knows the row by
-/// ("view distance" finds `draw_distance`).
-fn matches(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
-    lower_query.is_empty()
-        || entry.key.to_lowercase().contains(lower_query)
+/// ("view distance" finds `draw_distance`), and folds the texts as it does:
+/// without accents, and "fps" finds the full width ＦＰＳ of Japanese.
+fn matches(entry: &Entry, words: Option<&Words>, query: &str) -> bool {
+    query.is_empty()
+        || fold(&entry.key).contains(query)
         || words.is_some_and(|(label, hint, keywords)| {
-            label.to_lowercase().contains(lower_query)
-                || hint.to_lowercase().contains(lower_query)
-                || keywords.iter().any(|k| k.contains(lower_query))
+            fold(label).contains(query) || fold(hint).contains(query) || keywords.iter().any(|k| fold(k).contains(query))
         })
 }
 
@@ -107,19 +119,19 @@ fn matches(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
 /// is in the name, the label, the other names or the hint, or one letter off
 /// a word of the first three ("shadwos"), as in Preferences. The hint only
 /// as typed: its many words would find a near one for almost any typo.
-fn near(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
-    let mut text = entry.key.to_lowercase();
+fn near(entry: &Entry, words: Option<&Words>, query: &str) -> bool {
+    let mut text = fold(&entry.key);
     let mut hint = String::new();
     if let Some((label, row_hint, keywords)) = words {
         text.push(' ');
-        text.push_str(&label.to_lowercase());
+        text.push_str(&fold(label));
         for k in keywords {
             text.push(' ');
-            text.push_str(k);
+            text.push_str(&fold(k));
         }
-        hint = row_hint.to_lowercase();
+        hint = fold(row_hint);
     }
-    crate::ui::search_words::every_word_near(lower_query, &text, &hint)
+    crate::ui::search_words::every_word_near(query, &text, &hint)
 }
 
 /// A value as the list and the default line write it. A float is an `f32`
@@ -171,6 +183,7 @@ impl DebugSettingsUi {
                 self.was_open = false;
                 self.warned = false;
                 self.entries = Vec::new();
+                self.found = None;
                 self.read_at = None;
                 self.typing = None;
                 self.refused = None;
@@ -227,6 +240,7 @@ impl DebugSettingsUi {
                 .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
                 .collect();
             self.words_language = language;
+            self.found = None;
         }
         if self.read_at.is_none_or(|at| at.elapsed() >= REFRESH) {
             self.read_entries(settings);
@@ -235,28 +249,38 @@ impl DebugSettingsUi {
 
     fn read_entries(&mut self, settings: &Settings) {
         let defaults = self.defaults.get_or_insert_with(registry::defaults);
-        self.entries = registry::entries(settings, defaults);
+        let entries = registry::entries(settings, defaults);
+        // the search reads their names, not their values
+        if !entries.iter().map(|e| &e.key).eq(self.entries.iter().map(|e| &e.key)) {
+            self.found = None;
+        }
+        self.entries = entries;
         self.read_at = Some(Instant::now());
     }
 
     /// The indices of the listed settings.
-    fn shown(&self, changed_only: bool) -> Vec<usize> {
-        let query = self.filter.trim().to_lowercase();
-        let listed = |found: fn(&Entry, Option<&Words>, &str) -> bool| -> Vec<usize> {
-            self.entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !changed_only || e.changed())
-                .filter(|(_, e)| found(e, words_of(&self.words, &e.key), &query))
-                .map(|(i, _)| i)
-                .collect()
-        };
-        let exact = listed(matches);
-        if exact.is_empty() && !query.is_empty() {
-            listed(near)
-        } else {
-            exact
+    fn shown(&mut self, changed_only: bool) -> Vec<usize> {
+        let listed = |i: &usize| !changed_only || self.entries[*i].changed();
+        let query = fold(self.filter.trim());
+        if query.is_empty() {
+            return (0..self.entries.len()).filter(listed).collect();
         }
+        let search = |found: fn(&Entry, Option<&Words>, &str) -> bool| -> Vec<usize> {
+            let found = |e: &Entry| found(e, words_of(&self.words, &e.key), &query);
+            (0..self.entries.len()).filter(|i| found(&self.entries[*i])).collect()
+        };
+        let mut kept = self.found.take().filter(|f| f.query == query).unwrap_or_else(|| Found {
+            query: query.clone(),
+            typed: search(matches),
+            near: None,
+        });
+        let mut shown: Vec<usize> = kept.typed.iter().copied().filter(listed).collect();
+        if shown.is_empty() {
+            let near = kept.near.get_or_insert_with(|| search(near));
+            shown = near.iter().copied().filter(listed).collect();
+        }
+        self.found = Some(kept);
+        shown
     }
 
     fn select(&mut self, key: Option<String>) {
@@ -520,6 +544,39 @@ mod tests {
         assert!(listed("qzxwvk").is_empty());
     }
 
+    /// The search is kept from frame to frame: the values read again and the
+    /// "changed only" box still count, another search starts over.
+    #[test]
+    fn a_kept_search_follows_the_values_and_the_text() {
+        let mut s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        st.read_entries(&s);
+        let keys = |st: &mut DebugSettingsUi, changed_only: bool| -> Vec<String> {
+            st.shown(changed_only).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+        st.filter = "show_huds".to_owned();
+        assert_eq!(keys(&mut st, false), ["show_huds"]);
+        assert!(!keys(&mut st, true).contains(&"show_huds".to_owned()));
+        s.show_huds = !s.show_huds;
+        st.read_entries(&s);
+        assert!(st.found.is_some(), "the same settings: the search is kept");
+        assert_eq!(keys(&mut st, true), ["show_huds"]);
+        st.filter = "draw_distnace".to_owned();
+        assert!(keys(&mut st, false).contains(&"draw_distance".to_owned()), "a letter off");
+        st.filter.clear();
+        assert_eq!(keys(&mut st, true), ["show_huds"]);
+        assert_eq!(keys(&mut st, false).len(), st.entries.len());
+    }
+
+    /// Japanese writes abbreviations full width; they are typed either way.
+    #[test]
+    fn search_reads_full_width_letters_as_plain_ones() {
+        let e = entry("camera.fov", json!(""), json!(""));
+        let words = ("フレームレート".to_owned(), String::new(), vec!["ｆｐｓ上限".to_owned()]);
+        assert!(matches(&e, Some(&words), &fold("FPS上限")));
+        assert!(matches(&e, Some(&words), &fold("ＦＰＳ上限")));
+    }
+
     #[test]
     fn a_setting_takes_the_words_of_its_section_row() {
         let words = HashMap::from([("camera".to_owned(), ("Camera".to_owned(), String::new(), Vec::new()))]);
@@ -604,7 +661,8 @@ mod tests {
         s.show_huds = !s.show_huds;
         st.read_entries(&s);
         assert_eq!(st.shown(true).len(), 1);
-        assert_eq!(st.entries[st.shown(true)[0]].key, "show_huds");
+        let first = st.shown(true)[0];
+        assert_eq!(st.entries[first].key, "show_huds");
         assert!(st.shown(false).len() > 1);
         st.filter = "NO SUCH SETTING".to_owned();
         assert!(st.shown(false).is_empty());

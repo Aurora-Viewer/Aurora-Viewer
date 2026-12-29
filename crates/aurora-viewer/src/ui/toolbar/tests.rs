@@ -1277,6 +1277,30 @@ fn toolbar_editor_category_choice_filters_tiles_and_searches_within_the_category
     assert!(bench.ctx.read_response(egui::Id::unique(("toolbar_tile", "inventory"))).is_none());
 }
 
+/// Typos are forgiven within the category chosen: a tile of another one
+/// that matches as typed, which is not shown, does not stop them.
+#[test]
+fn toolbar_editor_forgives_a_typo_within_the_category_chosen() {
+    let tiles = catalogue_view::entries(&layout(), &ToolbarSettings::default(), &Default::default());
+    // a command found in its own category only
+    let (query, own, other) = tiles
+        .iter()
+        .find_map(|tile| {
+            let query = tile.button.command.clone();
+            let other = catalogue_view::Category::ALL
+                .into_iter()
+                .find(|category| !tiles.iter().any(|t| t.category == *category && t.matches(&query)))?;
+            Some((query, tile.category, other))
+        })
+        .expect("a command of one category only");
+    let typos = |category, filter: &str| catalogue_view::forgives_typos(&tiles, category, false, filter);
+    assert!(!typos(None, &query), "{query}: as typed in all of them");
+    assert!(!typos(Some(own), &query), "{query}: as typed in {own:?}");
+    assert!(typos(Some(other), &query), "{query}: not in {other:?}");
+    assert!(typos(None, "qzxwvkp"));
+    assert!(!typos(Some(other), ""));
+}
+
 impl Default for Bench {
     fn default() -> Self {
         let settings = crate::settings::Settings {

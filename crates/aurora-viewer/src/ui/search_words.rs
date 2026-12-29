@@ -31,16 +31,27 @@ pub const TYPO_MIN: usize = 5;
 
 /// `word` (lower case) is one letter off one of the words of `text` (lower
 /// case), or off its start (a word still being typed: "envrio" is near
-/// "environment").
+/// "environment"). Typed with a hyphen, each of its parts is looked for, as
+/// `text` is split there too: "auto-replx" is near "auto-reply messages". A
+/// part too short for a typo has to start a word as it is.
 pub fn near(word: &str, text: &str) -> bool {
-    let w: Vec<char> = word.chars().collect();
-    if w.len() < TYPO_MIN {
-        return false;
-    }
-    text.split(|c: char| !c.is_alphanumeric()).any(|token| {
-        let t: Vec<char> = token.chars().collect();
-        (w.len() - 1..=w.len() + 1).any(|n| n <= t.len() && one_edit(&w, &t[..n]))
-    })
+    let parts: Vec<Vec<char>> = tokens(word).map(|part| part.chars().collect()).collect();
+    parts.iter().any(|part| part.len() >= TYPO_MIN)
+        && parts.iter().all(|w| {
+            tokens(text).any(|token| {
+                let t: Vec<char> = token.chars().take(w.len() + 1).collect();
+                if w.len() < TYPO_MIN {
+                    t.starts_with(w)
+                } else {
+                    (w.len() - 1..=w.len() + 1).any(|n| n <= t.len() && one_edit(w, &t[..n]))
+                }
+            })
+        })
+}
+
+/// The runs of letters and digits of a text.
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty())
 }
 
 /// The second look of a plain substring search: every word of `query`
@@ -99,6 +110,14 @@ mod tests {
         assert!(!near("prpeorty", "property lines"));
         // too short to forgive
         assert!(!near("lnes", "property lines"));
+        // typed with a hyphen: part by part, the short ones as they are
+        assert!(near("replx", "auto-reply messages"));
+        assert!(near("auto-replx", "auto-reply messages"));
+        assert!(near("auto-replx", "auto reply messages"));
+        assert!(!near("autx-replx", "auto-reply messages"));
+        assert!(!near("auto-replx", "reply messages"));
+        assert!(!near("au-to", "auto-reply messages"));
+        assert!(!near("-----", "auto-reply messages"));
     }
 
     #[test]

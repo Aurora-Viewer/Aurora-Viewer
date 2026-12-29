@@ -327,6 +327,12 @@ fn primary(command: &str) -> bool {
     )
 }
 
+/// A text as the editor's search compares it: as [`sort_key`], and the full
+/// width letters and digits of Japanese as plain ones ("hud" finds ＨＵＤ).
+pub(super) fn search_key(text: &str) -> String {
+    sort_key(&crate::ui::options::cx::fold(text))
+}
+
 impl Tile {
     pub fn in_view(&self, advanced: bool, filter: &str) -> bool {
         self.matches(filter) && (!filter.is_empty() || advanced == (self.group || !primary(&self.button.command)))
@@ -340,11 +346,11 @@ impl Tile {
         }
     }
 
-    /// `filter` (a [`sort_key`]) is in the label, the command or one of the
+    /// `filter` (a [`search_key`]) is in the label, the command or one of the
     /// menu entry's other names ("parcel borders" finds Property lines).
     pub fn matches(&self, filter: &str) -> bool {
         filter.is_empty()
-            || sort_key(&self.label()).contains(filter)
+            || search_key(&self.label()).contains(filter)
             || self.button.command.contains(filter)
             || self.keywords().iter().any(|k| k.contains(filter))
     }
@@ -353,7 +359,7 @@ impl Tile {
     /// letter off one of their words: the editor's second look, once nothing
     /// matches as typed. Search reaches Main and Advanced alike.
     pub fn near(&self, filter: &str) -> bool {
-        let mut text = sort_key(&self.label());
+        let mut text = search_key(&self.label());
         for k in self.keywords() {
             text.push(' ');
             text.push_str(&k);
@@ -365,10 +371,20 @@ impl Tile {
         self.menu_key.as_deref().map_or_else(Vec::new, |key| {
             crate::ui::search_words::keywords("menu-keywords", key)
                 .iter()
-                .map(|k| sort_key(k))
+                .map(|k| search_key(k))
                 .collect()
         })
     }
+}
+
+/// Nothing in the category chosen (all of them without one) matches the
+/// search as typed: its tiles one letter off are shown. A tile of another
+/// category is not on screen, whatever it matches.
+pub(super) fn forgives_typos(tiles: &[Tile], category: Option<Category>, advanced: bool, filter: &str) -> bool {
+    !filter.is_empty()
+        && !tiles
+            .iter()
+            .any(|tile| category.is_none_or(|chosen| chosen == tile.category) && tile.in_view(advanced, filter))
 }
 
 pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &commands::Catalogue) -> Vec<Tile> {

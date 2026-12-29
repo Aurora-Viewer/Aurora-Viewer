@@ -969,5 +969,5 @@ menu-keywords-common-places = landmarks, favourites, favourites
 menu-keywords-avatar-health-menu = stuck avatar, bent avatar, broken avatar, fix avatar, cloud, ruth, grey avatar, grey avatar
 menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey avatar, grey avatar, cloud
 prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
-prefs-keywords-ui-options-mute-when-minimized = mute in background, sound when minimised
+prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when minimised
 prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures

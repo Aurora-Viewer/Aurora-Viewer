@@ -4173,3 +4173,74 @@ fn preferences_search_forgives_a_typo_only_when_nothing_is_found() {
     let far = search_counts("shdwaos");
     assert!(far.hits.is_empty(), "{:?}", far.hits);
 }
+
+/// The font's other names lead to the font, not to the colour of the chat
+/// mentions, whose row is labelled "Font" too.
+#[test]
+fn preferences_search_finds_the_font_by_its_other_names() {
+    let names = |label: &str| crate::ui::search_words::keywords("prefs-keywords", aurora_i18n::key_of(label).expect("a catalogue label"));
+    let font = names(aurora_i18n::tr!("ui-options-bundled-fonts"));
+    assert!(
+        font.iter().any(|n| n == "typeface") && font.iter().any(|n| n == "font family"),
+        "{font:?}"
+    );
+    assert!(names(aurora_i18n::tr!("ui-options-font")).is_empty());
+}
+
+/// A search works each row out once, when it is counted: the frames that
+/// draw it, and the counts taken again, read the answers. Another search
+/// starts over, and a row whose choices change is looked at again.
+#[test]
+fn preferences_search_works_each_row_out_once() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut pass = |st: &mut OptionsUi, mode: Mode, query: &str| {
+        let mut drawn = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, st, &mut r, mode, query);
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            drawn = cx.drawn;
+            if mode == Mode::Count {
+                let mut counts = std::mem::take(&mut cx.counts);
+                counts.forgive_typos();
+                st.counts = counts;
+                st.counted = Some((0.0, query.to_owned()));
+            }
+        });
+        drawn
+    };
+    let mut before = 0;
+    for query in ["view distance", "distnace"] {
+        pass(&mut st, Mode::Count, query);
+        let counted = st.answers.worked;
+        assert!(counted > before + 100, "{query}: another search is worked out");
+        let hits: usize = st.counts.hits.iter().map(|(_, n)| n).sum();
+        for _ in 0..3 {
+            assert_eq!(pass(&mut st, Mode::Search, query), hits, "{query}: the rows counted are drawn");
+        }
+        pass(&mut st, Mode::Count, query);
+        assert_eq!(st.answers.worked, counted, "{query}: nothing worked out again");
+        before = counted;
+    }
+
+    // the choices of a row change under the same search
+    let row = |st: &mut OptionsUi, choices: &str| {
+        let mut hits = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let (mut s, d) = (Settings::default(), Settings::default());
+            let mut r = OptionsResult::default();
+            let mut cx = Cx::new(ui, p, &mut s, &d, st, &mut r, Mode::Count, "qzxwv");
+            cx.keywords(choices)
+                .row("A row", "", &crate::ui::options::cx::field!(font), |_, _| false);
+            hits = cx.counts.hits.iter().map(|(_, n)| n).sum();
+        });
+        hits
+    };
+    assert_eq!(row(&mut st, "first"), 0);
+    assert_eq!(row(&mut st, "qzxwvk"), 1);
+    assert_eq!(row(&mut st, "first"), 0);
+}

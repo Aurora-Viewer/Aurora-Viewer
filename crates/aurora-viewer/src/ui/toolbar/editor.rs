@@ -461,9 +461,9 @@ impl ToolbarUi {
                     self.confirm = Some(true);
                 }
             });
-            let filter = super::sort_key(self.search.trim());
+            let filter = super::catalogue_view::search_key(self.search.trim());
             // nothing as typed: the tiles one letter off ("proprty lines")
-            let typos = !filter.is_empty() && !all.iter().any(|entry| entry.in_view(self.advanced_catalogue, &filter));
+            let typos = super::catalogue_view::forgives_typos(&all, self.category, self.advanced_catalogue, &filter);
             crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("toolbar_tiles", self.advanced_catalogue, !filter.is_empty()))
                 .max_height(ui.available_height().max(0.0))
