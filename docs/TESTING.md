@@ -2,7 +2,7 @@
 
 All the `AURORA_*` environment variables of the viewer: demo mode,
 screenshots, test scenarios, forced settings and profiling. The command-line
-arguments are in the [README](../README.md#command-line).
+arguments are in [Command line](COMMAND_LINE.md).
 
 **Demo mode** simulates a server locally (a plaza, avatars, objects, chat,
 notifications…): no connection, no account. It has its own settings and its
@@ -12701,7 +12701,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   or no card); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
   "Keep the safe graphics" drops them); `asked` is the same card after a
-  start with `--safe` (README, *Command line*), which says so; `older` is
+  start with `--safe` ([Command line](COMMAND_LINE.md)), which says so; `older` is
   the same card when the safe graphics forced (`--safe`, a second GPU loss)
   could not keep the current settings aside over older ones, which stay:
   it says Restore gives back those older settings, at the next starts too
