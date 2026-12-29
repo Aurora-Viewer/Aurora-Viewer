@@ -129,7 +129,7 @@ impl App {
             out.push(MediaProcess {
                 pid,
                 label,
-                video: m.is_time_media(),
+                engine: m.engine(),
             });
         }
         let pages = [
@@ -148,7 +148,7 @@ impl App {
                 out.push(MediaProcess {
                     pid,
                     label: label.to_owned(),
-                    video: false,
+                    engine: "CEF",
                 });
             }
         }
@@ -156,7 +156,7 @@ impl App {
             out.push(MediaProcess {
                 pid,
                 label: aurora_i18n::tr!("monitor-media-profile").to_owned(),
-                video: false,
+                engine: "CEF",
             });
         }
         out

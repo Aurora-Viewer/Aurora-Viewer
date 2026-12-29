@@ -8864,7 +8864,7 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
     if source::reads_cache_files()
         && let Some(real) = demo_cache.parent()
         && let Ok(data) = crate::cache::read(
-            real.join(crate::settings::ASSET_STORE)
+            crate::cache::sound_store(&real.join(crate::settings::ASSET_STORE))
                 .join("sound")
                 .join(format!("{}.ogg", crate::cache::keyed_name(&id))),
         )
@@ -8889,6 +8889,36 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
 /// (clicks) and a text field (keyboard).
 pub fn demo_media_page() -> &'static str {
     aurora_i18n::tr!("demo-media-page")
+}
+
+/// The type of a media of the demo, which asks no server: read from the end
+/// of its address, a web page unless it is a film's or a sound's.
+pub fn media_type(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let ending = path.rsplit('/').next().and_then(|name| name.rsplit_once('.'));
+    match ending.map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        _ if url.starts_with("data:") => "text/html",
+        Some("mp4" | "m4v" | "mov" | "mkv" | "webm") => "video/mp4",
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("mp3" | "aac" | "m4a" | "ogg" | "opus" | "wav" | "flac") => "audio/mpeg",
+        _ => "text/html",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_demo_knows_a_film_by_its_address() {
+    for (url, mime) in [
+        ("https://a.example/films/one.MP4?x=1", "video/mp4"),
+        ("https://a.example/live.m3u8", "application/vnd.apple.mpegurl"),
+        ("https://a.example/song.ogg#t=3", "audio/mpeg"),
+        ("https://a.example/", "text/html"),
+        ("https://mp4", "text/html"),
+        ("https://a.example/v1.mp4/page", "text/html"),
+        ("data:text/html,one.mp4", "text/html"),
+    ] {
+        assert_eq!(media_type(url), mime, "{url}");
+    }
 }
 
 /// `AURORA_DEMO_MEDIA=links`: the reproduction page of a `secondlife://`
@@ -8992,6 +9022,20 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
             gain: 0.8,
         },
     ]
+}
+
+/// AURORA_DEMO_SOUND=wolf: Violet Wolf's hat loops the chime by an
+/// AttachedSound packet alone, as a resident's worn music player does: the
+/// hat's own update names no owner, the packet names the wolf (`wolf`), so
+/// Block worn sounds on the wolf silences it (issue #6689).
+pub fn wolf_sound_events(chime: Uuid, wolf: Uuid) -> Vec<NetEvent> {
+    vec![NetEvent::AttachedSound {
+        object: wolf_hat(),
+        sound: chime,
+        owner: wolf,
+        gain: 0.6,
+        flags: 1,
+    }]
 }
 
 pub fn idle_animation() -> aurora_assets::Animation {
@@ -11894,6 +11938,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(neon_room::glitter_materials());
+    list.push(neon_room::mirror_material());
     list.extend(deck::materials());
     list.extend(dome::materials());
     list.extend(contact_shadows::materials());
