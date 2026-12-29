@@ -873,12 +873,12 @@ fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
                 }
             });
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let (mut met, mut seen) = (0, 0);
+                let (mut met, mut seen) = (0, None);
                 while met < MEETINGS {
                     autoscroll_velocity(ui, egui::Id::unique("list"), &Bar::default());
                     let now = writes.load(Ordering::Relaxed);
-                    met += usize::from(now != seen);
-                    seen = now;
+                    met += usize::from(seen.is_some_and(|before| before != now));
+                    seen = Some(now);
                 }
             });
             crate::ui::login::test_output(output);
