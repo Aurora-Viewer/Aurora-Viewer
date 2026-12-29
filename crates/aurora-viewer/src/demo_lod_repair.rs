@@ -73,6 +73,11 @@
 //! for the GPU and never lightened), drawn from the versions of what an
 //! avatar wears (`scene::worn_band`: from 2.5 m, 5 m and 10 m). From
 //! `AURORA_DEMO_POS=135,134` the crowd stands 3 to 18 m away.
+//!
+//! `AURORA_DEMO_LOD_REPAIR=trousers` dresses them in black trousers with two
+//! white stripes on each side, laid 0.3 mm over the cloth as creators make
+//! them (issue #7476). Every other avatar wears a copy drawn as uploaded:
+//! the stripes look the same on both, at every distance.
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -90,6 +95,11 @@ const FIELD: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0007);
 const FIELD_ROWS: [f32; 12] = [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 11.0, 14.0];
 const FIELD_COLUMNS: usize = 6;
 const WORN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0008);
+/// `trousers`: as uploaded, then drawn from their lighter versions.
+const TROUSERS: [Uuid; 2] = [
+    Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0009),
+    Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_000A),
+];
 /// `worn`: the local id of the knot an avatar of the crowd wears, from the
 /// avatar's (`demo::crowd_events` leaves it free).
 const WORN_SLOT: u32 = 61;
@@ -180,6 +190,10 @@ fn field() -> bool {
 
 fn wearing() -> bool {
     std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "worn")
+}
+
+fn trousers() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "trousers")
 }
 
 fn switching() -> bool {
@@ -449,11 +463,12 @@ fn install_field(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets:
     Ok(modelled / modelled.max_element().max(1e-6) * FIELD_SIZE)
 }
 
+/// A mesh asset, its header and its skin.
+type Rigged = (Vec<u8>, aurora_assets::MeshHeader, Option<Arc<aurora_assets::SkinInfo>>);
+
 /// `worn`: the knot rigged to the chest, 0.5 m across in front of it, its
 /// four levels the same (a heavy mesh body); the asset and its skin.
-fn worn_asset(
-    rig: &crate::scene::anim::Rig,
-) -> Result<(Vec<u8>, aurora_assets::MeshHeader, Option<Arc<aurora_assets::SkinInfo>>), aurora_assets::AssetError> {
+fn worn_asset(rig: &crate::scene::anim::Rig) -> Result<Rigged, aurora_assets::AssetError> {
     use aurora_assets::AssetError;
     let joint = *rig.names.get("mChest").ok_or_else(|| AssetError::invalid("no mChest"))?;
     let inverse = rig.default_world_inv[joint];
@@ -466,9 +481,93 @@ fn worn_asset(
         vertex.normal = turn(vertex.normal).to_array();
         vertex.weights = [1.0, 0.0, 0.0, 0.0];
     }
-    let mut model = model(vec![knot]);
+    rigged_asset(vec![knot], "mChest", inverse)
+}
+
+/// `trousers`: a tube of 7,680 quads around each leg and one around the hips
+/// (face 0), and two stripes down the outer side of each leg (face 1),
+/// 12 mm wide and 0.3 mm over it.
+fn trousers_asset(rig: &crate::scene::anim::Rig) -> Result<Rigged, aurora_assets::AssetError> {
+    const LIFT: f32 = 0.0003;
+    let at = |name: &str| {
+        let joint = *rig
+            .names
+            .get(name)
+            .ok_or_else(|| aurora_assets::AssetError::invalid(format!("no {name}")))?;
+        Ok::<_, aurora_assets::AssetError>(rig.default_world_inv[joint].inverse().w_axis.truncate())
+    };
+    let mut faces = Vec::new();
+    let hips = (at("mHipLeft")? + at("mHipRight")?) * 0.5;
+    faces.push(grid(0, 64, 16, |u, v| {
+        let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
+        let (deep, wide) = (0.11 + 0.022 * v, 0.15 + 0.1 * v * (2.0 - v));
+        let p = hips + Vec3::new(sin * deep, cos * wide, 0.14 - 0.17 * v);
+        (p, Vec3::new(sin / deep, cos / wide, 3.0).normalize())
+    }));
+    for (side, joints) in [
+        (1.0f32, ["mHipLeft", "mKneeLeft", "mAnkleLeft"]),
+        (-1.0, ["mHipRight", "mKneeRight", "mAnkleRight"]),
+    ] {
+        let [hip, knee, ankle] = [at(joints[0])?, at(joints[1])?, at(joints[2])?];
+        // `turn`: the angle from the outer side, towards the front
+        let point = |turn: f32, v: f32| {
+            let centre = if v < 0.5 {
+                hip.lerp(knee, v * 2.0)
+            } else {
+                knee.lerp(ankle, v * 2.0 - 1.0)
+            };
+            let calf = 0.018 * (-((v - 0.68) * 7.0).powi(2)).exp();
+            let folds = 0.0016 * (v * 60.0 + turn * 2.0).sin();
+            let r = 0.115 - 0.05 * v + calf + folds;
+            centre + Vec3::new(turn.sin() * r * 1.1, turn.cos() * side * r, 0.0)
+        };
+        let laid = |lift: f32| {
+            move |turn: f32, v: f32| {
+                let p = point(turn, v);
+                let normal = (point(turn + 1e-3, v) - p).cross(point(turn, v + 1e-3) - p) * side;
+                let normal = normal.normalize_or(Vec3::Y * side);
+                // (outwards, whichever way the two sides turn)
+                let normal = normal * (normal.y * turn.cos() * side + normal.x * turn.sin()).signum();
+                (p + normal * lift, normal)
+            }
+        };
+        let strip = |material: usize, nu: u32, (from, to): (f32, f32), lift: f32| {
+            let on = laid(lift);
+            // (the quads face outwards on both legs)
+            let (from, to) = if side > 0.0 { (from, to) } else { (to, from) };
+            grid(material, nu, 120, |u, v| on(from + (to - from) * u, v))
+        };
+        faces.push(strip(0, 64, (0.0, std::f32::consts::TAU), 0.0));
+        faces.push(strip(1, 3, (-0.21, -0.07), LIFT));
+        faces.push(strip(1, 3, (0.07, 0.21), LIFT));
+    }
+    // one face for each material
+    let mut made: Vec<Face> = Vec::new();
+    for face in faces {
+        match made.iter_mut().find(|f| f.material == face.material) {
+            Some(into) => {
+                let base = into.vertices.len() as u32;
+                into.vertices.extend(face.vertices);
+                into.indices.extend(face.indices.iter().map(|i| i + base));
+            }
+            None => made.push(face),
+        }
+    }
+    for vertex in made.iter_mut().flat_map(|f| &mut f.vertices) {
+        vertex.weights = [1.0, 0.0, 0.0, 0.0];
+    }
+    let pelvis = *rig
+        .names
+        .get("mPelvis")
+        .ok_or_else(|| aurora_assets::AssetError::invalid("no mPelvis"))?;
+    rigged_asset(made, "mPelvis", rig.default_world_inv[pelvis])
+}
+
+/// The asset of `faces`, all four levels the same, bound to one joint.
+fn rigged_asset(faces: Vec<Face>, joint: &str, inverse: glam::Mat4) -> Result<Rigged, aurora_assets::AssetError> {
+    let mut model = model(faces);
     model.skin = Some(import_mesh::Skin {
-        names: vec!["mChest".into()],
+        names: vec![joint.into()],
         inverse_bind: vec![inverse],
         alternate_bind: Vec::new(),
         bind_shape: glam::Mat4::IDENTITY,
@@ -502,15 +601,37 @@ fn install_worn(scene: &mut crate::scene::Scene) -> Result<(), aurora_assets::As
     Ok(())
 }
 
+/// `trousers`: both copies in the scene's mesh cache, the second lightened.
+fn install_trousers(scene: &mut crate::scene::Scene) -> Result<(), aurora_assets::AssetError> {
+    let rig = scene.avatar_lib.rig.clone();
+    let (data, header, skin) = trousers_asset(&rig)?;
+    let data = Arc::new(data);
+    for id in TROUSERS {
+        scene.meshes.insert_local(id, data.clone(), header.clone(), skin.clone());
+    }
+    scene.meshes.repair_local(&TROUSERS[1]);
+    Ok(())
+}
+
 /// `worn`: the rigged knot on the chest of each of the `n` avatars of
 /// `AURORA_DEMO_CROWD` (`demo::crowd_events`).
+/// `trousers`: a pair on each, the one as uploaded on every other avatar.
 fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
-    let sculpt = SculptParams {
-        texture: WORN,
-        sculpt_type: LL_SCULPT_TYPE_MESH,
-    };
     (0..n)
         .map(|k| {
+            let (texture, colors) = if trousers() {
+                (TROUSERS[k as usize % 2], vec![[0.02, 0.02, 0.025, 1.0], [0.95, 0.95, 0.95, 1.0]])
+            } else {
+                (WORN, vec![[0.8, 0.78, 0.74, 1.0]])
+            };
+            let sculpt = SculptParams {
+                texture,
+                sculpt_type: LL_SCULPT_TYPE_MESH,
+            };
+            let mut faces = (*te(colors[0], 0, false, 0.0)).clone();
+            for (face, color) in faces.faces.iter_mut().zip(&colors) {
+                face.color = *color;
+            }
             let avatar = 100_000 + k * 64;
             let mut worn = prim(
                 avatar + WORN_SLOT,
@@ -521,7 +642,7 @@ fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
                     sculpt: Some(sculpt),
                     ..Default::default()
                 },
-                te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+                Arc::new(faces),
                 ExtraParams {
                     sculpt: Some(sculpt),
                     ..Default::default()
@@ -678,23 +799,39 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         return;
     }
     let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
-    if wearing() {
+    if wearing() || trousers() {
         let Some(n) = crate::demo::crowd_count() else {
-            log::warn!("demo lod repair: worn needs AURORA_DEMO_CROWD");
+            log::warn!("demo lod repair: worn and trousers need AURORA_DEMO_CROWD");
             return;
         };
         let start = std::time::Instant::now();
-        match install_worn(scene) {
+        let worn: &[Uuid] = if trousers() { &TROUSERS } else { &[WORN] };
+        let installed = if trousers() { install_trousers(scene) } else { install_worn(scene) };
+        match installed {
             Ok(()) => {
                 log::info!(
-                    "demo lod repair: frame {frame}, {n} avatars wearing a knot from {eye:.1?} ({:.0} ms to load)",
+                    "demo lod repair: frame {frame}, {n} avatars dressed from {eye:.1?} ({:.0} ms to load)",
                     start.elapsed().as_secs_f64() * 1e3
                 );
-                arrived(n as usize, &[WORN]);
+                arrived(n as usize, worn);
                 world.apply(NetEvent::ObjectUpdates {
                     handle: HANDLE,
                     objects: worn_objects(n),
                 });
+                if trousers() {
+                    // (over nothing, as with a mesh body: no legs, nor the
+                    // long skirt that the avatars of the crowd wear)
+                    for id in (0..n).map(crate::demo::crowd_avatar) {
+                        let avatar = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get_mut(i));
+                        let te = avatar.and_then(|avatar| avatar.te.as_mut());
+                        if let Some(faces) = te.map(|te| &mut Arc::make_mut(te).faces) {
+                            for (_, face) in faces.iter_mut().enumerate().filter(|(bake, _)| [10, 19].contains(bake)) {
+                                face.texture = crate::scene::avatar::IMG_INVISIBLE;
+                            }
+                        }
+                        world.refresh_bakes(&id);
+                    }
+                }
             }
             Err(e) => log::warn!("demo lod repair: worn: {e}"),
         }
