@@ -126,6 +126,9 @@ pub struct Editor {
     /// predates that clear and must not seed the history. Ordinary
     /// saves elsewhere do not move it.
     baseline_clear_epoch: Option<u64>,
+    /// Scope+epoch captured when the current load started, applied to
+    /// the baseline only when that load completes.
+    pub(crate) loading_clear_epoch: Option<(HistoryScope, u64)>,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -745,11 +748,10 @@ impl Editors {
         // The baseline epoch is read as the load starts: a clear landing
         // while the text loads then conservatively bars the seed, never
         // the other way round.
-        let baseline_clear_epoch = self
+        let loading_clear_epoch = self
             .history
             .current_scope()
-            .as_ref()
-            .and_then(|scope| history::History::clear_epoch_of(scope).ok());
+            .and_then(|scope| history::History::clear_epoch_of(&scope).ok().map(|epoch| (scope, epoch)));
         self.documents.push(Editor {
             target,
             inventory_owner: None,
@@ -766,7 +768,8 @@ impl Editors {
             can_edit,
             history_allowed: false,
             baseline_scope: None,
-            baseline_clear_epoch,
+            baseline_clear_epoch: None,
+            loading_clear_epoch,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -822,14 +825,42 @@ impl Editors {
                 e.tools.has_processed = source != e.tools.processed_source;
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
-                e.baseline_scope = self.history.current_scope();
+                // Apply the scope+epoch captured when this load started;
+                // without one (no scope then), fall back to the current
+                // scope with no epoch, which can never seed.
+                match e.loading_clear_epoch.take() {
+                    Some((scope, epoch)) => {
+                        e.baseline_scope = Some(scope);
+                        e.baseline_clear_epoch = Some(epoch);
+                    }
+                    None => {
+                        e.baseline_scope = self.history.current_scope();
+                        e.baseline_clear_epoch = None;
+                    }
+                }
                 e.source = source;
                 e.loaded = true;
                 e.compile_failed = false;
                 e.errors.clear();
                 e.status.clear();
             }
-            Err(reason) => e.status = reason,
+            Err(reason) => {
+                e.loading_clear_epoch = None;
+                e.status = reason;
+            }
+        }
+    }
+
+    /// Capture the scope+epoch for the load that is about to start (a
+    /// Reload): a clear during the load then bars seeding conservatively,
+    /// and never pairs one scope's epoch with another scope's baseline.
+    pub fn begin_load_clear_epoch(&mut self, target: ScriptTarget) {
+        let pair = self
+            .history
+            .current_scope()
+            .and_then(|scope| history::History::clear_epoch_of(&scope).ok().map(|epoch| (scope, epoch)));
+        if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
+            e.loading_clear_epoch = pair;
         }
     }
 

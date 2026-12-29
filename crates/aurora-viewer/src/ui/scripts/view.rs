@@ -171,6 +171,7 @@ fn run(
         Command::Reload => {
             let request = uuid::Uuid::new_v4();
             e.loading = Some(request);
+            e.loading_clear_epoch = None;
             e.loaded = false;
             e.status = aurora_i18n::tr!("common-loading-2").into();
             actions.push(Action::Reload { request, target: e.target });

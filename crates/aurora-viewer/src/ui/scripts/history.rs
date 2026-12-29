@@ -244,7 +244,10 @@ impl History {
         // if it does and a clear was waiting on it, queue that clear and
         // drain again within the same overall bound.
         if let Some((scope, token, rx)) = self.marker_pending.take() {
-            let remaining = limit.saturating_sub(started.elapsed()).min(Duration::from_secs(2));
+            // The marker thread runs independently of the writer lane, so
+            // it gets whatever is left of the exit budget — the whole
+            // wait stays within `limit` in total.
+            let remaining = limit.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 log::warn!("script history: clear marker still publishing at exit");
             } else {
@@ -1467,6 +1470,35 @@ mod tests {
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&after, target), ["submitted c"]);
         storage::clear_grid(&after, "test").unwrap();
+    }
+
+    #[test]
+    fn clear_then_reload_then_save_seeds_the_reloaded_baseline() {
+        use super::super::Editors;
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        // History is cleared elsewhere after this editor loaded; a Reload
+        // then brings in the grid's current text as the new baseline.
+        storage::clear_grid(&scope, "test").unwrap();
+        let reload = Uuid::new_v4();
+        editors.documents[0].loading = Some(reload);
+        editors.documents[0].loading_clear_epoch = None;
+        editors.documents[0].loaded = false;
+        editors.begin_load_clear_epoch(target);
+        editors.loaded(reload, target, Ok("reloaded".into()));
+        save_and_ack(&mut editors, &ctx, &scope, target, "submitted");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["submitted", "reloaded"]);
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
