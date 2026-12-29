@@ -17,16 +17,21 @@
 //! does not have yet: the rest is asked for from where it ends. It is not
 //! written any more once the record has the full size, and leaves with time;
 //! whoever wants the original asks the network for it again.
+//!
+//! One pack has the textures of every grid. The same id may be another texture on
+//! another grid: Second Life's are under keys made of their own ids, those of each
+//! other grid under keys of its own ([`Pack`]).
 
-use super::mesh_pack::key;
+use super::mesh_pack::{id_on, key};
 use super::texture_level::discard_size;
 use crate::ui::texture_library::texture_view::{Metadata, metadata};
 use aurora_assets::J2kInfo;
 use aurora_assets::j2k::{MAX_DISCARD_LEVEL, Shown};
 use aurora_j2k::workshop;
 use aurora_render::TexelFormat;
-use aurora_texture_pack::{Answer, Found, Id, New, Pack};
+use aurora_texture_pack::{Answer, Found, Id, New};
 use sha2::{Digest, Sha256};
+use std::ffi::{OsStr, OsString};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use uuid::Uuid;
 
@@ -52,6 +57,45 @@ const BY: usize = LENGTH + 4;
 const MAX_SIDE: u32 = 16_384;
 /// Flags of the head.
 const HARMED: u8 = 1;
+
+/// The pack as the store of one grid sees it. What is read for a grid keeps it: a
+/// decode or a write that ends once another grid has taken its place still goes
+/// under the keys of its own.
+pub struct Pack {
+    shared: Arc<aurora_texture_pack::Pack>,
+    /// `cache::other_grid` of the store.
+    grid: Option<OsString>,
+}
+
+impl Pack {
+    pub fn new(shared: Arc<aurora_texture_pack::Pack>, grid: Option<&OsStr>) -> Pack {
+        Pack {
+            shared,
+            grid: grid.map(OsStr::to_owned),
+        }
+    }
+
+    /// The same pack for the store of another grid.
+    pub fn on(&self, grid: Option<&OsStr>) -> Pack {
+        Pack::new(self.shared.clone(), grid)
+    }
+
+    fn record_key(&self, id: &Uuid) -> Id {
+        key(&id_on(self.grid.as_deref(), id), KIND << 8 | u32::from(VERSION))
+    }
+
+    fn file_key(&self, id: &Uuid) -> Id {
+        key(&id_on(self.grid.as_deref(), id), FILE << 8)
+    }
+}
+
+impl std::ops::Deref for Pack {
+    type Target = aurora_texture_pack::Pack;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
+}
 
 /// What is known of a record without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,18 +133,10 @@ pub enum Missed {
 #[derive(Debug)]
 pub struct NotYet;
 
-fn record_key(id: &Uuid) -> Id {
-    key(id, KIND << 8 | u32::from(VERSION))
-}
-
-fn file_key(id: &Uuid) -> Id {
-    key(id, FILE << 8)
-}
-
 /// The record of a texture, from memory alone. `rejected` are the digests of
 /// JPEG 2000 bytes that turned out bad: what came of them is not used.
 pub fn ask(pack: &Arc<Pack>, id: &Uuid, rejected: &[[u8; 32]]) -> Result<Option<Kept>, NotYet> {
-    match pack.ask(&record_key(id)) {
+    match pack.ask(&pack.record_key(id)) {
         Answer::Here(found) => Ok(Kept::of(pack, id, found, rejected)),
         Answer::Absent => Ok(None),
         Answer::Unknown => Err(NotYet),
@@ -110,7 +146,7 @@ pub fn ask(pack: &Arc<Pack>, id: &Uuid, rejected: &[[u8; 32]]) -> Result<Option<
 /// The same, for what works on the pixels of a texture (windows, bakes, bump
 /// maps). On a worker: it may wait for the pack's index.
 pub fn find(pack: &Arc<Pack>, id: &Uuid, rejected: &[[u8; 32]]) -> Option<Kept> {
-    Kept::of(pack, id, pack.find(&record_key(id))?, rejected)
+    Kept::of(pack, id, pack.find(&pack.record_key(id))?, rejected)
 }
 
 /// What the pack has of a texture.
@@ -139,7 +175,7 @@ impl Has {
 
 /// For each of these textures, in order and from memory alone.
 pub fn has(pack: &Pack, ids: &[Uuid]) -> Vec<Result<Has, NotYet>> {
-    let keys: Vec<Id> = ids.iter().flat_map(|id| [record_key(id), file_key(id)]).collect();
+    let keys: Vec<Id> = ids.iter().flat_map(|id| [pack.record_key(id), pack.file_key(id)]).collect();
     let found = |answer: &Answer| match answer {
         Answer::Here(found) => Ok(Some(found.clone())),
         Answer::Absent => Ok(None),
@@ -157,7 +193,7 @@ pub fn has(pack: &Pack, ids: &[Uuid]) -> Vec<Result<Has, NotYet>> {
 
 /// Whether bytes of the file of a texture may be there, from memory alone.
 pub fn may_have_file(pack: &Pack, id: &Uuid) -> bool {
-    !matches!(pack.ask(&file_key(id)), Answer::Absent)
+    !matches!(pack.ask(&pack.file_key(id)), Answer::Absent)
 }
 
 /// What a file says: its bytes, and whether they are all of them.
@@ -168,7 +204,7 @@ fn bytes_of(file: &Found) -> Option<(usize, bool)> {
 /// The file of a texture, or its first bytes, and whether they are all of
 /// them. On a worker: it reads the disk.
 pub fn file(pack: &Pack, id: &Uuid) -> Option<(Vec<u8>, bool)> {
-    let found = pack.find(&file_key(id))?;
+    let found = pack.find(&pack.file_key(id))?;
     let (_, whole) = bytes_of(&found)?;
     let bytes = found.read(..).ok()?;
     crate::disk_io::read(crate::disk_io::Origin::Textures, bytes.len());
@@ -179,7 +215,7 @@ pub fn file(pack: &Pack, id: &Uuid) -> Option<(Vec<u8>, bool)> {
 /// (`rejected` as in [`ask`]). Those that were go, and they alone: another
 /// viewer may put good ones there meanwhile. On a worker.
 pub fn has_good_file(pack: &Pack, id: &Uuid, rejected: &[[u8; 32]]) -> bool {
-    let Some(found) = pack.find(&file_key(id)).filter(|found| bytes_of(found).is_some()) else {
+    let Some(found) = pack.find(&pack.file_key(id)).filter(|found| bytes_of(found).is_some()) else {
         return false;
     };
     let Ok(bytes) = found.read(..) else { return false };
@@ -210,7 +246,7 @@ pub fn keep_file(pack: &Pack, id: &Uuid, bytes: &Arc<Vec<u8>>, whole: bool, reje
     }
     let size = bytes.len() as u32;
     let new = New {
-        id: file_key(id),
+        id: pack.file_key(id),
         kind: FILE,
         grade: size.min(WHOLE - 1) | if whole { WHOLE } else { 0 },
         meta: &[],
@@ -221,11 +257,11 @@ pub fn keep_file(pack: &Pack, id: &Uuid, bytes: &Arc<Vec<u8>>, whole: bool, reje
 }
 
 pub fn forget_file(pack: &Pack, id: &Uuid) {
-    pack.forget(&file_key(id));
+    pack.forget(&pack.file_key(id));
 }
 
 pub fn forget_record(pack: &Pack, id: &Uuid) {
-    pack.forget(&record_key(id));
+    pack.forget(&pack.record_key(id));
 }
 
 /// Held by a decode from before the frame can have its result until its record
@@ -248,7 +284,7 @@ pub fn forget(pack: &Pack, id: &Uuid) {
 /// Takes out the record of a texture when it came of rejected bytes. On a
 /// worker.
 pub fn forget_rejected(pack: &Pack, id: &Uuid, rejected: &[[u8; 32]]) {
-    if let Some(record) = pack.find(&record_key(id)).filter(|record| known(record, rejected).is_none()) {
+    if let Some(record) = pack.find(&pack.record_key(id)).filter(|record| known(record, rejected).is_none()) {
         record.forget();
     }
 }
@@ -261,14 +297,14 @@ fn grade(finest: u8) -> u32 {
 /// Whether a decode of the level `discard` is to give a record: none as good
 /// is there, and the disk keeps up.
 pub fn wants(pack: &Pack, id: &Uuid, discard: u8) -> bool {
-    if let Answer::Here(found) = pack.ask(&record_key(id))
+    if let Answer::Here(found) = pack.ask(&pack.record_key(id))
         && known(&found, &[]).is_none()
     {
         // (whatever its grade, it would have this texture decoded at each
         // visit)
         found.forget();
     }
-    pack.wants(&record_key(id), grade(discard))
+    pack.wants(&pack.record_key(id), grade(discard))
 }
 
 /// Gives the pack what a decode read in the file `source`. False: it has as
@@ -284,7 +320,7 @@ pub fn write(pack: &Pack, id: &Uuid, head: &Head, source: &[u8], record: worksho
         sizes.push(size as u32);
     }
     let new = New {
-        id: record_key(id),
+        id: pack.record_key(id),
         kind: KIND,
         grade: grade(head.finest),
         meta: &head.written(source),
@@ -409,7 +445,7 @@ impl Kept {
     pub fn read(&self, level: u8) -> Result<workshop::Bytes, Missed> {
         let Ok(lent) = self.found.read(0..=self.head.last_part(level)) else {
             // (the pack itself forgets what is damaged)
-            if self.pack.find(&record_key(&self.id)).is_some() {
+            if self.pack.find(&self.pack.record_key(&self.id)).is_some() {
                 return Err(Missed::Silence);
             }
             self.warn();
@@ -457,6 +493,11 @@ pub use super::mesh_pack::Bench;
 /// What the tests do with the textures of a pack.
 #[cfg(test)]
 impl Bench {
+    /// The pack as Second Life's store sees it.
+    pub fn textures(&self) -> Arc<Pack> {
+        Arc::new(Pack::new(self.pack(), None))
+    }
+
     /// Puts a record of the level `discard` of `file` in the pack in place of
     /// the one that it had.
     pub fn keep(&self, id: Uuid, file: &[u8], discard: u8, harmed: bool) {
@@ -471,7 +512,7 @@ impl Bench {
 
     /// The same, which the pack's thread has still to write.
     pub fn gives(&self, id: Uuid, file: &[u8], (discard, harmed): (u8, bool), source: &[u8]) {
-        let pack = self.pack();
+        let pack = self.textures();
         self.settle();
         forget_record(&pack, &id);
         let (record, head) = record(file, discard, harmed);
@@ -481,7 +522,7 @@ impl Bench {
     /// Puts the first bytes of a file there, or all of them, in place of what
     /// it had.
     pub fn keep_file(&self, id: Uuid, bytes: &[u8], whole: bool) {
-        let pack = self.pack();
+        let pack = self.textures();
         forget_file(&pack, &id);
         assert!(keep_file(&pack, &id, &Arc::new(bytes.to_vec()), whole, &[]));
         self.written();
@@ -489,12 +530,12 @@ impl Bench {
 
     /// Its file, as the disk has it.
     pub fn file(&self, id: Uuid) -> Option<(Vec<u8>, bool)> {
-        file(&self.pack(), &id)
+        file(&self.textures(), &id)
     }
 
     /// Puts a record there whose bytes are not a texture.
     pub fn damage(&self, id: Uuid, file: &[u8], discard: u8) {
-        let pack = self.pack();
+        let pack = self.textures();
         let head = Head {
             info: aurora_assets::j2k_info(file).expect("headers"),
             finest: discard,
@@ -520,7 +561,7 @@ impl Bench {
     /// a test that plays a single one waits here first.
     pub fn written(&self) {
         self.settle();
-        assert!(self.pack().flush(std::time::Duration::from_secs(60)));
+        assert!(self.textures().flush(std::time::Duration::from_secs(60)));
     }
 
     /// The record of a texture, if it has one that can be used.
@@ -535,7 +576,7 @@ impl Bench {
         loop {
             // (it does not wait for the thread that writes: it says that it
             // does not know)
-            match ask(&self.pack(), &id, rejected) {
+            match ask(&self.textures(), &id, rejected) {
                 Ok(kept) => return kept,
                 Err(NotYet) => assert!(std::time::Instant::now() < until, "the pack never answers"),
             }
@@ -564,7 +605,7 @@ fn record(file: &[u8], discard: u8, harmed: bool) -> (workshop::Record, Head) {
 fn put(pack: &Pack, id: Uuid, (kind, grade): (u32, u32), meta: &[u8], sizes: &[u32]) {
     let bytes: usize = sizes.iter().map(|size| *size as usize).sum();
     let new = New {
-        id: record_key(&id),
+        id: pack.record_key(&id),
         kind,
         grade,
         meta,
@@ -579,7 +620,7 @@ mod tests {
 
     fn in_a_pack(test: impl FnOnce(&Bench, &Arc<Pack>)) {
         let bench = Bench::new();
-        test(&bench, &bench.pack());
+        test(&bench, &bench.textures());
     }
 
     fn file(w: u32, h: u32, components: u8) -> Vec<u8> {
@@ -877,7 +918,7 @@ mod tests {
             let id = Uuid::from_u128(20);
             let [bad, good] = [1u8, 2].map(|value| Arc::new(vec![value; 500]));
             bench.keep_file(id, &bad, true);
-            let looked_at = pack.find(&file_key(&id)).expect("it is there");
+            let looked_at = pack.find(&pack.file_key(&id)).expect("it is there");
             // (another viewer puts good bytes there meanwhile)
             bench.keep_file(id, &good, true);
             looked_at.forget();
@@ -921,6 +962,38 @@ mod tests {
             assert_eq!(there(), (Some(0), Some((100, false))));
             forget(pack, &id);
             assert_eq!(there(), (None, None));
+        });
+    }
+
+    /// The same id may be another texture on another grid (#7068).
+    #[test]
+    fn each_grid_has_its_own_textures_in_the_pack() {
+        in_a_pack(|bench, pack| {
+            let id = Uuid::from_u128(20);
+            let grids = [None, Some("a"), Some("b")].map(|grid| Arc::new(pack.on(grid.map(OsStr::new))));
+            let files = [16, 32, 64].map(|side| file(side, side, 3));
+            for (n, (grid, file)) in grids.iter().zip(&files).enumerate() {
+                assert!(!may_have_file(grid, &id) && find(grid, &id, &[]).is_none(), "{n}");
+                let (record, head) = record(file, 0, false);
+                assert!(write(grid, &id, &head, file, record), "{n}");
+                assert!(keep_file(grid, &id, &Arc::new(file.clone()), true, &[]), "{n}");
+                bench.written();
+            }
+            for (n, (grid, side)) in grids.iter().zip([16, 32, 64]).enumerate() {
+                let kept = find(grid, &id, &[]).expect("a record");
+                assert_eq!(kept.shown(0).map(|shown| (shown.width, shown.height)), Some((side, side)), "{n}");
+                assert_eq!(super::file(grid, &id), Some((files[n].clone(), true)), "{n}");
+                assert_eq!(answer_of(grid, &[id]).file, Some((files[n].len(), true)), "{n}");
+            }
+            // (what one forgets, or finds damaged, is there still for the others)
+            forget(&grids[1], &id);
+            find(&grids[2], &id, &[]).expect("a record").lose();
+            bench.written();
+            let there = |grid: &Arc<Pack>| (find(grid, &id, &[]).is_some(), super::file(grid, &id).is_some());
+            assert_eq!(
+                [0, 1, 2].map(|n: usize| there(&grids[n])),
+                [(true, true), (false, false), (false, true)]
+            );
         });
     }
 

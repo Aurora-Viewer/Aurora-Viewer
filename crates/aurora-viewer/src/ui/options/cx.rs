@@ -220,6 +220,14 @@ pub(super) use {field, fields};
 /// as people type a setting's name. The menus' search folds the same way
 /// (`ui::menu`).
 pub(crate) fn fold(text: &str) -> String {
+    // most names, and thousands of them in Command Search
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    fold_letters(text)
+}
+
+fn fold_letters(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         // full-width Latin, as an East Asian input method types it
@@ -1705,6 +1713,14 @@ mod tests {
         assert_eq!(&label[a..b], "Écume");
         assert_eq!(found_in("Bulles", &w), None);
         assert_eq!(found_in("Nombre", &words("ombre")), None);
+    }
+
+    /// A plain name takes the short way to what the long one makes of it.
+    #[test]
+    fn a_plain_name_folds_as_any_other() {
+        let all: String = (0..128u8).map(char::from).collect();
+        assert_eq!(fold(&all), fold_letters(&all));
+        assert_eq!(fold("Écume 2 RIVAGES"), "ecume 2 rivages");
     }
 
     /// An untitled group draws no title bar and leaves no space after it; a

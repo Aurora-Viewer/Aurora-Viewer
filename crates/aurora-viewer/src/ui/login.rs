@@ -194,6 +194,10 @@ pub struct LoginForm {
     /// The id of that button, as last drawn: while it has the keyboard
     /// focus, Enter presses it and does not log in (`credentials_form`).
     pub store_retry_button: Option<egui::Id>,
+    /// Where the password and code fields were last drawn, each with its eye
+    /// and its switch, top to bottom: in the password window, Enter logs in
+    /// from there (`credentials_form`).
+    pub enter_rows: Vec<egui::Rangef>,
     /// The saves of the passwords typed for the logins, until the store
     /// answers (`credentials::store`): their ids and accounts.
     pub store_saves: Vec<(u64, (String, String))>,
