@@ -12,7 +12,9 @@
       usual reply there is a thank you;
     - the comment is the reporter's own, and the reporter is not of the team
       (the team has the Reopen button);
-    - someone else closed it: whoever closes their own issue can reopen it;
+    - someone of the team closed it: whoever closes their own issue can
+      reopen it, and Crash triage falls back to "not planned" for a
+      duplicate;
     - this workflow never reopened it before: when the team closes it again,
       that stands, and no exchange of replies can loop.
 
@@ -68,6 +70,7 @@ function Get-Refusal($Row, [string]$Association, [datetime]$Written) {
     if ($Row.state_reason -ne 'not_planned') { return "it was closed as $($Row.state_reason), not as not_planned" }
     if ($Association -in 'OWNER', 'MEMBER', 'COLLABORATOR') { return 'its reporter is of the team, and can reopen it' }
     if ($Row.closed_by -and $Row.closed_by.id -eq $Row.user.id) { return 'its reporter closed it, and can reopen it' }
+    if ($Row.closed_by -and $Row.closed_by.type -eq 'Bot') { return 'a workflow closed it, as a duplicate' }
     if ((ConvertTo-Utc $Row.closed_at) -gt $Written) { return 'it was closed after the comment' }
     # @csv: no quotes in the filter, which Windows PowerShell 5.1 would drop
     $events = @(Invoke-Gh api "repos/$repo/issues/$($Row.number)/events?per_page=100" --paginate --jq '.[] | [.event, .actor.login] | @csv')

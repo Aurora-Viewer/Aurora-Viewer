@@ -34,7 +34,7 @@ function global:gh {
 # noon. $Set replaces some of its fields.
 function New-Issue($Set) {
     $row = @{ number = 7; state = 'closed'; state_reason = 'not_planned'; closed_at = '2026-12-01T12:00:00Z'
-        user = @{ id = 1; login = 'reporter' }; closed_by = @{ id = 2; login = 'maintainer' }; author_association = 'NONE' }
+        user = @{ id = 1; login = 'reporter' }; closed_by = @{ id = 2; login = 'maintainer'; type = 'User' }; author_association = 'NONE' }
     if ($Set) { foreach ($k in $Set.Keys) { $row[$k] = $Set[$k] } }
     $row
 }
@@ -81,6 +81,7 @@ try {
             @('a pull request', @{ Then = @{ pull_request = @{ url = 'x' } } }, 'issue'),
             @('a reporter of the team', @{ Association = 'MEMBER' }, 'issue'),
             @('the reporter closed it', @{ Then = @{ closed_by = @{ id = 1 } } }, 'issue'),
+            @('Crash triage closed it', @{ Then = @{ closed_by = @{ id = 4; type = 'Bot' } } }, 'issue'),
             @('closed again after the comment', @{ Now = @{ closed_at = '2026-12-02T08:00:05Z' } }, 'issue'),
             @('reopened by the workflow before', @{ Events = '"reopened","github-actions[bot]"' }, 'issue events'),
             @('GitHub refuses to reopen it', @{ ReopenFails = $true }, 'issue events reopen', -1)
