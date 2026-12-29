@@ -112,8 +112,7 @@ fn escaped(url: &str) -> Option<String> {
 }
 
 /// The links whose hand-over to the system has not ended: [`launch_url`] on
-/// Windows, and on Linux without `xdg-open` (a program once started outlives
-/// the viewer).
+/// Windows and on Linux (a program once started outlives the viewer).
 static HANDING_OVER: AtomicUsize = AtomicUsize::new(0);
 
 /// Waits, `limit` at most, for the links just clicked to reach the system:
@@ -184,31 +183,33 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 /// not installed (docs/LINUX.md does not ask for xdg-utils), the reference
 /// viewers open nothing; Aurora's links had GLib's `gio open` and `BROWSER`
 /// before (the `webbrowser` crate), so a minimal desktop keeps its browser
-/// ([`open_without_xdg`]).
+/// ([`open_without_xdg`]). On a thread of its own: starting a program can wait
+/// for another one being started (`aurora_child`), and `gio` is waited for;
+/// the frame waits for neither.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    match spawn_launcher(Command::new("xdg-open").arg(url)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        other => return other,
-    }
     let url = url.to_owned();
     HANDING_OVER.fetch_add(1, Ordering::AcqRel);
-    // on a thread of its own: `gio` is waited for
     let started = std::thread::Builder::new().name("aurora-open-url".into()).spawn(move || {
-        let browser = std::env::var("BROWSER").unwrap_or_default();
-        let opened = open_without_xdg(&url, &browser, |program, args, wait| {
-            let mut command = Command::new(program);
-            command.args(args);
-            if !wait {
-                return spawn_launcher(&mut command);
+        let opened = match spawn_launcher(Command::new("xdg-open").arg(&url)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let browser = std::env::var("BROWSER").unwrap_or_default();
+                open_without_xdg(&url, &browser, |program, args, wait| {
+                    let mut command = Command::new(program);
+                    command.args(args);
+                    if !wait {
+                        return spawn_launcher(&mut command);
+                    }
+                    let status = aurora_child::status(&mut command)?;
+                    if status.success() {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::other(status.to_string()))
+                    }
+                })
             }
-            let status = aurora_child::status(&mut command)?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err(std::io::Error::other(status.to_string()))
-            }
-        });
+            other => other,
+        };
         if let Err(e) = opened {
             log::warn!("open: the system browser could not be started ({e})");
         }
@@ -227,19 +228,20 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 /// ends at once, and fails where no browser is set for links, often the case
 /// of a desktop that relies on `BROWSER`; a browser runs until it is closed.
 /// The next one after any that cannot start or fails, the last error when
-/// none is left.
+/// none is left. The log never names a `BROWSER` program: a `%s` in its first
+/// word makes the link a part of it.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn open_without_xdg(url: &str, browser: &str, mut run: impl FnMut(&str, &[String], bool) -> std::io::Result<()>) -> std::io::Result<()> {
-    let gio = ("gio".to_owned(), vec!["open".to_owned(), url.to_owned()], true);
+    let gio = ("gio", "gio".to_owned(), vec!["open".to_owned(), url.to_owned()], true);
     let browsers = browser_commands(browser, url)
         .into_iter()
-        .map(|(program, args)| (program, args, false));
+        .map(|(program, args)| ("a browser of BROWSER", program, args, false));
     let mut last = std::io::Error::from(std::io::ErrorKind::NotFound);
-    for (program, args, wait) in std::iter::once(gio).chain(browsers) {
+    for (name, program, args, wait) in std::iter::once(gio).chain(browsers) {
         match run(&program, &args, wait) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                log::warn!("open: {program} did not open the link ({e})");
+                log::warn!("open: {name} did not open the link ({e})");
                 last = e;
             }
         }
