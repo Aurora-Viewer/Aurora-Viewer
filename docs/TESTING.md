@@ -9922,6 +9922,13 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   paid flows (`texture`, `sound-confirm`…) still ask. The confirmation only
   shows for a free upload when it has destination folders to create, without
   a price line.
+- **`AURORA_DEMO_IMPORTS=texture-short|mesh-short`** opens the same flows with
+  a balance of L$5, less than any upload costs. "Upload all" is greyed and
+  the footer says "Your balance is insufficient for this import." beside the
+  price; right-click the file and untick "Include in the upload": the
+  sentence goes away. A mesh has no price before Calculate price: the
+  sentence comes with it, and stands over the price once the preview is
+  expanded.
 - **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
   runs the toolbar's "Import textures" on two copies of the demo image, at
   L$10 each or free (`-free`), with no import window. `quick-texture` asks
