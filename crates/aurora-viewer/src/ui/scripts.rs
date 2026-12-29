@@ -1732,7 +1732,23 @@ mod tests {
             settle(&ctx, &mut editors);
             let parent = ctx.memory(|m| m.area_rect(egui::Id::unique(window(target)))).unwrap();
             let search = ctx.memory(|m| m.area_rect(egui::Id::unique(dialogs::Search::WINDOW))).unwrap();
-            assert!(search.width() < 420.0, "compact default: {search:?}");
+            // wider only for the row of the two options, up to the end of its last word
+            let options_end = frame(&ctx, &mut editors, vec![])
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("script-search-up") => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).right())
+                    }
+                    _ => None,
+                })
+                .next_back()
+                .expect("the option");
+            let inside = search.right() - super::super::widgets::floater_chrome(&ctx).x / 2.0;
+            assert!(
+                search.width() < 420.0 || (options_end - inside).abs() < 1.0,
+                "compact default: {search:?}, the options end at {options_end}"
+            );
             let expected = if parent.right() + search.width() <= 1600.0 {
                 parent.right_top()
             } else if parent.left() >= search.width() {
