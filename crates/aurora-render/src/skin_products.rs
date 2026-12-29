@@ -386,7 +386,11 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    // The merge queue has Metal on macOS and WARP on Windows. The
+    // headless Linux job has no guaranteed adapter. There the harness
+    // reports this test as ignored unless explicitly requested.
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires a wgpu adapter, run with --include-ignored")]
     fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
         use crate::blend_tests::{evaluate, shader_function};
         // Keep the previous summation and normalisation as a GPU reference.
@@ -457,7 +461,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         for pattern in 0..steps.len().pow(4) {
             cases.push(std::array::from_fn(|i| f32::from(steps[(pattern >> (3 * i)) & 7]) / 65535.0));
         }
-        let Some(results) = evaluate(&source, &cases) else { return };
+        let results = evaluate(&source, &cases).expect("the joint matrix comparison requires a wgpu adapter");
         assert_eq!(results.len(), cases.len());
         for (case, passed) in cases.iter().zip(results) {
             assert_ne!(passed, -1.0, "non-finite joint matrix for weights {case:?}");
