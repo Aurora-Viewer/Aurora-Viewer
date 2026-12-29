@@ -135,6 +135,10 @@ impl App {
             } else {
                 None
             };
+        if self.director_filming() || !self.world.photo_isolation.mode.uses_list() || (!self.snapshots.vf.isolate && !self.panels.director)
+        {
+            self.world.photo_isolation.list_hover = None;
+        }
         // the names of the objects listed or under the pointer
         let wanted: Vec<Uuid> = self
             .world
@@ -260,6 +264,7 @@ impl App {
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).
     pub(super) fn photo_isolate_out(&mut self, o: Isolate, ppp: f32) {
+        let filming = self.director_filming();
         let iso = &mut self.world.photo_isolation;
         match o {
             Isolate::Mode(mode) => {
@@ -268,9 +273,15 @@ impl App {
                 iso.set_picking(mode.uses_list() && iso.listed().is_empty());
             }
             Isolate::Picking(on) => iso.set_picking(on),
-            Isolate::Remove(id) => iso.remove(&id),
+            Isolate::Remove(id) => {
+                if iso.list_hover == Some(id) {
+                    iso.list_hover = None;
+                }
+                iso.remove(&id);
+            }
             Isolate::Clear => {
                 iso.clear();
+                iso.list_hover = None;
                 self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
                 if matches!(self.snapshots.isolate_point, Some((_, Pick::Toggle(_, _)))) {
                     self.snapshots.isolate_point = None;
@@ -296,6 +307,13 @@ impl App {
                 }
                 self.snapshots.isolate_hover = None;
                 iso.hover = None;
+            }
+            Isolate::ListHover(id) => {
+                iso.list_hover = if !filming && iso.open && iso.mode.uses_list() {
+                    id.filter(|id| iso.listed().contains(id))
+                } else {
+                    None
+                };
             }
         }
     }

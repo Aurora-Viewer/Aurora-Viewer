@@ -78,6 +78,9 @@ pub struct Isolation {
     /// Root currently hovered while picking in `Mode::Chosen` or
     /// `Mode::Excluded` (drawn with a thinner outline in the scene).
     pub hover: Option<Uuid>,
+    /// Root currently hovered in the Show / Hide or Director list (outlined in
+    /// the scene, including as a ghost outline when hidden in `Mode::Excluded`).
+    pub list_hover: Option<Uuid>,
     /// Choosing in the scene: everything is drawn, with listed items outlined
     /// and the hovered target drawn with a thinner outline until Done is
     /// pressed.
@@ -104,6 +107,7 @@ impl Default for Isolation {
             transparent: true,
             hide_own: false,
             hover: None,
+            list_hover: None,
             picking: false,
             open: false,
             version: 0,
@@ -241,6 +245,7 @@ impl Isolation {
             let applied = self.applied();
             self.mode = mode;
             self.hover = None;
+            self.list_hover = None;
             if applied || self.applied() {
                 self.bump();
             }
@@ -292,6 +297,7 @@ impl Isolation {
             self.open = open;
             self.picking = false;
             self.hover = None;
+            self.list_hover = None;
             if applied != self.applied() {
                 self.bump();
             }
@@ -299,6 +305,9 @@ impl Isolation {
     }
 
     fn choice_changed(&mut self) {
+        if self.list_hover.is_some_and(|id| !self.listed().contains(&id)) {
+            self.list_hover = None;
+        }
         if self.applied() && self.mode.uses_list() {
             self.bump();
         }

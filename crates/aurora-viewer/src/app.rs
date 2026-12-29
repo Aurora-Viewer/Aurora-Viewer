@@ -15763,7 +15763,7 @@ impl App {
             selection_color: egui::Rgba::from(if self.imports.local_status.revealing() {
                 self.palette.warn
             } else if self.world.photo_isolation.open
-                && self.world.photo_isolation.picking
+                && (self.world.photo_isolation.picking || self.world.photo_isolation.list_hover.is_some())
                 && self.world.photo_isolation.mode == crate::snapshot::isolate::Mode::Excluded
             {
                 self.palette.danger

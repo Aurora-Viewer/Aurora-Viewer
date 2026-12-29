@@ -809,20 +809,30 @@ fn isolate_section(
         } else {
             aurora_i18n::tr!("photo-isolate-remove")
         };
+        let mut hovered = None;
         for row in rows {
-            ui.horizontal(|ui| {
+            let row_res = ui.horizontal(|ui| {
                 if widgets::icon_button(ui, p, "x", remove_tip, true) {
                     out.push(Isolate::Remove(row.id));
                 }
                 ui.add(egui::Label::new(RichText::new(&row.name).size(12.5).color(p.ink)).truncate());
             });
+            if row_res.response.contains_pointer() {
+                hovered = Some(row.id);
+            }
+        }
+        let prev_id = ui.scope_id().with("director_isolate_list_hover");
+        let prev = ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten();
+        if hovered != prev {
+            ui.data_mut(|d| d.insert_temp(prev_id, hovered));
+            out.push(Isolate::ListHover(hovered));
         }
         let (glyph, label, kind) = if iso.picking {
             ("check", aurora_i18n::tr!("photo-isolate-pick-done"), ActionKind::Primary)
         } else if excluded {
-            ("pointer-filled", aurora_i18n::tr!("photo-isolate-excluded-pick"), ActionKind::Flat)
+            ("", aurora_i18n::tr!("photo-isolate-excluded-pick"), ActionKind::Flat)
         } else {
-            ("pointer-filled", aurora_i18n::tr!("photo-isolate-only-pick"), ActionKind::Flat)
+            ("", aurora_i18n::tr!("photo-isolate-only-pick"), ActionKind::Flat)
         };
         let gap = ui.spacing().item_spacing.x;
         let half = ((ui.available_width() - gap) * 0.5).max(0.0);

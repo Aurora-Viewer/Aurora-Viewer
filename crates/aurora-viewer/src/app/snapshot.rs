@@ -1886,6 +1886,7 @@ impl App {
         if !purpose.quiet() {
             self.world.photo_isolation.set_picking(false);
         }
+        self.world.photo_isolation.list_hover = None;
         self.snapshots.gpu_cost.new_photo();
         let (interface, huds) = self.photo_overlays(full, window, outfit);
         let tiles = self.photo_tiles(renderer, size, interface || huds);

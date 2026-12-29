@@ -580,6 +580,7 @@ impl App {
         } else {
             Recording::start(sink, size, fps, out.clone())
         };
+        self.world.photo_isolation.list_hover = None;
         if self.world.photo_isolation.picking {
             self.world.photo_isolation.set_picking(false);
             self.world.photo_isolation.hover = None;

@@ -29,6 +29,8 @@ pub enum Isolate {
     Hover(Pos2),
     /// Pointer left the pickable scene area.
     HoverNone,
+    /// Pointer hovered over (or left) a row in the Show / Hide list.
+    ListHover(Option<uuid::Uuid>),
 }
 
 /// A row of the list: what is chosen.
@@ -47,6 +49,7 @@ impl Viewfinder {
             if side_panel::title(ui, p, aurora_i18n::tr!("photo-show-hide")) {
                 self.isolate = false;
                 out.push(Out::Isolate(Isolate::Picking(false)));
+                out.push(Out::Isolate(Isolate::ListHover(None)));
             }
             ui.add_space(6.0);
             side_panel::page(ui, screen, "vf_isolate", 0.0, &mut |ui| {
@@ -83,9 +86,9 @@ impl Viewfinder {
                     let (glyph, label) = if iso.picking {
                         ("check", aurora_i18n::tr!("photo-isolate-pick-done"))
                     } else if iso.mode == Mode::Excluded {
-                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-excluded-pick"))
+                        ("", aurora_i18n::tr!("photo-isolate-excluded-pick"))
                     } else {
-                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-only-pick"))
+                        ("", aurora_i18n::tr!("photo-isolate-only-pick"))
                     };
                     let kind = if iso.picking {
                         widgets::ActionKind::Primary
@@ -145,6 +148,7 @@ impl Viewfinder {
     /// What is chosen, a row each with its cross.
     fn isolate_list(&mut self, ui: &mut egui::Ui, p: &Palette, f: &Frame, out: &mut Vec<Out>) {
         let excluded = f.isolation.mode == Mode::Excluded;
+        let mut hovered = None;
         if f.isolate_rows.is_empty() {
             let empty = if excluded {
                 aurora_i18n::tr!("photo-isolate-excluded-none")
@@ -152,34 +156,43 @@ impl Viewfinder {
                 aurora_i18n::tr!("photo-isolate-only-none")
             };
             ui.label(egui::RichText::new(empty).size(12.0).color(p.muted));
-            return;
-        }
-        let remove_tip = if excluded {
-            aurora_i18n::tr!("photo-isolate-excluded-restore")
         } else {
-            aurora_i18n::tr!("photo-isolate-remove")
-        };
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .id_salt("vf_isolate_list")
-            .max_height(170.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for row in f.isolate_rows {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
-                        let cross = 26.0;
-                        let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
-                        ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.set_min_width(room);
-                            ui.add(egui::Label::new(egui::RichText::new(&row.name).size(12.5).color(p.ink)).truncate());
+            let remove_tip = if excluded {
+                aurora_i18n::tr!("photo-isolate-excluded-restore")
+            } else {
+                aurora_i18n::tr!("photo-isolate-remove")
+            };
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .id_salt("vf_isolate_list")
+                .max_height(170.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for row in f.isolate_rows {
+                        let row_res = ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
+                            let cross = 26.0;
+                            let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
+                            ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.set_min_width(room);
+                                ui.add(egui::Label::new(egui::RichText::new(&row.name).size(12.5).color(p.ink)).truncate());
+                            });
+                            if widgets::icon_button(ui, p, "x", remove_tip, true) {
+                                out.push(Out::Isolate(Isolate::Remove(row.id)));
+                            }
                         });
-                        if widgets::icon_button(ui, p, "x", remove_tip, true) {
-                            out.push(Out::Isolate(Isolate::Remove(row.id)));
+                        if row_res.response.contains_pointer() {
+                            hovered = Some(row.id);
                         }
-                    });
-                }
-            });
+                    }
+                });
+        }
+        let prev_id = ui.scope_id().with("vf_isolate_list_hover");
+        let prev = ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten();
+        if hovered != prev {
+            ui.data_mut(|d| d.insert_temp(prev_id, hovered));
+            out.push(Out::Isolate(Isolate::ListHover(hovered)));
+        }
     }
 
     /// Choosing over the photo's frame: the pointer names what is under it,

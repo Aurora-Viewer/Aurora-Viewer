@@ -4436,6 +4436,28 @@ impl Scene {
                     }
                 }
             }
+        } else if iso.open
+            && iso.mode.uses_list()
+            && let Some(root) = iso
+                .list_hover
+                .filter(|id| iso.listed().contains(id))
+                .and_then(|id| world.objects.index_of_uuid(&id))
+        {
+            let mut stack = vec![root];
+            while let Some(idx) = stack.pop() {
+                if self.photo_marks.insert(idx)
+                    && let Some(o) = world.objects.get(idx)
+                {
+                    stack.extend(
+                        world
+                            .objects
+                            .children_of(&o.key)
+                            .iter()
+                            .copied()
+                            .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                    );
+                }
+            }
         }
     }
 
@@ -7722,6 +7744,16 @@ impl Scene {
                     let px = texture_importance::texture_pixels(view, g.center, g.radius, false);
                     for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
                         note_face_usage(&mut l.usage, f, px, false, face_owner);
+                    }
+                }
+                // Hovering an excluded item in the Show / Hide list previews
+                // its silhouette without drawing its shaded faces.
+                if photo_marks.contains(&idx) {
+                    let (sc, sr) = g.sphere();
+                    if view.sphere_visible(sc, sr) {
+                        for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
+                            l.select_faces.push(f.cmd.with_bounds(sc, sr));
+                        }
                     }
                 }
                 return;
