@@ -78,7 +78,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: 
     });
 }
 
-fn copy_actions(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) {
+fn copy_actions(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     if super::super::common::icon_button(
         ui,
         p,
@@ -299,7 +299,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 ui.available_width(),
                 !water && has_alpha && opaque,
             ) {
-                tool.edit_legacy(env, world, sel, |m| m.diffuse_alpha_mode = value);
+                tool.set_alpha_mode(env, world, sel, value);
             }
         },
     );

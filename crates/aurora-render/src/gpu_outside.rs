@@ -3,7 +3,7 @@
 //! The frame's timestamps (`GpuTimer`, renderer.rs) run from its first pass
 //! to the end of its post passes: that is `gpu` in the profile. What the
 //! GPU runs before and after them is not in it: the streamed copies of the
-//! upload encoder, first in the frame's submit; the interface, its glass and
+//! upload encoder, just before the frame's submit; the interface, its glass and
 //! frame generation, after the post passes; and between two frames the
 //! presentation, the journal's writes and its own submits (a buffer grown),
 //! and whatever the driver puts on the queue (video memory made resident,
@@ -11,15 +11,19 @@
 //! longer than `gpu` is in one of these.
 //!
 //! While profiling, where timestamps can be written between passes, each
-//! timed frame writes two more: one in a command buffer first in its submit,
-//! one in a command buffer last. With the frame's first and last pass
-//! timestamps they give three times ([`GpuOutside::KEYS`]):
+//! timed frame writes two more: one in a command buffer before all its
+//! others, its uploads included, one in a command buffer last. With the
+//! frame's first and last pass timestamps they give three times
+//! ([`GpuOutside::KEYS`]):
 //! - `between`: from the last command of the frame before (when it was
 //!   measured too) to this frame's first one. It holds the presentation and
 //!   the journal of this frame, and the GPU's idle time when the GPU is not
 //!   the limit;
 //! - `copies`: from the first command to the first pass (the streamed
-//!   copies, compaction included);
+//!   copies, compaction included). The frame that goes over to the geometry's
+//!   other buffers (geometry_memory.rs) has them in `between`: they go right
+//!   after its journal, before its first command, with the copies of that
+//!   change;
 //! - `interface`: from the end of the post passes to the last command.
 
 use std::cell::Cell;
@@ -120,7 +124,8 @@ impl SpanTimer {
         }
     }
 
-    /// A command buffer with the frame's first timestamp, to submit first.
+    /// A command buffer with the frame's first timestamp, to submit first,
+    /// before its uploads.
     pub fn begin(&self, device: &wgpu::Device) -> wgpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame span begin"),

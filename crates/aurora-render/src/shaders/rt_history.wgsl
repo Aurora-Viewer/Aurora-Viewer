@@ -113,21 +113,46 @@ fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
     return b;
 }
 
-// The mesh's smooth normal at `pixel`, the shading's without its normal
-// map, where the prepass drew one; else `flat`, the triangle's from depth
-// (rt_view.wgsl `normal_at`). A low-poly mesh is lit by the first: what the
+// The mesh's smooth normal a pixel of the prepass's normals target holds
+// (`packed`, its xy), the shading's without its normal map; `flat`, the
+// triangle's from depth (rt_view.wgsl `normal_at`), where the prepass drew
+// none: the target is cleared to 0, which no normal packs to (object.wgsl
+// `oct_encode`; dlss_motion.wgsl `motion_of` tells a drawn pixel so too).
+// `near`: `flat` as well where the two are more than 45° apart, for a pass
+// whose depth is not the one the target's normals were drawn with
+// (rt_reflect.wgsl `face_normal`).
+fn drawn_normal(packed: vec2<f32>, flat: vec3<f32>, near: bool) -> vec3<f32> {
+    if (all(packed == vec2<f32>(0.0))) {
+        return flat;
+    }
+    let n = mesh_normal(packed);
+    if (near && dot(n, flat) <= 0.7) {
+        return flat;
+    }
+    return n;
+}
+
+// The mesh's smooth normal at `pixel` where the prepass drew one, else
+// `flat` (`drawn_normal`). A low-poly mesh is lit by the first: what the
 // lights are weighed by, and what tells a surface from the next, follow it,
-// or each triangle shows (gtao.wgsl `oct_decode`, #993). One far from the
-// triangle's is not this surface's (nothing drew it there).
+// or each triangle shows (gtao.wgsl `oct_decode`, #993). However far it
+// leans from the triangle's: in a fold a mesh's vertex normals lean more
+// than 45° from their triangles', and one that far was taken for another
+// surface's, the triangle's in its place, on one side of a straight line
+// inside the triangle. With two lights or more the lamps' share counted
+// the wrong light's shadow there (rt_lights.wgsl `light_target`), and the
+// indirect light was weighed and shared about another normal (rt_gi.wgsl
+// `gi_normal`): pale, saw-toothed slivers along the creases of a body.
+// For the passes that read the target as the prepass and the receivers of
+// their own depth left it, the lamps' and the indirect light's: there a
+// drawn normal is the surface's (renderer.rs "occlusion depth"; the
+// reflections read it later, `face_normal`). `AURORA_RT_AB=smooth` taken
+// out is a quarter more in the mode (rt_shadows.rs `Round::normal_mode`).
 fn smooth_normal(pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
     if (params.camera.w < 0.5) {
         return flat;
     }
-    let n = mesh_normal(textureLoad(motion_tex, pixel, 0).xy);
-    if (dot(n, flat) > 0.7) {
-        return n;
-    }
-    return flat;
+    return drawn_normal(textureLoad(motion_tex, pixel, 0).xy, flat, fract(params.camera.w) > 0.125);
 }
 
 // The denoiser's guide of a pixel (rt_denoise.wgsl): its normal in two

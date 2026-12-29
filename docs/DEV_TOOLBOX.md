@@ -172,6 +172,12 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | M1 | Media debug | toggle | `media objects:` lines |
 | T1 | RLVa self-test | window | Development builds only: a pass / fail report of RLVa on the grid the human is logged in to ([below](#the-rlva-self-test)) |
 | T2 | Reload shaders | action | Development builds only: the scene and water WGSL read again from the source checkout and their pipelines rebuilt in place, keeping the session; a file that does not validate keeps the old look and says why in nearby chat (docs/TESTING.md, `AURORA_SHADER_RELOAD`) |
+| V1 | Gift | action | An immersive notification as if the nearest avatar in view (else you) had sent it: made up on this viewer, nothing is sent and nothing reaches the inventory or the bell. It shows whatever Preferences › Chat › Notifications › Immersive notifications says. The window leaves the view to it, then comes back |
+| V2 | Three gifts | action | V1, three at once |
+| V3 | Teleport offer | action | As V1; Teleport goes nowhere and shows the welcome for where you are |
+| V4 | Teleport request | action | As V1 |
+| V5 | Friend request | action | As V1 |
+| V6 | Light of a sent gift | action | The spark and the light of a gift of yours, on the nearest avatar in view, on this viewer only |
 
 A tool that goes away leaves its identifier unused; a new tool takes a new
 identifier.

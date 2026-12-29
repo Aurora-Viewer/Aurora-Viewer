@@ -1,9 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
-//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
-//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h
+//   [Firestorm] newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//     newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
+//     newview/llviewerassetupload.cpp, newview/llviewerassetupload.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerassetupload.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llcorehttp/_httppolicy.cpp,
+//     llcorehttp/httpcommon.cpp, llcorehttp/httpoptions.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -15,6 +22,7 @@
 //! (Firestorm indra/newview/llviewerassetupload.cpp, originally LGPL 2.1).
 //! Only bounded error fields enter diagnostics, with URLs and paths removed.
 
+use crate::fetch::RetryPolicy;
 use aurora_llsd::{Llsd, llsd_map};
 use std::time::Duration;
 use uuid::Uuid;
@@ -324,6 +332,18 @@ const UPLOAD_ROUNDS: u32 = 3;
 const UPLOADER_RETRY_WAIT: Duration = Duration::from_secs(1);
 
 pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid, request: Request) -> Result<Receipt, Error> {
+    upload_with(http, cap, fetch, owner, request, RetryPolicy::FIRESTORM).await
+}
+
+/// [`upload`], its first stage asked again as `policy` says.
+async fn upload_with(
+    http: &reqwest::Client,
+    cap: &str,
+    fetch: &str,
+    owner: Uuid,
+    request: Request,
+    policy: RetryPolicy,
+) -> Result<Receipt, Error> {
     if matches!(request.kind, Kind::Material | Kind::Mesh) {
         return Err(Error::Invalid);
     }
@@ -332,16 +352,16 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
     // LLViewerAssetUpload::AssetInventoryUploadCoproc (Second Life viewer,
     // indra/newview/llviewerassetupload.cpp): an uploader is used once, so
     // a binary POST that fails or does not end "complete" asks the
-    // capability for a new one, a second later. A failed first stage is
-    // final in every round; past the first, its error is not reported as
-    // it is (below).
+    // capability for a new one, a second later. A first stage that still
+    // fails after its own retries (`ask_uploader`) is final in every round;
+    // past the first, its error is not reported as it is (below).
     let mut sent = None;
     for round in 1..=UPLOAD_ROUNDS {
         if round > 1 {
             tokio::time::sleep(UPLOADER_RETRY_WAIT).await;
         }
 
-        sent = match send_once(http, cap, &body, &request).await {
+        sent = match send_once(http, cap, &body, &request, policy).await {
             Ok(ack) => ack,
             // An earlier round's data may have reached the server and been
             // paid for: never report it as "not uploaded".
@@ -378,20 +398,70 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
     Ok(Receipt { item, cost })
 }
 
+/// The first stage of an upload: asks the capability for an uploader. It
+/// sends no data and spends nothing, so the Second Life viewer leaves it the
+/// retries of any request (default HttpOptions in AssetInventoryUploadCoproc,
+/// indra/newview/llviewerassetupload.cpp; HttpPolicy::stageAfterCompletion,
+/// indra/llcorehttp/_httppolicy.cpp): a connection cut for a moment, or an
+/// HttpStatus::isRetryable answer, is asked again. Each failure is in the log,
+/// without the capability's URL.
+async fn ask_uploader(http: &reqwest::Client, cap: &str, body: &[u8], name: &str, policy: RetryPolicy) -> Result<Llsd, Error> {
+    let mut retry = 0;
+    loop {
+        let sent = http
+            .post(cap)
+            .header("Content-Type", "application/llsd+xml")
+            .header("Accept", "application/llsd+xml")
+            .body(body.to_vec())
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await;
+        let (error, reason, again, retry_after) = match sent {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse().ok());
+                match reply(response).await {
+                    // cut in the middle of its answer: no data was sent yet
+                    Err(Error::Unknown) => (Error::Unavailable, "its answer was cut".to_owned(), true, None),
+                    Err(Error::Rejected) => (
+                        Error::Rejected,
+                        format!("HTTP {status}"),
+                        crate::fetch::status_retryable(status),
+                        retry_after,
+                    ),
+                    answer => return answer,
+                }
+            }
+            Err(error) => (
+                Error::Unavailable,
+                crate::fetch::describe_transport_error(&error),
+                crate::fetch::transport_retryable(&error),
+                None,
+            ),
+        };
+        if !again || retry >= policy.retries {
+            log::warn!("import: no uploader for {name} after {} tries: {reason}", retry + 1);
+            return Err(error);
+        }
+        log::warn!(
+            "import: no uploader for {name}: {reason}; retry {} of {}",
+            retry + 1,
+            policy.retries
+        );
+        tokio::time::sleep(policy.delay(retry, retry_after)).await;
+        retry += 1;
+    }
+}
+
 /// One round: asks the capability for an uploader, then posts the data to
 /// it. The uploader's "complete" reply, or None when the binary POST
 /// failed: the round to run again with a new uploader.
-async fn send_once(http: &reqwest::Client, cap: &str, body: &[u8], request: &Request) -> Result<Option<Llsd>, Error> {
-    let negotiation = http
-        .post(cap)
-        .header("Content-Type", "application/llsd+xml")
-        .header("Accept", "application/llsd+xml")
-        .body(body.to_vec())
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|_| Error::Unavailable)?;
-    let offer = reply(negotiation).await?;
+async fn send_once(http: &reqwest::Client, cap: &str, body: &[u8], request: &Request, policy: RetryPolicy) -> Result<Option<Llsd>, Error> {
+    let offer = ask_uploader(http, cap, body, &request.name, policy).await?;
     if offer["state"].as_str() != "upload" || offer["uploader"].as_str().is_empty() {
         return Err(Error::Rejected);
     }
