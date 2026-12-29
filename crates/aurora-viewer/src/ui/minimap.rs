@@ -3251,6 +3251,16 @@ fn parse_see_through(value: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod see_through_tests {
+    /// Who leaves the detailed map off keeps the marks as Firestorm draws
+    /// them: how solid one is tells what stands overhead already.
+    #[test]
+    fn the_marks_are_solid_until_the_detailed_map_is_on() {
+        let map = crate::settings::MapSettings::default();
+        assert!(!map.mini_surveyed);
+        assert_eq!(map.mini_marks_see_through, 0.0);
+        assert!(map.mini_marks_see_through_pictures > 0.0);
+    }
+
     #[test]
     fn the_marks_see_through_of_a_launch_is_a_percentage() {
         assert_eq!(super::parse_see_through("0"), Some(0.0));
