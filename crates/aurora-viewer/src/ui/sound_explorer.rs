@@ -303,7 +303,7 @@ impl SoundExplorer {
                     }
                 }
             });
-            ui.horizontal_wrapped(|ui| {
+            let last = ui.horizontal_wrapped(|ui| {
                 for (label, flag) in [
                     (aurora_i18n::tr!("sound-explorer-block-worn"), 1),
                     (aurora_i18n::tr!("sound-explorer-block-rezzed"), 2),
@@ -317,11 +317,15 @@ impl SoundExplorer {
                     action = Some(Action::BlacklistWindow);
                 }
             });
-            let taken = ui.min_rect().bottom() - list_bottom;
+            // (the window's own rectangle reaches down to its edge whatever they take)
+            let taken = last.response.rect.bottom() - list_bottom;
             if (taken.max(110.0) - reserved).abs() > 0.5 {
                 ui.ctx().request_repaint();
             }
             ui.ctx().data_mut(|d| d.insert_temp(below, taken));
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("sound-explorer-below-the-list"), taken));
         });
         action
     }
