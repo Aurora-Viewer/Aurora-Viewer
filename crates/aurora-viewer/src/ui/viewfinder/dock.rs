@@ -347,6 +347,7 @@ impl Viewfinder {
                     self.only_panel(b, out);
                 } else {
                     out.push(Out::Isolate(Isolate::Picking(false)));
+                    out.push(Out::Isolate(Isolate::ListHover(None)));
                 }
             }
             DockButton::Looks => {
@@ -389,6 +390,7 @@ impl Viewfinder {
         if self.isolate && kept != DockButton::Isolate {
             self.isolate = false;
             out.push(Out::Isolate(Isolate::Picking(false)));
+            out.push(Out::Isolate(Isolate::ListHover(None)));
         }
     }
 
