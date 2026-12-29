@@ -23,7 +23,7 @@ fn a_named_loose_file_folder_preserves_real_source_roots_inner_edits_and_default
         imports.sync_destinations(&prefs, &world, &inventory);
         let mut expected = vec!["Release".to_owned()];
         if layout == Layout::Type {
-            expected.push(folder_name(aurora_i18n::tr!("import-folders-textures")));
+            expected.push(folder_name(crate::text_validation::default_name("import-folders-textures")));
         }
         assert_eq!(imports.entries[2].upload_path.as_ref(), Some(&expected));
         assert_eq!(imports.entries[0].upload_path.as_ref().unwrap()[0], "Project");
@@ -51,7 +51,7 @@ fn every_layout_can_include_rename_or_omit_the_source_root_without_wrapping_loos
     assert!(imports.rename_source_root("Project", "Release"));
     assert!(!imports.rename_source_root("Project", "a/b"));
     assert!(!imports.rename_source_root("Project", ""));
-    let kind = folder_name(aurora_i18n::tr!("import-folders-textures"));
+    let kind = folder_name(crate::text_validation::default_name("import-folders-textures"));
     for layout in [Layout::Flat, Layout::Type, Layout::Mirror] {
         for include in [true, false, true] {
             imports.sync_destinations(
