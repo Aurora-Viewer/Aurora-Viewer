@@ -7296,7 +7296,7 @@ impl Scene {
         let usage_due = |i: usize| i % 30 == usage_phase || fresh.contains(&i);
         // (looked for in all of them, for the photo's lens alone)
         let lens_lamps: Vec<usize> = if self.lens_lights && gpu_mode && by_index {
-            let lamp = |(i, g): (usize, &ObjGpu)| (!g.hud && g.is_lamp()).then_some(i);
+            let lamp = |(i, g): (usize, &ObjGpu)| (!g.hud && g.is_lamp(self.lod_fade.old_faces(i))).then_some(i);
             self.gpu.iter().enumerate().filter_map(lamp).collect()
         } else {
             Vec::new()
@@ -7350,7 +7350,7 @@ impl Scene {
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
                         || self.beacon_highlights.contains(&i)
-                        || (self.lens_lights && g.is_lamp())
+                        || (self.lens_lights && g.is_lamp(self.lod_fade.old_faces(i)))
                         || captured(g, i)
                         || posed(g, i)
                     {

@@ -27,9 +27,11 @@ impl FaceDraw {
 }
 
 impl ObjGpu {
-    /// Whether one of its faces is a light.
-    pub(super) fn is_lamp(&self) -> bool {
-        self.faces.iter().any(|f| f.is_light(self))
+    /// Whether one of its faces is a light, or one of `old`, those of the level
+    /// of detail it is leaving (lod_fade.rs): still drawn while it fades, and the
+    /// new level may not have the lamp any more.
+    pub(super) fn is_lamp(&self, old: &[FaceDraw]) -> bool {
+        self.faces.iter().chain(old).any(|f| f.is_light(self))
     }
 }
 
@@ -46,21 +48,25 @@ mod tests {
             is_light,
             ..Default::default()
         };
-        assert!(!object(plain, false).is_lamp());
-        assert!(object(plain, true).is_lamp());
-        assert!(object(test_face(Pass::Opaque, true), false).is_lamp());
-        assert!(object(FaceDraw { shines: true, ..plain }, false).is_lamp());
+        let shining = FaceDraw { shines: true, ..plain };
+        assert!(!object(plain, false).is_lamp(&[]));
+        assert!(object(plain, true).is_lamp(&[]));
+        assert!(object(test_face(Pass::Opaque, true), false).is_lamp(&[]));
+        assert!(object(shining, false).is_lamp(&[]));
+        // a level of detail without its lamp, while the one with it fades out
+        assert!(object(plain, false).is_lamp(&[plain, shining]));
+        assert!(!object(plain, false).is_lamp(&[plain]));
         // what is not drawn gives no disc, and the rez effect is no lamp
         let hidden = FaceDraw {
             shines: true,
             ..test_face(Pass::Hidden, true)
         };
-        assert!(!object(hidden, false).is_lamp());
+        assert!(!object(hidden, false).is_lamp(&[]));
         let rezzed = FaceDraw {
             rez_glow: true,
             ..test_face(Pass::Opaque, true)
         };
-        assert!(!object(rezzed, false).is_lamp());
+        assert!(!object(rezzed, false).is_lamp(&[]));
     }
 
     #[test]

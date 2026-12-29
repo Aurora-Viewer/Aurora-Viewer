@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Alchemy sources (indra/):
+//   [Alchemy] newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Zanibar (highlight gain, shaped aperture)
+//   [Alchemy] newview/app_settings/settings_alchemy.xml, the bokeh's options
+//     no copyright line in its header
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zanibar (the bokeh's settings and their defaults)
+// Alchemy's changes to these sources: Copyright (C) Alchemy Viewer Project.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The discs of the depth of field (`shaders/bokeh.wgsl`): each small bright
 //! point out of focus drawn as a disc of light, in the shape of the lens's
 //! opening (`shaders/iris.wgsl`). dof.rs runs it between its blur and its
@@ -5,8 +21,9 @@
 //! nothing here is made nor drawn.
 //!
 //! The options are Alchemy's (RenderBokehHighlightGain,
-//! RenderBokehApertureBlades, RenderBokehSphericalAberration), neutral by
-//! default as there; the drawing is Aurora's own.
+//! RenderBokehApertureBlades, RenderBokehSphericalAberration in
+//! settings_alchemy.xml, drawn by postDeferredF.glsl; originally LGPL 2.1),
+//! neutral by default as there; the drawing is Aurora's own.
 
 use crate::DepthOfField;
 use crate::pipeline_cache::CachedPipelines;
