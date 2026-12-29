@@ -60,11 +60,48 @@ impl Entry {
 /// Log Out, by the end of its id.
 const LOG_OUT: &str = "/ui-bars-log-out";
 
+/// Commands that change at once how others see the avatar, where it lives or
+/// the whole interface, without asking; by the end of their ids.
+const ACTS: [&str; 17] = [
+    "/ui-bars-invisible",
+    "/common-do-not-disturb",
+    "/ui-bars-auto-reply",
+    "/ui-bars-online-status/non_friends",
+    "/ui-bars-online-status/friendship",
+    "/ui-bars-online-status/invites",
+    "/ui-bars-online-status/teleports",
+    "/ui-bars-ad-hoc-conferences/ignore",
+    "/interface_item",
+    "/immersive_item",
+    "/ui-bars-immersive-hide-tags",
+    "/world-hide-particles",
+    "/world-set-home-here",
+    "/ui-context-reset-skeleton",
+    "/ui-context-reset-skeleton-and-animations",
+    "/avatar-health-undeform",
+    "/god-mode-request",
+];
+
 impl Entry {
     /// It ends the session: until its whole name is typed it comes after
     /// whatever else fits, so that "log" and Enter does not ask to leave.
     pub(super) fn leaves(&self) -> bool {
         matches!(&self.run, Run::Menu(id) if id.ends_with(LOG_OUT))
+    }
+
+    /// It changes something at once that is not seen in the palette ([`ACTS`]).
+    pub(super) fn acts(&self) -> bool {
+        matches!(&self.run, Run::Menu(id) if ACTS.iter().any(|act| id.ends_with(act)))
+    }
+
+    /// A command right in a menu, or a page of Preferences and not one of its
+    /// tabs. The menus Advanced and Vehicles are for the few who look there.
+    pub(super) fn is_main(&self) -> bool {
+        let deep = self.place.contains(" › ");
+        match &self.run {
+            Run::Menu(_) => !deep && self.place != tr!("common-advanced") && self.place != tr!("vehicle-menu"),
+            Run::Act(act) => !deep && matches!(act, Action::Preferences(..)),
+        }
     }
 
     /// A switch of Rendering types, which takes the ground or every avatar
@@ -74,6 +111,19 @@ impl Entry {
         let menu = tr!("render-types-menu");
         matches!(self.run, Run::Menu(_)) && self.place.split(" › ").any(|part| part == menu)
     }
+}
+
+/// What a command is called, without what its menu writes behind it: "…" when
+/// it opens a window, its key ("Mouselook (M)").
+pub(super) fn called(label: &str) -> &str {
+    let label = label.trim();
+    let name = label.trim_end_matches(['…', '.']);
+    let name = match name.strip_suffix([')', '）']).and_then(|open| open.rfind(['(', '（'])) {
+        Some(at) => &name[..at],
+        None => name,
+    }
+    .trim_end();
+    if name.is_empty() { label } else { name }
 }
 
 fn hidden(ui: &mut egui::Ui) -> egui::Ui {
@@ -319,7 +369,7 @@ fn menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, status: &StatusInf
             continue;
         }
         out.push(Entry {
-            text: Text::new(name, &above, &entry.keys),
+            text: Text::new(name, &above, &entry.keys).called(called(name)),
             key: entry.button.command.clone(),
             name: name.to_owned(),
             place: above,

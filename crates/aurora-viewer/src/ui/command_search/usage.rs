@@ -1,9 +1,9 @@
 //! What is used often in the command palette, so that it comes first among
-//! the entries that fit alike. Kept on this computer only, for each account
-//! in a file of its own (a backup of the settings does not carry it): at
-//! most [`MOST`] short ids with a number, never what was typed. Preferences
-//! has a switch, one for every account like its neighbours, and a button
-//! that empties the file of the account in use.
+//! the entries found by the start of a word (`order.rs`). Kept on this
+//! computer only, for each account in a file of its own (a backup of the
+//! settings does not carry it): at most [`MOST`] short ids with a number,
+//! never what was typed. Preferences has a switch, one for every account like
+//! its neighbours, and a button that empties the file of the account in use.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

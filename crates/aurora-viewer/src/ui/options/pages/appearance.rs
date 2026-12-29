@@ -498,7 +498,7 @@ fn font(cx: &mut Cx) {
 fn colors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
-    cx.group(tr!("ui-options-messages"), |cx| {
+    cx.series().group(tr!("ui-options-messages"), |cx| {
         cx.color(tr!("ui-options-my-messages"), "", &field!(colors.chat_mine));
         cx.color(tr!("common-others"), "", &field!(colors.chat_others));
         cx.color(tr!("common-objects"), "", &field!(colors.chat_objects));
@@ -513,7 +513,7 @@ fn colors(cx: &mut Cx) {
         cx.color(tr!("ui-options-url-path"), "", &field!(colors.chat_slurl));
         cx.color(tr!("ui-options-direct"), "", &field!(colors.chat_direct));
     });
-    cx.group(tr!("ui-options-mini-map-markers"), |cx| {
+    cx.series().group(tr!("ui-options-mini-map-markers"), |cx| {
         cx.color(tr!("common-me"), "", &field!(colors.map_me));
         cx.color(tr!("common-others"), "", &field!(colors.map_other));
         cx.color(tr!("common-friends"), "", &field!(colors.map_friend));
@@ -546,18 +546,18 @@ fn colors(cx: &mut Cx) {
             );
         });
     });
-    cx.group(tr!("ui-options-emitter"), |cx| {
+    cx.series().group(tr!("ui-options-emitter"), |cx| {
         cx.color(tr!("ui-options-avatars"), "", &field!(colors.sender_avatar));
         cx.color(tr!("common-objects"), "", &field!(colors.sender_object));
     });
-    cx.group(tr!("ui-options-chat-mentions"), |cx| {
+    cx.series().group(tr!("ui-options-chat-mentions"), |cx| {
         cx.color(tr!("ui-options-font"), "", &field!(colors.mention_text));
         cx.color(tr!("ui-options-residents"), "", &field!(colors.mention_residents));
         cx.color(tr!("common-me"), "", &field!(colors.mention_me));
     });
     // the colours of the names are on Avatars › Name tags; every colour
     // back to its default, as the button of the former Colors page
-    cx.group(tr!("ui-options-all-colors"), |cx| {
+    cx.series().group(tr!("ui-options-all-colors"), |cx| {
         cx.link_as("appearance.all_colors")
             .row(tr!("ui-options-all-colors"), "", &Nothing, |ui, s| {
                 let reset = crate::ui::widgets::action_button(

@@ -3,7 +3,8 @@
 //! at the end of its row, drawn by its page (`options::palette_rows`).
 
 use super::entries::{self, Entry, Saved};
-use super::rank::{Fit, Query, Tier};
+use super::order::Order;
+use super::rank::Query;
 use super::usage::{self, Usage};
 use super::{Action, Sources};
 use crate::settings::Settings;
@@ -40,18 +41,6 @@ fn beside(size: Vec2, row_h: f32) -> bool {
 /// scrolls. As high as 16 rows of a menu, which the menus under the empty
 /// field get in it.
 const MOST_ROWS: f32 = 9.0;
-
-/// What comes first among the rows that fit: a whole name, then a name that
-/// has the words at the start of its own, then such a row that only gives a
-/// key or a button to a command (there are hundreds, most with a namesake
-/// that runs it), then the rest.
-fn group(fit: Fit, binding: bool) -> u8 {
-    match fit.tier {
-        Tier::Equals => 0,
-        Tier::Starts | Tier::Words => 1 + u8::from(binding),
-        _ => 3,
-    }
-}
 
 /// The height of a row, whose two lines fit their fonts at any size of the
 /// text.
@@ -280,19 +269,23 @@ impl List {
         self.hits.iter().map(name).collect()
     }
 
-    /// The same, and whether each gives a key or a button to a command;
-    /// without the ones that come last whatever they are called.
+    /// What names the first row in every language.
     #[cfg(test)]
-    pub(super) fn bindings(&self) -> Vec<(String, bool)> {
+    pub(super) fn first_key(&self) -> &str {
+        self.rows.first().map_or("", |row| &row.key)
+    }
+
+    /// The names of the rows as they are searched, and whether each is one of
+    /// a long series; without the ones that come last whatever they are
+    /// called.
+    #[cfg(test)]
+    pub(super) fn series(&self) -> Vec<(String, bool)> {
         let row = |hit: &Hit| match hit {
             Hit::Entry(i) => self
                 .entry(*i)
                 .filter(|e| !e.hides() && !e.leaves())
-                .map(|e| (e.name.clone(), false)),
-            Hit::Setting(i) => self
-                .index
-                .as_ref()
-                .map(|index| (index[*i].row.label.clone(), index[*i].row.binding)),
+                .map(|e| (entries::called(&e.name).to_owned(), false)),
+            Hit::Setting(i) => self.index.as_ref().map(|index| (index[*i].row.label.clone(), index[*i].row.series)),
         };
         self.hits.iter().filter_map(row).collect()
     }
@@ -558,25 +551,21 @@ impl List {
             let used = |key: &str| scores.get(key).copied().unwrap_or_default();
             let entries = self.entries().enumerate();
             let rows = index.iter().enumerate();
-            let mut found: Vec<((bool, u8, Fit), f64, usize, Hit)> = entries
-                .filter_map(|(i, e)| {
-                    let fit = fit(&e.text)?;
-                    let last = e.leaves() && fit.tier != Tier::Equals || e.hides();
-                    Some(((last, group(fit, false), fit), used(&e.key), e.text.len(), Hit::Entry(i)))
-                })
+            let one_word = query.is_one_word();
+            let mut found: Vec<(Order, Hit)> = entries
+                .filter_map(|(i, e)| Some((Order::entry(e, fit(&e.text)?, used(&e.key), one_word), Hit::Entry(i))))
                 .chain(rows.filter_map(|(i, r)| {
-                    let fit = fit(&r.text)?;
-                    let order = (false, group(fit, r.row.binding), fit);
-                    Some((order, used(&r.row.key), r.text.len(), Hit::Setting(i)))
+                    let order = Order::setting(&r.row, r.text.len(), fit(&r.text)?, used(&r.row.key), one_word);
+                    Some((order, Hit::Setting(i)))
                 }))
-                .filter(|(_, _, _, hit)| !self.hits.contains(hit))
+                .filter(|(_, hit)| !self.hits.contains(hit))
                 .collect();
             // (a stable sort: the menus' own order last, commands first)
-            found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+            found.sort_by(|a, b| a.0.cmp(&b.0));
             // (what comes last keeps a place in a list that is full)
-            let kept = found.iter().filter(|((last, ..), ..)| *last).count().min(MOST / 2);
-            for ((last, ..), _, _, hit) in found {
-                if self.hits.len() >= if last { MOST } else { MOST - kept } {
+            let kept = found.iter().filter(|(order, _)| order.last).count().min(MOST / 2);
+            for (order, hit) in found {
+                if self.hits.len() >= if order.last { MOST } else { MOST - kept } {
                     continue;
                 }
                 if self.is_unread(&index, hit) {

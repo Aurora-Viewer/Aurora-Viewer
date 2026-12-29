@@ -1,6 +1,6 @@
-//! How well an entry of the command palette fits what is typed. Every
-//! entry falls in one [`Tier`], a better one always wins; use and the length
-//! of the name only order the entries of one tier.
+//! How well an entry of the command palette fits what is typed: every
+//! entry falls in one [`Tier`]. What that makes of its place in the list is
+//! `order.rs`.
 //!
 //! All matching goes through [`Query::fit`]: another way to find an entry
 //! (its other names, a word with a wrong letter) is one more tier there.
@@ -41,6 +41,9 @@ pub(crate) struct Fit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Text {
     name: String,
+    /// The name without what a menu writes behind it, where that is another
+    /// one (`called`): empty otherwise.
+    called: String,
     place: String,
     more: String,
 }
@@ -49,15 +52,26 @@ impl Text {
     pub(crate) fn new(name: &str, place: &str, more: &str) -> Self {
         Self {
             name: fold(name.trim()),
+            called: String::new(),
             place: fold(place),
             more: fold(more),
         }
     }
 
+    /// The entry is called `name`, whatever its menu writes behind it.
+    pub(super) fn called(mut self, name: &str) -> Self {
+        let called = fold(name);
+        if called != self.name {
+            self.called = called;
+        }
+        self
+    }
+
     /// The length of the name: of two entries that fit alike, the shorter
     /// name is the closer one.
     pub(crate) fn len(&self) -> usize {
-        self.name.chars().count()
+        let name = if self.called.is_empty() { &self.name } else { &self.called };
+        name.chars().count()
     }
 }
 
@@ -111,6 +125,10 @@ impl Query {
         self.words.is_empty()
     }
 
+    pub(super) fn is_one_word(&self) -> bool {
+        self.words.len() == 1
+    }
+
     /// How `text` fits, `None` when it does not. The letters in order are
     /// not tried: they are for a query that finds next to nothing
     /// ([`Self::letters_fit`]).
@@ -128,7 +146,7 @@ impl Query {
         if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w)) {
             return None;
         }
-        let tier = if text.name == self.whole {
+        let tier = if text.name == self.whole || text.called == self.whole {
             Tier::Equals
         } else if text.name.starts_with(&self.whole) {
             Tier::Starts

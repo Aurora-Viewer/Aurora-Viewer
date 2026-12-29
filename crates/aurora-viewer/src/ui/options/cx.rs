@@ -412,8 +412,8 @@ struct Next {
     below: bool,
     /// The enclosing group already names this full-width control.
     section_body: bool,
-    /// It gives a key or a button to a command (`binding`).
-    binding: bool,
+    /// One of a long series (`series`).
+    series: bool,
     /// Its `subs` always show under it, without a cog.
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
@@ -448,8 +448,8 @@ pub(crate) struct SettingRow {
     /// Its control can be drawn outside the Preferences window: it only
     /// touches the settings, or needs nothing the window alone has.
     pub inline: bool,
-    /// It gives a key or a button to a command (`Cx::binding`).
-    pub binding: bool,
+    /// One of a long series of rows (`Cx::series`).
+    pub series: bool,
 }
 
 /// Where the command palette draws the control of a row, and what the row
@@ -548,6 +548,8 @@ pub(super) struct Cx<'a> {
     pub drawn: usize,
     /// The rows of the group are greyed (`greyed`).
     greyed: bool,
+    /// The rows of the group are a long series (`series`).
+    series: bool,
     /// A conditional branch retained for search and counting, but hidden on its page.
     hidden_on_page: bool,
     /// Rows this computer has no use for (`where_supported`): out of the
@@ -647,6 +649,7 @@ impl<'a> Cx<'a> {
             rows_seen: 0,
             drawn: 0,
             greyed: false,
+            series: false,
             hidden_on_page: false,
             unsupported: false,
             pick: None,
@@ -774,10 +777,12 @@ impl<'a> Cx<'a> {
         self
     }
 
-    /// The next row gives a key or a button to a command: the palette lists
-    /// it after the settings and the commands of that name.
-    pub fn binding(&mut self) -> &mut Self {
-        self.next.binding = true;
+    /// The next row, or every row of the next group, is one of a long series
+    /// named like what they are for: the key or the button of each command,
+    /// the sound of each event, the color of each kind of name. The palette
+    /// lists them after the settings and the commands of those words.
+    pub fn series(&mut self) -> &mut Self {
+        self.next.series = true;
         self
     }
 
@@ -847,12 +852,14 @@ impl<'a> Cx<'a> {
     /// `group` for every group: one copy, not one per body
     /// (`widgets::dyn_body`).
     fn group_dyn(&mut self, title: &str, body: &mut dyn FnMut(&mut Self)) {
+        self.series = std::mem::take(&mut self.next.series);
         if self.pick.is_some() {
             // a borrowed row joins the group it is shown in
             let before = std::mem::replace(&mut self.group, title.to_owned());
             body(self);
             self.group = before;
             self.greyed = false;
+            self.series = false;
             self.last = None;
             return;
         }
@@ -874,6 +881,7 @@ impl<'a> Cx<'a> {
         self.group = before;
         self.group_untitled = false;
         self.greyed = false;
+        self.series = false;
         self.last = None;
     }
 
@@ -1123,6 +1131,7 @@ impl<'a> Cx<'a> {
         }
         // a setting shown on two pages is two rows with one link
         let what = link.unwrap_or_else(|| aurora_i18n::key_of(label).map_or_else(|| label.to_owned(), str::to_owned));
+        let inline = next.anywhere && !next.below && !next.section_body;
         self.rows.push(SettingRow {
             page: self.page,
             tab: self.tab,
@@ -1133,8 +1142,8 @@ impl<'a> Cx<'a> {
             place,
             keywords: next.keywords.trim().to_owned(),
             key: format!("{}.{}:{what}", self.page.key(), self.tab),
-            inline: next.anywhere && !next.below && !next.section_body,
-            binding: next.binding,
+            inline,
+            series: next.series || self.series,
         });
     }
 

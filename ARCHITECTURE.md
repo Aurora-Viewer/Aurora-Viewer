@@ -2893,17 +2893,23 @@ in sight are written. The list ends after 9 of its rows (`list::MOST_ROWS`), as
 high as the 16 rows a long sub-menu shows at most.
 `ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
 its start, its words, inside it, where it lives, its help or choices, and when
-next to nothing fits, a few letters in order. A row that only gives a key or a
-button to a command (`Cx::binding`: Shortcuts, Game controls) comes after the
-settings and commands that have the words at the start of their own
-(`list.rs`, `group`), its whole name first all the same. Log Out comes after everything
-else until its whole name is typed (`entries.rs`, `leaves`); it and Teleport home
-ask first when chosen there (`ui/command_search.rs`, `asks_first`), not in the
-wolf menu.
+next to nothing fits, a few letters in order. `ui/command_search/order.rs` says
+which of the rows that fit comes first: a whole name, then the names with the
+words at the start of one of theirs (settings, pages and commands before
+landmarks and environments, and these before the rows of a long series,
+`Cx::series`: keys, buttons, sounds of events, colors of names), then the rest.
+One word that is the whole name of a row of a series does not put it first. In
+each of these groups what is used often comes first; of what is used alike and
+fits alike, the commands right in a menu and the pages of Preferences, and last
+the few commands that change the avatar, its home or the interface at once
+(`Entry::acts`).
+Log Out comes after everything else until its whole name is typed (`entries.rs`,
+`leaves`); it and Teleport home ask first when chosen there
+(`ui/command_search.rs`, `asks_first`), not in the wolf menu.
 `ui/command_search/usage.rs` counts what is chosen (at most 64 short ids, a use
 fading by half in two weeks, never what was typed) in
 `command_search_usage.json` in the account's folder, loaded at its login, for the
-order among entries that fit alike and the few shown above the menus;
+order of the rows (`order.rs`) and the few shown above the menus;
 Preferences › Shortcuts › Windows switches it off, or empties that account's.
 The settings are the rows of Preferences themselves: the thread that builds its
 link table keeps each row's name, help, choices and place

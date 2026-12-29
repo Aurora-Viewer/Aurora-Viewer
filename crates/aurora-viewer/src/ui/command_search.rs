@@ -10,6 +10,7 @@ mod entries;
 mod list;
 #[cfg(test)]
 mod list_tests;
+mod order;
 pub(crate) mod rank;
 pub(crate) mod usage;
 

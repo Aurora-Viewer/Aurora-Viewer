@@ -477,6 +477,7 @@ fn interface_sounds(cx: &mut Cx) {
                     },
                 };
                 cx.link_as(format_args!("audio.ui.{}", e.name))
+                    .series()
                     .wide()
                     .keywords(e.name)
                     .row_with((e.label)(), &hint, &t, |ui, s, st, _| {

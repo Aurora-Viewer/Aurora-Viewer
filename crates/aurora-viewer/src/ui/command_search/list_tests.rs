@@ -513,6 +513,9 @@ fn every_setting_preferences_shows_is_found_by_its_name() {
     let mut missing = Vec::new();
     let mut alone = 0;
     let shown = drawn_everywhere(&mut b);
+    // (a tab of Preferences is run through on each frame: until the last one
+    // the end of a list may still be missing)
+    b.idle(60);
     for (row, there, _) in &shown {
         // a query typed over the last one
         b.search.list.set_query(&row.label);
@@ -846,10 +849,11 @@ fn a_rendering_types_switch_comes_after_its_namesakes() {
     assert_eq!(b.search.lit().as_ref(), b.search.list.names().first());
 }
 
-/// The rows of Shortcuts and of the game controller's buttons: hundreds of
-/// names, which the settings and the commands of those words come before.
+/// The rows of Shortcuts, of the controllers' buttons, of the sounds and the
+/// like: hundreds of names, which the settings and the commands of those
+/// words come before.
 #[test]
-fn a_row_of_keys_comes_after_the_settings_and_commands_that_fit_as_well() {
+fn a_row_of_a_series_comes_after_the_settings_and_commands_that_fit_as_well() {
     let sky = tr!("keybinds-render-sky");
     let word = sky.split(' ').next().expect("a word");
     for typed in [word, "e"] {
@@ -859,18 +863,169 @@ fn a_row_of_keys_comes_after_the_settings_and_commands_that_fit_as_well() {
         b.idle(20);
         let query = rank::Query::new(typed);
         let mut keys = false;
-        for (name, binding) in b.search.list.bindings() {
+        for (name, of_a_series) in b.search.list.series() {
             let fit = query.fit(&rank::Text::new(&name, "", ""));
             if fit.is_some_and(|fit| fit.tier <= rank::Tier::Words) {
-                keys |= binding;
-                assert!(binding || !keys, "{typed}: {name} after a row of keys");
+                keys |= of_a_series;
+                assert!(of_a_series || !keys, "{typed}: {name} after a row of keys");
             }
         }
         assert!(typed != word || keys, "{typed}: found all the same");
     }
+    if sky.contains(' ') {
+        let mut b = Bench::new();
+        b.type_in(sky);
+        assert_eq!(b.lit(), sky, "its whole name puts it first");
+    }
+}
+
+/// The first row of each word whose order was looked at by hand, for one
+/// with landmarks and environments of those names. A row is named by its key,
+/// so another wording of it changes nothing here.
+#[test]
+fn the_settled_words_start_with_their_row() {
+    let settled: &[(&str, &str)] = in_language(
+        &[
+            // the settings and commands, not a key, a button, a sound or a
+            // color of that name
+            ("rendering", "graphics.0:pbr_enabled"),
+            ("sit", "menu:common-me/ui-bars-sit-on-ground"),
+            ("stand", "menu:common-me/common-stand-up"),
+            ("teleport", "menu:common-me/common-go-home"),
+            ("preferences", "menu:common-me/ui-bars-preferences"),
+            ("people", "menu:ui-bars-communicate/entry-radar-filled"),
+            ("friends", "menu:ui-bars-communicate/entry-users"),
+            ("block", "menu:ui-bars-communicate/entry-ban"),
+            // not a landmark or an environment
+            ("home", "menu:common-me/common-go-home"),
+            ("map", "page:gamepad.1"),
+            ("shadow", "graphics.1:shadow_quality"),
+            // the main one of many, and none that acts at once (Invisible)
+            ("e", "menu:common-build/entry-mountain-filled"),
+            ("m", "page:media"),
+            ("w", "menu:common-world/common-world-map"),
+            ("p", "menu:common-me/picks"),
+            ("inv", "menu:common-contents/common-inventory"),
+            ("walk", "menu:common-me/water_walk"),
+            ("sound", "menu:common-world/toolbar-command-sound-explorer"),
+            // the command, whatever its menu writes behind it, not the page
+            ("appearance", "menu:common-me/ui-bars-appearance"),
+            ("mouselook", "menu:common-world/common-mouselook-m"),
+        ][..],
+        &[
+            ("rendu", "graphics.0:pbr_enabled"),
+            ("s'asseoir", "menu:common-me/ui-bars-sit-on-ground"),
+            ("téléportation", "menu:common-world/common-teleport-history"),
+            ("préférences", "menu:common-me/ui-bars-preferences"),
+            ("amis", "menu:ui-bars-communicate/entry-users"),
+            ("carte", "menu:common-world/common-world-map"),
+            ("e", "menu:common-me/ui-experiences-title"),
+            ("m", "page:media"),
+            ("inv", "menu:common-contents/common-inventory"),
+            ("eau", "menu:common-me/water_walk"),
+            ("son", "page:sound"),
+            ("apparence", "menu:common-me/ui-bars-appearance"),
+            ("vue souris", "menu:common-world/common-mouselook-m"),
+        ][..],
+        &[
+            ("レンダリング", "graphics.0:pbr_enabled"),
+            ("座る", "menu:common-me/ui-bars-sit-on-ground"),
+            ("テレポート", "menu:common-world/common-teleport-history"),
+            ("フレンド", "menu:ui-bars-communicate/entry-users"),
+            ("ホーム", "menu:common-me/common-go-home"),
+            ("影", "graphics.1:shadow_quality"),
+            ("マウスルック", "menu:common-world/common-mouselook-m"),
+        ][..],
+    );
     let mut b = Bench::new();
-    b.type_in(sky);
-    assert_eq!(b.lit(), sky, "its whole name puts it first");
+    let named = |base: u128, names: &[&str]| -> Vec<crate::world::env_select::SettingsChoice> {
+        let choice = |(i, name): (usize, &&str)| crate::world::env_select::SettingsChoice {
+            item: uuid::Uuid::from_u128(base + i as u128),
+            asset: uuid::Uuid::from_u128(2 * base + i as u128),
+            name: (*name).to_owned(),
+        };
+        names.iter().enumerate().map(choice).collect()
+    };
+    let places = ["Map room", "Home sweet home", "Sit and chat", "Carte au trésor", "ホームの森"];
+    b.places = places
+        .iter()
+        .zip(1..)
+        .map(|(name, asset)| crate::world::landmarks::SavedPlace {
+            name: (*name).to_owned(),
+            asset: uuid::Uuid::from_u128(asset),
+            favorite: asset == 1,
+            folders: String::new(),
+        })
+        .collect();
+    b.environments.sky = named(1 << 70, &["Shadow World", "Midnight", "Son et lumière", "影の国"]);
+    b.environments.water = named(1 << 72, &["Pond", "Eau claire"]);
+    b.idle(60);
+    let mut wrong = Vec::new();
+    for (typed, key) in settled {
+        b.search.list.set_query(typed);
+        b.idle(2);
+        let list = &b.search.list;
+        let first = list.names().into_iter().next();
+        if list.first_key() != *key || list.lit_name() != first {
+            wrong.push(format!(
+                "{typed}: {key} expected, {} ({first:?}) is first, {:?} is lit",
+                list.first_key(),
+                list.lit_name()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_command_is_called_without_what_its_menu_writes_behind_it() {
+    for (label, called) in [
+        ("Appearance…", "Appearance"),
+        ("Search...", "Search"),
+        ("Mouselook (M)", "Mouselook"),
+        ("マウスルック（Ｍ）", "マウスルック"),
+        ("Walk / run on water", "Walk / run on water"),
+        ("(all)", "(all)"),
+        ("…", "…"),
+    ] {
+        assert_eq!(entries::called(label), called);
+    }
+    // written out as the menu does, it is still its name
+    for label in [tr!("ui-bars-appearance"), tr!("common-mouselook-m")] {
+        let mut b = Bench::new();
+        b.type_in(label);
+        assert_eq!(b.lit(), label);
+    }
+}
+
+/// The word need not start the name: World map, used, comes before Map
+/// controls. A landmark used as often still waits behind the commands.
+#[test]
+fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
+    let map = tr!("common-world-map");
+    let word = in_language("map", "monde", "マップ");
+    let mut b = Bench::new();
+    b.places = vec![crate::world::landmarks::SavedPlace {
+        name: format!("{word} 21"),
+        asset: uuid::Uuid::from_u128(1),
+        favorite: false,
+        folders: String::new(),
+    }];
+    b.idle(60);
+    b.type_in(word);
+    assert_ne!(b.lit(), map);
+    for used in [format!("{word} 21"), map.to_owned()] {
+        b.clear();
+        b.type_in(&used);
+        assert_eq!(b.lit(), used);
+        b.press(Key::Enter);
+        assert!(!b.search.is_open());
+        b.search.toggle(&b.ctx.clone(), false);
+        b.idle(3);
+        b.type_in(word);
+        assert_ne!(b.lit(), format!("{word} 21"));
+    }
+    assert_eq!(b.lit(), map);
 }
 
 #[test]
