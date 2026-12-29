@@ -58,8 +58,8 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
 /// (live_morphs.rs), the snow and water on it, its soft-tissue
-/// contact deformer (enhanced_physics.rs), reserved fields and original
-/// attachment transforms (skin_binds.rs).
+/// contact deformer (enhanced_physics.rs), then its GPU hair physics field
+/// (hair_physics.rs) and original attachment transforms (skin_binds.rs).
 pub const PALETTE_JOINTS: usize = AVATAR_JEWELRY + aurora_render::AVATAR_JEWELRY_MATRICES as usize;
 pub const AVATAR_JEWELRY: usize = AVATAR_PELVIC_POSE + aurora_render::AVATAR_PELVIC_MATRICES as usize;
 pub const AVATAR_PELVIC_POSE: usize = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;

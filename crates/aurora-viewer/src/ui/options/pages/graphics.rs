@@ -1268,6 +1268,18 @@ fn quality(cx: &mut Cx) {
             let enhanced_help = tr!("ui-options-avatar-physics-part-enhanced-help");
             for (label, part, hint, enhanced_only) in [
                 (
+                    tr!("ui-options-avatar-physics-hair"),
+                    field!(avatar_physics_hair),
+                    enhanced_help,
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-hair-wind"),
+                    field!(avatar_physics_hair_wind),
+                    tr!("ui-options-avatar-physics-hair-wind-help"),
+                    true,
+                ),
+                (
                     tr!("ui-options-avatar-physics-breasts"),
                     field!(avatar_physics_breasts),
                     part_help,

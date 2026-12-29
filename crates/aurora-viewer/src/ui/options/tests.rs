@@ -1870,6 +1870,8 @@ fn the_cog_shows_the_rows_behind_it() {
         apply_to,
         strength,
         detail,
+        aurora_i18n::tr!("ui-options-avatar-physics-hair"),
+        aurora_i18n::tr!("ui-options-avatar-physics-hair-wind"),
         aurora_i18n::tr!("ui-options-avatar-physics-breasts"),
         aurora_i18n::tr!("ui-options-avatar-physics-butt"),
         aurora_i18n::tr!("ui-options-avatar-physics-belly"),

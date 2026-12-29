@@ -23,6 +23,7 @@ use super::enhanced_physics::{
     ContactSource, EnhancedRig, ExternalContacts, LocalContact, MAX_TARGET_CONTACTS, directional_skin_radius, shaped_targets,
     world_skin_depths,
 };
+use super::hair_physics::{HAIR_LINKS, HAIR_STRANDS, HairContacts, HairGeometry, HairSimProbes, MAX_HAIR_CAPSULES, MAX_HAIR_SURFACES};
 use super::*;
 
 const AVATAR_REACH: f32 = 2.4;
@@ -995,6 +996,477 @@ impl Scene {
         out
     }
 
+    /// Gather solid world objects, terrain, self-body/arm/hand/10-Bento-finger capsules, and
+    /// nearby peer-avatar capsules for an avatar's GPU weight-transfer multi-strand hair physics.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gather_hair_contacts(
+        &self,
+        world: &World,
+        owner: Uuid,
+        wearer_id: Uuid,
+        root: (Vec3, Quat),
+        erig: &EnhancedRig,
+        rig: &Rig,
+        base: &SkeletonBase,
+        palette: &[[[f32; 4]; 4]],
+        geom: &HairGeometry,
+        sim_probes: HairSimProbes,
+        now: Instant,
+    ) -> HairContacts {
+        let mut out = HairContacts::default();
+        if !geom.has_any() {
+            return out;
+        }
+        let Some(hrig) = erig.hair.as_ref() else {
+            return out;
+        };
+        let skel_to_world = self.avatar_skeleton_to_world(world, owner, root);
+        let Some(hm) = palette.get(hrig.head).map(Mat4::from_cols_array_2d) else {
+            return out;
+        };
+        let head_w_m = skel_to_world * hm;
+        let head_center_w = head_w_m.transform_point3(geom.skull_center_h);
+        if !head_center_w.is_finite() {
+            return out;
+        }
+
+        const HAIR_SEARCH_R: f32 = 0.28;
+        const PROBE_MERGE_SQ: f32 = 0.09 * 0.09;
+        let mut probes: Vec<Vec3> = Vec::with_capacity(HAIR_STRANDS * 2 + 2);
+        let mut push_probe = |p: Vec3| {
+            if p.is_finite() && !probes.iter().any(|q| q.distance_squared(p) < PROBE_MERGE_SQ) {
+                probes.push(p);
+            }
+        };
+        push_probe(head_center_w);
+        for s in 0..HAIR_STRANDS {
+            let sg = &geom.strands[s];
+            if !sg.active {
+                continue;
+            }
+            push_probe(head_w_m.transform_point3(sg.root_h + sg.hang_h * (sg.total_length * 0.50)));
+            push_probe(head_w_m.transform_point3(sg.root_h + sg.hang_h * sg.total_length));
+            for &sim_p in sim_probes.tips[s].iter().flatten() {
+                push_probe(sim_p);
+            }
+            for &p in sim_probes.contact_tips[s].iter().flatten().flatten() {
+                push_probe(p);
+            }
+        }
+        let mut hmin = Vec3::splat(f32::INFINITY);
+        let mut hmax = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &probes {
+            hmin = hmin.min(p);
+            hmax = hmax.max(p);
+        }
+        let hair_box = (hmin - Vec3::splat(HAIR_SEARCH_R), hmax + Vec3::splat(HAIR_SEARCH_R));
+
+        #[derive(Clone, Copy)]
+        struct RankedSurface {
+            score: f32,
+            surface: AppendageSurface,
+        }
+        let mut surfs: [Option<RankedSurface>; MAX_HAIR_SURFACES] = [None; MAX_HAIR_SURFACES];
+        let push_surface = |slots: &mut [Option<RankedSurface>; MAX_HAIR_SURFACES], score: f32, surf: AppendageSurface| {
+            let mut same = None;
+            let mut worst = (0usize, f32::INFINITY);
+            for (i, slot) in slots.iter().enumerate() {
+                match slot {
+                    Some(existing) => {
+                        if existing.surface.point.distance_squared(surf.point) < 0.05 * 0.05
+                            && existing.surface.normal.dot(surf.normal) > 0.85
+                        {
+                            same = Some(i);
+                            break;
+                        }
+                        if existing.score < worst.1 {
+                            worst = (i, existing.score);
+                        }
+                    }
+                    None => {
+                        worst = (i, f32::NEG_INFINITY);
+                    }
+                }
+            }
+            if let Some(i) = same {
+                if slots[i].is_none_or(|e| score > e.score) {
+                    slots[i] = Some(RankedSurface { score, surface: surf });
+                }
+            } else if score > worst.1 {
+                slots[worst.0] = Some(RankedSurface { score, surface: surf });
+            }
+        };
+
+        // 1. Terrain heightfield (for sitting, lying down, or very long floor-length hair).
+        for &c_w in &probes {
+            if let Some(gz) = world.ground_height(c_w).filter(|z| z.is_finite()) {
+                let dz = c_w.z - gz;
+                if (-0.25..=HAIR_SEARCH_R).contains(&dz) {
+                    let normal = sample_terrain_normal(world, c_w, gz);
+                    let ground_pt = Vec3::new(c_w.x, c_w.y, gz);
+                    let signed_d = (c_w - ground_pt).dot(normal);
+                    if signed_d <= HAIR_SEARCH_R {
+                        push_surface(
+                            &mut surfs,
+                            HAIR_SEARCH_R - signed_d,
+                            AppendageSurface {
+                                point: c_w - normal * signed_d,
+                                normal,
+                                velocity: Vec3::ZERO,
+                                shape_radius: 0.0,
+                                patch_extent: f32::INFINITY,
+                                active: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Solid world objects (chairs, couches, pillows, walls, furniture, prims, meshes).
+        // Skip invisible touch/menu helper prims and hidden multi-state furniture faces so SL
+        // pose/menu beds never whack hair with unseen clicker volumes or hidden blanket meshes.
+        const MAX_HAIR_COL_VEL: f32 = 2.2;
+        let hair_face_solid = |g: &ObjGpu, o: &Object, fi: usize| -> bool {
+            let tf = o.visual_texture_face(fi);
+            if super::te_invisible(o, fi)
+                || ((tf.texture == aurora_prim::te::TRANSPARENT_TEXTURE
+                    || tf.texture == aurora_prim::te::WATER_EXCLUSION_TEXTURE
+                    || tf.color[3] < 0.15)
+                    && o.visual_material(fi).is_none())
+            {
+                return false;
+            }
+            if g.built_faces > 0 {
+                return g
+                    .faces
+                    .iter()
+                    .any(|f| usize::from(f.te_index) == fi && f.pass != Pass::Hidden && !f.fully_transparent());
+            }
+            true
+        };
+
+        let mut candidates = Vec::new();
+        self.pick.box_candidates(hair_box.0, hair_box.1, &mut candidates);
+        for idx in candidates {
+            let Some((g, o)) = self.solid_physics_collider(world, idx) else {
+                continue;
+            };
+            if g.rlva_hidden || g.parcel_hidden || (g.built_faces > 0 && g.faces.is_empty()) {
+                continue;
+            }
+            let Some((obj_pos, obj_rot, _)) = Self::object_transform(world, idx, now, 0) else {
+                continue;
+            };
+            let scale = world.visual_scale_at(idx, now);
+            if !scale.is_finite() || scale.abs().min_element() < 1e-4 {
+                continue;
+            }
+            let half_w = (scale.abs() * 0.5).max(Vec3::splat(0.005));
+            let r_bound = half_w.length().max(g.radius) + HAIR_SEARCH_R;
+            let oc = obj_pos;
+            if (oc + Vec3::splat(r_bound)).cmplt(hair_box.0).any() || (oc - Vec3::splat(r_bound)).cmpgt(hair_box.1).any() {
+                continue;
+            }
+            let obj_vel = if o.velocity.is_finite() {
+                o.velocity.clamp_length_max(MAX_HAIR_COL_VEL)
+            } else {
+                Vec3::ZERO
+            };
+            let obj_omega = if o.angular_velocity.is_finite() {
+                o.angular_velocity.clamp_length_max(6.0)
+            } else {
+                Vec3::ZERO
+            };
+            let obj_vel_at = |pt: Vec3| -> Vec3 { (obj_vel + obj_omega.cross(pt - obj_pos)).clamp_length_max(MAX_HAIR_COL_VEL) };
+            let prof_curve = o.volume.profile.curve_type & 0x0F;
+            let path_curve = o.volume.path.curve_type & 0xF0;
+            let prim_shape_params = |n_w: Vec3| -> (f32, f32) {
+                let n_loc = (obj_rot.inverse() * n_w).abs();
+                if prof_curve == 0x05 && path_curve == 0x20 {
+                    let r = ((half_w.x * n_loc.x + half_w.y * n_loc.y + half_w.z * n_loc.z) / (n_loc.x + n_loc.y + n_loc.z).max(1e-4))
+                        .clamp(0.02, 2.0);
+                    (r, (r * 2.0).min(0.40))
+                } else {
+                    let tang_ext = (half_w.x * (1.0 - n_loc.x))
+                        .max(half_w.y * (1.0 - n_loc.y))
+                        .max(half_w.z * (1.0 - n_loc.z));
+                    (0.0, tang_ext.clamp(0.06, 0.35))
+                }
+            };
+
+            let ready = g.geom.and_then(|k| self.geom_ready(&k).map(|geom_obj| (k, geom_obj)));
+            let sphere = aurora_prim::VolumeParams {
+                profile: aurora_prim::ProfileParams {
+                    curve_type: aurora_prim::params::LL_PCODE_PROFILE_CIRCLE_HALF,
+                    ..Default::default()
+                },
+                path: aurora_prim::PathParams {
+                    curve_type: aurora_prim::params::LL_PCODE_PATH_CIRCLE,
+                    ..Default::default()
+                },
+                sculpt: None,
+            };
+            let exact_ellipsoid = o.volume == sphere && o.extra.sculpt.is_none();
+
+            if let Some((key, geom_obj)) = ready.filter(|_| !exact_ellipsoid) {
+                let model = self.drawn_model(g, o, scale, Some(key), obj_pos, obj_rot);
+                let determinant = model.determinant();
+                if determinant.abs() <= 1e-10 {
+                    continue;
+                }
+                let inv = model.inverse();
+                let half_loc = local_search_extents(inv, HAIR_SEARCH_R);
+                for &c_w in &probes {
+                    let c_loc = inv.transform_point3(c_w);
+                    if (c_loc + half_loc).cmplt(geom_obj.min).any() || (c_loc - half_loc).cmpgt(geom_obj.max).any() {
+                        continue;
+                    }
+                    let q_min = c_loc - half_loc;
+                    let q_max = c_loc + half_loc;
+                    let mut best: Option<(f32, Vec3, Vec3)> = None;
+                    for (fi, face_opt) in geom_obj.pick_faces.iter().enumerate() {
+                        let Some(face) = face_opt.as_ref() else {
+                            continue;
+                        };
+                        if !hair_face_solid(g, o, fi) {
+                            continue;
+                        }
+                        if (c_loc - face.bounds.center).abs().cmpgt(face.bounds.half + half_loc).any() {
+                            continue;
+                        }
+                        let mut test_tri = |p0: Vec3, p1: Vec3, p2: Vec3| {
+                            let w0 = model.transform_point3(p0);
+                            let w1 = model.transform_point3(p1);
+                            let w2 = model.transform_point3(p2);
+                            let Some(n_w) = ((w1 - w0).cross(w2 - w0) * determinant.signum()).try_normalize() else {
+                                return;
+                            };
+                            let cp_w = closest_point_on_triangle(c_w, w0, w1, w2);
+                            // Reject back-facing underside/hollow-interior triangles beyond thin skin catch
+                            // so thin pillows or hollow headboards never grab hair from behind and launch it.
+                            let front_d = (c_w - cp_w).dot(n_w);
+                            if front_d < -0.035 {
+                                return;
+                            }
+                            let d2 = c_w.distance_squared(cp_w);
+                            if d2 <= HAIR_SEARCH_R * HAIR_SEARCH_R && best.is_none_or(|b| d2 < b.0) {
+                                best = Some((d2, cp_w, n_w));
+                            }
+                        };
+                        if face.indices.len() / 3 >= pick_accel::MIN_TRIANGLES {
+                            let accel = face.accel.get_or_build(&face.positions, &face.indices);
+                            accel.for_each_in_box(&face.positions, &face.indices, q_min, q_max, test_tri);
+                        } else {
+                            for tri in face.indices.as_chunks::<3>().0 {
+                                let p = |i: u16| face.positions.get(i as usize).map(|v| Vec3::from_array(*v));
+                                if let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) {
+                                    let t_min = p0.min(p1).min(p2);
+                                    let t_max = p0.max(p1).max(p2);
+                                    if !t_max.cmplt(q_min).any() && !t_min.cmpgt(q_max).any() {
+                                        test_tri(p0, p1, p2);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((_, cp_w, tri_n_w)) = best {
+                        let delta = c_w - cp_w;
+                        let d_len = delta.length();
+                        let n_out = if delta.dot(tri_n_w) > 0.0 && d_len > 0.008 {
+                            delta / d_len
+                        } else {
+                            tri_n_w
+                        };
+                        let signed_d = delta.dot(n_out);
+                        if signed_d <= HAIR_SEARCH_R && signed_d > -0.045 {
+                            // Use a tight local 11 cm contact patch for mesh triangles rather than the
+                            // whole furniture AABB so steep pillow wrinkles never project 2.4 m walls!
+                            push_surface(
+                                &mut surfs,
+                                HAIR_SEARCH_R - signed_d,
+                                AppendageSurface {
+                                    point: cp_w,
+                                    normal: n_out,
+                                    velocity: obj_vel_at(cp_w),
+                                    shape_radius: 0.0,
+                                    patch_extent: 0.11,
+                                    active: true,
+                                },
+                            );
+                        }
+                    }
+                }
+            } else {
+                // Never treat a still-streaming hollow mesh room/bed-frame as a solid OBB brick,
+                // and skip invisible touch/pose-helper volume prims.
+                if o.visual_volume().is_mesh() || !(0..aurora_prim::te::MAX_TES.min(9)).any(|fi| hair_face_solid(g, o, fi)) {
+                    continue;
+                }
+                let half = half_w;
+                let is_round = prof_curve == 0x05;
+                let inv_rot = obj_rot.inverse();
+                for &c_w in &probes {
+                    let local_p = inv_rot * (c_w - obj_pos);
+                    if local_p.abs().cmpgt(half + Vec3::splat(HAIR_SEARCH_R)).any() {
+                        continue;
+                    }
+                    let (point, normal) = primitive_surface(local_p, half, is_round);
+                    let cp_w = obj_pos + obj_rot * point;
+                    let n_out = (obj_rot * normal).normalize_or(Vec3::Z);
+                    let signed_d = (c_w - cp_w).dot(n_out);
+                    if signed_d <= HAIR_SEARCH_R && signed_d > -0.045 {
+                        let (shape_r, patch_ext) = prim_shape_params(n_out);
+                        push_surface(
+                            &mut surfs,
+                            HAIR_SEARCH_R - signed_d,
+                            AppendageSurface {
+                                point: cp_w,
+                                normal: n_out,
+                                velocity: obj_vel_at(cp_w),
+                                shape_radius: shape_r,
+                                patch_extent: patch_ext,
+                                active: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut list: Vec<RankedSurface> = surfs.into_iter().flatten().collect();
+        list.sort_by(|a, b| b.score.total_cmp(&a.score));
+        for (slot, item) in out.surfaces.iter_mut().zip(list) {
+            *slot = item.surface;
+        }
+
+        // 3. Self & nearby peer avatars' 38 anatomical capsules (head, neck, torso, arms,
+        //    hands, and all 10 Bento fingers!).
+        let mut cap_n = 0usize;
+        let push_caps = |caps: &[WorldCapsule; CAPSULE_SLOTS], is_wearer: bool, cap_n: &mut usize, out: &mut HairContacts| {
+            for (slot, cap) in caps.iter().enumerate() {
+                if !cap.active || *cap_n >= MAX_HAIR_CAPSULES {
+                    continue;
+                }
+                let cmin = cap.a.min(cap.b) - Vec3::splat(cap.radius);
+                let cmax = cap.a.max(cap.b) + Vec3::splat(cap.radius);
+                if cmax.cmplt(hair_box.0).any() || cmin.cmpgt(hair_box.1).any() {
+                    continue;
+                }
+                // Own cranium/face keep rest-aware clearance so resting scalp/bangs never puff,
+                // while torso, shoulders, arms, hands, all 10 Bento fingers, legs, and other
+                // avatars block and wrap the hair strands at 100% solid strength!
+                let flags = if is_wearer && slot == 0 {
+                    CAP_FLAG_SELF_HEAD | CAP_FLAG_SELF_BODY
+                } else if is_wearer && slot <= 2 {
+                    CAP_FLAG_SELF_BODY
+                } else {
+                    0
+                };
+                out.capsules[*cap_n] = AppendageCapsule {
+                    a: cap.a,
+                    b: cap.b,
+                    vel_a: cap.vel_a.clamp_length_max(MAX_HAIR_COL_VEL),
+                    vel_b: cap.vel_b.clamp_length_max(MAX_HAIR_COL_VEL),
+                    radius: cap.radius,
+                    flags,
+                    active: true,
+                };
+                *cap_n += 1;
+            }
+        };
+
+        if owner == wearer_id {
+            let mut self_caps = extract_world_capsules(erig, palette, skel_to_world, self.avatar_colliders.get(&owner), now);
+            let (skel_scale, _, _) = skel_to_world.to_scale_rotation_translation();
+            let rad_scale = ((skel_scale.x.abs() + skel_scale.y.abs() + skel_scale.z.abs()) / 3.0).clamp(0.4, 2.5);
+            out.body_spine = geom
+                .body_map
+                .as_deref()
+                .and_then(|map| super::hair_chest::LiveSpine::from_palette(hrig, map, palette));
+            if out.body_spine.is_some() {
+                // Exact mesh-fitted BodySurfaceMap replaces the oversized 10.5 cm torso core cylinder.
+                self_caps[3].active = false;
+            }
+            for (side, base_slot) in [(0usize, 4usize), (1usize, 18usize)] {
+                if let Some((ra, rb)) = geom.limb_fit.upper_arm[side]
+                    && self_caps[base_slot].active
+                {
+                    self_caps[base_slot].radius = 0.5 * (ra + rb) * rad_scale;
+                }
+                if let Some((ra, rb)) = geom.limb_fit.forearm[side] {
+                    if self_caps[base_slot + 1].active {
+                        self_caps[base_slot + 1].radius = (0.75 * ra + 0.25 * rb) * rad_scale;
+                    }
+                    if self_caps[base_slot + 2].active {
+                        self_caps[base_slot + 2].radius = (0.25 * ra + 0.75 * rb) * rad_scale;
+                    }
+                }
+            }
+            push_caps(&self_caps, true, &mut cap_n, &mut out);
+
+            // Inject precision shaped body capsules when the fitted body surface map is not yet ready
+            // (fallback during initial streaming or partial meshes), keeping CPU strands collision-safe.
+            let torso_vel = if self_caps[3].active {
+                (0.5 * (self_caps[3].vel_a + self_caps[3].vel_b)).clamp_length_max(MAX_HAIR_COL_VEL)
+            } else {
+                Vec3::ZERO
+            };
+            let shaped = super::hair_physics::build_hair_body_capsules(hrig, Some(erig), rig, base, geom, palette);
+            out.front = super::hair_physics::chest_surface(hrig, rig, geom, &shaped, palette);
+            if out.body_spine.is_none() {
+                for &idx in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12] {
+                    if cap_n >= MAX_HAIR_CAPSULES {
+                        break;
+                    }
+                    // When the fitted anterior chest/breast surface is active, let it resolve front
+                    // breast contacts coherently instead of letting radial breast capsules shove
+                    // front strands backward into the ribcage.
+                    if out.front.is_some() && (idx == 6 || idx == 7) {
+                        continue;
+                    }
+                    let Some((a_s, ra, b_s, rb)) = shaped[idx] else {
+                        continue;
+                    };
+                    let a_w = skel_to_world.transform_point3(a_s);
+                    let b_w = skel_to_world.transform_point3(b_s);
+                    let r_w = 0.5 * (ra + rb) * rad_scale;
+                    if !(a_w.is_finite() && b_w.is_finite() && r_w > 1e-4) {
+                        continue;
+                    }
+                    let cmin = a_w.min(b_w) - Vec3::splat(r_w);
+                    let cmax = a_w.max(b_w) + Vec3::splat(r_w);
+                    if cmax.cmplt(hair_box.0).any() || cmin.cmpgt(hair_box.1).any() {
+                        continue;
+                    }
+                    out.capsules[cap_n] = AppendageCapsule {
+                        a: a_w,
+                        b: b_w,
+                        vel_a: torso_vel,
+                        vel_b: torso_vel,
+                        radius: r_w,
+                        flags: 0,
+                        active: true,
+                    };
+                    cap_n += 1;
+                }
+            }
+        }
+        for (other_id, col) in &self.avatar_colliders {
+            if *other_id == owner
+                || col.root.distance_squared(root.0) > AVATAR_REACH * AVATAR_REACH
+                || now.saturating_duration_since(col.at).as_secs_f32() > CAPSULE_LIFETIME
+            {
+                continue;
+            }
+            push_caps(&col.capsules, *other_id == wearer_id, &mut cap_n, &mut out);
+        }
+
+        // Suppress unused-constant warning if HAIR_LINKS is referenced only for probe sizing.
+        let _ = HAIR_LINKS;
+        out
+    }
+
     /// Refresh world-space body capsules (head, torso, arms/hands, legs/feet)
     /// for posed avatars standing within [`AVATAR_REACH`] of an active Enhanced avatar.
     pub(super) fn update_avatar_colliders(&mut self, world: &World, posed: &[(Uuid, usize)], now: Instant) {
@@ -1500,6 +1972,145 @@ mod tests {
             other_contacts[3][0].active && !other_contacts[3][0].planar && other_contacts[3][0].velocity.x > 1.0,
             "nearby avatar foot capsule registers radial impact contact on BUTT: {:?}",
             other_contacts[3][0]
+        );
+    }
+
+    #[test]
+    fn hair_contacts_ignore_invisible_clicker_prims_and_bound_pillow_patch_extent() {
+        let (mut world, mut scene, front, _) = super::super::picking::tests::scene_with_two_objects();
+        let lib = &scene.avatar_lib;
+        let prig = body_physics::PhysicsRig::new(&lib.shape_params, &lib.rig).expect("physics rig");
+        let erig = prig.enhanced().expect("enhanced rig");
+        let hrig = erig.hair.as_ref().expect("hair rig");
+        let base = SkeletonBase {
+            local_pos: lib.rig.local_pos.clone(),
+            scale: lib.rig.scale.clone(),
+        };
+        let palette: Vec<[[f32; 4]; 4]> = lib
+            .rig
+            .world_with(&lib.rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale)
+            .into_iter()
+            .map(|m| m.to_cols_array_2d())
+            .collect();
+
+        // Build an active ponytail geometry on the avatar.
+        let mut geom = HairGeometry {
+            active_mask: 1,
+            max_length: 0.50,
+            skull_center_h: Vec3::new(-0.01, 0.0, 0.07),
+            skull_radii: Vec3::new(0.11, 0.09, 0.11),
+            ..Default::default()
+        };
+        geom.strands[0].active = true;
+        geom.strands[0].root_h = Vec3::new(-0.10, 0.0, 0.08);
+        geom.strands[0].hang_h = Vec3::NEG_Z;
+        geom.strands[0].total_length = 0.50;
+
+        let root = (Vec3::new(3.0, 0.0, 50.0), Quat::IDENTITY);
+        let skel_to_w = scene.avatar_skeleton_to_world(&world, world.agent_id, root);
+        let head_w = (skel_to_w * Mat4::from_cols_array_2d(&palette[hrig.head])).transform_point3(geom.skull_center_h);
+
+        // 1. `front` in `scene_with_two_objects` has a single quad on local `x = -0.5` facing `-X`.
+        //    Rotate 180 deg around Z so that quad sits `12 cm` behind the skull facing `+X` toward the ponytail!
+        {
+            let obj = world.objects.get_mut(front).expect("front object");
+            obj.update_flags = 0;
+            obj.position = head_w + Vec3::new(-0.22, 0.0, -0.15);
+            obj.scale = Vec3::new(0.20, 2.40, 1.20);
+            obj.rotation = Quat::from_rotation_z(std::f32::consts::PI);
+            let mut te = obj.te.as_deref().cloned().unwrap_or_default();
+            for f in &mut te.faces {
+                f.color[3] = 1.0;
+                f.texture = aurora_prim::te::DEFAULT_TEXTURE;
+            }
+            obj.te = Some(Arc::new(te));
+            scene.gpu[front].center = obj.position;
+            scene.gpu[front].radius = 1.6;
+            scene.pick.set(front, hover::PickEntry::of(&scene.gpu[front]));
+        }
+
+        let now = Instant::now();
+        let vis_contacts = scene.gather_hair_contacts(
+            &world,
+            world.agent_id,
+            world.agent_id,
+            root,
+            erig,
+            &lib.rig,
+            &base,
+            &palette,
+            &geom,
+            HairSimProbes::default(),
+            now,
+        );
+        let surf = vis_contacts
+            .surfaces
+            .iter()
+            .find(|s| s.active && s.patch_extent.is_finite())
+            .expect("visible headboard/pillow must register hair contact");
+        assert!(
+            surf.patch_extent <= 0.36,
+            "2.4 m furniture prim must clamp hair patch_extent locally instead of projecting a 1.2 m wall: ext={}",
+            surf.patch_extent
+        );
+
+        // 2. Make the non-phantom prim invisible via alpha = 0 (like SL bed clicker/pose-helper prims):
+        //    must produce ZERO hair collision surfaces!
+        {
+            let obj = world.objects.get_mut(front).unwrap();
+            let mut te = obj.te.as_deref().cloned().unwrap_or_default();
+            for f in &mut te.faces {
+                f.color[3] = 0.0;
+            }
+            obj.te = Some(Arc::new(te));
+        }
+        let alpha0_contacts = scene.gather_hair_contacts(
+            &world,
+            world.agent_id,
+            world.agent_id,
+            root,
+            erig,
+            &lib.rig,
+            &base,
+            &palette,
+            &geom,
+            HairSimProbes::default(),
+            now,
+        );
+        assert!(
+            !alpha0_contacts.surfaces.iter().any(|s| s.active && s.patch_extent.is_finite()),
+            "invisible alpha=0 clicker prim must NEVER collide with hair: {:?}",
+            alpha0_contacts.surfaces
+        );
+
+        // 3. Make the non-phantom prim invisible via `TRANSPARENT_TEXTURE` (alpha = 1.0):
+        //    must also produce ZERO hair collision surfaces!
+        {
+            let obj = world.objects.get_mut(front).unwrap();
+            let mut te = obj.te.as_deref().cloned().unwrap_or_default();
+            for f in &mut te.faces {
+                f.color[3] = 1.0;
+                f.texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+            }
+            obj.te = Some(Arc::new(te));
+        }
+        let trans_tex_contacts = scene.gather_hair_contacts(
+            &world,
+            world.agent_id,
+            world.agent_id,
+            root,
+            erig,
+            &lib.rig,
+            &base,
+            &palette,
+            &geom,
+            HairSimProbes::default(),
+            now,
+        );
+        assert!(
+            !trans_tex_contacts.surfaces.iter().any(|s| s.active && s.patch_extent.is_finite()),
+            "TRANSPARENT_TEXTURE prim must NEVER collide with hair: {:?}",
+            trans_tex_contacts.surfaces
         );
     }
 }

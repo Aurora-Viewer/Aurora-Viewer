@@ -746,6 +746,18 @@ impl<const N: usize> Default for ChainState<N> {
     }
 }
 
+/// Optional hair-specific aerodynamic & contact-friction extensions for [`ChainState::step`].
+/// Ears and tails pass [`ChainStepExtras::default()`], leaving their behavior 100% unchanged.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ChainStepExtras {
+    /// Ambient world-space wind velocity (m/s) including outdoor breezes & per-strand gust eddies.
+    pub ambient_wind_w: Vec3,
+    /// Blend (`0..1`) from legacy isotropic root air drag to anisotropic cross-strand air cushioning.
+    pub anisotropic_drag: f32,
+    /// Coulomb tangential sliding friction & soft stiction (`0..1`) while resting on shoulders/body/bedding.
+    pub surface_friction: f32,
+}
+
 impl<const N: usize> ChainState<N> {
     pub(super) fn reset(&mut self) {
         self.initialized = false;
@@ -761,6 +773,10 @@ impl<const N: usize> ChainState<N> {
         self.chatter_energy = [0.0; N];
         self.prev_delta = [Quat::IDENTITY; N];
         self.cur_delta = [Quat::IDENTITY; N];
+    }
+
+    pub(super) fn is_initialized(&self) -> bool {
+        self.initialized
     }
 
     pub(super) fn sim_tips(&self) -> [Option<Vec3>; N] {
@@ -784,6 +800,7 @@ impl<const N: usize> ChainState<N> {
         default_wrap_side_w: Vec3,
         seated_factor: f32,
         floor_z: Option<f32>,
+        extras: ChainStepExtras,
         mut collide: impl FnMut(usize, Vec3, Vec3, Vec3, Vec3, f32, f32, Vec3, Vec3) -> CollisionHit,
         h: f32,
     ) {
@@ -893,16 +910,22 @@ impl<const N: usize> ChainState<N> {
             // Update pure-animation feedforward velocity & acceleration even on inactive links.
             let dm = anim_mid_w[i] - self.prev_mid_w[i];
             self.prev_mid_w[i] = anim_mid_w[i];
-            let snap_dist = 0.35;
+            let is_hair_chain = extras.anisotropic_drag > 0.5;
+            let snap_dist = if is_hair_chain { 0.085 } else { 0.35 };
             if snap_jump || !dm.is_finite() || dm.length_squared() > snap_dist * snap_dist {
                 self.vel_mid_w[i] = Vec3::ZERO;
                 self.acc_mid_w[i] = Vec3::ZERO;
             } else {
-                let raw_v = (dm * inv_h).clamp_length_max(8.0);
+                let mut raw_v = (dm * inv_h).clamp_length_max(8.0);
                 let prev_v = self.vel_mid_w[i];
+                if is_hair_chain {
+                    // Prevent 2-8 cm SL animation loop wrap seams from injecting 3 G whiplash kicks
+                    // while letting real continuous head turns ramp up smoothly within ~25 ms.
+                    raw_v = prev_v + (raw_v - prev_v).clamp_length_max(0.75);
+                }
                 let new_v = prev_v.lerp(raw_v, vel_alpha);
                 self.vel_mid_w[i] = new_v;
-                let max_raw_a = 28.0;
+                let max_raw_a = if is_hair_chain { 16.0 } else { 28.0 };
                 let raw_a = ((new_v - prev_v) * inv_h).clamp_length_max(max_raw_a);
                 self.acc_mid_w[i] = self.acc_mid_w[i].lerp(raw_a, acc_alpha);
             }
@@ -951,9 +974,33 @@ impl<const N: usize> ChainState<N> {
             } else {
                 Vec3::ZERO
             };
-            let grav_contact_keep = 1.0 - 0.72 * cb.max(esc_blend);
+            // Gently suppress gravity on ears/tails while resting on a seat/surface so they drape
+            // effortlessly, while keeping 80% gravity active on hair so head turns never freeze
+            // locks sideways against the back or shoulders!
+            let grav_contact_keep = if is_hair_chain {
+                1.0 - 0.20 * cb
+            } else {
+                1.0 - 0.72 * cb.max(esc_blend)
+            };
             let a_grav_w = Vec3::new(0.0, 0.0, -t.gravity * amplitude * grav_contact_keep);
-            let a_wind_w = -v_air * (t.wind_drag * amplitude * (0.35 + 0.08 * v_air.length()) * (1.0 - 0.50 * cb));
+            let a_wind_w = if extras.anisotropic_drag > 1e-4 {
+                // Anisotropic hair aerodynamics: cross-strand airflow cushions fast head turns &
+                // catches coastal/outdoor wind ~3.5x stronger than parallel axial flow!
+                let cur_q_w = (target_rot_w * Quat::from_scaled_axis(self.theta[i]).normalize()).normalize();
+                let cur_dir_w = (cur_q_w * bone_dir_local).normalize_or(target_dir_w);
+                let v_link_w = (self.vel_mid_w[i] + target_rot_w * self.ang_vel[i].cross(bone_dir_local * (0.65 * bone_len)))
+                    .clamp_length_max(MAX_WIND_SPEED);
+                let v_rel_w = (extras.ambient_wind_w - v_link_w).clamp_length_max(MAX_WIND_SPEED);
+                let v_par = cur_dir_w * v_rel_w.dot(cur_dir_w);
+                let v_perp = v_rel_w - v_par;
+                let speed = v_rel_w.length();
+                let drag_c = t.wind_drag * amplitude * (0.32 + 0.09 * speed) * (1.0 - 0.55 * cb);
+                let a_aniso = ((v_perp * 1.15 + v_par * 0.30) * drag_c).clamp_length_max(14.0);
+                let a_iso = -v_air * (t.wind_drag * amplitude * (0.35 + 0.08 * v_air.length()) * (1.0 - 0.50 * cb));
+                a_iso.lerp(a_aniso, extras.anisotropic_drag.clamp(0.0, 1.0))
+            } else {
+                -v_air * (t.wind_drag * amplitude * (0.35 + 0.08 * v_air.length()) * (1.0 - 0.50 * cb))
+            };
 
             // Distributed upstream floor-sweep loft: when a very long tail dips toward the ground,
             // smoothly encourage upper/mid links to arc outward horizontally so the whole chain
@@ -997,13 +1044,15 @@ impl<const N: usize> ChainState<N> {
             let fung_mul = 1.0 + 3.0 * ang_ratio * ang_ratio;
             let stiff_mul = 1.0 + (fung_mul - 1.0) * (1.0 - relax_state);
             let omega_eff = t.omega * stiff_mul.sqrt();
-            let contact_zeta_boost = 0.24;
+            let contact_zeta_boost = if is_hair_chain { 0.12 } else { 0.24 };
             let zeta_eff = (t.zeta + contact_zeta_boost * relax_state + 0.60 * ce).clamp(0.35, 1.30);
             let k = omega_eff * omega_eff;
             let c = 2.0 * zeta_eff * omega_eff;
 
             // Cap spring restoring torque while uncurling from deep obstacle wraps so release is silky.
-            let spring_restore = (-k * th).clamp_length_max(k * base_max * 1.45);
+            // Keep hair restoring torque strong enough that head-turn deflections settle cleanly down.
+            let fric_hold = 1.0 - 0.10 * extras.surface_friction.clamp(0.0, 1.0) * cb;
+            let spring_restore = (-k * fric_hold * th).clamp_length_max(k * base_max * 1.45);
 
             // Unconditionally A-stable linearly-implicit symplectic Euler step in 2-DOF swing space!
             let denom = 1.0 + c * h + k * (h * h);
@@ -1115,6 +1164,16 @@ impl<const N: usize> ChainState<N> {
                     if vn_in < 0.0 {
                         v_tip_l -= n_l * vn_in;
                     }
+                    if extras.surface_friction > 1e-4 {
+                        // Time-step-invariant Coulomb sliding friction on shoulders, clothing,
+                        // and bedding: gently damps slide without freezing strands sideways!
+                        let pressure = (hit.pushed / 0.015).clamp(0.15, 1.0);
+                        let v_tang = v_tip_l - n_l * v_tip_l.dot(n_l);
+                        let tang_speed = v_tang.length();
+                        let stiction_boost = 1.0 + 0.30 * (1.0 - (tang_speed / 0.18).clamp(0.0, 1.0));
+                        let mu = (1.0 - (-extras.surface_friction * pressure * stiction_boost * 14.0 * h).exp()).clamp(0.0, 0.24);
+                        v_tip_l -= v_tang * mu;
+                    }
                 }
                 v_tip_l += inv_target_rot * (hit.vel_kick * (1.0 - 0.88 * ce_now));
                 let mut w_c = bone_dir_local.cross(v_tip_l) / bone_len;
@@ -1150,7 +1209,20 @@ impl<const N: usize> ChainState<N> {
                     .unwrap_or(hip_side);
                 let escape_dir = contact_dir.lerp(seat_sweep, seated_factor).normalize_or(seat_sweep);
                 let escape_calm = if seated_factor > 0.25 { 1.0 } else { 1.0 - 0.65 * ce_now };
-                link_escape_raw[i] = escape_dir * (urgency * (3.2 + 5.8 * seated_factor) * escape_calm);
+                if is_hair_chain {
+                    // Hair drapes naturally onto shoulders, breasts, and pillows via direct geometric
+                    // projection; never pump tail-style upward `+Z` root escape (`seat_sweep`), which
+                    // caused resting ponytails on pillows to kick into the air every few seconds!
+                    if hit.pinch > 0.35 {
+                        let horiz_dir = Vec3::new(contact_dir.x, contact_dir.y, contact_dir.z.min(0.0))
+                            .try_normalize()
+                            .unwrap_or(default_wrap_side_w);
+                        let pinch_urg = ((hit.pinch - 0.35) / 0.45).clamp(0.0, 1.0) * (hit.pushed / 0.030).clamp(0.0, 1.0);
+                        link_escape_raw[i] = horiz_dir * (pinch_urg * 1.35 * (1.0 - 0.85 * ce_now));
+                    }
+                } else {
+                    link_escape_raw[i] = escape_dir * (urgency * (3.2 + 5.8 * seated_factor) * escape_calm);
+                }
 
                 (th_slewed, w_c, true)
             } else {
@@ -1183,8 +1255,9 @@ impl<const N: usize> ChainState<N> {
                 } else {
                     self.prev_contact_dth[i] = Vec3::ZERO;
                 }
+                let active_wrap_decay = if is_hair_chain { (-h / 0.16).exp() } else { wrap_decay };
                 self.contact_blend[i] *= 1.0 - contact_decay;
-                self.wrap_hint[i] *= wrap_decay;
+                self.wrap_hint[i] *= active_wrap_decay;
                 if self.wrap_hint[i].length_squared() < 0.02 * 0.02 {
                     self.wrap_hint[i] = Vec3::ZERO;
                 } else if chain_wrap_hint.length_squared() < 0.04 {
@@ -1344,6 +1417,7 @@ impl AppendagePhysics {
                     ear_default_side,
                     0.0,
                     None,
+                    ChainStepExtras::default(),
                     |link_idx, pivot_w, x_pred, target_tip_w, tip_vel, link_r, bone_len, target_dir_w, wrap_hint| {
                         resolve_chain_collisions(
                             link_idx,
@@ -1415,6 +1489,7 @@ impl AppendagePhysics {
                 tail_default_side,
                 seated_factor,
                 floor_z,
+                ChainStepExtras::default(),
                 |link_idx, pivot_w, x_pred, target_tip_w, tip_vel, link_r, bone_len, target_dir_w, wrap_hint| {
                     resolve_chain_collisions(
                         link_idx,
@@ -1738,26 +1813,36 @@ pub(super) fn resolve_chain_collisions(
                         }
                     }
                 } else {
+                    let is_hair = contact_margin < 0.015;
+                    if is_hair && u < 0.99 && (pivot_w - s.point).dot(s.normal) < -0.010 {
+                        // When a bed pose buries the scalp root slightly inside a pillow, do not
+                        // jackknife the 0.55 midpoint with 1.3x leverage against the buried root.
+                        continue;
+                    }
                     let delta = q - s.point;
                     let signed_d = delta.dot(s.normal);
                     let soft_r = link_r + contact_margin;
-                    let max_catch_depth = 0.32;
+                    let max_catch_depth = if is_hair { 0.040 } else { 0.32 };
                     if signed_d < soft_r && signed_d > -(link_r + max_catch_depth) {
                         let tang_sq = (delta - s.normal * signed_d).length_squared();
                         let limit = if s.patch_extent.is_finite() {
-                            s.patch_extent + link_r + 0.08
+                            s.patch_extent + link_r + if is_hair { 0.05 } else { 0.08 }
                         } else {
                             f32::INFINITY
                         };
                         if !limit.is_finite() || tang_sq <= limit * limit {
-                            let (push_dir, wd) = wrap_push_dir(s.normal, bone_dir, wrap_hint, fallback_side, tip_vel, delta, false);
+                            // On a flat surface, `s.point` is whichever probe found the plane first;
+                            // using `q - s.point` on hair pushed upper links toward `+Z` above lower probes!
+                            let rel_off = if is_hair { fallback_side * 0.12 } else { delta };
+                            let (push_dir, wd) = wrap_push_dir(s.normal, bone_dir, wrap_hint, fallback_side, tip_vel, rel_off, false);
                             let raw_pen = if signed_d < link_r {
                                 (link_r - signed_d) + 0.006 * margin_scale
                             } else {
                                 let sp = ((soft_r - signed_d) / contact_margin).clamp(0.0, 1.0);
                                 0.010 * margin_scale * sp * sp * (3.0 - 2.0 * sp)
                             };
-                            add_push(push_dir, raw_pen * lev, s.normal, wd, if signed_d < link_r { 0.84 } else { 0.94 });
+                            let eff_pen = if is_hair { raw_pen.min(0.035) } else { raw_pen };
+                            add_push(push_dir, eff_pen * lev, s.normal, wd, if signed_d < link_r { 0.84 } else { 0.94 });
                             if pass == 0 && signed_d < link_r {
                                 let vn = (s.velocity - tip_vel).dot(s.normal);
                                 if vn > 0.0 {
@@ -2475,7 +2560,10 @@ mod tests {
                 ExternalContacts::default(),
                 &geom,
                 &contacts,
+                &crate::scene::hair_physics::HairGeometry::default(),
+                &crate::scene::hair_physics::HairContacts::default(),
                 Some(0.65),
+                Vec3::ZERO,
             );
         }
 

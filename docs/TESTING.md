@@ -7119,6 +7119,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
 | `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
+| `AURORA_HAIR_CACHE=0` | Compare enhanced hair with inline deformation in every draw |
+| `AURORA_DEMO_HAIR_CARDS=<n>,physics` | Add bends to hair cards for Enhanced physics. Can be combined with `layered`, `outer` and `long`. |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
 | `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]` | One translucent pane covering that part of the view (10 % by default), the rest holding no blended face: what the stochastic transparency spends outside the transparency |
@@ -7379,6 +7381,15 @@ both open states and the selection count. Capture at frame 620.
   made for the Legacy Viewer (`AURORA_RIGGED_BLEND`); the strands are 90 %
   opaque at the roots and 36 % at the tips: with `AURORA_RIGGED_BLEND=depth05`
   the outer layers look see-through (#935).
+- **`AURORA_HAIR_CACHE=0`** keeps the inline solver for one launch. Compare
+  with the same scene without this override. On frames that rebuild ray-traced
+  shadows the renderer shares nearby indexed hair positions with raster draws.
+  Use `AURORA_DEMO_PHYSICS=enhanced` and
+  `AURORA_DEMO_HAIR_CARDS=400,layered,long,physics` for 64,000 vertices.
+  The `physics` option gives the demo attachment a hair name and 40 rows
+  per card so it can bend. Check the pose during the hops, the shadows
+  and the tips. `RUST_LOG=aurora_render::hair_pose=debug` reports the
+  vertex count when the cache starts or grows.
 - **`AURORA_DEMO_HAIR_CARDS=<n>`** (1 to 400; with or without
   `AURORA_DEMO_HAIR`): our avatar also wears one rigged mesh whose single
   face holds `n` strand cards hanging around the back of the head, at

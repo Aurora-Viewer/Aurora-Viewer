@@ -172,6 +172,7 @@ pub mod gpu_times;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gpu_validation;
 mod gtao;
+mod hair_pose;
 mod helpers;
 mod histogram;
 mod host_memory;
@@ -650,6 +651,9 @@ fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
+    if features.contains(rt_shadows::FEATURES) {
+        source = hair_pose::with_lookup(&source).into();
+    }
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }
@@ -731,6 +735,17 @@ mod shader_tests {
     #[test]
     fn dlss_fg_ui_shader_is_valid() {
         validate(include_str!("shaders/dlss_fg_ui.wgsl"));
+    }
+
+    #[test]
+    fn shared_hair_pose_shader_is_valid() {
+        let features = crate::rt_shadows::FEATURES;
+        let src = crate::hair_pose::source(features);
+        assert!(src.contains("let row = hair_row(in.instance, in.vertex);"));
+        let slot = format!("@group(1) @binding({})", crate::hair_pose::RESULT_BINDING);
+        assert_eq!(src.matches(&slot).count(), 1, "hair must not reuse the depth pass bindings");
+        assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("hair_result"));
+        validate(&src);
     }
 
     #[test]

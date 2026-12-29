@@ -2429,6 +2429,8 @@ pub struct Settings {
     pub avatar_physics_belly: f32,
     pub avatar_physics_butt: f32,
     pub avatar_physics_breasts: f32,
+    pub avatar_physics_hair: f32,
+    pub avatar_physics_hair_wind: f32,
     /// RenderAvatarPhysicsLODFactor, 0 to 1: at 1 every avatar moves; below,
     /// avatars small on screen keep their shape; 0 stops the physics.
     pub avatar_physics_detail: f32,
@@ -3666,6 +3668,8 @@ impl Default for Settings {
             avatar_physics_belly: 1.0,
             avatar_physics_butt: 1.0,
             avatar_physics_breasts: 1.0,
+            avatar_physics_hair: 1.0,
+            avatar_physics_hair_wind: 1.0,
             avatar_physics_detail: 1.0,
             physics_exceptions: Vec::new(),
             render_exceptions: Vec::new(),
@@ -4713,6 +4717,8 @@ impl Settings {
         self.avatar_physics_apply_to = self.avatar_physics_apply_to.min(2);
         for value in [
             &mut self.avatar_physics_strength,
+            &mut self.avatar_physics_hair,
+            &mut self.avatar_physics_hair_wind,
             &mut self.avatar_physics_breasts,
             &mut self.avatar_physics_butt,
             &mut self.avatar_physics_belly,

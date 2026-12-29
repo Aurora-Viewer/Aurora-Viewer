@@ -14391,12 +14391,14 @@ impl App {
                 apply_to: self.settings.avatar_physics_apply_to,
                 strength: self.settings.avatar_physics_strength,
                 parts: crate::scene::body_physics::PartStrengths {
+                    hair: self.settings.avatar_physics_hair,
                     breasts: self.settings.avatar_physics_breasts,
                     butt: self.settings.avatar_physics_butt,
                     belly: self.settings.avatar_physics_belly,
                     tail: self.settings.avatar_physics_tail,
                     ears: self.settings.avatar_physics_ears,
                 },
+                hair_wind: self.settings.avatar_physics_hair_wind,
             };
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
@@ -29541,6 +29543,9 @@ impl ApplicationHandler for App {
                     self.scene.install_demo_hair(&mut g.renderer, hair);
                 }
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
+                    if let NetEvent::ObjectProperties(properties) = &ev {
+                        self.scene.on_hair_object_properties(&mut self.world, properties);
+                    }
                     self.world.apply(ev);
                 }
             }

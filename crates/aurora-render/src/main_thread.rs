@@ -329,6 +329,7 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
+    hair: &crate::hair_pose::Pool,
     dry_avatars: bool,
     bind_generation: u64,
 ) -> SceneGpu {
@@ -340,6 +341,7 @@ fn scene_gpu(
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
         skin_products: records.skin_products.frame(),
+        hair: hair.frame(),
         prev_models: records.prev_models.clone(),
         prev_palettes: prev_palettes.clone(),
         records_key: (records.generation, bind_generation),
@@ -376,6 +378,7 @@ pub struct Renderer {
     /// submitted just before the frame.
     pub uploads: UploadQueue,
     pub records: RecordStore,
+    hair: crate::hair_pose::Pool,
     pub textures: TextureTable,
     /// Video memory budget and use of the moment, as the driver reports
     /// them (vram.rs).
@@ -1024,6 +1027,7 @@ impl Renderer {
         }
         let geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
+        let hair = crate::hair_pose::Pool::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
@@ -1114,6 +1118,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
+                &hair,
                 true,
                 0,
             )),
@@ -1156,6 +1161,7 @@ impl Renderer {
             cancelled_meshes: Vec::new(),
             uploads,
             records,
+            hair,
             textures,
             video_memory,
             palette_backoff: Default::default(),
@@ -1289,6 +1295,7 @@ impl Renderer {
                 &self.prev_palette_buffer
             },
             &self.skin_bind_buffer,
+            &self.hair,
             self.avatar_weather.dry(),
             self.bind_generation,
         )
@@ -2487,6 +2494,35 @@ impl Renderer {
         if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
+        let rt = rt_gather.then(|| {
+            let mut faces = crate::rt_shadows::Faces::default();
+            let free = self.video_memory.read(&self.device);
+            crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
+            crate::rt_shadows::gather(
+                &mut self.records,
+                &mut self.cull,
+                &self.rt_palettes,
+                &mut self.rt_written,
+                rt_camera,
+                rt_far,
+                rt_shifted,
+                crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                &mut self.rt_poses,
+                &mut faces,
+            );
+            self.rt_waiting = (faces.waiting, faces.behind);
+            std::sync::Arc::new(faces)
+        });
+        if self.hair.prepare(
+            &self.device,
+            &mut spent.writes,
+            &self.records,
+            &self.geometry,
+            &self.rt_palettes,
+            rt.as_deref(),
+        ) {
+            self.bind_generation += 1;
+        }
         self.handed_input = self.frame_began;
         // the video memory free, for frame generation to be made only with
         // room for it (dlss.rs `fg_room_for`): the last complete
@@ -2547,25 +2583,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            rt: rt_gather.then(|| {
-                let mut faces = crate::rt_shadows::Faces::default();
-                let free = self.video_memory.read(&self.device);
-                crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
-                crate::rt_shadows::gather(
-                    &mut self.records,
-                    &mut self.cull,
-                    &self.rt_palettes,
-                    &mut self.rt_written,
-                    rt_camera,
-                    rt_far,
-                    rt_shifted,
-                    crate::rt_shadows::posed_ceiling(&self.device.limits()),
-                    &mut self.rt_poses,
-                    &mut faces,
-                );
-                self.rt_waiting = (faces.waiting, faces.behind);
-                std::sync::Arc::new(faces)
-            }),
+            rt,
         };
         self.frames += 1;
         let built = t0.elapsed();

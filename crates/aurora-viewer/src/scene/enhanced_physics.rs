@@ -39,6 +39,7 @@ use super::anim::{Rig, SkeletonBase};
 use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes};
 use super::body_physics::TissueStrength;
 use super::body_physics::{Behavior, Params, PhysicsRig, STEP};
+use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairRig, HairSimProbes};
 use glam::{Mat4, Quat, Vec3};
 use std::time::Instant;
 
@@ -311,6 +312,8 @@ pub struct EnhancedRig {
     pub trunk_joint_mask: [[f32; 4]; 4],
     /// Resolved Bento ear (`mFaceEar1..2`) and tail (`mTail1..6`) chain joints.
     pub appendages: Option<AppendageRig>,
+    /// Resolved head & body un-skinning rig for GPU weight-transfer hair physics.
+    pub hair: Option<HairRig>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -507,6 +510,7 @@ impl EnhancedRig {
             collar_r: joint("mCollarRight"),
             trunk_joint_mask,
             appendages: AppendageRig::new(rig),
+            hair: HairRig::new(rig),
         })
     }
 }
@@ -1171,6 +1175,7 @@ struct FrameSample {
     bones: [(Vec3, Quat); 3],
     pose: PoseContext,
     appendage_pose: AppendagePose,
+    hair_pose: HairPose,
 }
 
 /// Per-avatar Enhanced 3D soft-tissue physics state.
@@ -1196,6 +1201,7 @@ struct FrameSample {
 pub struct EnhancedPhysics {
     soft_contacts: SoftContacts,
     appendages: AppendagePhysics,
+    hair: HairPhysics,
     epoch: Instant,
     axes: [AxisState; 9],
     translations: [TranslationResponse; 6],
@@ -1214,6 +1220,7 @@ impl EnhancedPhysics {
         Self {
             soft_contacts: SoftContacts::default(),
             appendages: AppendagePhysics::default(),
+            hair: HairPhysics::default(),
             epoch: now,
             axes: [AxisState::default(); 9],
             translations: Default::default(),
@@ -1233,6 +1240,7 @@ impl EnhancedPhysics {
     pub fn hold(&mut self) {
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
+        self.hair.reset();
         self.last = None;
     }
 
@@ -1249,10 +1257,13 @@ impl EnhancedPhysics {
             &AppendageGeometry::default(),
             AppendagePose::default(),
             &AppendageContacts::default(),
+            &HairGeometry::default(),
+            HairPose::default(),
+            &HairContacts::default(),
         );
     }
 
-    /// Advance soft-tissue modes plus coupled Bento ear and tail chains to `now`.
+    /// Advance soft-tissue modes plus coupled Bento ear, tail, and hair chains to `now`.
     #[allow(clippy::too_many_arguments)]
     pub fn update_with_appendages(
         &mut self,
@@ -1264,6 +1275,9 @@ impl EnhancedPhysics {
         appendage_geom: &AppendageGeometry,
         appendage_pose: AppendagePose,
         appendage_contacts: &AppendageContacts,
+        hair_geom: &HairGeometry,
+        hair_pose: HairPose,
+        hair_contacts: &HairContacts,
     ) {
         let behaviors = params.behaviors();
         let eq = equilibria(erig, &behaviors, bones);
@@ -1320,6 +1334,7 @@ impl EnhancedPhysics {
             bones,
             pose,
             appendage_pose,
+            hair_pose,
         };
         let restart = match &self.last {
             None => true,
@@ -1337,6 +1352,9 @@ impl EnhancedPhysics {
             if appendage_geom.has_any() {
                 self.appendages.substep(appendage_geom, &appendage_pose, appendage_contacts, STEP);
             }
+            if hair_geom.has_any() {
+                self.hair.substep(hair_geom, &hair_pose, hair_contacts, STEP);
+            }
             return;
         }
         let Some(last) = self.last else {
@@ -1351,6 +1369,7 @@ impl EnhancedPhysics {
         let h = f64::from(STEP);
         let filter_alpha = 1.0 - (-STEP / VELOCITY_TAU).exp();
         let has_appendages = appendage_geom.has_any();
+        let has_hair = hair_geom.has_any();
         while self.sim_t + h <= t {
             self.sim_t += h;
             let f = ((self.sim_t - last.t) / (t - last.t)).clamp(0.0, 1.0) as f32;
@@ -1380,6 +1399,12 @@ impl EnhancedPhysics {
             } else {
                 self.appendages.reset();
             }
+            if has_hair {
+                let sub_hair = last.hair_pose.lerp(&hair_pose, f);
+                self.hair.substep(hair_geom, &sub_hair, hair_contacts, STEP);
+            } else {
+                self.hair.reset();
+            }
         }
         self.last = Some(sample);
         self.alpha = ((t - self.sim_t) / h).clamp(0.0, 1.0) as f32;
@@ -1388,6 +1413,7 @@ impl EnhancedPhysics {
     fn restart(&mut self, sample: FrameSample) {
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
+        self.hair.reset();
         self.last = Some(sample);
         self.sim_t = sample.t;
         self.translations = Default::default();
@@ -1411,12 +1437,39 @@ impl EnhancedPhysics {
         self.appendages.sim_probes()
     }
 
+    /// Previous-frame simulated world-space hair strand tips for contact gathering.
+    pub fn hair_sim_probes(&self) -> HairSimProbes {
+        self.hair.sim_probes()
+    }
+
     /// Compose interpolated Bento ear and tail multi-bone chain physics onto `palette`.
     pub fn apply_appendages(&self, erig: &EnhancedRig, geom: &AppendageGeometry, ears: f32, tail: f32, palette: &mut [[[f32; 4]; 4]]) {
         if let Some(arig) = &erig.appendages
             && geom.has_any()
         {
             self.appendages.apply(arig, geom, self.alpha, ears, tail, palette);
+        }
+    }
+
+    /// Write the GPU hair weight-transfer, 6-strand spline, and live body/world
+    /// collision guard block into `palette[AVATAR_HAIR_PHYSICS..+AVATAR_HAIR_MATRICES]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_hair_deform(
+        &self,
+        erig: &EnhancedRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        geom: &HairGeometry,
+        skel_to_world: Mat4,
+        strength: f32,
+        palette: &mut [[[f32; 4]; 4]],
+    ) {
+        // Keep hair on the authored BUTT pose even while guides load or the hair slider is off.
+        if let Some(hrig) = &erig.hair {
+            self.hair
+                .write_hair_deform(hrig, Some(erig), full_rig, base, geom, skel_to_world, self.alpha, strength, palette);
+        } else {
+            HairPhysics::clear_palette(palette);
         }
     }
 

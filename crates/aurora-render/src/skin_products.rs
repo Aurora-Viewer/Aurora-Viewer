@@ -396,11 +396,13 @@ mod tests {
 
     #[test]
     fn both_poses_use_the_platform_joint_products() {
-        let shader = crate::object_shader_source(wgpu::Features::empty());
         let call = format!("return {}(", product_function());
-        for pose in ["skin_matrix", "prev_skin_matrix"] {
-            let code = crate::blend_tests::shader_function(&shader, pose, &[]);
-            assert!(code.contains(&call), "{pose} must use {call}");
+        for features in [wgpu::Features::empty(), crate::rt_shadows::FEATURES] {
+            let shader = crate::object_shader_source(features);
+            for pose in ["skin_matrix", "prev_skin_matrix"] {
+                let code = crate::blend_tests::shader_function(&shader, pose, &[]);
+                assert!(code.contains(&call), "{pose} must use {call} with {features:?}");
+            }
         }
     }
 

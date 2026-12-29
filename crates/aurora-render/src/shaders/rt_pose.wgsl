@@ -36,6 +36,7 @@ struct Params {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read_write> posed: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> hair_result: array<vec4<u32>>;
 
 // Whether `p` is three finite numbers: none has every bit of its exponent
 // set. Read from the bits, which no compiler may fold away as it may a
@@ -68,6 +69,16 @@ fn sound(t: mat3x3<f32>) -> mat3x3<f32> {
 // live morphs included.
 fn posed_at(face: Face, i: u32) -> vec3<f32> {
     let v = face.base_vertex + index_at(i);
+    // Reuse the current pose before expanding an indexed face into
+    // triangles. An uncached face still follows placed_world_pos.
+    let row = hair_row(face.record, v);
+    if (row != 0u) {
+        let flags = record_vec(face.record, RECORD_FLAGS);
+        let kind = record_vec(face.record, RECORD_HAIR).x;
+        let base = select(flags.y - flags.y % PALETTE_STRIDE, flags.y, kind == 1u);
+        let hit = palettes[base + SKELETON_ANCHOR] * bitcast<vec4<f32>>(hair_result[row]);
+        return hit.xyz / hit.w;
+    }
     let world = placed_world_pos(face.record, v);
     return world.xyz / world.w;
 }

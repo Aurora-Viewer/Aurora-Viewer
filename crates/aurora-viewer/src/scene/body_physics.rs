@@ -45,6 +45,7 @@
 use super::anim::{Rig, SkeletonBase};
 use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePose, AppendageSimProbes};
 use super::enhanced_physics::{EnhancedPhysics, EnhancedRig, ExternalContacts, PoseContext};
+use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairSimProbes};
 use super::shape::{ShapeParams, VolumeMorph};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::HashMap;
@@ -471,6 +472,7 @@ impl Params {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PartStrengths {
+    pub hair: f32,
     pub breasts: f32,
     pub butt: f32,
     pub belly: f32,
@@ -481,6 +483,7 @@ pub struct PartStrengths {
 impl Default for PartStrengths {
     fn default() -> Self {
         Self {
+            hair: 1.0,
             breasts: 1.0,
             butt: 1.0,
             belly: 1.0,
@@ -534,6 +537,8 @@ pub struct Config {
     /// Overall motion scale (`0.0..=1.0`); scales amplitude without retuning wearables.
     pub strength: f32,
     pub parts: PartStrengths,
+    /// Fraction of regional wind applied to hair.
+    pub hair_wind: f32,
 }
 
 impl Default for Config {
@@ -546,6 +551,7 @@ impl Default for Config {
             apply_to: 2,
             strength: 1.0,
             parts: PartStrengths::default(),
+            hair_wind: 1.0,
         }
     }
 }
@@ -703,12 +709,15 @@ impl BodyPhysics {
             contacts,
             &AppendageGeometry::default(),
             &AppendageContacts::default(),
+            &HairGeometry::default(),
+            &HairContacts::default(),
             None,
+            Vec3::ZERO,
         );
     }
 
     /// Full pose-loop update in `mode` (`Legacy` or `Enhanced`), including
-    /// length-scaled Bento ear and tail multi-bone chains and world/limb contacts.
+    /// length-scaled Bento ear, tail, and hair multi-bone chains and world/limb contacts.
     #[allow(clippy::too_many_arguments)]
     pub fn update_frame_with_appendages(
         &mut self,
@@ -725,7 +734,10 @@ impl BodyPhysics {
         contacts: ExternalContacts,
         appendages: &AppendageGeometry,
         appendage_contacts: &AppendageContacts,
+        hair: &HairGeometry,
+        hair_contacts: &HairContacts,
         ground_z: Option<f32>,
+        wind_world: Vec3,
     ) {
         self.set_mode_and_strength(mode, strength);
         match mode {
@@ -744,8 +756,25 @@ impl BodyPhysics {
                             .filter(|_| appendages.has_any())
                             .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z))
                             .unwrap_or_default();
-                        self.enhanced
-                            .update_with_appendages(erig, params, now, [c, t, p], pose, appendages, app_pose, appendage_contacts);
+                        let hair_pose = erig
+                            .hair
+                            .as_ref()
+                            .filter(|_| hair.has_any())
+                            .map(|hrig| HairPose::from_palette(hrig, skel_to_world, palette, ground_z).with_wind(wind_world))
+                            .unwrap_or_default();
+                        self.enhanced.update_with_appendages(
+                            erig,
+                            params,
+                            now,
+                            [c, t, p],
+                            pose,
+                            appendages,
+                            app_pose,
+                            appendage_contacts,
+                            hair,
+                            hair_pose,
+                            hair_contacts,
+                        );
                         return;
                     }
                 }
@@ -945,6 +974,15 @@ impl BodyPhysics {
         }
     }
 
+    /// Previous-frame simulated world-space hair strand tips for contact gathering.
+    pub fn hair_sim_probes(&self) -> HairSimProbes {
+        if self.mode == Mode::Enhanced {
+            self.enhanced.hair_sim_probes()
+        } else {
+            HairSimProbes::default()
+        }
+    }
+
     /// Compose interpolated Bento ear and tail chain physics onto `palette` in [`Mode::Enhanced`].
     pub fn apply_appendages(&self, rig: &PhysicsRig, appendages: &AppendageGeometry, palette: &mut [[[f32; 4]; 4]]) {
         if self.mode == Mode::Enhanced
@@ -957,6 +995,27 @@ impl BodyPhysics {
                 self.strength * self.parts.tail,
                 palette,
             );
+        }
+    }
+
+    /// Write GPU hair weight-transfer & multi-strand collision deformation matrices into `palette`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_hair_deform(
+        &self,
+        rig: &PhysicsRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        hair: &HairGeometry,
+        skel_to_world: Mat4,
+        palette: &mut [[[f32; 4]; 4]],
+    ) {
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            self.enhanced
+                .write_hair_deform(erig, full_rig, base, hair, skel_to_world, self.strength * self.parts.hair, palette);
+        } else {
+            HairPhysics::clear_palette(palette);
         }
     }
 
