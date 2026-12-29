@@ -65,7 +65,9 @@ pub(super) fn position_key(key: Key, physical: Option<Key>) -> Key {
 }
 
 impl Shortcut {
-    pub fn from_key(key: Key, mods: Mods, open: bool) -> Option<Self> {
+    /// `photo`: over the photo mode, whose Escape goes by steps of its own
+    /// (`edit_escape`, app/photo_edit.rs): never the tools' Close.
+    pub fn from_key(key: Key, mods: Mods, open: bool, photo: bool) -> Option<Self> {
         if let Some(history) = EditHistory::from_key(key, mods) {
             return Some(Self::History(history));
         }
@@ -81,7 +83,7 @@ impl Shortcut {
             (Key::Num5, true, false) => Self::Open(Tool::Land),
             (Key::B, true, true) => Self::GridOptions,
             _ if !open => return None,
-            (Key::Escape, false, false) => Self::Close,
+            (Key::Escape, false, false) if !photo => Self::Close,
             (Key::Delete, false, false) => Self::Delete,
             (Key::D, true, false) => Self::Duplicate,
             (Key::L, true, false) => Self::Link,
@@ -105,12 +107,13 @@ impl Shortcut {
         code: KeyCode,
         mods: Mods,
         open: bool,
+        photo: bool,
         build_keyboard: bool,
         down: &mut HashSet<Input>,
     ) -> Option<Self> {
         let key = crate::keybinds::native_shortcut_key(key, code)?;
         let command = if build_keyboard {
-            Self::from_key(key, mods, open)?
+            Self::from_key(key, mods, open, photo)?
         } else {
             Self::History(EditHistory::from_key(key, mods)?)
         };
@@ -122,8 +125,9 @@ impl Shortcut {
     /// command). They read it from egui (`shortcuts`): a viewer shortcut
     /// bound to the same chord must not keep it from egui then, as Ctrl+L,
     /// the address bar, kept Link from the build tools.
-    pub fn takes_press(key: &NativeKey, code: KeyCode, mods: Mods, open: bool, build_keyboard: bool) -> bool {
-        build_keyboard && crate::keybinds::native_shortcut_key(key, code).is_some_and(|key| Self::from_key(key, mods, open).is_some())
+    pub fn takes_press(key: &NativeKey, code: KeyCode, mods: Mods, open: bool, photo: bool, build_keyboard: bool) -> bool {
+        build_keyboard
+            && crate::keybinds::native_shortcut_key(key, code).is_some_and(|key| Self::from_key(key, mods, open, photo).is_some())
     }
 
     /// Whether the shortcut keeps its key from the gestures. Menu
@@ -152,7 +156,7 @@ impl Shortcut {
             shift: mask == 4,
             alt: false,
         };
-        Self::from_key(Key::from_name(&name)?, mods, open).filter(|s| s.takes_gesture_key(open))
+        Self::from_key(Key::from_name(&name)?, mods, open, false).filter(|s| s.takes_gesture_key(open))
     }
 
     pub(super) fn run(self, tool: &mut BuildTool, world: &mut World, settings: &mut BuildSettings) {
@@ -220,6 +224,22 @@ mod tests {
     use crate::gestures::keys;
 
     #[test]
+    fn in_photo_mode_escape_is_not_the_tools_close() {
+        let none = Mods::default();
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(Shortcut::from_key(Key::Escape, none, true, false), Some(Shortcut::Close));
+        assert_eq!(Shortcut::from_key(Key::Escape, none, true, true), None);
+        for (key, mods) in [(Key::B, ctrl), (Key::Delete, none), (Key::Z, ctrl), (Key::Num3, ctrl)] {
+            let usual = Shortcut::from_key(key, mods, true, false);
+            assert!(usual.is_some());
+            assert_eq!(Shortcut::from_key(key, mods, true, true), usual, "{key:?}");
+        }
+    }
+
+    #[test]
     fn ctrl_d_uses_the_current_rez_group_preference() {
         use aurora_net::{NetCommand, NetEvent, build::BuildCmd};
         use std::sync::Arc;
@@ -247,6 +267,7 @@ mod tests {
                 ..Default::default()
             },
             true,
+            false,
         )
         .unwrap();
         assert_eq!(shortcut, Shortcut::Duplicate);
@@ -351,13 +372,21 @@ mod tests {
         for (letter, code) in [("z", KeyCode::KeyZ), ("z", KeyCode::KeyW), ("y", KeyCode::KeyY)] {
             let key = NativeKey::Character(letter.into());
             let mut down = HashSet::new();
-            let shortcut = Shortcut::take_native_key(&key, code, ctrl, false, true, &mut down).expect("editing shortcut");
+            let shortcut = Shortcut::take_native_key(&key, code, ctrl, false, false, true, &mut down).expect("editing shortcut");
             assert!(matches!(shortcut, Shortcut::History(_)));
             assert!(!shortcut.takes_gesture_key(false), "Ctrl+{letter} with the build tools closed");
             assert!(shortcut.takes_gesture_key(true), "Ctrl+{letter} while building");
         }
         let mut down = HashSet::new();
-        let build = Shortcut::take_native_key(&NativeKey::Character("b".into()), KeyCode::KeyB, ctrl, false, true, &mut down);
+        let build = Shortcut::take_native_key(
+            &NativeKey::Character("b".into()),
+            KeyCode::KeyB,
+            ctrl,
+            false,
+            false,
+            true,
+            &mut down,
+        );
         assert_eq!(build, Some(Shortcut::ToggleBuild));
         assert!(Shortcut::ToggleBuild.takes_gesture_key(false));
     }
@@ -377,15 +406,18 @@ mod tests {
             crate::keybinds::KeyBindings::default().triggered(&Input::key(KeyCode::KeyL), ctrl),
             Some(crate::keybinds::Action::AddressBar)
         );
-        assert!(Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, true));
-        assert!(!Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, false, true), "build tools closed");
+        assert!(Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, false, true));
         assert!(
-            !Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, false),
+            !Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, false, false, true),
+            "build tools closed"
+        );
+        assert!(
+            !Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, false, false),
             "a field has the keyboard"
         );
         let mut down = HashSet::new();
         assert_eq!(
-            Shortcut::take_native_key(&l, KeyCode::KeyL, ctrl, true, true, &mut down),
+            Shortcut::take_native_key(&l, KeyCode::KeyL, ctrl, true, false, true, &mut down),
             Some(Shortcut::Link)
         );
     }
@@ -471,13 +503,13 @@ mod tests {
         let quote = NativeKey::Character("'".into());
         let mut down = HashSet::from([Input::key(KeyCode::Digit4)]);
         assert_eq!(
-            Shortcut::take_native_key(&quote, KeyCode::Digit4, ctrl, false, true, &mut down),
+            Shortcut::take_native_key(&quote, KeyCode::Digit4, ctrl, false, false, true, &mut down),
             Some(Shortcut::Open(Tool::Create))
         );
         assert!(!down.contains(&Input::key(KeyCode::Digit4)), "Ctrl+4 must not stay a held move");
         let mut typed = HashSet::from([Input::key(KeyCode::Digit4)]);
         assert_eq!(
-            Shortcut::take_native_key(&quote, KeyCode::Digit4, Mods::default(), false, true, &mut typed),
+            Shortcut::take_native_key(&quote, KeyCode::Digit4, Mods::default(), false, false, true, &mut typed),
             None,
             "Digit4 without Ctrl still types"
         );
@@ -488,7 +520,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            Shortcut::take_native_key(&quote, KeyCode::Digit4, shifted, false, true, &mut HashSet::new()),
+            Shortcut::take_native_key(&quote, KeyCode::Digit4, shifted, false, false, true, &mut HashSet::new()),
             None,
             "Shift+Digit4 is not a build tool"
         );
