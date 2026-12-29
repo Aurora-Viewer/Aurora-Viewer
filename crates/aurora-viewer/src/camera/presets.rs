@@ -183,6 +183,7 @@ impl LightFrame {
         };
         Some(PlacedLight {
             keep: false,
+            other_place: None,
             // (without an image of this PC, the spot comes back with its
             // round beam)
             texture: light.texture.filter(LightTexture::lasts),

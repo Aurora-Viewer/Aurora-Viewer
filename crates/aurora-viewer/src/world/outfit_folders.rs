@@ -1610,7 +1610,12 @@ mod tests {
 
     #[test]
     fn the_filter_applies_to_date_orders_too() {
-        let inv = dated(&[(702, 400), (703, 100), (704, 200), (705, 300)]);
+        let mut inv = dated(&[(702, 400), (703, 100), (704, 200), (705, 300)]);
+        // the English names, in every language
+        for (outfit, name) in [(702, "Empty"), (703, "Cop"), (705, "Leather Jacket")] {
+            inv.folders.get_mut(&id(outfit)).expect("an outfit").info.name = name.into();
+        }
+        inv.items.get_mut(&id(720)).expect("an item").name = "Boots".into();
         let found = |sort| -> Vec<u128> { tree(&inv, "o", sort, Order::List).iter().map(|e| e.id.as_u128()).collect() };
         // "Cop" and "Neurolab" hold the letter, "Leather Jacket" in its
         // items' names; the newest outfit, empty, does not
