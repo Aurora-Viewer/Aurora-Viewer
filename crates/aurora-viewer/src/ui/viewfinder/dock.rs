@@ -102,7 +102,7 @@ impl DockButton {
             DockButton::Pad => tr!("photo-vf-dock-pad"),
             DockButton::FreezeWorld => tr!("photo-freeze-world"),
             DockButton::Light => tr!("photo-section-light"),
-            DockButton::Isolate => tr!("photo-isolate"),
+            DockButton::Isolate => tr!("photo-show-hide"),
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
             DockButton::Poser => tr!("poser-title"),
