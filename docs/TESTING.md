@@ -21134,7 +21134,11 @@ What the inventory must show with these scenarios:
   machine that is busy with something else (a build, another viewer).
   `alt` moves the frame's threads alone: the workers and the voice's threads
   keep the priority they started with, and are compared in two launches.
-  Windows only: on Linux the frame's threads are not raised, and both
+  On macOS the raised threads use User Interactive QoS and normal threads
+  use Default QoS. On Macs with different core types, frame helpers leave
+  two performance cores for the main and render threads when possible.
+  The priority switch does not change the helper count.
+  On Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
 - **`AURORA_JOBS_PRIORITY=normal|below`**: on Windows, the workers that make

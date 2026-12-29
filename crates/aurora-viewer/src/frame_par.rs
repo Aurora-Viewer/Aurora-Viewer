@@ -29,6 +29,54 @@ use std::time::{Duration, Instant};
 /// Workers asked to help with one loop, at most.
 const MAX_HELPERS: usize = 7;
 
+/// Cap helpers on asymmetric CPUs (Apple Silicon) to the performance cores
+/// left free beside the main and render threads, so a helper is not placed
+/// on a slower efficiency core while the caller spins waiting for its chunk.
+fn max_helpers_for(perf_cores: Option<usize>) -> usize {
+    match perf_cores {
+        Some(p) => p.saturating_sub(2).clamp(1, MAX_HELPERS),
+        None => MAX_HELPERS,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn perf_cores() -> Option<usize> {
+    static CORES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| {
+        fn sysctl_u32(name: &std::ffi::CStr) -> Option<u32> {
+            let mut value: u32 = 0;
+            let mut len = std::mem::size_of::<u32>();
+            // SAFETY: `name` is a static NUL-terminated sysctl name, `value`
+            // is writable for `len` bytes, and no new value is written.
+            let rc = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&mut value as *mut u32).cast::<libc::c_void>(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            (rc == 0 && len == std::mem::size_of::<u32>()).then_some(value)
+        }
+        // Only cap when the machine actually has multiple performance tiers.
+        if sysctl_u32(c"hw.nperflevels")? <= 1 {
+            return None;
+        }
+        let p = sysctl_u32(c"hw.perflevel0.physicalcpu")? as usize;
+        (p > 0).then_some(p)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn perf_cores() -> Option<usize> {
+    None
+}
+
+fn max_helpers() -> usize {
+    max_helpers_for(perf_cores())
+}
+
 /// How long the caller spins for the helpers still in a chunk before it
 /// starts to yield its core. Yielding at once costs far more: when every
 /// core is busy with background jobs, the system gives the core to one of
@@ -165,7 +213,10 @@ impl Drop for Close<'_> {
 /// calling thread and on up to `helpers` workers of the pool that are free
 /// to help.
 fn for_chunks(chunks: usize, helpers: usize, body: impl Fn(usize) + Sync) {
-    let helpers = helpers.min(chunks.saturating_sub(1)).min(rayon::current_num_threads());
+    let helpers = helpers
+        .min(chunks.saturating_sub(1))
+        .min(max_helpers())
+        .min(rayon::current_num_threads());
     if helpers == 0 {
         (0..chunks).for_each(body);
         return;
@@ -278,6 +329,17 @@ mod tests {
         // never dividing by zero
         let odd = Grain { chunk: 0, per_helper: 0 };
         assert_eq!((odd.chunks(5), odd.helpers(5)), (5, 5));
+    }
+
+    #[test]
+    fn hybrid_cpu_caps_helpers_to_free_performance_cores() {
+        assert_eq!(max_helpers_for(None), MAX_HELPERS);
+        assert_eq!(max_helpers_for(Some(2)), 1);
+        assert_eq!(max_helpers_for(Some(4)), 2);
+        assert_eq!(max_helpers_for(Some(6)), 4);
+        assert_eq!(max_helpers_for(Some(8)), 6);
+        assert_eq!(max_helpers_for(Some(10)), MAX_HELPERS);
+        assert_eq!(max_helpers_for(Some(16)), MAX_HELPERS);
     }
 
     #[test]
