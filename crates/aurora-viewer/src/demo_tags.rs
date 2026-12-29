@@ -1,5 +1,6 @@
 //! Name plates in every state and at the three distance levels
-//! (AURORA_DEMO_TAGS=voice|status|cycle|wall|height|render, docs/TESTING.md): five
+//! (AURORA_DEMO_TAGS=voice|status|cycle|wall|foliage|height|render,
+//! docs/TESTING.md): five
 //! residents in a row in front of the start position, two farther (compact
 //! pills) and two beyond (the name alone). A white wall stands behind the
 //! two on the left, to see the glass over a bright background too.
@@ -10,7 +11,9 @@
 //! one to the other every six seconds. `wall`: the states of `voice`, the
 //! wall in front of the two on the left, and two boxes with the same
 //! floating text, one behind the wall: what the scene hides has no label
-//! (ui/label_cover.rs).
+//! (ui/label_cover.rs). `foliage`: the same with cut-out leaves in the
+//! wall's place, the plates seen through them (label_depth.rs: they must
+//! not shimmer under temporal anti-aliasing).
 
 use super::{HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use aurora_net::NetEvent;
@@ -26,6 +29,8 @@ pub enum Mode {
     Status,
     Cycle,
     Wall,
+    /// `wall` with cut-out leaves (an alpha mask) in the wall's place.
+    Foliage,
     Height,
     Render,
 }
@@ -64,6 +69,7 @@ pub fn mode() -> Option<Mode> {
         "status" => Some(Mode::Status),
         "cycle" => Some(Mode::Cycle),
         "wall" => Some(Mode::Wall),
+        "foliage" => Some(Mode::Foliage),
         "height" => Some(Mode::Height),
         "render" => Some(Mode::Render),
         _ => Some(Mode::Voice),
@@ -74,7 +80,7 @@ pub fn mode() -> Option<Mode> {
 /// status set.
 fn status_set(mode: Mode, time: f64) -> bool {
     match mode {
-        Mode::Voice | Mode::Wall | Mode::Height | Mode::Render => false,
+        Mode::Voice | Mode::Wall | Mode::Foliage | Mode::Height | Mode::Render => false,
         Mode::Status => true,
         Mode::Cycle => (time / CYCLE) as u64 % 2 == 1,
     }
@@ -327,7 +333,7 @@ pub fn events() -> Vec<NetEvent> {
     // a white wall behind the two on the left: the glass over a bright
     // background, next to the same plates over the darker scene; with
     // `wall` it stands in front of them and hides them, names included
-    let hiding = mode() == Some(Mode::Wall);
+    let hiding = matches!(mode(), Some(Mode::Wall | Mode::Foliage));
     if hiding {
         // the same floating text behind the wall and in the open
         for (k, side) in [3.8, -3.0].into_iter().enumerate() {
@@ -361,13 +367,25 @@ pub fn events() -> Vec<NetEvent> {
         }
     }
     let wall = glam::Vec2::new(sx, sy) + ahead * if hiding { 3.5 } else { 9.5 } + left * 6.1;
+    let face = if mode() == Some(Mode::Foliage) {
+        // AURORA_DEMO_FOLIAGE's leaves and blades, about a metre a repeat:
+        // edges of leaves all over the plates behind
+        let mut leaves = (*te([1.0; 4], 0, false, 0.0)).clone();
+        for f in leaves.faces.iter_mut() {
+            f.texture = super::TEX_FOLIAGE;
+            (f.scale_s, f.scale_t) = (6.0, 3.5);
+        }
+        std::sync::Arc::new(leaves)
+    } else {
+        te([1.0; 4], 0, true, 0.0)
+    };
     objects.push(prim(
         110_100,
         Vec3::new(wall.x, wall.y, floor_at(wall.x, wall.y) + 1.9),
         Quat::from_rotation_z(ahead.y.atan2(ahead.x)),
         Vec3::new(0.1, 6.4, 3.8),
         boxp,
-        te([1.0; 4], 0, true, 0.0),
+        face,
         ExtraParams::default(),
         "",
     ));

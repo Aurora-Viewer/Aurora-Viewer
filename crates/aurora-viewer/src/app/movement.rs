@@ -33,7 +33,13 @@ impl App {
             .map_or(Uuid::nil(), |a| a.selected);
         let swim_ready = self.ao_catalog.swimming_ready(selected);
         let prefs = self.settings.movements.entry(self.world.agent_id).or_default();
-        let enabled = if walking { !prefs.water_walk } else { !prefs.swimming };
+        // (swimming as the button shows it: saved on but not lit while its
+        // animations load)
+        let enabled = if walking {
+            !prefs.water_walk
+        } else {
+            !(prefs.swimming && swim_ready)
+        };
         prefs.set_water_mode(walking, enabled, swim_ready);
         self.toolbar_ui.water_walk_active = prefs.water_walk;
         self.toolbar_ui.movement_active = prefs.swimming && swim_ready;
@@ -240,7 +246,7 @@ impl App {
         let swim_ready = self.ao_catalog.swimming_ready(selected);
         let prefs = self.settings.movements.entry(self.world.agent_id).or_default();
         prefs.sanitize();
-        let disable_swimming = prefs.swimming && !swim_ready && !self.ao_catalog.loading && !self.ao_catalog.failed;
+        let disable_swimming = prefs.swimming && !swim_ready && self.ao_catalog.settled(selected);
         if disable_swimming {
             prefs.swimming = false;
         }
@@ -280,7 +286,8 @@ impl App {
         } else if !near_water || !prefs.swimming {
             self.movement_probe = (None, false, None);
         }
-        // LLAgent::canFly: the parcel owner and the fly override count too
+        // LLAgent::canFly: RLVa (`fly_locked`), then the parcel owner and the
+        // fly override count too
         let can_fly = crate::autopilot::land_allows_flight(&self.world, false, true);
         let mut frame = Frame {
             position,
@@ -291,6 +298,7 @@ impl App {
             ground: self.world.ground_height(position),
             flying: self.world.agent.flying,
             can_fly,
+            fly_locked: self.world.rlva.has("fly"),
             seated: self.world.agent.is_sitting(),
             suspended: crate::movement::aids_suspended(
                 self.world.teleporting,
@@ -473,10 +481,14 @@ impl App {
         }
         self.scene.movement_preview = None;
         self.bridge_runtime.motion = self.movement_runtime.water_jump.observer(height).unwrap_or(step.motion);
+        // which outright Up holder is the bridge's (#3827)
+        self.world
+            .script_controls
+            .set_own_capture(self.bridge_runtime.capture_requested(self.world.agent.seated));
         if cannonball {
             self.world.agent.flying = false;
         } else if let Some(flying) = step.flying {
-            self.world.agent.flying = flying;
+            self.world.set_flying(flying);
         }
         // Resolve the same explicit swim intent as the AO before the camera
         // reads the new visual offset. The last AO state also covers poses

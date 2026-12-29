@@ -86,7 +86,11 @@ impl Direct {
             ],
             Direct::Media => [
                 tr!("ui-options-proxy-direct-media-confirm-title"),
-                tr!("ui-options-proxy-direct-media-confirm-text"),
+                if aurora_media::browser_plays_video() {
+                    tr!("ui-options-proxy-direct-browser-media-confirm-text")
+                } else {
+                    tr!("ui-options-proxy-direct-media-confirm-text")
+                },
                 tr!("ui-options-proxy-direct-media-confirm"),
                 "player-play-filled",
             ],
@@ -178,7 +182,7 @@ pub fn group(cx: &mut Cx) {
                 },
             );
             if cx.s.proxy.socks_auth == SocksAuth::UserPass {
-                cx.below().row_with(
+                cx.link_as("proxy.credentials").below().row_with(
                     tr!("ui-options-proxy-credentials"),
                     tr!("ui-options-proxy-credentials-help"),
                     &Nothing,
@@ -236,7 +240,11 @@ pub fn group(cx: &mut Cx) {
             Direct::Media,
             [
                 tr!("ui-options-proxy-direct-media"),
-                tr!("ui-options-proxy-direct-media-help"),
+                if aurora_media::browser_plays_video() {
+                    tr!("ui-options-proxy-direct-browser-media-help")
+                } else {
+                    tr!("ui-options-proxy-direct-media-help")
+                },
                 tr!("ui-options-proxy-direct-media-warning"),
             ],
             &field!(proxy.direct_media),

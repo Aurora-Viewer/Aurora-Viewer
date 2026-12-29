@@ -1,11 +1,26 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanelobject.cpp, newview/llpanelobject.h,
-//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llpanelobject.cpp, newview/llpanelobject.h,
+//     llprimitive/llprimitive.h, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, attachment position limits), Zi
+//     Ree (FS:Zi, attachment spinners), Cinder Roxley (FS:CR, decimal
+//     precision) and Dan Threebeards (patch, exact position copy)
+//   [Firestorm] newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//   [Alchemy] newview/skins/default/xui/en/floater_tools.xml
+//     no copyright line in its header
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -284,11 +299,12 @@ pub fn vector_text(v: Vec3, decimals: usize) -> String {
     format!("<{:.*}, {:.*}, {:.*}>", decimals, v.x, decimals, v.y, decimals, v.z)
 }
 
-/// sscanf("<%f, %f, %f>"): exactly three numbers.
+/// sscanf("<%f, %f, %f>"): exactly three numbers, all finite. sscanf takes
+/// "inf" and "nan" too; refusing them keeps a NaN out of the object.
 pub fn parse_vector(t: &str) -> Option<Vec3> {
     let t = t.trim().trim_start_matches('<').trim_end_matches('>');
     let parts: Vec<f32> = t.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
-    (parts.len() == 3).then(|| Vec3::new(parts[0], parts[1], parts[2]))
+    (parts.len() == 3 && parts.iter().all(|v| v.is_finite())).then(|| Vec3::new(parts[0], parts[1], parts[2]))
 }
 
 /// System clipboard paste uses the same icon as the other paste menus.
@@ -583,8 +599,16 @@ fn legacy_vec_block(
                         true,
                     ),
                 };
+                // Not a Tab stop, so that Tab goes from X to Y to Z: the copy and
+                // paste buttons of Firestorm (copy_pos_btn, paste_pos_btn...) and
+                // Alchemy (copy_position_btn, paste_position_btn...) set
+                // tab_stop="false" (floater_tools.xml). Without it the next value
+                // typed after Tab landed on this button and was lost (#6641).
                 if ui
-                    .add_enabled(active, egui::Button::new(label).min_size(egui::vec2(20.0, 20.0)))
+                    .add_enabled(
+                        active,
+                        egui::Button::new(label).min_size(egui::vec2(20.0, 20.0)).sense(egui::Sense::CLICK),
+                    )
                     .on_hover_text(hint)
                     .clicked()
                 {
@@ -669,7 +693,8 @@ pub fn show_transform_arranged(
     let reach = if hud { 64.0 } else { crate::build::MAX_ATTACHMENT_DIST };
     let Some(off) = world.region_offset(key.region) else { return };
     let Some(o) = world.objects.get(idx) else { return };
-    let (local_pos, local_rot) = (o.position, o.rotation);
+    // a worn child too: relative to the attachment point, not to its root
+    let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
     let scale = o.scale;
     let decimals = s.decimal_precision.min(7) as usize;
 
@@ -686,8 +711,10 @@ pub fn show_transform_arranged(
     });
     let can_move = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Move);
     let can_scale = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Stretch);
-    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890)
-    let mut rot = crate::build::geom::euler_degrees_shown(if local { local_rot } else { wr });
+    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890), the
+    // angles last typed kept while they still make this rotation (#6659)
+    let kept = tool.ui.kept_rotation.filter(|(id, _)| *id == o.full_id).map(|(_, d)| d);
+    let mut rot = crate::build::geom::euler_degrees_kept(if local { local_rot } else { wr }, kept);
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
@@ -728,7 +755,7 @@ pub fn show_transform_arranged(
         if local {
             [-reach..=reach, -reach..=reach, -reach..=reach]
         } else {
-            [0.0..=region.0, 0.0..=region.1, 0.0..=4096.0]
+            [0.0..=region.0, 0.0..=region.1, 0.0..=world.max_object_height()]
         },
         decimals,
         can_move,
@@ -741,12 +768,7 @@ pub fn show_transform_arranged(
         copy_vector(ui, tool, 0, Vec3::from_array(pos), decimals);
     }
     if let Some(v) = paste {
-        let v = if local {
-            v.clamp(Vec3::splat(-reach), Vec3::splat(reach))
-        } else {
-            Vec3::new(v.x.clamp(0.0, region.0), v.y.clamp(0.0, region.1), v.z)
-        };
-        tool.set_transform(world, s, Some(v), None, None, true);
+        tool.set_transform(world, s, Some(pasted_position(world, idx, v)), None, None, true);
     } else if e.changed {
         tool.set_transform(world, s, Some(Vec3::from_array(pos)), None, None, e.commit);
     }
@@ -797,12 +819,12 @@ pub fn show_transform_arranged(
     if copy {
         copy_vector(ui, tool, 2, Vec3::from_array(rot), decimals);
     }
-    // LLPanelObject::sendRotation: LLQuaternion::setQuat (#4890)
-    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_euler(Vec3::from_array(r).map(f32::to_radians));
+    // LLPanelObject::sendRotation: rounded to 0.05°, then
+    // LLQuaternion::setQuat (#4890)
     if let Some(v) = paste {
-        tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
+        tool.set_typed_rotation(world, s, v, true);
     } else if e.changed {
-        tool.set_transform(world, s, None, None, Some(to_q(rot)), e.commit);
+        tool.set_typed_rotation(world, s, Vec3::from_array(rot), e.commit);
     }
 }
 
@@ -944,6 +966,44 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
     });
 }
 
+/// A pasted position, "P" from the panel's clipboard and "p" from the
+/// system's alike (LLPanelObject::onPastePos): an object in the world stays
+/// over its region; what we wear keeps its signs, its values being relative
+/// to the attachment point, a body attachment's within MAX_ATTACHMENT_DIST
+/// of it by length, its direction kept (`clampLength`, as sendPosition does
+/// too). A HUD keeps the panel's ±64 per axis.
+fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
+    use crate::build::SelectType;
+    match crate::build::select_type(world, idx) {
+        SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
+        SelectType::Attachment => clamp_length(v, crate::build::MAX_ATTACHMENT_DIST),
+        SelectType::World => {
+            let (w, h) = world
+                .objects
+                .get(idx)
+                .and_then(|o| world.regions.get(&o.key.region))
+                .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
+                .unwrap_or((256.0, 256.0));
+            Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)
+        }
+    }
+}
+
+/// LLVector3::clampLength (llmath/v3math.cpp): a vector longer than `max` is
+/// brought to `max` along its direction. One whose length overflows f32 (a
+/// paste of `<1e38,1e38,0>`, where glam's `clamp_length_max` gives zero) is
+/// first divided by its largest component, as clampLength salvages it.
+fn clamp_length(v: Vec3, max: f32) -> Vec3 {
+    if v.length().is_finite() {
+        return v.clamp_length_max(max);
+    }
+    let largest = v.abs().max_element();
+    if !largest.is_finite() || largest <= 0.0 {
+        return Vec3::ZERO;
+    }
+    (v / largest).normalize_or_zero() * max
+}
+
 /// Show a dash only on axes whose selected objects have different values.
 /// Whole linksets compare roots; linked editing compares the selected parts.
 fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 3]; 3] {
@@ -958,8 +1018,9 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         };
         let local = crate::build::select_type(world, idx) != crate::build::SelectType::World;
         let Some(off) = world.region_offset(o.key.region) else { continue };
-        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { o.rotation } else { rot });
-        let values = [if local { o.position } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
+        let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
+        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { local_rot } else { rot });
+        let values = [if local { local_pos } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
@@ -1377,27 +1438,31 @@ impl BuildTool {
         };
         match which {
             0 => {
-                let Some(key) = self.selection.first() else { return };
-                let (w, h) = world
-                    .regions
-                    .get(&key.region)
-                    .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
-                    .unwrap_or((256.0, 256.0));
-                self.set_transform(
-                    world,
-                    s,
-                    Some(Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)),
-                    None,
-                    None,
-                    true,
-                );
+                let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
+                    return;
+                };
+                let v = pasted_position(world, idx, v);
+                self.set_transform(world, s, Some(v), None, None, true);
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
-            _ => {
-                let q = crate::build::geom::rotation_from_euler(v.map(f32::to_radians));
-                self.set_transform(world, s, None, None, Some(q), true);
-            }
+            _ => self.set_typed_rotation(world, s, v, true),
         }
+    }
+
+    /// Rotation angles typed, dragged or pasted in the Object tab (degrees,
+    /// X Y Z): sent as LLPanelObject::sendRotation sends them (rounded to
+    /// 0.05°, LLQuaternion::setQuat), and kept for the fields while the
+    /// object has that rotation (`geom::euler_degrees_kept`, #6659).
+    pub fn set_typed_rotation(&mut self, world: &mut World, s: &BuildSettings, degrees: Vec3, commit: bool) {
+        let object = self
+            .selection
+            .first()
+            .and_then(|key| world.objects.index_of(key))
+            .and_then(|idx| world.objects.get(idx))
+            .map(|o| o.full_id);
+        self.ui.kept_rotation = object.map(|id| (id, crate::build::geom::euler_degrees_typed(degrees)));
+        let q = crate::build::geom::rotation_from_typed_degrees(degrees);
+        self.set_transform(world, s, None, None, Some(q), commit);
     }
 }
 
@@ -1509,6 +1574,9 @@ mod tests {
     fn vectors_parse() {
         assert_eq!(parse_vector("<1.5, 2, -3>"), Some(Vec3::new(1.5, 2.0, -3.0)));
         assert_eq!(parse_vector("1, 2"), None);
+        assert_eq!(parse_vector("<inf, 0, 0>"), None);
+        assert_eq!(parse_vector("<0, NaN, 0>"), None);
+        assert_eq!(parse_vector("<0, 0, 1e39>"), None);
         assert_eq!(vector_text(Vec3::new(1.0, 2.0, 3.0), 2), "<1.00, 2.00, 3.00>");
     }
 }

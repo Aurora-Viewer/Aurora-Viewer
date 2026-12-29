@@ -16,7 +16,7 @@
 use super::environment::{EnvAction, EnvironmentUi};
 use super::hud::Projector;
 use super::viewfinder::{Isolate, IsolateRow};
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::camera::track::{self, Curve, Keyframe, Pose};
 use crate::director::{self, Aim, Director, Format, Joint, KeyAim, Mode, Target};
 use crate::recorder;
@@ -194,6 +194,8 @@ pub struct Record<'a> {
     pub recording: Option<f64>,
     /// The encoder is finishing the last film's file.
     pub finishing: bool,
+    /// The last recording stopped by itself, the video memory short.
+    pub out_of_memory: bool,
     /// The last film: its file, or why it could not be written.
     pub last: Option<Result<&'a std::path::Path, &'a str>>,
     pub render: super::director_output::RenderState,
@@ -694,9 +696,9 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
     row(ui, p, aurora_i18n::tr!("director-format"), |ui| {
         egui::ComboBox::from_id_salt("director_format")
             .selected_text(format_label(d.format))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for format in Format::ALL {
-                    ui.selectable_value(&mut d.format, format, format_label(format));
+                    widgets::choice_value(ui, &mut d.format, format, format_label(format));
                 }
             })
             .response

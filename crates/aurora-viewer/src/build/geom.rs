@@ -7,9 +7,13 @@
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h, llui/llui.cpp,
-//   llui/llui.h, newview/llviewercamera.cpp, newview/llviewercamera.h
+//   llui/llui.h, llui/llspinctrl.cpp, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -352,6 +356,57 @@ pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
         .map(|a| (ll_round(a.to_degrees(), 0.05) + 360.0).rem_euclid(360.0))
 }
 
+/// The angles the rotation fields show, keeping the ones last typed while
+/// the object still has the rotation they make.
+///
+/// LLPanelObject::sendRotation (Second Life viewer, Firestorm and Alchemy,
+/// indra/newview/llpanelobject.cpp) keeps the typed angles in
+/// `mCurEulerDegrees`, but getState overwrites them from
+/// LLQuaternion::getEulerAngles at the next refresh. One rotation has several
+/// Euler triples, and that read picks one: at Y = 90° (gimbal lock) it always
+/// reads X = 0 and folds the typed X into Z, and Y = 180° reads back as
+/// <X + 180, 0, Z + 180>. A typed X then seems to be refused, and every later
+/// edit starts from angles the user never typed (#6659). A deliberate Aurora
+/// difference: the typed triple stays while it still makes the object's
+/// rotation, to within the quantisation of a terse update. Any other change
+/// of the rotation (the Rotate tool, a script, another resident) shows the
+/// reference viewers' angles again. The rotation sent is the same as theirs.
+pub fn euler_degrees_kept(q: Quat, kept: Option<[f32; 3]>) -> [f32; 3] {
+    match kept {
+        Some(degrees) if same_rotation(q, rotation_from_typed_degrees(Vec3::from_array(degrees))) => degrees,
+        _ => euler_degrees_shown(q),
+    }
+}
+
+/// The angles to keep after typing `degrees`: rounded to 0.05° as
+/// LLPanelObject::sendRotation rounds them, then on [0, 360) as
+/// LLPanelObject::getState shows them.
+pub fn euler_degrees_typed(degrees: Vec3) -> [f32; 3] {
+    degrees
+        .to_array()
+        .map(|a| (ll_round(a.clamp(-9999.0, 9999.0), 0.05) + 360.0).rem_euclid(360.0))
+}
+
+/// Whether two unit quaternions are the same rotation (`q` and `-q` are),
+/// within about 0.025°, half the fields' 0.05° step. A terse object update
+/// quantises each component to 16 bits (about 3e-5).
+///
+/// The edits sent and the full updates carry x, y and z alone, and the
+/// receiver rebuilds w from them (LLQuaternion::unpackFromVector3,
+/// indra/llmath/llquaternion.cpp). In a half turn w is near 0 and the rounding
+/// of `1 - x² - y² - z²` alone moves it by up to 4e-4, so w² is what is
+/// compared there, to that rounding. The sign of w still counts: 90° and
+/// 270° about one axis differ by it alone. Only a w that this rounding can
+/// carry across 0 may differ in sign.
+fn same_rotation(a: Quat, b: Quat) -> bool {
+    const TOLERANCE: f32 = 2.2e-4; // |a - b| is about half the angle between them
+    const W_SQUARED: f32 = 2.4e-7; // four steps of an f32 just below 1
+    let same_w = |a: f32, b: f32| (a * a - b * b).abs() < W_SQUARED && (a * b >= 0.0 || (a - b).powi(2) < W_SQUARED);
+    [b, -b]
+        .into_iter()
+        .any(|b| (a - b).length() < TOLERANCE || a.xyz().distance(b.xyz()) < TOLERANCE && same_w(a.w, b.w))
+}
+
 /// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
 /// each angle on [0, 360) first and rounds it after
 /// (`ll_round(fmodf(deg + 360, 360), 0.05)`), so it may read 360.
@@ -383,6 +438,18 @@ pub fn rotation_from_euler(e: Vec3) -> Quat {
         cx * cy * sz + sx * sy * cz,
         cx * cy * cz - sx * sy * sz,
     )
+}
+
+/// The rotation of angles typed or pasted in the build floater (degrees,
+/// X Y Z): LLPanelObject::sendRotation rounds each to 0.05°
+/// (`ll_round(…, OBJECT_ROTATION_PRECISION)`) before `setQuat`. Each angle is
+/// first held to the fields' -9999..9999 (floater_tools.xml "Rot X/Y/Z"), as
+/// LLSpinCtrl::onEditorCommit holds typed text: a pasted <1e38, 0, 0> would
+/// otherwise round (×20) to infinity and make a NaN rotation, which
+/// Firestorm's onPasteRotClip lets through (LLSpinCtrl::setValue does not
+/// clamp). Stricter than Firestorm, on purpose.
+pub fn rotation_from_typed_degrees(d: Vec3) -> Quat {
+    rotation_from_euler(d.map(|a| ll_round(a.clamp(-9999.0, 9999.0), 0.05).to_radians()))
 }
 
 /// Distance in pixels from point `m` to segment `a`-`b`, and the parameter.
@@ -439,6 +506,43 @@ mod tests {
         let got = shown(euler_from_rotation(old));
         for (got, want) in got.iter().zip([64.6, 69.1, 214.05]) {
             assert!((got - want).abs() < 0.1, "{got} vs {want}");
+        }
+    }
+
+    /// The same rotation by components, either sign: a dot product near 1
+    /// cannot tell 0.01° apart in f32 (1 - cos(θ/2) is below its epsilon).
+    fn same_rotation(a: Quat, b: Quat) -> bool {
+        let b = if a.dot(b) < 0.0 { -b } else { b };
+        a.abs_diff_eq(b, 1e-6)
+    }
+
+    /// LLPanelObject::sendRotation rounds each typed angle to 0.05° before
+    /// setQuat, halves upward (`ll_round`).
+    #[test]
+    fn typed_angles_are_rounded_to_a_twentieth_of_a_degree_first() {
+        let cases = [
+            ([12.34, 0.0, 0.0], [12.35, 0.0, 0.0]),
+            ([12.32, -0.01, 359.99], [12.3, 0.0, 360.0]),
+            ([45.0, 90.0, 180.0], [45.0, 90.0, 180.0]),
+            ([-30.024, 0.026, 7.474], [-30.0, 0.05, 7.45]),
+        ];
+        for (typed, rounded) in cases {
+            let got = rotation_from_typed_degrees(Vec3::from_array(typed));
+            let want = rotation_from_euler(Vec3::from_array(rounded).map(f32::to_radians));
+            assert!(same_rotation(got, want), "{typed:?}: {got} vs {want}");
+        }
+    }
+
+    /// A huge angle pasted from the clipboard parses finite, but its 0.05°
+    /// rounding (×20) would overflow to infinity and the rotation to NaN: it
+    /// is held to the fields' ±9999 first, as a typed one.
+    #[test]
+    fn a_huge_typed_angle_still_makes_a_finite_rotation() {
+        for (d, held) in [(1e38, 9999.0), (-1e38, -9999.0), (f32::MAX, 9999.0), (f32::INFINITY, 9999.0)] {
+            let q = rotation_from_typed_degrees(Vec3::new(d, 0.0, d));
+            assert!(q.is_finite() && q.is_normalized(), "{d}: {q}");
+            let want = rotation_from_typed_degrees(Vec3::new(held, 0.0, held));
+            assert!(same_rotation(q, want), "{d}: {q} vs {want}");
         }
     }
 
@@ -524,6 +628,80 @@ mod tests {
             assert_eq!(e.x, 0.0);
             assert!((e.y.to_degrees() - pitch).abs() < 1e-4);
             assert!(rotation_from_euler(e).dot(q).abs() > 1.0 - 1e-5, "{pitch}");
+        }
+    }
+
+    /// #6659: at Y = 90°, 180° or 270° the typed X and Z stay in their
+    /// fields while the object keeps the rotation they make, also through a
+    /// negated quaternion and the 16-bit quantisation of a terse update.
+    #[test]
+    fn typed_angles_stay_while_the_rotation_is_theirs() {
+        for typed in [[30.0f32, 90.0, 10.0], [45.0, 180.0, 20.0], [15.0, 270.0, 300.0], [0.0, 90.0, 0.0]] {
+            let kept = euler_degrees_typed(Vec3::from_array(typed));
+            assert_eq!(kept, typed);
+            let q = rotation_from_typed_degrees(Vec3::from_array(typed));
+            assert_eq!(euler_degrees_kept(q, Some(kept)), typed, "{typed:?}");
+            assert_eq!(euler_degrees_kept(-q, Some(kept)), typed, "{typed:?} negated");
+            let quantised = Quat::from_array(q.to_array().map(|c| ((c + 1.0) * 32767.5).round() / 32767.5 - 1.0)).normalize();
+            assert_eq!(euler_degrees_kept(quantised, Some(kept)), typed, "{typed:?} terse");
+            // the reference viewers' read gives other angles for the same
+            // rotation, except where the typed X is already 0
+            assert_eq!(euler_degrees_shown(q) == typed, typed[0] == 0.0, "{typed:?}");
+        }
+        // typed angles are kept as the fields show them: rounded, on [0, 360)
+        assert_eq!(euler_degrees_typed(Vec3::new(-30.0, 90.02, 370.0)), [330.0, 90.0, 10.0]);
+    }
+
+    /// #6659: the typed angles also survive the simulator's copy of the
+    /// edit, whose w is rebuilt from x, y and z, then sent back in a full
+    /// update or a terse one. Half turns (w near 0) are where it moves most.
+    #[test]
+    fn typed_angles_survive_a_rebuilt_w() {
+        let typed = (0..72)
+            .flat_map(|n| {
+                let a = n as f32 * 5.0;
+                [
+                    [0.0, 180.0, a],
+                    [a, 180.0, 0.05],
+                    [180.0, a, 0.0],
+                    [a, 90.0, 30.0],
+                    [30.0, a, 180.0],
+                ]
+            })
+            .chain([[0.0, 180.0, 30.0]]);
+        for typed in typed {
+            let q = rotation_from_typed_degrees(Vec3::from_array(typed));
+            let sent = if q.w < 0.0 { -q } else { q };
+            let rebuilt = Quat::from_vec4(sent.xyz().extend((1.0 - sent.xyz().length_squared()).max(0.0).sqrt()));
+            assert_eq!(euler_degrees_kept(rebuilt, Some(typed)), typed, "{typed:?}: {q} vs {rebuilt}");
+            let terse = Quat::from_array(rebuilt.to_array().map(|c| ((c + 1.0) * 32767.5).round() / 32767.5 - 1.0)).normalize();
+            assert_eq!(euler_degrees_kept(terse, Some(typed)), typed, "{typed:?} terse");
+        }
+        // a real turn of a tenth of a degree is still another rotation there
+        let turned = rotation_from_typed_degrees(Vec3::new(0.0, 180.1, 30.0));
+        assert_eq!(euler_degrees_kept(turned, Some([0.0, 180.0, 30.0])), euler_degrees_shown(turned));
+    }
+
+    /// #6659: a rotation changed another way (the Rotate tool, a script)
+    /// reads the reference viewers' angles again, even by a tenth of a degree.
+    #[test]
+    fn another_rotation_drops_the_typed_angles() {
+        let kept = Some([30.0, 90.0, 10.0]);
+        let turned = rotation_from_typed_degrees(Vec3::new(30.0, 89.9, 10.0));
+        assert_eq!(euler_degrees_kept(turned, kept), euler_degrees_shown(turned));
+        let q = rotation_from_typed_degrees(Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(euler_degrees_kept(q, kept), [10.0, 20.0, 30.0]);
+        assert_eq!(euler_degrees_kept(q, None), [10.0, 20.0, 30.0]);
+        // the opposite turn has the same x, y, z and w², and another sign of w
+        for (typed, other) in [
+            ([0.0, 0.0, 90.0], [0.0, 0.0, 270.0]),
+            ([270.0, 0.0, 0.0], [90.0, 0.0, 0.0]),
+            ([0.0, 0.0, 179.0], [0.0, 0.0, 181.0]),
+        ] {
+            let q = rotation_from_typed_degrees(Vec3::from_array(other));
+            for q in [q, -q] {
+                assert_eq!(euler_degrees_kept(q, Some(typed)), euler_degrees_shown(q), "{typed:?} -> {other:?}");
+            }
         }
     }
 

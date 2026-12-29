@@ -100,7 +100,7 @@ impl MoneyTrackerUi {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             self.legacy_header(&mut list, p);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("money-tracker-legacy-list")
                 .auto_shrink([false, false])
                 .max_height((area.height() - 24.0).max(0.0))

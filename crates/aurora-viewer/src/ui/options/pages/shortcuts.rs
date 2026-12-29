@@ -6,7 +6,7 @@
 //! keys.
 
 use super::super::binding_cell;
-use super::super::cx::{Custom, Cx};
+use super::super::cx::{Custom, Cx, field};
 use crate::keybinds::Action;
 use crate::settings::Settings;
 use std::ops::Range;
@@ -50,6 +50,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
         .map_or(&sections[..0], |range| &sections[range.clone()]);
     for (section, actions) in shown {
         cx.group(section, |cx| {
+            if actions.iter().any(|(action, _)| *action == Action::CommandSearch) {
+                cx.toggle(
+                    aurora_i18n::tr!("command-search-enable"),
+                    aurora_i18n::tr!("command-search-enable-hint"),
+                    &field!(command_search),
+                );
+            }
             if actions.iter().any(|(action, _)| *action == Action::HudDrag) {
                 cx.note(aurora_i18n::tr!("hud-local-scale-help"));
             }
@@ -70,12 +77,15 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     let keys: Vec<String> = cx.s.keybinds.get(a).iter().flatten().map(|b| b.label()).collect();
                     cx.keywords(&keys.join(" "));
                 }
-                cx.wide().row_with(label, "", &t, |ui, s, st, _| {
-                    for slot in 0..2 {
-                        binding_cell(ui, &p, &s.keybinds, st, a, slot);
-                    }
-                    false
-                });
+                // one link per action: the row shares `keybinds` with the others
+                cx.link_as(format_args!("keybinds.{a:?}"))
+                    .wide()
+                    .row_with(label, "", &t, |ui, s, st, _| {
+                        for slot in 0..2 {
+                            binding_cell(ui, &p, &s.keybinds, st, a, slot);
+                        }
+                        false
+                    });
             }
         });
     }

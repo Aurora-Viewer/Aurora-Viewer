@@ -168,6 +168,7 @@ pub(crate) struct Scene<'a> {
     pub indices: &'a wgpu::Buffer,
     /// Indices in `indices`, which no draw goes past.
     pub index_limit: u32,
+    pub record_slots: usize,
 }
 
 impl Surveyor {
@@ -305,7 +306,7 @@ impl Surveyor {
             .chain(&survey.objects)
             .map(|c| {
                 let mut d = DrawIndexedIndirect::from(c);
-                crate::gpu_cull::bound_cpu_draw(&mut d, scene.index_limit);
+                crate::gpu_cull::bound_cpu_draw(&mut d, scene.index_limit, scene.record_slots);
                 d
             })
             .collect();

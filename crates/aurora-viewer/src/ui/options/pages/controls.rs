@@ -4,6 +4,15 @@
 //   newview/lltoolpie.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (Phoenix, quickjump) and Kadah Coba
+//     (click-to-sit blocking)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (turn to selected object, fly after
+//     teleport, crouch toggle after Chalice Yao), Liny Odell (Phoenix, ignore
+//     finish animations, teleport cancel button) and Beq Janus (FIRE-20977,
+//     Friends Only kept after teleport)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -20,7 +29,13 @@ use super::super::toggle;
 pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-mouse"), |cx| {
-        cx.slider(tr!("ui-options-sensitivity"), "", &field!(mouse_sensitivity), 0.1..=5.0, "×");
+        cx.slider(
+            tr!("ui-options-sensitivity"),
+            tr!("ui-options-sensitivity-help"),
+            &field!(mouse_sensitivity),
+            0.1..=5.0,
+            "×",
+        );
         cx.toggle(tr!("ui-options-invert-vertical-axis"), "", &field!(invert_mouse));
         cx.toggle(
             tr!("ui-options-world-mouse-walk"),
@@ -165,12 +180,13 @@ fn friends_only_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
-            r.friends_only = Some(on);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only")
+        .row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
+                r.friends_only = Some(on);
+            }
+            false
+        });
 }
 
 /// "Keep 'Show Friends Only' enabled after teleporting" (FSRenderFriendsOnlyPersistsTP of
@@ -186,10 +202,11 @@ fn friends_only_keep_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
-            r.friends_only_keep = Some(kept);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only_keep")
+        .row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
+                r.friends_only_keep = Some(kept);
+            }
+            false
+        });
 }

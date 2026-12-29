@@ -18,7 +18,7 @@
 //! the core of its box. What moves or is physical is left to the caller to
 //! leave out: a boat must not calm the water it rides.
 
-use aurora_render::water_effects::{OPEN_CLEARANCE, OPEN_DEPTH};
+use aurora_render::water_effects::{FAR_EXTENT, FarSea, OPEN_CLEARANCE, OPEN_DEPTH, OPEN_SEA};
 use aurora_render::water_shore::{NONE, ShoreCell};
 use glam::{Quat, Vec2, Vec3};
 
@@ -298,7 +298,7 @@ pub fn sea_grid(
     boxes: &[ShelterBox],
     wind: Vec2,
     swell: Swell,
-) -> Vec<[f32; 6]> {
+) -> Vec<[f32; 8]> {
     bake_grid(
         origin,
         extent,
@@ -306,6 +306,7 @@ pub fn sea_grid(
         boxes,
         wind,
         swell,
+        None,
         None,
     )
 }
@@ -334,7 +335,9 @@ pub fn sample_ground(origin: Vec2, extent: f32, ground_water: impl Fn(Vec2) -> [
 }
 
 /// `sea_grid` from `sample_ground`'s heights (the slow part: the
-/// refraction's marching, the shadow and the shelter; on a worker).
+/// refraction's marching, the shadow and the shelter; on a worker). `far`:
+/// the sea round it (water_far.rs), whose land shelters this one's water
+/// too, and into whose exposure this one's turns by its edge.
 pub fn bake_grid(
     origin: Vec2,
     extent: f32,
@@ -343,7 +346,8 @@ pub fn bake_grid(
     wind: Vec2,
     swell: Swell,
     shore: Option<&[ShoreCell]>,
-) -> Vec<[f32; 6]> {
+    far: Option<&super::water_far::FarGrid>,
+) -> Vec<[f32; 8]> {
     let n = SEA_GRID + 2 * MARGIN;
     if heights.len() != n * n {
         return Vec::new();
@@ -356,14 +360,28 @@ pub fn bake_grid(
     // shallows, which the swell's direction would draw as tiles: smoothed,
     // a linear field stays as it is)
     let toward = swell.toward.try_normalize().unwrap_or(Vec2::X);
-    let travel = smooth(&smooth(&refract(&depth, n, cell, from, origin, swell), n, 1), n, 1);
-    let (reach, chop) = exposure(&depth, n, cell, swell.toward);
+    let (travel, label) = refract(&depth, n, cell, from, origin, swell);
+    let travel = smooth(&smooth(&travel, n, 1), n, 1);
+    let label = smooth(&smooth(&label, n, 1), n, 1);
+    // (spread some 15 m either side: the sets of the two arms fade out
+    // into it instead of meeting at a step)
+    let seam = smooth(&smooth(&seams(&label, n, cell), n, 2), n, 2)
+        .iter()
+        .map(|s| (s * 2.5).min(1.0))
+        .collect::<Vec<f32>>();
+    let (reach, chop) = exposure(&depth, n, cell, swell.toward, far.map(|f| (&*f.land, from)));
     // (land takes the water's beside it before the smoothing: counted as
     // open, it made a sheltered lake's shore look exposed to the ocean)
     let (reach, chop) = (from_water(&reach, &depth, n), from_water(&chop, &depth, n));
     let (reach, chop) = (smooth(&smooth(&reach, n, 2), n, 2), smooth(&smooth(&chop, n, 2), n, 2));
     let lakes = from_water(&lakes(&depth, n), &depth, n);
     let inner = |i: usize| (i / SEA_GRID + MARGIN) * n + i % SEA_GRID + MARGIN;
+    let around = far.map(|f| FarSea {
+        cells: f.cells.clone(),
+        origin: f.origin.to_array(),
+        blend: 1.0,
+        ..Default::default()
+    });
     let levels: Vec<f32> = (0..SEA_GRID * SEA_GRID).map(|i| heights[inner(i)][1]).collect();
     let shelter = bake(origin, extent, SEA_GRID, &levels, boxes, wind, shore);
     let calm: Vec<f32> = shelter.iter().map(|c| c[0]).collect();
@@ -373,7 +391,7 @@ pub fn bake_grid(
     // then it rises gently away from what holds it, `ramp`)
     let clearance = ramp(&lowest(&clearance, SEA_GRID), SEA_GRID, CLEARANCE_RISE);
     let (calm, clearance) = (smooth(&calm, SEA_GRID, 1), smooth(&clearance, SEA_GRID, 1));
-    (0..SEA_GRID * SEA_GRID)
+    let mut cells: Vec<[f32; 8]> = (0..SEA_GRID * SEA_GRID)
         .map(|i| {
             let [c, h] = aurora_render::water_effects::quantize_shelter(calm[i], clearance[i]);
             // the refraction as its offset from the open sea's plane wave:
@@ -382,11 +400,71 @@ pub fn bake_grid(
             let centre = origin + (Vec2::new((i % SEA_GRID) as f32, (i / SEA_GRID) as f32) + Vec2::splat(0.5)) * cell;
             let offset = travel[inner(i)] - (centre - origin).dot(toward);
             let open = faded(centre - origin, extent) * (1.0 - lakes[inner(i)]);
-            let opened = |v: f32| v + (1.0 - v) * open;
-            let [r, k] = aurora_render::water_effects::quantize_exposure(opened(reach[inner(i)]), opened(chop[inner(i)]));
-            [depth[inner(i)], c, h, offset, r, k]
+            let [_, far_reach, far_chop] = around.as_ref().map_or(OPEN_SEA, |f| f.at(centre));
+            let opened = |v: f32, to: f32| v + (to - v) * open;
+            let [r, k] =
+                aurora_render::water_effects::quantize_exposure(opened(reach[inner(i)], far_reach), opened(chop[inner(i)], far_chop));
+            // and the ray label's, across the open sea's way (the swell's
+            // sets lie along it: water_sets), back to the open sea's by
+            // the grid's edge, as the point read past it takes; its seam
+            // as the bake found it, the label's whole jump (faded with the
+            // label, the seam was gone 200 m behind an island while the
+            // jump was still there, and the sets stepped across it)
+            let across = Vec2::new(-toward.y, toward.x);
+            // (a lake's too: past the edge it is the open sea's)
+            let label = (label[inner(i)] - (centre - origin).dot(across)) * (1.0 - faded(centre - origin, extent));
+            [depth[inner(i)], c, h, offset, r, k, label, seam[inner(i)]]
         })
-        .collect()
+        .collect();
+    edge_over_land(&mut cells, |i| {
+        // (and the cells that smoothing the travel, twice over a cell each
+        // way, mixed land's into)
+        let at = inner(i);
+        (at / n - 2..=at / n + 2).any(|y| (at % n - 2..=at % n + 2).any(|x| depth[y * n + x] <= LAND))
+    });
+    cells
+}
+
+/// The swell's travel and ray label (their offsets) of the grid's outermost
+/// cells on or beside `land`, taken from the water's either side along the
+/// edge, in a straight line from one to the other (the open sea's where the
+/// whole edge is land). Past the grid the edge's offsets go on for good
+/// (`WaterGround::sea_cell`), and land's, where the swell gains 160 m a cell
+/// (`index`), drew the sea beyond a coast that crosses the edge in stripes
+/// a cell or two wide, out to the horizon. (The row inside the edge keeps
+/// its own: they part under the land and in the shallows at its foot.)
+/// Where the swell comes much later on one side of a narrow headland than
+/// on the other, the line is still steep, and short waves can show past it.
+pub(super) fn edge_over_land(cells: &mut [[f32; 8]], land: impl Fn(usize) -> bool) {
+    const N: usize = SEA_GRID;
+    if cells.len() != N * N {
+        return;
+    }
+    // the edge's cells, once round the grid
+    let last = N - 1;
+    let ring: Vec<usize> = (0..last)
+        .chain((0..last).map(|y| y * N + last))
+        .chain((0..last).map(|x| last * N + last - x))
+        .chain((0..last).map(|y| (last - y) * N))
+        .collect();
+    let water: Vec<usize> = (0..ring.len()).filter(|&r| !land(ring[r])).collect();
+    let Some(&first) = water.first() else {
+        for &i in &ring {
+            (cells[i][3], cells[i][6]) = (0.0, 0.0);
+        }
+        return;
+    };
+    let ends = water[1..].iter().copied().chain([first + ring.len()]);
+    for (&from, to) in water.iter().zip(ends) {
+        let (a, b) = (cells[ring[from]], cells[ring[to % ring.len()]]);
+        for r in from + 1..to {
+            let t = (r - from) as f32 / (to - from) as f32;
+            let cell = &mut cells[ring[r % ring.len()]];
+            for k in [3, 6] {
+                cell[k] = a[k] + (b[k] - a[k]) * t;
+            }
+        }
+    }
 }
 
 /// The main swell the sea grid refracts: the way it travels (unit) and its
@@ -397,13 +475,16 @@ pub struct Swell {
     pub k: f32,
 }
 
+/// The wave depth (m) down to which a cell is land to the swell.
+pub(super) const LAND: f32 = 0.02;
+
 /// How much slower than in open water (`OPEN_DEPTH`) the swell travels
 /// `depth` deep, the refraction index: shallow water slows it (Eckart's
 /// form of the dispersion relation, k·d ≈ k0·d / √tanh(k0·d)), up to 6
 /// times; land it cannot cross, but it can be reached across (for the
 /// swash) at a cost no wave takes when water goes round.
 fn index(depth: f32, k: f32) -> f32 {
-    if depth <= 0.02 {
+    if depth <= LAND {
         return 40.0;
     }
     ((k * OPEN_DEPTH).tanh() / (k * depth.max(0.05)).tanh()).sqrt().clamp(1.0, 6.0)
@@ -416,28 +497,27 @@ fn index(depth: f32, k: f32) -> f32 {
 /// the open sea's plane wave: it slows and shortens in the shallows, turns
 /// to face every shore and wraps round islands, its two arms crossing in
 /// their lee. In open water it is the plane wave exactly (the first-order
-/// update keeps linear fields). Cells it cannot reach keep the plane.
-fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: Swell) -> Vec<f32> {
-    use std::cmp::Reverse;
-    #[derive(PartialEq)]
-    struct Key(f32);
-    impl Eq for Key {}
-    impl PartialOrd for Key {
-        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(o))
-        }
-    }
-    impl Ord for Key {
-        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-            self.0.total_cmp(&o.0)
-        }
-    }
+/// update keeps linear fields). Water no swell reaches but across land (a
+/// pond, a strait behind an island as long as the grid) has the crossing
+/// taken out, so that where the swell comes to it first it is the plane
+/// wave: the grid's edge has no leap to it (`edge_over_land`). Cells it
+/// cannot reach keep the plane.
+/// With it, the ray label: which of the open sea's rays reaches each cell,
+/// as its distance across the open sea's way from `origin`, carried along
+/// the rays from the upwind cells the travel comes from (weighted as the
+/// travel's gradient: the first-order upwind transport of a value constant
+/// along the rays). In open water it is the plane's across the way
+/// exactly; it bends with the rays as they turn to a shore or round an
+/// island, and jumps where the two arms cross in the lee (`seams`).
+fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: Swell) -> (Vec<f32>, Vec<f32>) {
     let toward = swell.toward.try_normalize().unwrap_or(Vec2::X);
     let centre = |i: usize| from + (Vec2::new((i % n) as f32, (i / n) as f32) + Vec2::splat(0.5)) * cell;
     let plane = |i: usize| (centre(i) - origin).dot(toward);
+    let across = Vec2::new(-toward.y, toward.x);
+    let plane_across = |i: usize| (centre(i) - origin).dot(across);
     let mut travel = vec![f32::INFINITY; n * n];
-    let mut done = vec![false; n * n];
-    let mut heap = std::collections::BinaryHeap::new();
+    let mut label: Vec<f32> = (0..n * n).map(plane_across).collect();
+    let mut starts = Vec::new();
     for i in 0..n * n {
         let (x, y) = (i % n, i / n);
         // the edges the swell comes in by (their outward normal against it)
@@ -445,12 +525,94 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
             || (x == n - 1 && toward.x < -1e-3)
             || (y == 0 && toward.y > 1e-3)
             || (y == n - 1 && toward.y < -1e-3);
-        if entering && depth[i] > 0.02 {
+        if entering && depth[i] > LAND {
             travel[i] = plane(i);
-            heap.push(Reverse((Key(travel[i]), i)));
+            starts.push(i);
         }
     }
     let k = swell.k.max(1e-4);
+    march(depth, n, cell, k, &starts, false, &mut travel, &mut label);
+    let water = |i: usize| depth[i] > LAND;
+    let mut seen = vec![false; n * n];
+    // the water joined to `start`'s
+    let mut joined = |start: usize| {
+        let mut cells = Vec::new();
+        if !std::mem::replace(&mut seen[start], true) {
+            cells.push(start);
+        }
+        let mut at = 0;
+        while let Some(&i) = cells.get(at) {
+            at += 1;
+            let (x, y) = (i % n, i / n);
+            let sides = [
+                (x > 0, i.wrapping_sub(1)),
+                (x + 1 < n, i + 1),
+                (y > 0, i.wrapping_sub(n)),
+                (y + 1 < n, i + n),
+            ];
+            for (_, j) in sides.into_iter().filter(|s| s.0) {
+                if water(j) && !std::mem::replace(&mut seen[j], true) {
+                    cells.push(j);
+                }
+            }
+        }
+        cells
+    };
+    for &i in &starts {
+        joined(i);
+    }
+    let mut taken = false;
+    for i in (0..n * n).filter(|&i| water(i)) {
+        let cells = joined(i);
+        let late = cells.iter().map(|&j| travel[j] - plane(j)).fold(f32::INFINITY, f32::min);
+        // (all of it: a whole number of waves would be another number as the
+        // wind lengthens them, and the water went flat as one grid faded
+        // into the next)
+        if late.is_finite() {
+            taken = true;
+            for j in cells {
+                travel[j] -= late;
+            }
+        }
+    }
+    if taken {
+        // (land again from the water now round it, or the leap would be at
+        // the shore, in its surf)
+        let shores: Vec<usize> = (0..n * n).filter(|&i| water(i) && travel[i].is_finite()).collect();
+        for i in (0..n * n).filter(|&i| !water(i)) {
+            travel[i] = f32::INFINITY;
+        }
+        // (its label stays the first marching's)
+        march(depth, n, cell, k, &shores, true, &mut travel, &mut label.clone());
+    }
+    let travel = (0..n * n)
+        .map(|i| if travel[i].is_finite() { travel[i] } else { plane(i) })
+        .collect();
+    (travel, label)
+}
+
+/// A travel, in the order of the marching.
+#[derive(PartialEq)]
+struct Key(f32);
+impl Eq for Key {}
+impl PartialOrd for Key {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Key {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// `refract`'s fast marching, from the cells of `starts` with the `travel`
+/// and the ray `label` they have; over land alone (`land_only`), or over all.
+#[allow(clippy::too_many_arguments)]
+fn march(depth: &[f32], n: usize, cell: f32, k: f32, starts: &[usize], land_only: bool, travel: &mut [f32], label: &mut [f32]) {
+    use std::cmp::Reverse;
+    let mut done = vec![false; n * n];
+    let mut heap: std::collections::BinaryHeap<_> = starts.iter().map(|&i| Reverse((Key(travel[i]), i))).collect();
     while let Some(Reverse((Key(t), i))) = heap.pop() {
         if done[i] || t > travel[i] {
             continue;
@@ -463,33 +625,57 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
                 continue;
             }
             let j = ny as usize * n + nx as usize;
-            if done[j] {
+            if done[j] || (land_only && depth[j] > LAND) {
                 continue;
             }
-            // the upwind (done) neighbours on each axis
+            // the upwind (done) neighbours on each axis, with their labels
             let at = |x: i32, y: i32| {
                 if x < 0 || y < 0 || x >= n as i32 || y >= n as i32 {
-                    return f32::INFINITY;
+                    return (f32::INFINITY, 0.0);
                 }
                 let c = y as usize * n + x as usize;
-                if done[c] { travel[c] } else { f32::INFINITY }
+                if done[c] { (travel[c], label[c]) } else { (f32::INFINITY, 0.0) }
             };
-            let a = at(nx - 1, ny).min(at(nx + 1, ny));
-            let b = at(nx, ny - 1).min(at(nx, ny + 1));
+            let lower = |p: (f32, f32), q: (f32, f32)| if q.0 < p.0 { q } else { p };
+            let (a, la) = lower(at(nx - 1, ny), at(nx + 1, ny));
+            let (b, lb) = lower(at(nx, ny - 1), at(nx, ny + 1));
             let f = cell * index(depth[j], k);
-            let t = if (a - b).abs() >= f || !a.is_finite() || !b.is_finite() {
-                a.min(b) + f
+            let (t, l) = if (a - b).abs() >= f || !a.is_finite() || !b.is_finite() {
+                if a < b { (a + f, la) } else { (b + f, lb) }
             } else {
-                (a + b + (2.0 * f * f - (a - b) * (a - b)).sqrt()) * 0.5
+                let t = (a + b + (2.0 * f * f - (a - b) * (a - b)).sqrt()) * 0.5;
+                // (the label from both, as the rays come in between them)
+                let (wa, wb) = ((t - a).max(0.0), (t - b).max(0.0));
+                (t, (wa * la + wb * lb) / (wa + wb).max(1e-6))
             };
             if t < travel[j] {
                 travel[j] = t;
+                label[j] = l;
                 heap.push(Reverse((Key(t), j)));
             }
         }
     }
+}
+
+/// Where the swell's two arms cross in an island's lee (0 elsewhere, 1 on
+/// the seam), from the ray label of an `n`-square grid of `cell` m
+/// (`refract`): there it jumps from one arm's rays to the other's, and a
+/// set laid along it would jump with it. Across the open sea's way the
+/// label grows a metre a metre; it is a seam from 1.6 times as fast, whole
+/// from 3 (where rays converge on an island's open side the label stays
+/// under it: the test island's front, not a headland's, measured).
+fn seams(label: &[f32], n: usize, cell: f32) -> Vec<f32> {
+    let at = |x: usize, y: usize| label[y.min(n - 1) * n + x.min(n - 1)];
     (0..n * n)
-        .map(|i| if travel[i].is_finite() { travel[i] } else { plane(i) })
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let gx = at(x + 1, y) - at(x.saturating_sub(1), y);
+            let gy = at(x, y + 1) - at(x, y.saturating_sub(1));
+            let spans = |c: usize| if c == 0 || c == n - 1 { 1.0 } else { 2.0 };
+            let g = Vec2::new(gx / (spans(x) * cell), gy / (spans(y) * cell)).length();
+            let t = ((g - 1.6) / 1.4).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        })
         .collect()
 }
 
@@ -505,8 +691,10 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
 /// the coasts' engineers (Saville, 1954): by the middle ray alone, the calm
 /// behind an island was a band as wide as it, straight-sided, down to the
 /// grid's edge, a square of still water on the sea. The caller smooths
-/// both, which softens the shadow's edges the way diffraction does.
-fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<f32>) {
+/// both, which softens the shadow's edges the way diffraction does. A ray
+/// that leaves the grid goes on over `beyond`: the far land, and where this
+/// grid's corner lies in the world.
+fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2, beyond: Option<(&FarLand, Vec2)>) -> (Vec<f32>, Vec<f32>) {
     /// The rays on either side of the middle one, and the angle between
     /// them.
     const SIDE: i32 = 6;
@@ -536,14 +724,20 @@ fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<
         while s <= steps {
             let p = start + dir * s as f32;
             if p.x < 0.0 || p.y < 0.0 || p.x >= n as f32 || p.y >= n as f32 {
-                return None;
+                let (land, from) = beyond?;
+                return land.meets(from + start * cell, dir, s as f32 * cell, REACH);
             }
             let i = p.y as usize * n + p.x as usize;
             if land(i) {
                 return Some(s as f32 * cell);
             }
             // (the cells' corners left to it on both sides)
-            s += ((far[i] / 1.083 - 1.5) as usize).max(1);
+            let mut leap = far[i] / 1.083 - 1.5;
+            if beyond.is_some() {
+                // (nor over the edge, past which there may be land)
+                leap = leap.min(p.min_element().min(n as f32 - p.max_element()));
+            }
+            s += (leap as usize).max(1);
         }
         None
     };
@@ -581,9 +775,108 @@ fn exposure(depth: &[f32], n: usize, cell: f32, toward: Vec2) -> (Vec<f32>, Vec<
         .unzip()
 }
 
-/// How far into the open sea's waves a place `at` m from the grid's corner
-/// is taken (0..1), so that land's calm never reaches the grid's edge: cut
-/// there, it drew the edge, a straight line, on the sea. Round, from a
+/// The land round the sea grid on the far sea's cells (`FarSea`), and how far
+/// it is from each.
+pub struct FarLand {
+    origin: Vec2,
+    /// The water's depth over each cell's highest ground (m).
+    depth: std::sync::Arc<[f32]>,
+    /// How many cells off the land is (as `exposure`'s `far`).
+    off: std::sync::Arc<[f32]>,
+}
+
+/// The far sea's cells (m).
+const FAR_CELL: f32 = FAR_EXTENT / SEA_GRID as f32;
+
+impl FarLand {
+    /// `depths`: `SEA_GRID` cells a side from `origin`.
+    pub fn new(origin: Vec2, depths: &[f32]) -> FarLand {
+        let off: Vec<f32> = depths.iter().map(|d| if *d < 0.3 { 0.0 } else { 2.0 * SEA_GRID as f32 }).collect();
+        FarLand {
+            origin,
+            off: ramp(&off, SEA_GRID, 1.0).into(),
+            depth: depths.into(),
+        }
+    }
+
+    /// It in coordinates moved `by` (m).
+    pub fn moved(&self, by: Vec2) -> FarLand {
+        FarLand {
+            origin: self.origin + by,
+            depth: self.depth.clone(),
+            off: self.off.clone(),
+        }
+    }
+
+    /// How far from `start` (m), from `at` on and up to `reach`, a ray along
+    /// `dir` meets land.
+    fn meets(&self, start: Vec2, dir: Vec2, mut at: f32, reach: f32) -> Option<f32> {
+        while at <= reach {
+            let c = (start + dir * at - self.origin) / FAR_CELL;
+            if c.x < 0.0 || c.y < 0.0 || c.x >= SEA_GRID as f32 || c.y >= SEA_GRID as f32 {
+                return None;
+            }
+            let off = self.off.get(c.y as usize * SEA_GRID + c.x as usize)?;
+            if *off <= 0.0 {
+                return Some(at);
+            }
+            // (half a cell at least: a corner is not leapt over)
+            at += ((off / 1.083 - 1.5) * FAR_CELL).max(FAR_CELL * 0.5);
+        }
+        None
+    }
+
+    /// Which of the cells within reach of the sea grid at `at` are land:
+    /// what that grid's exposure takes from here. Whether any is.
+    pub fn mark(&self, at: Vec2, extent: f32, h: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        let mut some = false;
+        let lo = ((at - Vec2::splat(400.0) - self.origin) / FAR_CELL).floor().as_ivec2();
+        let hi = ((at + Vec2::splat(extent + 400.0) - self.origin) / FAR_CELL).ceil().as_ivec2();
+        let side = SEA_GRID as i32;
+        for y in lo.y.clamp(0, side)..hi.y.clamp(0, side) {
+            for x in lo.x.clamp(0, side)..hi.x.clamp(0, side) {
+                let land = self.off[(y * side + x) as usize] <= 0.0;
+                land.hash(h);
+                some |= land;
+            }
+        }
+        some
+    }
+}
+
+/// The far sea over `land` for a swell going `toward`: per cell its wave
+/// depth, how much of the swell reaches it and the chop there (`exposure`,
+/// as the sea grid's). A cell is as shallow as over its highest ground (the
+/// waves end before the shore, never past it), and its last cells are open
+/// sea, as all there is past them.
+pub fn bake_far(land: &FarLand, toward: Vec2) -> Vec<[f32; 3]> {
+    const OUT: f32 = 4.0;
+    let n = SEA_GRID;
+    if land.depth.len() != n * n {
+        return Vec::new();
+    }
+    let depth: Vec<f32> = land.depth.iter().map(|d| d.clamp(-LAND_DEPTH, OPEN_DEPTH)).collect();
+    let (reach, chop) = exposure(&depth, n, FAR_CELL, toward, None);
+    let (reach, chop) = (from_water(&reach, &depth, n), from_water(&chop, &depth, n));
+    let soft = |v: &[f32]| smooth(&smooth(v, n, 1), n, 1);
+    let (reach, chop, sloped) = (soft(&reach), soft(&chop), smooth(&depth, n, 1));
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let edge = x.min(y).min(n - 1 - x).min(n - 1 - y) as f32;
+            let t = (edge / OUT).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            let [r, c] = aurora_render::water_effects::quantize_exposure(1.0 + (reach[i] - 1.0) * t, 1.0 + (chop[i] - 1.0) * t);
+            [OPEN_DEPTH + (sloped[i].min(depth[i]) - OPEN_DEPTH) * t, r, c]
+        })
+        .collect()
+}
+
+/// How far into the far sea's waves (the open sea's without one) a place
+/// `at` m from the grid's corner is taken (0..1), so that land's calm never
+/// ends at the grid's edge: cut there, it drew the edge, a straight line, on
+/// the sea. Round, from a
 /// little over half the way out to just short of the edge.
 fn faded(at: Vec2, extent: f32) -> f32 {
     let half = extent * 0.5;
@@ -753,6 +1046,30 @@ mod tests {
     }
     fn at(grid: &[[f32; 2]], x: f32, y: f32) -> [f32; 2] {
         grid[(y / 2.0) as usize * SIZE + (x / 2.0) as usize]
+    }
+
+    /// Land past the sea grid's edge shelters the water in it, as much as
+    /// the far sea beside it says.
+    #[test]
+    fn land_past_the_grid_calms_the_sea_in_it() {
+        use super::super::water_far::Far;
+        // land all along, from 300 m up the swell of the grid's corner
+        let up = |p: Vec2| if (-300.0..-100.0).contains(&p.x) { 30.0 } else { 0.0 };
+        let mut far = Far::default();
+        far.settle(&super::super::land_map::tests::land(up), SWELL.toward);
+        let bake = |far: Option<&super::super::water_far::FarGrid>| {
+            let heights = sample_ground(Vec2::ZERO, 512.0, |p| [up(p), 20.0]);
+            bake_grid(Vec2::ZERO, 512.0, &heights, &[], Vec2::ZERO, SWELL, None, far)
+        };
+        let reach = |g: &[[f32; 8]], x: usize| g[64 * SEA_GRID + x][4];
+        let (alone, with) = (bake(None), bake(far.grid().map(|g| &**g)));
+        assert!(reach(&alone, 40) > 0.99, "past its margin it sees none: {}", reach(&alone, 40));
+        assert!(reach(&with, 40) < 0.9, "{}", reach(&with, 40));
+        // at its edge, the far sea's own
+        let edge = far.sea(1e6).at(Vec2::new(2.0, 258.0))[1];
+        assert!((reach(&with, 0) - edge).abs() < 0.02, "{} {edge}", reach(&with, 0));
+        // and further down the swell the sea is open again
+        assert!(reach(&with, 100) > 0.9, "{}", reach(&with, 100));
     }
 
     #[test]
@@ -969,7 +1286,7 @@ mod tests {
         let a = sea_grid(Vec2::ZERO, 512.0, island, &[], Vec2::ZERO, SWELL);
         let b = sea_grid(Vec2::splat(64.0), 512.0, island, &[], Vec2::ZERO, SWELL);
         let at =
-            |g: &[[f32; 6]], origin: f32, x: f32, y: f32| g[((y - origin) / 4.0) as usize * SEA_GRID + ((x - origin) / 4.0) as usize][0];
+            |g: &[[f32; 8]], origin: f32, x: f32, y: f32| g[((y - origin) / 4.0) as usize * SEA_GRID + ((x - origin) / 4.0) as usize][0];
         assert!(at(&a, 0.0, 302.0, 302.0) < 0.0, "land: {}", at(&a, 0.0, 302.0, 302.0));
         assert_eq!(at(&a, 0.0, 338.0, 302.0), at(&b, 64.0, 338.0, 302.0), "stable as the grid moves");
     }
@@ -1003,6 +1320,113 @@ mod tests {
         assert!(cell(lee.x, lee.y)[4] < 0.7, "shadow: {}", cell(lee.x, lee.y)[4]);
     }
 
+    /// A long, narrow headland the swell would cross sooner than go round:
+    /// the water behind it, joined to the sea round its end, has no leap
+    /// from a cell to the next.
+    #[test]
+    fn the_water_behind_a_long_headland_has_no_leap() {
+        let wall = |p: Vec2| (p.x - 256.0).abs() < 10.0 && p.y < 400.0;
+        for (toward, sea) in [(Vec2::X, 19.5), (-Vec2::X, 19.5), (Vec2::X, 10.0)] {
+            let ground = |p: Vec2| [if wall(p) { 23.0 } else { sea }, 20.0];
+            let g = sea_grid(Vec2::ZERO, 512.0, ground, &[], Vec2::ZERO, Swell { toward, k: 0.1 });
+            let at = |x: usize, y: usize| g[y * SEA_GRID + x][3];
+            let mut worst = (0.0, 0, 0);
+            for y in 0..SEA_GRID - 1 {
+                // (the headland is cells 61 to 66; the shores either side,
+                // where land's own travel is mixed in, left out)
+                for x in (0..52).chain(75..SEA_GRID - 1) {
+                    let step = (at(x + 1, y) - at(x, y)).abs().max((at(x, y + 1) - at(x, y)).abs());
+                    if step > worst.0 {
+                        worst = (step, x, y);
+                    }
+                }
+            }
+            assert!(worst.0 < 30.0, "{toward}, ground at {sea}: {worst:?}");
+        }
+    }
+
+    /// A beach behind an island as long as the grid, which the swell reaches
+    /// only across the island: it slows toward the beach as it would without
+    /// the island, with no leap at the shore, and the crossing is taken out.
+    #[test]
+    fn a_beach_behind_a_long_island_keeps_its_swell_to_the_shore() {
+        let beach = |p: Vec2| 10.0 + ((p.x - 380.0) / 12.0).max(0.0);
+        let island = |p: Vec2| if (p.x - 40.0).abs() < 16.0 { 23.0 } else { beach(p) };
+        let swell = Swell { toward: Vec2::X, k: 0.1 };
+        let open = sea_grid(Vec2::ZERO, 512.0, |p| [beach(p), 20.0], &[], Vec2::ZERO, swell);
+        let behind = sea_grid(Vec2::ZERO, 512.0, |p| [island(p), 20.0], &[], Vec2::ZERO, swell);
+        let row = SEA_GRID / 2 * SEA_GRID;
+        let shore = (40..SEA_GRID).find(|x| open[row + x][0] <= LAND).expect("a shore");
+        for x in 40..shore {
+            let step = |g: &[[f32; 8]]| g[row + x + 1][3] - g[row + x][3];
+            let (a, b) = (step(&open), step(&behind));
+            assert!((a - b).abs() < 1.0, "cell {x} of {shore}: {b} m, {a} without the island");
+        }
+        // (what is left is the depth's own delay, from the island on: less
+        // than over the whole way from the grid's side)
+        let (late, whole) = (behind[row + 40][3], open[row + 40][3]);
+        assert!(late > 0.0 && late < whole, "{late} m, {whole} without the island");
+        // the wind lengthens the waves a little: the next grid's are still
+        // in step with this one's, for the fade from one to the other
+        let k = swell.k * 0.96;
+        let longer = sea_grid(Vec2::ZERO, 512.0, |p| [island(p), 20.0], &[], Vec2::ZERO, Swell { k, ..swell });
+        for x in 20..shore {
+            let apart = (longer[row + x][3] - behind[row + x][3]) * k;
+            assert!(apart.abs() < 0.8, "cell {x} of {shore}: {apart} rad");
+        }
+    }
+
+    /// A coast crossing the grid's edge: the swell's offsets there go on
+    /// past the grid, over the sea beyond the land, and must not leap from a
+    /// cell to the next (by 160 m on land: stripes, seen from the air).
+    #[test]
+    fn a_coast_at_the_grids_edge_leaves_no_stripes_past_it() {
+        // in water 20 m deep: a headland 160 m across over each edge in turn,
+        // an island on a corner, a coast that goes on well past the edge with
+        // a pond on it, and islands that cut the grid in two
+        let square = |p: Vec2, at: Vec2, half: f32| (p - at).abs().max_element() < half;
+        let over = |at: Vec2| move |p: Vec2| square(p, at, 80.0);
+        let coast = |p: Vec2| p.x > 200.0 && !square(p, Vec2::new(400.0, 512.0), 50.0);
+        let across = |p: Vec2| (p.x + p.y - 512.0).abs() < 60.0;
+        let along = |p: Vec2| (p.x - 256.0).abs() < 40.0;
+        let lands: [Box<dyn Fn(Vec2) -> bool + Sync>; 8] = [
+            Box::new(over(Vec2::new(256.0, 512.0))),
+            Box::new(over(Vec2::new(512.0, 200.0))),
+            Box::new(over(Vec2::new(300.0, 0.0))),
+            Box::new(over(Vec2::new(0.0, 256.0))),
+            Box::new(over(Vec2::splat(512.0))),
+            Box::new(coast),
+            Box::new(across),
+            Box::new(along),
+        ];
+        let last = SEA_GRID - 1;
+        for (at, land) in lands.iter().enumerate() {
+            for toward in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, Vec2::new(-0.6, 0.8), Vec2::new(0.8, 0.6)] {
+                let ground = |p: Vec2| [if land(p) { 23.0 } else { -80.0 }, 20.0];
+                let g = sea_grid(Vec2::ZERO, 512.0, ground, &[], Vec2::ZERO, Swell { toward, k: 0.1 });
+                for side in 0..4 {
+                    let cell = |j: usize| {
+                        g[match side {
+                            0 => j,
+                            1 => last * SEA_GRID + j,
+                            2 => j * SEA_GRID,
+                            _ => j * SEA_GRID + last,
+                        }]
+                    };
+                    for k in [3, 6] {
+                        let step = (1..SEA_GRID).map(|j| (cell(j)[k] - cell(j - 1)[k]).abs()).fold(0.0, f32::max);
+                        // (what is left is real, spread under the land: the
+                        // swell comes late round a long island)
+                        assert!(step < 20.0, "land {at}, {toward}, side {side}, value {k}: {step} m in a cell");
+                    }
+                }
+            }
+        }
+        // nothing but land all round: the open sea's
+        let g = sea_grid(Vec2::ZERO, 512.0, |_| [23.0, 20.0], &[], Vec2::ZERO, SWELL);
+        assert_eq!([g[5][3], g[5][6]], [0.0, 0.0]);
+    }
+
     #[test]
     fn a_lake_gets_no_swell_and_short_chop() {
         // a round lake 160 m across in open land
@@ -1018,6 +1442,63 @@ mod tests {
         // open sea all round: both whole
         let sea = sea_grid(Vec2::ZERO, 512.0, |_| [0.0, 20.0], &[], Vec2::ZERO, swell);
         assert_eq!([sea[64 * SEA_GRID + 64][4], sea[64 * SEA_GRID + 64][5]], [1.0, 1.0]);
+    }
+
+    /// The swell's ray label (its sets lie along it: water_sets) is the open
+    /// sea's plane across its way where it comes in and far out; it bends
+    /// with the rays round an island, the two arms pulled in toward each
+    /// other in its lee, and jumps where they cross: a seam there some 50 m
+    /// wide, the sets fading out over it, and none on either flank.
+    #[test]
+    fn the_ray_label_bends_round_an_island_and_marks_the_seam_in_its_lee() {
+        let island = |p: Vec2| {
+            let r = p.distance(Vec2::splat(256.0));
+            let ground = if r < 30.0 { 22.0 } else { 20.0 - (r - 30.0).min(60.0) / 3.0 };
+            [ground, 20.0]
+        };
+        let swell = Swell {
+            toward: Vec2::new(0.8, 0.6),
+            k: 0.08,
+        };
+        let g = sea_grid(Vec2::ZERO, 512.0, island, &[], Vec2::ZERO, swell);
+        let across = Vec2::new(-0.6, 0.8);
+        let at = |back: f32, side: f32| {
+            let p = Vec2::splat(256.0) + swell.toward * back + across * side;
+            g[(p.y / 4.0) as usize * SEA_GRID + (p.x / 4.0) as usize]
+        };
+        for side in (-100..=100).step_by(20).map(|s| s as f32) {
+            let up = at(-60.0, side);
+            assert!(up[6].abs() < 1.0 && up[7] < 0.01, "coming in, {side}: {up:?}");
+        }
+        let far = g[(450 / 4) * SEA_GRID + 50 / 4];
+        assert!(far[6].abs() < 0.5 && far[7] < 0.01, "far out: {far:?}");
+        for back in [40.0, 80.0] {
+            assert!(at(back, -40.0)[6] < -10.0 && at(back, 40.0)[6] > 10.0, "the arms turn in: {back}");
+            assert!(at(back, 0.0)[7] > 0.9, "the seam: {back}");
+            for side in [-20.0, 20.0] {
+                let seam = at(back, side)[7];
+                assert!(seam > 0.1 && seam < 0.6, "fading out over it: {back} {side} {seam}");
+            }
+            assert!(at(back, -40.0)[7] < 0.05 && at(back, 40.0)[7] < 0.05, "none on the flanks: {back}");
+        }
+        // the seam whole as far as the lee goes, out where the grid fades to
+        // the open sea (the jump goes on there: faded with it, the sets
+        // stepped across it 200 m behind the island), the label back to the
+        // open sea's by the grid's edge
+        for back in [120.0, 160.0, 200.0, 230.0] {
+            assert!(at(back, 0.0)[7] > 0.9, "the seam far behind: {back}");
+        }
+        for side in (-60..=60).step_by(10).map(|s| s as f32) {
+            assert!(at(230.0, side)[6].abs() < 5.0, "by the edge, {side}: {:?}", at(230.0, side));
+        }
+        // and off the seam, never a step in the label from a cell of water
+        // to the next (4 m: a twentieth of a set)
+        let step = (0..SEA_GRID)
+            .flat_map(|y| (1..SEA_GRID).map(move |x| y * SEA_GRID + x))
+            .filter(|&i| g[i][0] > 0.5 && g[i - 1][0] > 0.5)
+            .map(|i| (g[i][6] - g[i - 1][6]).abs() * (1.0 - g[i][7].max(g[i - 1][7])))
+            .fold(0.0, f32::max);
+        assert!(step < 5.0, "{step}");
     }
 
     #[test]

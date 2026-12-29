@@ -7,6 +7,10 @@
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by Liny Odell (its Firestorm port; mapto coordinates),
+//     Holy Gavenkrantz (FS:HG, bandwidth command), Zi Ree (camera position
+//     copy) and PanteraPolnocy (dice, camera paste, position tracking,
+//     output on a channel)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -378,7 +382,7 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
     if is(&s.bandwidth) {
         return i
             .int()
-            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::DEFAULT_KBPS as i32) as u32));
+            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as i32) as u32));
     }
     if is(&s.ao) {
         return Some(match i.word() {

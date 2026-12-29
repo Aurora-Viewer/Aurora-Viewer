@@ -1,5 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarname.cpp, llmessage/llavatarnamecache.cpp,
+//   newview/llinventorymodel.cpp, newview/llviewerinventory.cpp,
 //   newview/llviewermenu.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -16,7 +18,8 @@
 //! process_accept_callingcard and process_decline_callingcard
 //! (indra/newview/llviewermessage.cpp), originally LGPL 2.1. The card itself
 //! is created by the server in the Calling Cards folder the acceptance names,
-//! and reaches the inventory as any other new item.
+//! and reaches the inventory as any other new item. A card that names its
+//! resident by key takes the resident's user name (`name_calling_cards`).
 
 use super::World;
 use super::notifications::{Data, Kind};
@@ -24,6 +27,18 @@ use aurora_net::NetCommand;
 use uuid::Uuid;
 
 impl World {
+    /// LLInventoryModel::updateItem (indra/newview/llinventorymodel.cpp): a
+    /// calling card naming its resident by key is renamed, in our inventory
+    /// only, to the user name LLAvatarNameCache gives
+    /// (LLAvatarName::getUserName, "Jane Doe" or "janedoe" for a Resident),
+    /// asked for when not known yet (#3473). The inventory shows it as the
+    /// Legacy Viewer does, unfiltered by RLVa (`NameScope::Roster`).
+    pub fn name_calling_cards(&mut self) -> bool {
+        let names = &self.social.avatar_names;
+        self.inventory
+            .name_calling_cards(|id| names.get_in(super::names::NameScope::Roster, &id).map(|n| n.user_name()))
+    }
+
     /// LLAvatarGiveCard: an avatar in sight, whose name and region we know,
     /// gets OfferCallingCard through the simulator of its region
     /// ("OfferedCard"); otherwise "CantOfferCallingCard".
@@ -188,5 +203,24 @@ mod tests {
             sent.iter()
                 .any(|c| matches!(c, NetCommand::SendImDialog { to, dialog: 20, .. } if *to == wolf))
         );
+    }
+    #[test]
+    fn a_keyed_card_takes_the_user_name_once_the_name_arrives() {
+        let mut w = World::new(Arc::new(AvatarLibrary::load()));
+        let jane = Uuid::from_u128(0x7A4E);
+        let card = Uuid::from_u128(0xCA7D);
+        w.inventory.add_items(vec![aurora_net::inventory::InvItem {
+            id: card,
+            asset_type: 2,
+            desc: jane.to_string(),
+            ..Default::default()
+        }]);
+        assert!(!w.name_calling_cards());
+        assert!(w.social.avatar_names.take_asks().contains(&jane), "the name is asked for");
+        // a Resident's user name has no last name (LLAvatarName::getUserName)
+        w.social.avatar_names.on_legacy(jane, "janedoe", "Resident");
+        assert!(w.name_calling_cards());
+        assert_eq!(w.inventory.items[&card].name, "janedoe");
+        assert_eq!(w.inventory.items[&card].creator, jane);
     }
 }

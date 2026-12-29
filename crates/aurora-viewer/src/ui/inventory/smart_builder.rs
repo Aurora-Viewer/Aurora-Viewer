@@ -5,7 +5,7 @@
 use super::smart::{Field, Group, Node, Op, Rule, SmartQuery};
 use super::view::{Age, types};
 use super::{InventoryUi, Palette, smart_store};
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use egui::{Align, Layout, RichText, Vec2};
 
 /// Groups nest this deep below the root in the UI (the matcher has no limit).
@@ -428,9 +428,9 @@ fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
             egui::ComboBox::from_id_salt("field")
                 .width(FIELD_W)
                 .selected_text(field_label(field))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for f in Field::ALL {
-                        ui.selectable_value(&mut field, f, field_label(f));
+                        widgets::choice_value(ui, &mut field, f, field_label(f));
                     }
                 });
             if field != rule.field {
@@ -453,14 +453,18 @@ fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
 fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
     match rule.field {
         f if f.is_text() => {
+            let old_op = rule.op;
             egui::ComboBox::from_id_salt("op")
                 .width(OP_W)
                 .selected_text(op_label(rule.op))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for op in Op::ALL {
-                        ui.selectable_value(&mut rule.op, op, op_label(op));
+                        widgets::choice_value(ui, &mut rule.op, op, op_label(op));
                     }
                 });
+            if rule.op != old_op {
+                rule.clear_quick_name();
+            }
             // An op without a value hides the field: no hidden text may still match.
             if !rule.op.needs_value() {
                 rule.text.clear();
@@ -520,6 +524,9 @@ fn value_editor(ui: &mut egui::Ui, rule: &mut Rule) {
                     Vec2::new(ui.available_width(), CONTROL),
                     egui::TextEdit::singleline(&mut rule.text).align(egui::Align2::LEFT_CENTER),
                 );
+                if edit.changed() {
+                    rule.clear_quick_name();
+                }
                 if rule.op == Op::Pattern {
                     edit.on_hover_text(aurora_i18n::tr!("inventory-smart-pattern-tip"));
                 }

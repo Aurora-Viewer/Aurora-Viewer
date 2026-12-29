@@ -3,6 +3,8 @@
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by Liny Odell (FS:LO, Firestorm port), Cinder Roxley
+//     (FS:CR, rezplat size limit) and Mister Acacia (patch, replat box)
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -22,9 +24,11 @@
 //   newview/llviewerparcelmedia.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, teleport offset to avatars)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, @tplocal distance)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -217,6 +221,8 @@ impl App {
                 let d = amount.apply(self.settings.draw_distance);
                 // the slider's range (the Legacy Viewer does not clamp here)
                 self.settings.draw_distance = d.clamp(crate::settings::DRAW_DISTANCE_MIN, crate::settings::DRAW_DISTANCE_MAX);
+                // the user's, also where it is the step's own or a tuned value
+                crate::settings::autotune::Hold::chosen_values(&mut self.settings, true, false);
                 self.report_command(aurora_i18n::tr!(
                     "app-chat-commands-draw-distance-set-to-m",
                     value0 = format!("{:.0}", self.settings.draw_distance)
@@ -269,8 +275,10 @@ impl App {
                 // RlvActions::canTouch refused: nothing is sent nor reported
                 Some(o) if !self.world.rlva_can_touch(o.key.region, o.key.local_id) => {}
                 Some(o) => {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    self.send(NetCommand::Touch {
+                        handle: o.key.region,
+                        local_id: o.key.local_id,
+                    });
                     self.report_command(aurora_i18n::tr!(
                         "app-chat-commands-touched-object-with-key",
                         id = format!("{}", id)

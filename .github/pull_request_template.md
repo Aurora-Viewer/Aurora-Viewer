@@ -2,7 +2,8 @@
      and for text of your own under What it is for, Legacy Viewer origin,
      What changes and Tests, and How to test when the PR closes or refers
      to an issue ("No" or "Not applicable" is enough where it fits); a pull
-     request is reviewed once they are there.
+     request is reviewed once they are there, and once the "Validated by the
+     human" line under Tests says that a person tried the change.
      One line per issue: "Closes #<n>" if this PR resolves it, "Refs #<n>"
      if a part or a validation stays pending; "No issue" if there is none. -->
 Closes #
@@ -43,8 +44,8 @@ Closes #
 
 - [ ] `scripts/check.ps1` green (fmt, clippy, tests)
 - [ ] Demo scenarios: <!-- AURORA_DEMO_* variables used -->
-- [ ] Validated by the human before the PR: <!-- date, what was tested, demo or grid; "not applicable" for a PR with no effect on the viewer (docs, CI, scripts) -->
+- [ ] Validated by the human before the PR: <!-- required, tick it: date, demo or grid, what was tried and seen; "not applicable" for a PR with no effect on the viewer (docs, CI, scripts); "needs hardware I do not have: ..." when only that hardware can test it -->
 
 ## Limits and follow-up
 
-<!-- What is not done; ⬜ lines added to TASKS.md. -->
+<!-- What is not done, one line each, grid checks included. With access to the team's plan: the task's AV issue (AV-n) and the AV issues added for what is left, or `No AV issue`. Without it: leave the lines, the maintainer who merges files them. -->

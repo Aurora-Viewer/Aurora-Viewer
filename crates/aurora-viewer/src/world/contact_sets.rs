@@ -11,6 +11,10 @@
 //   newview/llavataractions.cpp, newview/llavataractions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Selo Jacobus (SJ, contact set notice settings)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -171,14 +175,18 @@ impl ContactSets {
             ..Default::default()
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-        match std::fs::read(&path) {
-            Ok(bytes) => match aurora_llsd::from_xml(&bytes) {
+        let file = crate::tolerant::read_list(path.clone());
+        match file.bytes {
+            Some(bytes) => match aurora_llsd::from_xml(&bytes) {
                 Ok(v) => cs.import(&v),
-                Err(e) => log::warn!("contact sets unreadable ({e}): {}", path.display()),
+                Err(e) => {
+                    log::warn!("contact sets unreadable ({e}): {}", path.display());
+                    crate::tolerant::backup_bytes(&path, bytes);
+                }
             },
-            Err(_) => log::info!("no contact sets yet: {}", path.display()),
+            None => log::info!("no contact sets read: {}", path.display()),
         }
-        cs.path = Some(path);
+        cs.path = file.save_to;
         // a fresh load is a change for the name cache
         cs.generation = 1;
         cs

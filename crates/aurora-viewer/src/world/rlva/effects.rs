@@ -6,7 +6,7 @@
 //     originally LGPL 2.1 only
 //   newview/app_settings/shaders/class1/deferred/rlvF.glsl
 //     Copyright (c) 2018-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/llvisualeffect.cpp, newview/rlveffects.cpp
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1

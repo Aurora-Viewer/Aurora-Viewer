@@ -659,7 +659,7 @@ impl GifPicker {
         // ---- the categories, while nothing is typed
         self.fetch_categories(&ctx, tab);
         let chips: Vec<Category> = self.categories.get(&tab).cloned().unwrap_or_default();
-        egui::ScrollArea::horizontal()
+        crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("gif_picker_categories")
             .max_height(26.0)
             .auto_shrink([false, true])
@@ -770,7 +770,7 @@ impl GifPicker {
         let mut last_row_shown = false;
         let mut next_frame: Option<Duration> = None;
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("gif_picker_grid", tab, self.favorites, self.recent))
             .max_height(GRID_H)
             .min_scrolled_height(GRID_H)
