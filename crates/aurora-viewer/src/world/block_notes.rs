@@ -651,7 +651,13 @@ impl Settled {
     pub fn lacks(&self, accounts: &Path, unread: &[PathBuf]) -> bool {
         self.missing
             || unread.iter().any(|path| {
-                path == accounts || path.ends_with(FILE) && !self.texts.keys().any(|id| BlockNotes::file(accounts, id) == *path)
+                // an account's folder that did not list holds its notes too
+                let notes = if path.parent() == Some(accounts) {
+                    path.join(FILE)
+                } else {
+                    path.clone()
+                };
+                path == accounts || notes.ends_with(FILE) && !self.texts.keys().any(|id| BlockNotes::file(accounts, id) == notes)
             })
     }
 }
@@ -1507,6 +1513,9 @@ mod tests {
             missing: false,
         };
         assert!(!held.lacks(&dir, &unread));
+        // the account's folder, not listed
+        let folder = dir.join(me.to_string());
+        assert!(settled.lacks(&dir, std::slice::from_ref(&folder)) && !held.lacks(&dir, &[folder]));
         // another file, and the whole folder
         assert!(!settled.lacks(&dir, &[dir.join(me.to_string()).join("hud_scales.json")]));
         assert!(settled.lacks(&dir, std::slice::from_ref(&dir)));
