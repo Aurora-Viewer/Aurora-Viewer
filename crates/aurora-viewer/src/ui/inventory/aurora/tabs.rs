@@ -17,8 +17,9 @@
 //! The tab shown lives in the pane's own fields (`InventoryUi::browse`,
 //! `history`, `selection`…), so the rest of the explorer never knows about
 //! tabs: switching swaps them with the stored tab's (the search with its
-//! filters and the filter bar too, as Explorer's and Dolphin's tabs each keep
-//! theirs). The tabs last the session, as the history does.
+//! filters, the filter bar and the list's place too, as Explorer's and
+//! Dolphin's tabs each keep theirs). The tabs last the session, as the
+//! history does.
 
 use super::super::shortcuts::{self, Command};
 use super::super::*;
@@ -46,6 +47,45 @@ pub(crate) struct Tab {
     folder_filter: Option<String>,
     folder_filter_at: Option<Uuid>,
     finder: Finder,
+    scroll: Scroll,
+}
+
+/// Where a tab's lists are scrolled: they all share the pane's scroll area.
+/// A new tab starts at the top.
+#[derive(Debug, Default)]
+struct Scroll {
+    /// The list it shows; None while a row was still to be revealed in it.
+    place: Option<f32>,
+    /// Its plain list, under a search.
+    plain: f32,
+    /// The lists of its other shortcuts.
+    shortcuts: [f32; 5],
+}
+
+impl Scroll {
+    /// The pane's places, which are left as a new tab's.
+    fn take(st: &mut InventoryUi) -> Self {
+        // a place asked for or held wins over the one last drawn
+        let asked = st.plain_scroll_restore.take().or(st.tab_place.take());
+        let held = st.scroll_hold.take().map(|hold| hold.offset);
+        let drawn = st.list_shown.take().map(|shown| shown.offset);
+        st.scroll_restore = None;
+        st.last_list = None;
+        Self {
+            place: asked.or(held).or(drawn).filter(|_| st.reveal.is_none()),
+            plain: std::mem::take(&mut st.plain_scroll),
+            shortcuts: std::mem::take(&mut st.tab_scroll),
+        }
+    }
+
+    /// The pane's next list is drawn at its place, or shows the tab's
+    /// selection when that was still to be done.
+    fn put(self, st: &mut InventoryUi) {
+        st.reveal = if self.place.is_none() { st.selected } else { None };
+        st.tab_place = Some(self.place.unwrap_or_default());
+        st.plain_scroll = self.plain;
+        st.tab_scroll = self.shortcuts;
+    }
 }
 
 /// What a tab searches: a new tab starts with nothing typed and the saved
@@ -112,6 +152,7 @@ impl Tabs {
 /// The tab shown, taken out of the pane's fields.
 fn take(st: &mut InventoryUi) -> Tab {
     Tab {
+        scroll: Scroll::take(st),
         place: Place {
             tab: st.tab,
             folder: st.browse,
@@ -146,7 +187,7 @@ fn put(st: &mut InventoryUi, prefs: &InventoryPreferences, tab: Tab) {
     st.rename = None;
     st.row_menu = None;
     st.background_menu = false;
-    st.reveal = st.selected;
+    tab.scroll.put(st);
 }
 
 /// Takes tab `index` out of the pane. Its last tab leaves the pane empty

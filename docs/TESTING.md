@@ -10450,7 +10450,8 @@ Viewer's upload window.
   folder (a tab at the end, behind) and its menu's Open in new tab; each tab
   keeps its own Back / Forward and selection, and its own search and
   filters (type a word, Ctrl+T: the new tab shows its folder, the search
-  box empty; back on the first, the word and its results return); an item
+  box empty; back on the first, the word and its results return, scrolled
+  where they were); an item
   dragged onto a tab
   goes into its folder, held there the tab shows. A tab dragged along the
   strip moves (a violet line marks where); dragged away from the strip it

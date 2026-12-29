@@ -1130,6 +1130,9 @@ pub struct InventoryUi {
     list_inner: Option<(ListKey, f32)>,
     /// Where each tab's list was left, for its return.
     tab_scroll: [f32; 5],
+    /// The explorer's tab just shown (`aurora::tabs`) gives the first list
+    /// it draws the place it was left at.
+    tab_place: Option<f32>,
     roots_seen: HashSet<Uuid>,
     /// Received Items folders already shown once (closed on their arrival).
     received_shown: HashSet<Uuid>,
@@ -4043,6 +4046,12 @@ fn user_on_list(ui: &egui::Ui, rect: egui::Rect) -> bool {
 fn hold_list_scroll(st: &mut InventoryUi, generation: u64, key: ListKey, user: bool, now: f64) {
     st.scroll_restore = None;
     let last = st.last_list.replace((generation, key));
+    // another of the explorer's tabs: the list last drawn was not its own
+    if let Some(place) = st.tab_place.take() {
+        st.scroll_restore = Some(place);
+        st.scroll_hold = None;
+        return;
+    }
     let shown = st.list_shown;
     if let Some((_, old)) = last
         && old.tab != key.tab
