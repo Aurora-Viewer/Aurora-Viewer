@@ -501,7 +501,7 @@ impl App {
     /// in the Avatar Studio (`AURORA_DEMO_AVATAR_STUDIO`), at frame 720, a
     /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
     /// softbox far from it over a wide floor (`softbox-far`), bokeh lights behind
-    /// it (`bokeh`, `bokeh-colors`, `bokeh-plain`, `bokeh-most`), a spot through a
+    /// it (`bokeh`, `bokeh-warm`, `bokeh-colors`, `bokeh-plain`, `bokeh-most`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets) or a gobo of the viewer
     /// (`gobo`: the window, `gobo-<name>`: another, `gobo-dappled-leaves`),
@@ -607,11 +607,10 @@ impl App {
         };
         let cloud = PlacedLight {
             kind: Kind::Bokeh,
-            brightness: 1.0,
-            tint: Tint::Kelvin(3000.0),
-            ..front
+            ..Default::default()
         };
-        let with_mix = |mix: f32| PlacedLight {
+        let warm = |mix: f32| PlacedLight {
+            tint: Tint::Kelvin(3000.0),
             cloud: Cloud { mix, ..cloud.cloud },
             ..cloud
         };
@@ -637,11 +636,12 @@ impl App {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
             "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
-            // behind our avatar, where "Bokeh" puts one: in the light's own
-            // colour and about it, in all of them, or in that one alone
+            // behind our avatar, as "Bokeh" makes one of a new light: then a
+            // warm one, of colours about its own, of all, or of that one alone
             "bokeh" => vec![(cloud, [180.0, 4.0, 6.0])],
-            "bokeh-colors" => vec![(with_mix(1.0), [180.0, 4.0, 6.0])],
-            "bokeh-plain" => vec![(with_mix(0.0), [180.0, 4.0, 6.0])],
+            "bokeh-warm" => vec![(warm(0.3), [180.0, 4.0, 6.0])],
+            "bokeh-colors" => vec![(warm(1.0), [180.0, 4.0, 6.0])],
+            "bokeh-plain" => vec![(warm(0.0), [180.0, 4.0, 6.0])],
             // the most there can be: eight clouds of all their points
             "bokeh-most" => (0..8u8)
                 .map(|i| {
@@ -730,7 +730,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }

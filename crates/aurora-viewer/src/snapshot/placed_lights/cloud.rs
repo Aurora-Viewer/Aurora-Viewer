@@ -17,7 +17,8 @@ pub const COUNT: RangeInclusive<u16> = 5..=150;
 pub const SPREAD: RangeInclusive<f32> = 1.0..=30.0;
 /// A point from edge to edge (m).
 pub const POINT: RangeInclusive<f32> = 0.01..=0.2;
-/// How far the points' colours go from the light's own, to a colour each.
+/// How far the points' colours go to either side of the light's own: 0, they are
+/// all of it, 1, of every colour.
 pub const MIX: RangeInclusive<f32> = 0.0..=1.0;
 /// From the subject to a cloud that is put behind it (m): far enough for its
 /// points to be well out of focus.
@@ -27,9 +28,12 @@ pub(super) const BEHIND: f32 = 6.0;
 const SHAPE: Vec3 = Vec3::new(1.0, 0.45, 0.6);
 /// The dimmest point, for the brightest of 1: lamps of a street are not alike.
 const DIMMEST: f32 = 0.45;
-/// How bright a point of a light of brightness 1 is, a white wall in the sun
-/// being about 1: a lamp one looks into.
-const GLOW: f32 = 4.0;
+/// How bright a point of a light of brightness 1 is, white being 1. A new light,
+/// of half of it, is a little over white: its disc has its colour, which a much
+/// brighter one loses, as a lamp does in a photo.
+const GLOW: f32 = 2.4;
+/// How vivid the colours of a full mix are.
+const VIVID: f32 = 0.92;
 
 /// What a cloud is like, beside the brightness and the colour of its light.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -44,8 +48,8 @@ pub struct Cloud {
 impl Default for Cloud {
     fn default() -> Self {
         Self {
-            count: 40,
-            spread: 8.0,
+            count: 50,
+            spread: 10.0,
             point: 0.05,
             mix: 0.3,
         }
@@ -101,20 +105,38 @@ fn place(seed: u64, i: u32) -> Vec3 {
     Vec3::new(out * cos, 2.0 * deep - 1.0, out * sin)
 }
 
-/// The colour of a point of a light of `color` (linear, its largest channel 1
-/// at most): `mix` of the way to a vivid one of its own.
+/// The colour of a point of a light of `color` (linear): with `mix`, one beside it
+/// on the wheel of colours, as far as that goes and as vivid. Not on the way
+/// straight to another colour, which passes by white: a warm light's points are
+/// from red to gold before they are blue.
 fn tinted(color: Vec3, seed: u64, i: u32, mix: f32) -> Vec3 {
-    if mix <= 0.0 {
+    let most = color.max_element();
+    if mix <= 0.0 || most <= 0.0 {
         return color;
     }
-    // (the golden ratio: a few points have colours far apart too)
-    let hue = (f64::from(chance(seed, 3)) + f64::from(i) * 0.618_033_988_749_894_9).fract() as f32;
-    let vivid = Vec3::new(0.0, 2.0 / 3.0, 1.0 / 3.0).map(|shift| {
-        let away = ((hue + shift).fract() * 6.0 - 3.0).abs() - 1.0;
-        away.clamp(0.0, 1.0)
-    });
-    // as bright as the light's own colour: black stays black
-    color.lerp(vivid * color.max_element(), mix)
+    // (by the eye, not by the light: a gamma both ways, the same at no mix)
+    let seen = (color / most).powf(1.0 / 2.2);
+    let least = seen.min_element();
+    let hue = if least >= 1.0 {
+        0.0
+    } else {
+        let [r, g, b] = ((seen - least) / (1.0 - least)).to_array();
+        if r >= 1.0 {
+            g - b
+        } else if g >= 1.0 {
+            2.0 + b - r
+        } else {
+            4.0 + r - g
+        }
+    };
+    // (the golden ratio: few points have colours far apart too)
+    let aside = (f64::from(chance(seed, 3)) + f64::from(i) * 0.618_033_988_749_894_9).fract() as f32;
+    let hue = hue + (aside - 0.5) * 6.0 * mix;
+    let own = 1.0 - least;
+    let vivid = own + (VIVID - own).max(0.0) * mix;
+    let pure = Vec3::new(0.0, 4.0, 2.0).map(|shift| ((hue + shift).rem_euclid(6.0) - 3.0).abs() - 1.0);
+    let seen = Vec3::ONE - (Vec3::ONE - pure.clamp(Vec3::ZERO, Vec3::ONE)) * vivid;
+    seen.powf(2.2) * most
 }
 
 impl PlacedLight {
@@ -324,11 +346,13 @@ mod tests {
             glows(light).iter().map(|g| g.color / g.color.max_element()).collect()
         };
         assert!(hues(0.0).iter().all(|c| c.distance(own) < 1e-4));
-        for (mix, least, most) in [(0.3, 0.02, 0.6), (1.0, 0.3, 1.8)] {
-            let away: Vec<f32> = hues(mix).iter().map(|c| c.distance(own)).collect();
-            let mean = away.iter().sum::<f32>() / away.len() as f32;
-            assert!(mean > least && mean < most, "{mix}: {mean}");
-        }
+        // a little of it stays about the colour: no blue in a warm light
+        let some = hues(0.3);
+        assert!(some.iter().all(|c| c.x > 0.5 && c.z < 0.4), "{some:?}");
+        assert!(some.iter().any(|c| c.y < 0.25) && some.iter().any(|c| c.y > 0.8), "{some:?}");
+        // and goes there from the colour itself
+        let hair = hues(1e-4);
+        assert!(hair.iter().all(|c| c.distance(own) < 2e-3), "{hair:?}");
         let lit = hues(1.0);
         for channel in 0..3 {
             assert!(lit.iter().any(|c| c[channel] > 0.99) && lit.iter().any(|c| c[channel] < 0.05));
