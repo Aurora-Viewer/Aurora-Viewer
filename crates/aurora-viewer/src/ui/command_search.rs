@@ -820,7 +820,7 @@ mod tests {
                 assert!(bench.search.is_open() && bench.ran.is_empty(), "Enter has nothing to run");
             }
             bench.frames(vec![egui::Event::Text("e".into())]);
-            crate::ui::menu::listed()
+            bench.search.listed()
         });
         assert!(!found[0].is_empty(), "the search finds something");
         assert_eq!(found[0], found[1]);

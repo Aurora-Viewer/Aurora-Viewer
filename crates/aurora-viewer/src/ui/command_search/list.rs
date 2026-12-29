@@ -359,8 +359,6 @@ impl List {
             self.rank(&mut aside, f, typed);
             self.rows = self.row_keys();
         }
-        #[cfg(test)]
-        menu::note_listed(self.listed());
         let into_menus = self.choose(keys, typed);
         let mut act = keys.enter.then(|| (self.selected.clone(), keys.go));
         ui.add_space(4.0);

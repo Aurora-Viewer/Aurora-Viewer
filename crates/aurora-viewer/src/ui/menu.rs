@@ -2377,9 +2377,6 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    /// The rows Command Search last listed, greyed ones too, by path and
-    /// label.
-    static LISTED: std::cell::RefCell<Vec<(Vec<String>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The row the last filtered frame lit on this thread.
     static LIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -2388,17 +2385,6 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn lit() -> Option<String> {
     LIT.with_borrow(Clone::clone)
-}
-
-/// The rows Command Search last listed on this thread, by path and label.
-#[cfg(test)]
-pub(crate) fn listed() -> Vec<(Vec<String>, String)> {
-    LISTED.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-pub(crate) fn note_listed(rows: Vec<(Vec<String>, String)>) {
-    LISTED.set(rows);
 }
 
 /// A [`searchable`] menu is being filtered: its rows not matching, its
