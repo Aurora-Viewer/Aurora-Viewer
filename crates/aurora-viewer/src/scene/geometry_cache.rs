@@ -48,6 +48,8 @@ struct RefusedLevel {
     stamp: u32,
     at: Instant,
     space: MeshSpace,
+    /// As it was when last looked at (`RANKED`).
+    turn: Turn,
 }
 
 /// A refused level is asked for again after this long...
@@ -59,6 +61,10 @@ const URGENT_SLOTS: usize = 8;
 /// Levels that the room left can hold, tried in one window: they are not
 /// refused again, and hundreds of them came back at eight a second.
 const FITTING_SLOTS: usize = 16;
+/// Levels whose turn is told again in one window, besides the first ones:
+/// it takes a dozen lookups or so for each, and thousands can wait. It is told
+/// when the card refuses a level, and seldom changes afterwards.
+const RANKED: usize = 512;
 
 /// Who has the room of a full card first, the last one here before the
 /// others. In the order of the refusals, a crowd left behind by the camera
@@ -102,6 +108,8 @@ pub(super) struct IdleGeometry {
     /// go on in the order of the refusals, from where the last of them stopped.
     retry_turn: bool,
     retry_next: Option<usize>,
+    /// Where the next levels whose turn is told again start.
+    retry_ranked: usize,
     retry_checks: usize,
     retry_deferred: u64,
     retry_released: u64,
@@ -314,7 +322,7 @@ impl IdleGeometry {
         let leaves = |(lod, alt)| {
             let key = GeomKey::Mesh { id, lod, alt };
             let held = |e: &super::GeomEntry| e.refs > 0 && matches!(e.state, super::GeomState::Ready(_));
-            !self.asked(&key) && geoms.get(&key).is_some_and(held)
+            geoms.get(&key).is_some_and(held) && !self.asked(&key)
         };
         if above.chain(finer).any(leaves) {
             Turn::MakesRoom
@@ -355,14 +363,24 @@ impl IdleGeometry {
             let mut refused = std::mem::take(&mut self.refused);
             let ready = &mut refused.make_contiguous()[..waited];
             self.retry_turn = !self.retry_turn;
-            let turn = |level: &RefusedLevel| match self.turn(&level.key, geoms, &ours) {
-                Turn::Ours if room.is_none_or(|mut room| room.admit(level.space)) => Turn::OursFits,
-                turn => turn,
-            };
             let mut urgent = 0;
             if self.retry_turn {
-                ready.sort_by_cached_key(|level| std::cmp::Reverse(turn(level)));
-                urgent = ready.iter().take(URGENT_SLOTS).take_while(|level| turn(level).urgent()).count();
+                let from = if self.retry_ranked < waited { self.retry_ranked } else { 0 };
+                self.retry_ranked = from + RANKED;
+                for level in ready.iter_mut().skip(from).take(RANKED) {
+                    level.turn = self.turn(&level.key, geoms, &ours);
+                }
+                ready.sort_by_cached_key(|level| {
+                    std::cmp::Reverse(match level.turn {
+                        Turn::Ours if room.is_none_or(|mut room| room.admit(level.space)) => Turn::OursFits,
+                        turn => turn,
+                    })
+                });
+                // (the first ones may have been told long ago)
+                for level in ready.iter_mut().take(URGENT_SLOTS) {
+                    level.turn = self.turn(&level.key, geoms, &ours);
+                }
+                urgent = ready.iter().take(URGENT_SLOTS).take_while(|level| level.turn.urgent()).count();
             }
             let next = self.retry_next.take().unwrap_or(self.retry_cursor);
             if urgent > 0 {
@@ -568,6 +586,7 @@ impl super::Scene {
                     stamp: self.frame,
                     at,
                     space,
+                    turn,
                 },
             );
             self.meshes.level_refused(key);
@@ -595,6 +614,7 @@ mod tests {
             stamp,
             at,
             space: MeshSpace::default(),
+            turn: Turn::Others,
         }
     }
 
@@ -1413,6 +1433,54 @@ mod tests {
         );
     }
 
+    /// Thousands of levels wait in a crowd: a window tells the turn of some of
+    /// them only, and comes to all of them in the next ones.
+    #[test]
+    fn a_long_queue_is_ranked_a_part_at_a_time() {
+        let mut idle = IdleGeometry::default();
+        let start = Instant::now();
+        let count = 4 * RANKED;
+        let mut geoms = FastMap::default();
+        for n in 0..count as u64 {
+            idle.refused.push_back(RefusedLevel {
+                space: MeshSpace::from_faces([(900, 3)]),
+                ..ticket(key(n), 5, start + Duration::from_micros(n))
+            });
+            geoms.insert(
+                key(n),
+                super::super::GeomEntry {
+                    state: GeomState::Refused,
+                    refs: 1,
+                    zero_since: 5,
+                },
+            );
+        }
+        // (put on once refused, so that its turn is not known: the last one)
+        let ours = key(count as u64 - 1);
+        let mut found = None;
+        for window in 0..8u32 {
+            let looked = std::cell::Cell::new(0);
+            let is_ours = |key: &GeomKey| {
+                looked.set(looked.get() + 1);
+                *key == ours
+            };
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            idle.retry_in_room(now, &mut Some(MeshSpace::default()), 2, &geoms, is_ours);
+            assert!(looked.get() <= RANKED + URGENT_SLOTS, "window {window}: {}", looked.get());
+            if idle.refused[0].key == ours {
+                found = found.or(Some(window));
+            }
+        }
+        assert_eq!(found, Some(6), "the fourth window that ranks");
+        // taken off since: it does not hold its place
+        for window in 8..16u32 {
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            idle.retry_in_room(now, &mut Some(MeshSpace::default()), 2, &geoms, |_| false);
+        }
+        assert_eq!(idle.refused[0].key, key(0));
+        assert!(idle.refused.iter().all(|level| level.turn == Turn::Others));
+    }
+
     #[test]
     fn retry_work_is_bounded_and_stale_entries_need_no_free_range() {
         let mut idle = IdleGeometry::default();
@@ -1425,6 +1493,7 @@ mod tests {
                 stamp: 5,
                 at: start,
                 space: MeshSpace::from_faces([(900, 3)]),
+                turn: Turn::Others,
             });
             geoms.insert(
                 key,
