@@ -538,6 +538,9 @@ struct Period {
     /// Frames whose blended faces dropped their invisible fragments before
     /// the lighting.
     blend_early: u32,
+    /// Frames that lit each pixel of their solid faces once.
+    shade_once: u32,
+    solid_triangles: u64,
     lights: u64,
     probes: u64,
     /// Frames whose fragments walked the lights of their screen tile and
@@ -923,6 +926,8 @@ impl FrameProfile {
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
         p.blend_early += render.blend_early_discard as u32;
+        p.shade_once += render.shade_once as u32;
+        p.solid_triangles += render.solid_triangles;
         p.lights += render.lights as u64;
         p.probes += render.probes as u64;
         p.light_tiles += render.light_tiles as u32;
@@ -1430,7 +1435,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(
         out,
         " | draws={:.0} calls={:.0} tris_k={:.0} shadow_draws={:.0} particles={:.0} occluded={:.0} cull={} \
-         blend={:.0} blend_tris_k={:.0} blend_early={:.2} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} movers={:.0} flexies={:.0} flexies_held={:.0} rebuilt={:.1} posed={:.1} \
+         blend={:.0} blend_tris_k={:.0} blend_early={:.2} shade_once={:.2} solid_tris_k={:.0} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} movers={:.0} flexies={:.0} flexies_held={:.0} rebuilt={:.1} posed={:.1} \
          records_kb={:.1} palettes_kb={:.1} cull_kb={:.1} vertices_kb={:.1} journal_kb={:.1} | textures={} texture_mb={} texture_pages={} pages_mb={} geometry_mb={} \
          jobs={:.0} geom_pending={:.0} sync_backlog={:.0}",
         count(p.draws),
@@ -1443,6 +1448,8 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[5]),
         count(p.blend_triangles) / 1000.0,
         p.blend_early as f32 / n,
+        p.shade_once as f32 / n,
+        count(p.solid_triangles) / 1000.0,
         count(s[6]),
         count(s[7]),
         count(p.lights),
@@ -1777,6 +1784,8 @@ mod tests {
             let render = RenderStats {
                 blend_triangles: 250_000,
                 blend_early_discard: i % 2 == 0,
+                shade_once: i % 2 == 0,
+                solid_triangles: 1_200_000,
                 lights: 64,
                 light_tiles: true,
                 probes: 16,
@@ -1790,7 +1799,7 @@ mod tests {
         // (26 of the 51 frames dropped the invisible fragments early)
         assert!(
             lines[0].contains(
-                " blend=318 blend_tris_k=250 blend_early=0.51 blend_glow=21 glow_alpha=0 lights=64 light_tiles=1.00 probes=16 | objects="
+                " blend=318 blend_tris_k=250 blend_early=0.51 shade_once=0.51 solid_tris_k=1200 blend_glow=21 glow_alpha=0 lights=64 light_tiles=1.00 probes=16 | objects="
             ),
             "{}",
             lines[0]

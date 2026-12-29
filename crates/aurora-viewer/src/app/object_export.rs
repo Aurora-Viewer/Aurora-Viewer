@@ -2184,7 +2184,7 @@ mod tests {
         let pack = crate::scene::texture_pack::Bench::new();
         let read = || {
             let mut source = textures.preview_source_unnamed(&id);
-            source.pack = Some(pack.pack());
+            source.pack = Some(pack.textures());
             Upload::from_source(source, Some(dir.clone()), id, None, false, me)
         };
         crate::cache::remove(&path).unwrap();
@@ -2201,7 +2201,7 @@ mod tests {
     fn with_records(pack: &Bench) -> TextureStreamer {
         let dir = std::env::temp_dir().join(format!("aurora-export-records-{}", Uuid::new_v4()));
         let mut textures = TextureStreamer::new(dir);
-        textures.test_pack(pack.pack());
+        textures.test_pack(pack.textures());
         textures
     }
 

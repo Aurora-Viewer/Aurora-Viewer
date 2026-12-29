@@ -1,5 +1,6 @@
 //! The head of a studio light's row (`super`): its eye, its colour under its
-//! type's icon, its name, its brightness and its distance.
+//! type's icon, its name, a pin when it is kept on, its brightness and its
+//! distance.
 
 use super::super::{bold, icon, keep_keys, regular};
 use crate::snapshot::placed_lights::{self as placed, Kind, PlacedLight};
@@ -13,6 +14,8 @@ const HEIGHT: f32 = 40.0;
 const SIDE: f32 = 28.0;
 const GAP: f32 = 8.0;
 const ARROW: f32 = 16.0;
+/// The pin of a light kept on.
+const PIN: f32 = 14.0;
 
 /// What was pressed on a head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,8 +124,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     let arrow = square(rect.right() - 8.0 - ARROW, ARROW);
     icon(painter, if open { "chevron-down" } else { "chevron-right" }, arrow, p.muted);
     let told = painter.layout_no_wrap(summary(light, distance), regular(12.0), p.muted);
-    let told_left = arrow.left() - 6.0 - told.size().x;
+    let mut told_left = arrow.left() - 6.0 - told.size().x;
     painter.galley(Pos2::new(told_left, middle - told.size().y / 2.0), told, p.muted);
+    if light.keep {
+        told_left -= PIN + 5.0;
+        icon(painter, "pin-filled", square(told_left, PIN), p.muted);
+    }
 
     let name = tr!("photo-placed-number", number = slot);
     let color = if light.on { p.ink } else { p.muted };
@@ -140,7 +147,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     }
 
     switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, light.on, &*name));
-    head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name}, {kind}, {}", summary(light, distance))));
+    head.widget_info(|| {
+        let kept = if light.keep {
+            format!(", {}", tr!("studio-lights-keep"))
+        } else {
+            String::new()
+        };
+        let told = format!("{name}, {kind}, {}{kept}", summary(light, distance));
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, told)
+    });
     ui.ctx().accesskit_node_builder(head.id, |node| node.set_expanded(open));
     let tip = if light.on {
         tr!("photo-placed-switch-off", number = slot)
@@ -202,5 +217,6 @@ mod tests {
         for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }
+        assert!(crate::ui::icons::embedded("pin-filled"));
     }
 }

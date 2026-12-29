@@ -480,6 +480,8 @@ photo-placed-color = Colour
 
 photo-placed-color-tip = Choose any colour
 
+studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
+
 photo-look-colors-1970 = 1970s colours
 
 photo-look-focus = Centre Focus
@@ -944,6 +946,8 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+ui-options-camera-ots-height-tip = How far above your avatar's centre the camera sits when you look straight ahead. It turns with your aim.
 ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
 ui-options-prompts-colors = Match item colours
 ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
