@@ -74,7 +74,8 @@ exe before publishing; the local build also writes it to `version.txt`.
 
 The offline **demo mode** simulates a server locally (a plaza, avatars,
 objects, chat, notifications…): no connection, no account. It keeps its own
-settings and cache (`…\config\demo`, `…\cache\demo`).
+settings and cache (`…\config\demo`, `…\cache\demo`). With a viewer you
+downloaded, see [First steps](FIRST_STEPS.md); from the sources:
 
 ```powershell
 $env:AURORA_DEMO = "1"
