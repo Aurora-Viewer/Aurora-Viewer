@@ -606,6 +606,7 @@ impl HistoryUi {
             compact_notices: false,
             usernames: true,
             menu: Some(menu),
+            plain: None,
             bubbles: None,
             previews: None,
             moderators: None,

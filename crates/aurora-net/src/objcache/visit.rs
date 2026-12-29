@@ -8,7 +8,7 @@
 //! region sends it, and what it sends replaces it
 //! ([`RegionObjectCache::sent`]).
 
-use super::RegionObjectCache;
+use super::{CacheMiss, RegionObjectCache};
 use crate::objects::{ObjectUpdate, compressed_ids, compressed_parent, parse_compressed};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -60,7 +60,10 @@ pub struct Taken {
     pub objects: Vec<ObjectUpdate>,
     /// Local ids to ask the region for.
     pub ask: Vec<u32>,
-    /// Of those, the ones whose saved object is not one to show.
+    /// Of those, the ones the region names with another CRC than the saved
+    /// one (`CacheMiss::Crc`). The others are a total miss.
+    pub outdated: HashSet<u32>,
+    /// Of those asked for, the ones whose saved object is not one to show.
     pub refused: usize,
     /// Local ids shown from the file under which the region has something
     /// else: they leave the scene before what it sends comes in.
@@ -170,6 +173,9 @@ impl RegionObjectCache {
         let mut taken = Taken::default();
         for (local_id, crc, update_flags) in named {
             let Some(u) = self.get(local_id, crc).and_then(|e| parse_compressed(&e.data, update_flags)) else {
+                if self.miss(local_id, crc) == CacheMiss::Crc {
+                    taken.outdated.insert(local_id);
+                }
                 taken.ask.push(local_id);
                 continue;
             };

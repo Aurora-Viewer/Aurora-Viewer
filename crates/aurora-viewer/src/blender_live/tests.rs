@@ -2270,14 +2270,19 @@ fn blender_live_narrow_layouts_hold_steady() {
     live.tab = Tab::Avatar;
     let (out, _) = frames.settle(&mut live, egui::vec2(360.0, 1150.0));
     // the narrowest text that reads as the title: a button that repeated it
-    // would be found too
-    let title = text_rects(&out)
-        .into_iter()
-        .filter(|(text, _)| text == aurora_i18n::tr!("livemesh-shape-create-title"))
-        .map(|(_, rect)| rect)
-        .min_by(|a, b| a.width().total_cmp(&b.width()))
+    // would be found too; its room, which a short title does not fill
+    let title = out
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("livemesh-shape-create-title") => {
+                Some(text.galley.job.wrap.max_width)
+            }
+            _ => None,
+        })
+        .min_by(f32::total_cmp)
         .expect("the shape row's title");
-    assert!(title.width() >= 150.0, "the title is squeezed to {} px", title.width());
+    assert!((150.0..360.0).contains(&title), "the title is squeezed to {title} px");
 }
 
 /// A row's button too wide for the room under its text (a long translation

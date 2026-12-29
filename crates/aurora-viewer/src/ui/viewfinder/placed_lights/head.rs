@@ -40,6 +40,7 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Bulb => "bulb-filled",
         Kind::Spot => "cone-2-filled",
         Kind::Softbox => "rectangle-filled",
+        Kind::Bokeh => "circles-filled",
     }
 }
 
@@ -48,6 +49,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Bulb => tr!("photo-placed-bulb"),
         Kind::Spot => tr!("photo-placed-spot"),
         Kind::Softbox => tr!("photo-placed-softbox"),
+        Kind::Bokeh => tr!("photo-placed-bokeh"),
     }
 }
 
@@ -212,8 +214,9 @@ mod tests {
 
     #[test]
     fn every_type_has_its_icon() {
-        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox];
-        assert_eq!(kinds.map(kind_icon), ["bulb-filled", "cone-2-filled", "rectangle-filled"]);
+        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh];
+        let icons = ["bulb-filled", "cone-2-filled", "rectangle-filled", "circles-filled"];
+        assert_eq!(kinds.map(kind_icon), icons);
         for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }

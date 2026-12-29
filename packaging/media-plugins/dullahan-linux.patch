@@ -29,7 +29,7 @@ index bdd938f..648cf47 100644
  #error "Unsupported Platform"
  #endif
 diff --git a/src/dullahan_impl_linux.cpp b/src/dullahan_impl_linux.cpp
-index 00f1b74..da02377 100644
+index 00f1b74..1e501de 100644
 --- a/src/dullahan_impl_linux.cpp
 +++ b/src/dullahan_impl_linux.cpp
 @@ -1,6 +1,12 @@
@@ -125,7 +125,7 @@ index 00f1b74..da02377 100644
  }
  
  void dullahan_impl::platormInitWidevine(std::string cachePath)
-@@ -29,32 +108,20 @@ void dullahan_impl::platormInitWidevine(std::string cachePath)
+@@ -29,32 +108,30 @@ void dullahan_impl::platormInitWidevine(std::string cachePath)
  
  void dullahan_impl::platformAddCommandLines(CefRefPtr<CefCommandLine> command_line)
  {
@@ -145,13 +145,22 @@ index 00f1b74..da02377 100644
 -    // pWaylandDispay == "wayland-%d"
 -
 -    bool use_wayland = false;
--
--    if( pDisplay == nullptr || strlen(pDisplay) == 0 )
--        use_wayland = true;
 +    // Dullahan always draws off screen, so Chromium needs no connection to the
 +    // user's screen: with it, a page that broke out of its helper could read
 +    // keys and windows of other programs.
 +    command_line->AppendSwitchWithValue("ozone-platform", "headless");
+ 
+-    if( pDisplay == nullptr || strlen(pDisplay) == 0 )
+-        use_wayland = true;
++    // That platform knows no input devices, and pages would be told that there
++    // is no mouse: they then hide what opens under a pointer, and YouTube's
++    // video servers turn the visitor away. The viewer hands its pages the
++    // user's mouse. 4 is Blink's fine pointer, 2 its hover.
++    std::string blink = command_line->GetSwitchValue("blink-settings");
++    if (!blink.empty())
++        blink += ",";
++    command_line->AppendSwitchWithValue("blink-settings", blink +
++        "primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
  
 -    if( pSDLVideoDriver && strcmp( pSDLVideoDriver, "wayland" ) == 0 )
 -        use_wayland = true;
