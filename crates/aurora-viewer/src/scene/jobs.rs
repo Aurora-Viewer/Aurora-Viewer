@@ -2103,20 +2103,48 @@ pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
     crate::deep_profile::mesh_ordered(start, p22, indices.len() / 3);
 }
 
-/// Keep the welded order for seam encoding. Native sorting can also
-/// tell the cache which triangle it emitted, including duplicate triples.
-pub(super) fn order_mesh_for_cache(indices: &[u16], count: usize) -> (Vec<u16>, Option<Vec<u32>>) {
-    if mesh_order() == MeshOrder::Adaptive {
-        let start = crate::deep_profile::timer();
-        let ordered = aurora_assets::mesh::try_triangle_order_with_sources(indices, count);
-        crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
-        // (a face it refuses keeps its order: an identity, with no source)
-        let (sorted, sources) = ordered.unwrap_or_else(|| (indices.to_vec(), Vec::new()));
-        return (sorted, Some(sources));
+/// How the tangent cache can reproduce the order of the drawn triangles.
+pub(super) enum CacheOrder {
+    Same,
+    Sources(Vec<u32>),
+    /// The legacy sorter gives no source numbers. Keep the welded indices
+    /// for the seams and repeat the sort when reading.
+    SortOnRead(Vec<u16>),
+}
+
+/// Exchanging duplicate triples can leave the bytes unchanged. Triangle
+/// `drawn[i]` came from position `sources[i]`. Compare it with the triangle
+/// now in that position to detect a change without keeping a second copy.
+fn same_triangle_order(drawn: &[u16], sources: &[u32]) -> bool {
+    let triangles = drawn.as_chunks::<3>().0;
+    sources
+        .iter()
+        .enumerate()
+        .all(|(i, &from)| i == from as usize || triangles[i] == triangles[from as usize])
+}
+
+pub(super) fn order_mesh_for_cache(indices: &mut [u16], count: usize) -> CacheOrder {
+    match mesh_order() {
+        MeshOrder::Asset => CacheOrder::Same,
+        MeshOrder::Adaptive => {
+            let start = crate::deep_profile::timer();
+            let ordered = aurora_assets::mesh::adaptive_triangle_order_with_sources(indices, count);
+            crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
+            match ordered {
+                Some(ids) if !same_triangle_order(indices, &ids) => CacheOrder::Sources(ids),
+                _ => CacheOrder::Same,
+            }
+        }
+        MeshOrder::Baseline => {
+            let original = indices.to_vec();
+            order_mesh(indices, count);
+            if indices[..] == original[..] {
+                CacheOrder::Same
+            } else {
+                CacheOrder::SortOnRead(original)
+            }
+        }
     }
-    let mut sorted = indices.to_vec();
-    order_mesh(&mut sorted, count);
-    (sorted, None)
 }
 
 #[cfg(test)]
@@ -2277,6 +2305,16 @@ pub(super) fn mesh_job_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exchanges_of_identical_triangles_can_leave_draw_order_unchanged() {
+        let drawn = [0, 1, 2, 1, 2, 0, 0, 1, 2];
+        assert!(same_triangle_order(&drawn, &[]));
+        assert!(same_triangle_order(&drawn, &[0, 1, 2]));
+        assert!(same_triangle_order(&drawn, &[2, 1, 0]));
+        assert!(!same_triangle_order(&drawn, &[1, 0, 2]));
+        assert!(!same_triangle_order(&drawn, &[2, 0, 1]));
+    }
 
     /// The priority of the thread that calls this.
     #[cfg(windows)]
