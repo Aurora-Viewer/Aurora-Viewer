@@ -2552,7 +2552,9 @@ when unfocused") is ignored during a screenshot.
   "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette also lists every row of Preferences with its own control, and
-  finds a name by a few of its letters in order (`drdist`).
+  finds a name by a few of its letters in order (`drdist`). `gamepad`,
+  `hotkeys`, `gpu` and `backup` find rows by another name, which stands
+  behind the name of the row, lit.
   `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` presses one key every 20 frames
   from frame 660: `enter`, `page` (Ctrl+Enter), `up`, `down`, `left`, `right`,
   `tab`, `escape`, or `clear` (empties the field). In English, `snap windows`

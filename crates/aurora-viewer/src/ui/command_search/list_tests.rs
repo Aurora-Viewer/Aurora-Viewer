@@ -993,6 +993,142 @@ fn the_settled_words_start_with_their_row() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The other names the catalogues give (`ui::search_words`): the start of
+/// the keys, the key they name and the names in English, French and Japanese.
+fn other_names() -> Vec<(&'static str, &'static str, Vec<Vec<String>>)> {
+    let source = |code: &str| aurora_i18n::SOURCES.iter().find(|(c, _)| *c == code).expect("a catalogue").1;
+    let lines = |code: &str| -> Vec<(&'static str, &'static str, &'static str)> {
+        let line = |line: &'static str| {
+            let prefix = ["menu-keywords", "prefs-keywords", "page-keywords"]
+                .into_iter()
+                .find(|prefix| line.starts_with(prefix))?;
+            let (key, names) = line[prefix.len()..].strip_prefix('-')?.split_once(" = ")?;
+            Some((prefix, key, names))
+        };
+        source(code).lines().filter_map(line).collect()
+    };
+    let languages = ["en", "fr", "ja"].map(lines);
+    // nothing is named in another language only
+    for (prefix, key, _) in languages.iter().flatten() {
+        assert!(languages[0].iter().any(|(p, k, _)| p == prefix && k == key), "{prefix}-{key}");
+    }
+    let names = |of: &[(&str, &str, &str)], prefix: &str, key: &str| -> Vec<String> {
+        let line = of.iter().find(|(p, k, _)| *p == prefix && *k == key);
+        line.map_or_else(Vec::new, |(_, _, names)| names.split(',').map(|n| n.trim().to_owned()).collect())
+    };
+    languages[0]
+        .iter()
+        .map(|(prefix, key, _)| (*prefix, *key, languages.iter().map(|of| names(of, prefix, key)).collect()))
+        .collect()
+}
+
+/// Each other name is typed as it is written: what it names is listed. In
+/// the languages the interface is not in, the search is asked alone.
+#[test]
+fn every_other_name_leads_to_what_it_names() {
+    let mut b = Bench::new();
+    b.idle(60);
+    b.type_in("a");
+    let commands = b.search.list.texts();
+    let index = options::palette_index().expect("built at once in a test");
+    let all = other_names();
+    assert!(all.len() >= 30, "{}", all.len());
+    let mut wrong = Vec::new();
+    for (prefix, key, languages) in all {
+        let label = || aurora_i18n::lookup(key).unwrap_or_default();
+        let named: Vec<(String, rank::Text)> = match prefix {
+            "menu-keywords" => commands
+                .iter()
+                .filter(|(id, ..)| id.starts_with("menu:") && crate::ui::toolbar::commands::key(id) == key)
+                .map(|(id, _, text)| (id.clone(), text.clone()))
+                .collect(),
+            "page-keywords" => commands
+                .iter()
+                .filter(|(id, name, _)| id.starts_with("page:") && name == label())
+                .map(|(id, _, text)| (id.clone(), text.clone()))
+                .collect(),
+            _ => index
+                .iter()
+                .filter(|r| r.row.label == label())
+                .map(|r| (r.row.key.clone(), r.text.clone()))
+                .collect(),
+        };
+        if named.is_empty() {
+            // (the VR view is not on every system)
+            if !(key == "vr-flycam" && !crate::ui::toolbar::ready("vr_view")) {
+                wrong.push(format!("{prefix}-{key} names nothing"));
+            }
+            continue;
+        }
+        for names in &languages {
+            for name in names {
+                let fits = |text: &rank::Text| {
+                    rank::Query::new(name)
+                        .fit(text)
+                        .is_some_and(|fit| fit.tier <= rank::Tier::OtherName)
+                };
+                if !named.iter().any(|(_, text)| fits(&text.clone().also(names.clone()))) {
+                    wrong.push(format!("{name}: does not find {key}"));
+                }
+            }
+        }
+        // (the rows of settings that wait for a graphics card or a grid are
+        // not listed here)
+        if prefix == "prefs-keywords" {
+            continue;
+        }
+        for name in crate::ui::search_words::keywords(prefix, key) {
+            b.search.list.set_query(&name);
+            b.idle(2);
+            let listed = b.search.list.listed_keys();
+            if !named.iter().any(|(id, _)| listed.contains(id)) {
+                wrong.push(format!("{name}: does not list {key}, but {:?}", b.search.list.names()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Whatever other name is typed, the rows that have it at the start of a word
+/// of their own name come first.
+#[test]
+fn a_row_found_by_its_name_comes_before_one_found_by_another() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let mut both = 0;
+    let mut wrong = Vec::new();
+    for (prefix, key, _) in other_names() {
+        for name in crate::ui::search_words::keywords(prefix, key) {
+            b.search.list.set_query(&name);
+            b.idle(2);
+            let fits = b.search.list.fits();
+            let by_name = fits.iter().rposition(|(_, tier)| *tier < rank::Tier::OtherName);
+            let by_other = fits.iter().position(|(_, tier)| *tier == rank::Tier::OtherName);
+            if let (Some(last), Some(first)) = (by_name, by_other) {
+                both += 1;
+                if last > first {
+                    wrong.push(format!("{name}: {fits:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(both > 0, "no word finds rows both ways");
+}
+
+#[test]
+fn a_row_found_by_another_name_says_which() {
+    let mut b = Bench::new();
+    b.idle(60);
+    b.type_in("joypad");
+    let controller = tr!("joystick-gamepad");
+    assert!(b.text_at(&format!("{controller}joypad")).is_some());
+    assert!(b.text_at(controller).is_none());
+    b.clear();
+    b.type_in(controller);
+    assert!(b.text_at(controller).is_some(), "found by its name, it needs no other");
+}
+
 #[test]
 fn a_command_is_called_without_what_its_menu_writes_behind_it() {
     for (label, called) in [

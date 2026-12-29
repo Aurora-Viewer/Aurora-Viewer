@@ -230,6 +230,15 @@ pub fn current() -> Arc<Catalogue> {
     CURRENT.with_borrow(Clone::clone)
 }
 
+/// A menu command's own key: the last part of its path
+/// (`menu:common-world/world-show-more/world-property-lines` →
+/// `world-property-lines`), which names its other names
+/// (`menu-keywords-<key>`).
+pub fn key(command: &str) -> &str {
+    let path = command.strip_prefix(PREFIX).unwrap_or(command);
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 pub fn catalogue(ctx: &egui::Context) -> Arc<Catalogue> {
     ctx.data(|data| data.get_temp::<Arc<Catalogue>>(catalogue_id())).unwrap_or_default()
 }

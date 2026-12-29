@@ -10,6 +10,7 @@ use crate::theme::Palette;
 use crate::ui::bars::{self, BarAction, StatusInfo};
 use crate::ui::environment::EnvAction;
 use crate::ui::options::Page;
+use crate::ui::search_words;
 use crate::ui::toolbar::commands;
 use crate::ui::{Panels, toolbar};
 use crate::world::env_select::{SettingsCatalog, SettingsKind};
@@ -54,6 +55,14 @@ impl Entry {
             checked: None,
             keys: String::new(),
         }
+    }
+
+    /// A page of Preferences or one of its tabs, found by the other names
+    /// of its name too.
+    fn page(key: String, page: Page, tab: usize, name: &str, place: &str) -> Self {
+        let mut entry = Self::new(key, page.icon(), name, place, Run::Act(Action::Preferences(page, tab)));
+        entry.text = entry.text.also(search_words::label_keywords("page-keywords", name));
+        entry
     }
 }
 
@@ -136,25 +145,13 @@ pub(super) fn commands(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, stat
     let mut out = menus(ui, p, panels, status);
     let preferences = tr!("common-preferences");
     for page in Page::ALL {
-        out.push(Entry::new(
-            format!("page:{}", page.key()),
-            page.icon(),
-            page.name(),
-            preferences,
-            Run::Act(Action::Preferences(page, 0)),
-        ));
+        out.push(Entry::page(format!("page:{}", page.key()), page, 0, page.name(), preferences));
         let tabs = page.tabs();
         if tabs.len() > 1 {
             let place = format!("{preferences} › {}", page.name());
             for (index, tab) in tabs.iter().enumerate() {
                 let key = format!("page:{}.{index}", page.key());
-                out.push(Entry::new(
-                    key,
-                    page.icon(),
-                    tab,
-                    &place,
-                    Run::Act(Action::Preferences(page, index)),
-                ));
+                out.push(Entry::page(key, page, index, tab, &place));
             }
         }
     }
@@ -369,7 +366,9 @@ fn menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, status: &StatusInf
             continue;
         }
         out.push(Entry {
-            text: Text::new(name, &above, &entry.keys).called(called(name)),
+            text: Text::new(name, &above, &entry.keys)
+                .called(called(name))
+                .also(search_words::keywords("menu-keywords", commands::key(&entry.button.command))),
             key: entry.button.command.clone(),
             name: name.to_owned(),
             place: above,

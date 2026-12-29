@@ -3,7 +3,7 @@
 //! `order.rs`.
 //!
 //! All matching goes through [`Query::fit`]: another way to find an entry
-//! (its other names, a word with a wrong letter) is one more tier there.
+//! (a word with a wrong letter) is one more tier there.
 
 use crate::ui::options::cx::{anywhere, fold};
 use std::ops::Range;
@@ -17,6 +17,10 @@ pub(crate) enum Tier {
     Starts,
     /// Every word typed starts a word of the name.
     Words,
+    /// Every word starts one of another name of the entry
+    /// (`ui::search_words`): "gamepad" finds Controller, and "ping"
+    /// Performance before Tone mapping.
+    OtherName,
     /// Every word is somewhere in the name.
     Inside,
     /// Every word is in the name or in where the entry lives.
@@ -46,6 +50,8 @@ pub(crate) struct Text {
     called: String,
     place: String,
     more: String,
+    /// Its other names, as written and folded.
+    others: Vec<(String, String)>,
 }
 
 impl Text {
@@ -55,7 +61,20 @@ impl Text {
             called: String::new(),
             place: fold(place),
             more: fold(more),
+            others: Vec::new(),
         }
+    }
+
+    /// The entry is found by these names too.
+    pub(crate) fn also(mut self, names: Vec<String>) -> Self {
+        self.others = names
+            .into_iter()
+            .map(|name| {
+                let folded = fold(&name);
+                (name, folded)
+            })
+            .collect();
+        self
     }
 
     /// The entry is called `name`, whatever its menu writes behind it.
@@ -143,30 +162,50 @@ impl Query {
             matched: WORK.get().matched + 1,
             ..WORK.get()
         });
+        self.tier(text).map(|tier| Fit { tier, scattered: 0 })
+    }
+
+    /// The best way `text` is found: the order of [`Tier`] alone says which
+    /// one that is.
+    fn tier(&self, text: &Text) -> Option<Tier> {
         if self.is_empty() {
             return None;
         }
         let every = |test: &dyn Fn(&str) -> bool| self.words.iter().all(|w| test(w));
+        let other = |w: &str| text.others.iter().any(|(_, name)| name.contains(w));
         // most entries end here
-        if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w)) {
+        if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w) || other(w)) {
             return None;
         }
-        let tier = if text.name == self.whole || text.called == self.whole {
-            Tier::Equals
+        let own = if text.name == self.whole || text.called == self.whole {
+            Some(Tier::Equals)
         } else if text.name.starts_with(&self.whole) {
-            Tier::Starts
+            Some(Tier::Starts)
         } else if every(&|w| starts_word(&text.name, w)) {
-            Tier::Words
+            Some(Tier::Words)
         } else if every(&|w| text.name.contains(w)) {
-            Tier::Inside
+            Some(Tier::Inside)
         } else if every(&|w| text.name.contains(w) || text.place.contains(w)) {
-            Tier::Place
+            Some(Tier::Place)
         } else if every(&|w| starts_word(&text.name, w) || starts_word(&text.place, w) || starts_word(&text.more, w)) {
-            Tier::More
+            Some(Tier::More)
         } else {
-            return None;
+            None
         };
-        Some(Fit { tier, scattered: 0 })
+        let other = self.in_other_name(text).map(|_| Tier::OtherName);
+        own.into_iter().chain(other).min()
+    }
+
+    /// The first of its other names every word typed starts a word of.
+    fn in_other_name<'t>(&self, text: &'t Text) -> Option<&'t str> {
+        let has = |name: &str| self.words.iter().all(|w| starts_word(name, w));
+        text.others.iter().find(|(_, folded)| has(folded)).map(|(name, _)| name.as_str())
+    }
+
+    /// The other name `text` was found by, where its name does not say why
+    /// it is listed.
+    pub(super) fn found_as<'t>(&self, text: &'t Text) -> Option<&'t str> {
+        self.in_other_name(text).filter(|_| self.tier(text) == Some(Tier::OtherName))
     }
 
     /// How `text` fits by the letters typed, in order in its name: the first
@@ -348,6 +387,34 @@ mod tests {
         tiers.sort();
         assert_eq!(tiers[0], Tier::Equals);
         assert_eq!(tiers[6], Tier::Letters);
+    }
+
+    #[test]
+    fn another_name_finds_an_entry_after_those_that_have_the_word_in_theirs() {
+        let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let page = Text::new("Controller", "Preferences", "").also(names(&["gamepad", "contrôleur de jeu"]));
+        let fit = |query: &str| Query::new(query).fit(&page).map(|fit| fit.tier);
+        assert_eq!(fit("gamep"), Some(Tier::OtherName));
+        assert_eq!(fit("jeu controleur"), Some(Tier::OtherName));
+        // its own name still says it better, and so does where it lives
+        assert_eq!(fit("contr"), Some(Tier::Starts));
+        assert_eq!(fit("preferences"), Some(Tier::Place));
+        // by the start of its words, all in the same name
+        assert_eq!(fit("amepad"), None);
+        assert_eq!(fit("gamepad jeu"), None);
+        for better in [Tier::Equals, Tier::Starts, Tier::Words] {
+            assert!(better < Tier::OtherName);
+        }
+        // the middle of a word is no name ("ping" in Tone mapping)
+        for worse in [Tier::Inside, Tier::Place, Tier::More, Tier::Letters] {
+            assert!(Tier::OtherName < worse);
+        }
+        // the row says which one it was, as written, and only then
+        let found_as = |query: &str| Query::new(query).found_as(&page);
+        assert_eq!(found_as("controleur"), Some("contrôleur de jeu"));
+        assert_eq!(found_as("gam"), Some("gamepad"));
+        assert_eq!(found_as("controller"), None);
+        assert_eq!(found_as(""), None);
     }
 
     #[test]

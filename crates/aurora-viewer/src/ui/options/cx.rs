@@ -452,6 +452,9 @@ pub(crate) struct SettingRow {
     pub place: Vec<String>,
     /// The names of its choices and the like (`Cx::keywords`).
     pub keywords: String,
+    /// The other names the catalogues give it (`prefs-keywords-<the label's
+    /// key>`).
+    pub other_names: Vec<String>,
     /// What names it in every language: its link id, else where it stands.
     pub key: String,
     /// Its control can be drawn outside the Preferences window: it only
@@ -1242,6 +1245,7 @@ impl<'a> Cx<'a> {
             hint: hint.to_owned(),
             place,
             keywords: next.keywords.trim().to_owned(),
+            other_names: crate::ui::search_words::label_keywords("prefs-keywords", label),
             key: format!("{}.{}:{what}", self.page.key(), self.tab),
             inline,
             series: next.series || self.series,

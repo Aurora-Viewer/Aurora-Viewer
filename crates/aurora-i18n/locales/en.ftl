@@ -18834,3 +18834,45 @@ command-search-asks-cache = Press Enter again to clear the cache
 command-search-asks-forget = Press Enter again to forget what you use often
 ui-options-opacity-command-search-override = Override Quick Find’s opacity
 ui-options-opacity-command-search-override-hint = Off, Quick Find follows the Menus slider. On, the slider below sets its opacity alone.
+
+# Menu search: other names an entry is found by (comma separated), for the
+# menu command of the same key (`menu-keywords-<command key>`). Searched in
+# the interface's language and in English.
+menu-keywords-entry-ban = mute list, muted, ignore list
+menu-keywords-ui-bars-log-out = logout, relog
+menu-keywords-about = version, system info, release notes, changelog
+menu-keywords-ui-bars-wiki = manual, tutorial, documentation, support
+menu-keywords-vr-flycam = freecam, free camera
+menu-keywords-perf = show fps, fps counter, lag meter, statistics, stats, ping, benchmark
+menu-keywords-currency-menu = buy lindens, buy linden dollars, currency
+menu-keywords-avatar-health-stop-animations = stop dancing
+menu-keywords-common-stand-up = unsit, get up
+menu-keywords-ui-bars-profile = my profile, web profile
+menu-keywords-ui-bars-appearance = outfits, wardrobe
+menu-keywords-ui-bars-invisible = hide online status
+menu-keywords-toolbar-interface-edit = toolbars, customize toolbar, edit toolbar
+menu-keywords-interface_item = hide ui
+menu-keywords-import-menu-textures = upload image, upload texture
+menu-keywords-import-menu-meshes = upload mesh
+menu-keywords-entry-circle-plus-filled = create object, new object, rez
+menu-keywords-toolbox = developer, console
+menu-keywords-toolbar-command-director = record video, movie, machinima
+
+# Preferences search: other names a setting is found by (comma separated),
+# for the row whose label has the key after `prefs-keywords-`. Searched in
+# the interface's language and in English.
+prefs-keywords-joystick-flycam-enabled = freecam, free camera
+prefs-keywords-ui-options-fsr-quality = upscaling, upscaler
+prefs-keywords-ui-options-graphics-card-choice = gpu, graphics card
+prefs-keywords-ui-options-backup-save = backup
+prefs-keywords-ui-options-others-attached-lights = facelight
+prefs-keywords-ui-options-clock-zone = timezone, time zone
+
+# Quick Find: other names a page of Preferences, or one of its tabs, is found
+# by (comma separated), for the one whose name has the key after
+# `page-keywords-`. Searched in the interface's language and in English.
+page-keywords-ui-options-shortcuts = hotkeys, keybindings, key bindings, keybinds, keyboard shortcuts
+page-keywords-joystick-gamepad = gamepad, joypad, xbox, playstation
+page-keywords-game-control-title = gamepad, controller, joypad, xbox, playstation
+page-keywords-ui-options-aurora-notifications = popups, pop-ups, toasts
+page-keywords-ui-options-tab-ray-tracing = rtx, path tracing

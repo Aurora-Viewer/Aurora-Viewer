@@ -4,7 +4,7 @@
 
 use super::entries::{self, Entry, Saved};
 use super::order::Order;
-use super::rank::Query;
+use super::rank::{Query, Text};
 use super::usage::{self, Usage};
 use super::{Action, Sources};
 use crate::settings::Settings;
@@ -278,6 +278,40 @@ impl List {
             Hit::Setting(i) => self.index.as_ref().map(|index| index[*i].row.label.clone()).unwrap_or_default(),
         };
         self.hits.iter().map(name).collect()
+    }
+
+    /// The keys of the rows with how well each fits, in their order, without
+    /// the ones that come last whatever they are called.
+    #[cfg(test)]
+    pub(super) fn fits(&self) -> Vec<(String, super::rank::Tier)> {
+        let query = Query::new(&self.query);
+        let row = |hit: &Hit| match hit {
+            Hit::Entry(i) => self
+                .entry(*i)
+                .filter(|e| !e.hides() && !e.leaves())
+                .map(|e| (e.key.clone(), query.fit(&e.text))),
+            Hit::Setting(i) => self
+                .index
+                .as_ref()
+                .map(|index| (index[*i].row.key.clone(), query.fit(&index[*i].text))),
+        };
+        let rows = self.hits.iter().filter_map(row);
+        rows.filter_map(|(key, fit)| Some((key, fit?.tier))).collect()
+    }
+
+    /// The keys of the rows.
+    #[cfg(test)]
+    pub(super) fn listed_keys(&self) -> HashSet<String> {
+        self.rows.iter().map(|row| row.key.clone()).collect()
+    }
+
+    /// The menus' entries and the pages, by key, name and text.
+    #[cfg(test)]
+    pub(super) fn texts(&self) -> Vec<(String, String, Text)> {
+        self.commands
+            .iter()
+            .map(|e| (e.key.clone(), e.name.clone(), e.text.clone()))
+            .collect()
     }
 
     /// What names the first row in every language.
@@ -1104,8 +1138,9 @@ impl Line {
         }
     }
 
-    /// The icon, the name with the part found lit, and where it lives.
-    fn text(&self, ui: &egui::Ui, p: &Palette, icon: &str, name: &str, place: &str, query: &Query, on: bool, right: f32) {
+    /// The icon, the name with the part found lit, the other name it was
+    /// found by (`Query::found_as`), and where it lives.
+    fn text(&self, ui: &egui::Ui, p: &Palette, icon: &str, [name, place]: [&str; 2], (query, text): (&Query, &Text), on: bool, right: f32) {
         let (ink, tint) = match (on, self.selected) {
             (false, _) => (p.muted_dim, p.muted_dim),
             (true, true) => (p.ink, p.ink),
@@ -1121,7 +1156,8 @@ impl Line {
         let format = |color| egui::TextFormat::simple(egui::FontId::proportional(NAME_SIZE), color);
         let mut job = egui::text::LayoutJob::default();
         let mut at = 0;
-        for range in query.lit(name) {
+        let other = query.found_as(text);
+        for range in if other.is_some() { Vec::new() } else { query.lit(name) } {
             job.append(&name[at..range.start], 0.0, format(ink));
             let mut lit = format(ink);
             lit.background = p.teal.gamma_multiply(0.3);
@@ -1129,6 +1165,11 @@ impl Line {
             at = range.end;
         }
         job.append(&name[at..], 0.0, format(ink));
+        if let Some(other) = other {
+            let mut lit = egui::TextFormat::simple(egui::FontId::proportional(PLACE_SIZE), if on { p.muted } else { p.muted_dim });
+            lit.background = p.teal.gamma_multiply(0.18);
+            job.append(other, 8.0, lit);
+        }
         job.wrap = egui::text::TextWrapping::truncate_at_width(width);
         let name = ui.painter().layout_job(job);
         let (place, place_ink) = match &self.asks {
@@ -1164,7 +1205,15 @@ impl Line {
             widgets::paint_glyph(ui.painter(), "check", pos2(right - 7.0, center), 14.0, tint);
             right -= 14.0 + PAD;
         }
-        self.text(ui, p, &entry.icon, &entry.name, &entry.place, query, entry.enabled, right);
+        self.text(
+            ui,
+            p,
+            &entry.icon,
+            [&entry.name, &entry.place],
+            (query, &entry.text),
+            entry.enabled,
+            right,
+        );
     }
 
     /// The right end of a control beside the name.
@@ -1183,7 +1232,7 @@ impl Line {
         let place = format!("{} › {}", tr!("common-preferences"), row.place.join(" › "));
         let on = known.is_none_or(|k| !k.off);
         let right = self.control_right() - beside - 6.0;
-        self.text(ui, p, row.page.icon(), &row.label, &place, query, on, right);
+        self.text(ui, p, row.page.icon(), [&row.label, &place], (query, &setting.text), on, right);
         // always there on a row that only leads to its page
         let hot = self.selected || self.hovered;
         if in_place(row, known) && !hot {

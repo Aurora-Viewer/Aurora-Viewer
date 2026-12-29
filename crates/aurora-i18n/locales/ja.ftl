@@ -18511,3 +18511,44 @@ command-search-asks-cache = もう一度Enterを押すと、キャッシュを�
 command-search-asks-forget = もう一度Enterを押すと、よく使う項目の記録を消去します
 ui-options-opacity-command-search-override = スピード検索の不透明度を上書きする
 ui-options-opacity-command-search-override-hint = オフのとき、スピード検索は「メニュー」のスライダーに従います。オンのとき、下のスライダーでスピード検索だけの不透明度を設定します。
+
+# Menu search: other names an entry is found by (comma separated), for the
+# menu command of the same key (`menu-keywords-<command key>`). Searched in
+# the interface's language and in English.
+menu-keywords-entry-ban = ミュートリスト, 無視リスト
+menu-keywords-ui-bars-log-out = 再ログイン
+menu-keywords-about = バージョン, システム情報, リリースノート
+menu-keywords-ui-bars-wiki = マニュアル, 使い方
+menu-keywords-vr-flycam = フリーカメラ
+menu-keywords-perf = 統計, ラグメーター, ｆｐｓ表示
+menu-keywords-currency-menu = リンデンドルを買う, 通貨
+menu-keywords-avatar-health-stop-animations = ダンスを止める
+menu-keywords-common-stand-up = 立つ
+menu-keywords-ui-bars-profile = マイプロフィール
+menu-keywords-ui-bars-appearance = 衣装, ワードローブ, 着替え
+menu-keywords-ui-bars-invisible = オフライン表示
+menu-keywords-toolbar-interface-edit = ツールバー
+menu-keywords-interface_item = ＵＩを隠す
+menu-keywords-import-menu-textures = 画像をアップロード
+menu-keywords-import-menu-meshes = メッシュをアップロード
+menu-keywords-entry-circle-plus-filled = オブジェクトを作成
+menu-keywords-toolbox = 開発者, コンソール
+menu-keywords-toolbar-command-director = 録画, 動画
+
+# Preferences search: other names a setting is found by (comma separated),
+# for the row whose label has the key after `prefs-keywords-`. Searched in
+# the interface's language and in English.
+prefs-keywords-joystick-flycam-enabled = フリーカメラ
+prefs-keywords-ui-options-fsr-quality = アップスケーリング, 超解像
+prefs-keywords-ui-options-graphics-card-choice = ＧＰＵ, グラフィックカード
+prefs-keywords-ui-options-others-attached-lights = フェイスライト
+prefs-keywords-ui-options-clock-zone = タイムゾーン
+
+# Quick Find: other names a page of Preferences, or one of its tabs, is found
+# by (comma separated), for the one whose name has the key after
+# `page-keywords-`. Searched in the interface's language and in English.
+page-keywords-ui-options-shortcuts = キー割り当て, ホットキー, キーバインド, キーボードショートカット
+page-keywords-joystick-gamepad = コントローラー, ジョイパッド
+page-keywords-game-control-title = ゲームパッド, コントローラー, ジョイパッド
+page-keywords-ui-options-aurora-notifications = ポップアップ, お知らせ
+page-keywords-ui-options-tab-ray-tracing = ＲＴＸ, パストレーシング

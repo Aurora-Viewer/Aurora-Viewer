@@ -2085,7 +2085,7 @@ impl PaletteRow {
         // ("Preferences" is where every one of them lives: it is read with
         // the help, or it would find them all as places)
         let more = format!("{}\n{}\n{}", aurora_i18n::tr!("common-preferences"), row.hint, row.keywords);
-        let text = super::command_search::rank::Text::new(&row.label, &row.place.join("\n"), &more);
+        let text = super::command_search::rank::Text::new(&row.label, &row.place.join("\n"), &more).also(row.other_names.clone());
         Self { row, text }
     }
 }

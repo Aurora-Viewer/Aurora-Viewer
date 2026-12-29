@@ -18848,3 +18848,45 @@ command-search-asks-cache = Appuyez de nouveau sur Entrée pour vider le cache
 command-search-asks-forget = Appuyez de nouveau sur Entrée pour oublier ce que vous utilisez souvent
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche éclair
 ui-options-opacity-command-search-override-hint = Désactivé, la recherche éclair suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.
+
+# Menu search: other names an entry is found by (comma separated), for the
+# menu command of the same key (`menu-keywords-<command key>`). Searched in
+# the interface's language and in English.
+menu-keywords-entry-ban = liste des ignorés, liste noire
+menu-keywords-ui-bars-log-out = reconnexion
+menu-keywords-about = version, infos système, notes de version
+menu-keywords-ui-bars-wiki = manuel, tutoriel, mode d'emploi, documentation
+menu-keywords-vr-flycam = freecam
+menu-keywords-perf = compteur fps, statistiques, stats, ping
+menu-keywords-currency-menu = acheter des lindens, monnaie, argent
+menu-keywords-avatar-health-stop-animations = arrêter de danser
+menu-keywords-common-stand-up = debout
+menu-keywords-ui-bars-profile = mon profil, profil web
+menu-keywords-ui-bars-appearance = tenues, garde-robe
+menu-keywords-ui-bars-invisible = masquer mon statut
+menu-keywords-toolbar-interface-edit = barre d'outils, personnaliser la barre
+menu-keywords-interface_item = cacher l'interface, masquer l'ui
+menu-keywords-import-menu-textures = envoyer une image, importer une image
+menu-keywords-import-menu-meshes = envoyer un mesh
+menu-keywords-entry-circle-plus-filled = créer un objet, nouvel objet, rez
+menu-keywords-toolbox = développeur, console
+menu-keywords-toolbar-command-director = enregistrer une vidéo, film, machinima
+
+# Preferences search: other names a setting is found by (comma separated),
+# for the row whose label has the key after `prefs-keywords-`. Searched in
+# the interface's language and in English.
+prefs-keywords-joystick-flycam-enabled = freecam
+prefs-keywords-ui-options-fsr-quality = upscaling, mise à l'échelle
+prefs-keywords-ui-options-graphics-card-choice = gpu, carte graphique
+prefs-keywords-ui-options-backup-save = copie de sauvegarde
+prefs-keywords-ui-options-others-attached-lights = facelight
+prefs-keywords-ui-options-clock-zone = fuseau horaire
+
+# Quick Find: other names a page of Preferences, or one of its tabs, is found
+# by (comma separated), for the one whose name has the key after
+# `page-keywords-`. Searched in the interface's language and in English.
+page-keywords-ui-options-shortcuts = raccourcis clavier, touches de raccourci
+page-keywords-joystick-gamepad = gamepad, xbox, playstation
+page-keywords-game-control-title = manette, gamepad, xbox, playstation
+page-keywords-ui-options-aurora-notifications = pop-up, alertes
+page-keywords-ui-options-tab-ray-tracing = rtx, path tracing, tracé de rayons
