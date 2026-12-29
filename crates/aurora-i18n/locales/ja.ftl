@@ -18186,5 +18186,6 @@ import-li-reason-near = ダウンロードの重さで決まっています：�
 import-li-reason-download = ダウンロードの重さで決まっています：表示のためにビューアーが受信するデータです。
 import-li-reason-physics = 物理の重さで決まっています：衝突形状のシミュレーションが重くなっています。
 import-li-levels-head = ダウンロードの重さの内訳
+script-live-undeclared = { $name } は宣言されていません
 script-live-type = { $name } には { $expected } が必要ですが、{ $actual } があります
 script-problems-title = 問題

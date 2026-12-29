@@ -2772,6 +2772,9 @@ fn live_problem_message(diagnostic: &super::live_diagnostics::Diagnostic) -> Str
             actual = actual.as_str()
         )
         .to_string(),
+        super::live_diagnostics::Problem::Undeclared { name } => {
+            aurora_i18n::tr!("script-live-undeclared", name = name.as_str()).to_string()
+        }
     }
 }
 

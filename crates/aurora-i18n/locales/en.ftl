@@ -18484,5 +18484,6 @@ import-li-reason-near = Set by the download: mostly the { $level } level, seen f
 import-li-reason-download = Set by the download: the data viewers stream to show it.
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
+script-live-undeclared = { $name } is not declared
 script-live-type = { $name } expects { $expected }; found { $actual }
 script-problems-title = Problems

@@ -10,6 +10,7 @@ pub(super) enum Problem {
     Unclosed(char),
     Arguments { name: String, expected: usize, actual: usize },
     Type { name: String, expected: String, actual: String },
+    Undeclared { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +20,11 @@ pub(super) struct Diagnostic {
     pub problem: Problem,
 }
 
-/// Analyse only syntax that does not require resolving macros or types.
+/// Analyse only syntax that does not require resolving macros. The
+/// semantic checks are deliberately conservative: they report only what
+/// the tokens prove (undeclared names, and type mismatches between
+/// single-token expressions and declared types), so a quiet result never
+/// claims the compiler's verdict.
 fn analyse(source: &str) -> Vec<Diagnostic> {
     let lexed = syntax::lexed(source, false);
     // An unexpanded conditional or macro can change both structure and calls.
@@ -69,27 +74,381 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
         diagnostics.push(location(byte, Problem::Unclosed(open)));
     }
 
+    // Semantic pass. First collect what the script declares: functions
+    // and event handlers (a definition is a name and parameter list
+    // followed by a body block, which a call never is), states, and
+    // variables (globals outside every body, locals in the enclosing
+    // definition; a local counts for its whole definition, which can
+    // only miss findings, never invent one). Everything is collected
+    // over the whole text first, so a use before its declaration in
+    // the file is not reported: the compiler's ordering rules are
+    // stricter than this pass pretends.
+    const TYPES: [&str; 7] = ["integer", "float", "string", "key", "vector", "rotation", "list"];
+    struct Def {
+        ret: Option<String>,
+        params: Vec<(String, String)>,
+        body: Option<(usize, usize)>,
+        parens: (usize, usize),
+    }
+    struct Decl {
+        name: String,
+        ty: String,
+        name_idx: usize,
+        scope: Option<usize>,
+        init: Option<(usize, usize)>,
+    }
+    let match_token = |open_idx: usize, open: &str, close: &str| -> Option<usize> {
+        let mut depth = 0usize;
+        for j in open_idx..code.len() {
+            match text(j) {
+                t if t == open => depth += 1,
+                t if t == close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut defs: Vec<Def> = Vec::new();
+    let mut functions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut skip_tokens: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for i in 0..code.len().saturating_sub(1) {
         if code[i].kind != Lex::Word || text(i + 1) != "(" {
             continue;
         }
         let name = text(i);
-        if syntax::catalog(false).word(name) != Some(crate::lsl_keywords::Group::Function) {
+        if syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Control) {
             continue;
         }
-        let Some(entry) = super::reference::get(name, false) else {
+        let Some(close) = match_token(i + 1, "(", ")") else { continue };
+        if code.get(close + 1).is_none_or(|_| text(close + 1) != "{") {
             continue;
+        }
+        let ret = (i > 0 && code[i - 1].kind == Lex::Word && TYPES.contains(&text(i - 1))).then(|| text(i - 1).to_owned());
+        let event = syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Event);
+        let mut params = Vec::new();
+        let mut group: Vec<usize> = Vec::new();
+        let mut flush = |group: &mut Vec<usize>, params: &mut Vec<(String, String)>| {
+            if group.is_empty() {
+                return;
+            }
+            let words: Vec<usize> = group.iter().copied().filter(|&j| code[j].kind == Lex::Word).collect();
+            if words.len() >= 2 && TYPES.contains(&text(words[0])) {
+                skip_tokens.insert(*words.last().expect("two words"));
+                params.push((text(words[0]).to_owned(), text(*words.last().expect("two words")).to_owned()));
+            } else if words.len() == 1 && TYPES.contains(&text(words[0])) {
+                params.push((text(words[0]).to_owned(), String::new()));
+            } else {
+                params.push((String::new(), String::new()));
+            }
+            group.clear();
         };
-        let Some((_, signature)) = entry.signature.split_once('(') else {
+        let mut depth = 0usize;
+        for j in (i + 2)..close {
+            match text(j) {
+                "(" | "[" | "<" => depth += 1,
+                ")" | "]" | ">" => depth = depth.saturating_sub(1),
+                "," if depth == 0 => flush(&mut group, &mut params),
+                _ => group.push(j),
+            }
+        }
+        flush(&mut group, &mut params);
+        let body_close = match_token(close + 1, "{", "}").unwrap_or(code.len());
+        skip_tokens.insert(i);
+        let index = defs.len();
+        if !event && !functions.contains_key(name) {
+            functions.insert(name.to_owned(), index);
+        }
+        defs.push(Def {
+            ret,
+            params,
+            body: Some((close + 1, body_close)),
+            parens: (i + 1, close),
+        });
+    }
+    let mut states: std::collections::HashSet<String> = std::collections::HashSet::from(["default".to_owned()]);
+    for i in 0..code.len().saturating_sub(2) {
+        if text(i) == "state" && code[i + 1].kind == Lex::Word && text(i + 2) == "{" {
+            states.insert(text(i + 1).to_owned());
+            skip_tokens.insert(i + 1);
+        }
+    }
+    let enclosing_def = |idx: usize| -> Option<usize> {
+        defs.iter()
+            .position(|d| d.body.is_some_and(|(open, close)| idx > open && idx < close))
+    };
+    let mut decls: Vec<Decl> = Vec::new();
+    for i in 0..code.len().saturating_sub(1) {
+        if code[i].kind != Lex::Word || !TYPES.contains(&text(i)) {
             continue;
-        };
-        let Some((signature, _)) = signature.split_once(')') else {
+        }
+        if defs.iter().any(|d| i > d.parens.0 && i < d.parens.1) {
             continue;
+        }
+        // No context check: a type word followed by a name is a
+        // declaration (casts put `)` after the type, parameters are
+        // skipped above, return types put `(` after the name below).
+        let mut j = i + 1;
+        loop {
+            if code.get(j).is_none_or(|t| t.kind != Lex::Word) || TYPES.contains(&text(j)) {
+                break;
+            }
+            if code.get(j + 1).is_some_and(|_| text(j + 1) == "(") {
+                break; // a function definition's return type, not a variable
+            }
+            skip_tokens.insert(j);
+            let mut k = j + 1;
+            let mut init = None;
+            if code.get(k).is_some_and(|_| text(k) == "=") {
+                let start = k + 1;
+                let mut depth = 0usize;
+                let mut m = start;
+                while m < code.len() {
+                    match text(m) {
+                        "(" | "[" | "{" => depth += 1,
+                        ")" | "]" | "}" if depth == 0 => break,
+                        ")" | "]" | "}" => depth -= 1,
+                        "," | ";" if depth == 0 => break,
+                        _ => {}
+                    }
+                    m += 1;
+                }
+                init = Some((start, m));
+                k = m;
+            }
+            decls.push(Decl {
+                name: text(j).to_owned(),
+                ty: text(i).to_owned(),
+                name_idx: j,
+                scope: enclosing_def(j),
+                init,
+            });
+            if code.get(k).is_some_and(|_| text(k) == ",") {
+                j = k + 1;
+                continue;
+            }
+            break;
+        }
+    }
+
+    // The type a name has at a token: the enclosing definition's
+    // parameters and locals, else the globals, else a built-in constant.
+    let var_type_at = |idx: usize, name: &str| -> Option<String> {
+        if let Some(scope) = enclosing_def(idx) {
+            if let Some((ty, _)) = defs[scope].params.iter().find(|(_, n)| n == name)
+                && !ty.is_empty()
+            {
+                return Some(ty.clone());
+            }
+            if let Some(decl) = decls.iter().find(|d| d.scope == Some(scope) && d.name == name) {
+                return Some(decl.ty.clone());
+            }
+        }
+        if let Some(decl) = decls.iter().find(|d| d.scope.is_none() && d.name == name) {
+            return Some(decl.ty.clone());
+        }
+        if syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Constant)
+            && let Some(entry) = super::reference::get(name, false)
+            && TYPES.contains(&entry.data_type.as_str())
+        {
+            return Some(entry.data_type.clone());
+        }
+        None
+    };
+    // The certain type of an expression slice: a cast, a signed or plain
+    // literal, or a name of known type. Anything else is None.
+    let expr_type = |range: (usize, usize), at: usize| -> Option<String> {
+        let toks: Vec<usize> = (range.0..range.1).filter(|&j| j < code.len()).collect();
+        let literal = |j: usize| -> String {
+            let lit = text(j);
+            if lit.starts_with('"') {
+                "string".to_owned()
+            } else if !lit.starts_with("0x") && !lit.starts_with("0X") && lit.contains(['.', 'e', 'E']) {
+                "float".to_owned()
+            } else {
+                "integer".to_owned()
+            }
         };
-        let expected = if signature.trim().is_empty() {
-            0
+        match toks.len() {
+            1 => {
+                let j = toks[0];
+                match code[j].kind {
+                    Lex::Atom => Some(literal(j)),
+                    Lex::Word => var_type_at(at, text(j)),
+                    _ => None,
+                }
+            }
+            2 if matches!(text(toks[0]), "-" | "+") && code[toks[1]].kind == Lex::Atom => Some(literal(toks[1])),
+            _ if toks.len() >= 3
+                && text(toks[0]) == "("
+                && code[toks[1]].kind == Lex::Word
+                && TYPES.contains(&text(toks[1]))
+                && text(toks[2]) == ")" =>
+            {
+                Some(text(toks[1]).to_owned())
+            }
+            _ => None,
+        }
+    };
+    // Integer widens to float; key comparisons are skipped (the
+    // catalogue types the key constants as strings).
+    let compatible = |expected: &str, actual: &str| {
+        expected == actual || (actual == "integer" && expected == "float") || expected == "key" || actual == "key"
+    };
+    let slice_until_semicolon = |from: usize| -> (usize, usize) {
+        let mut depth = 0usize;
+        let mut m = from;
+        while m < code.len() {
+            match text(m) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" if depth == 0 => break,
+                ")" | "]" | "}" => depth -= 1,
+                ";" if depth == 0 => break,
+                _ => {}
+            }
+            m += 1;
+        }
+        (from, m)
+    };
+
+    // Declaration initializers and plain assignments.
+    for decl in &decls {
+        if let Some(range) = decl.init
+            && let Some(actual) = expr_type(range, decl.name_idx)
+            && !compatible(&decl.ty, &actual)
+            && range.0 < code.len()
+        {
+            diagnostics.push(location(
+                code[range.0].bytes.start,
+                Problem::Type {
+                    name: decl.name.clone(),
+                    expected: decl.ty.clone(),
+                    actual,
+                },
+            ));
+        }
+    }
+    for i in 0..code.len().saturating_sub(1) {
+        if code[i].kind != Lex::Word || skip_tokens.contains(&i) || text(i + 1) != "=" {
+            continue;
+        }
+        if code.get(i + 2).is_some_and(|_| text(i + 2) == "=") {
+            continue; // ==
+        }
+        let name = text(i);
+        if syntax::catalog(false).word(name).is_some() || TYPES.contains(&name) {
+            continue;
+        }
+        let Some(expected) = var_type_at(i, name) else { continue };
+        let range = slice_until_semicolon(i + 2);
+        if let Some(actual) = expr_type(range, i)
+            && !compatible(&expected, &actual)
+            && range.0 < code.len()
+        {
+            diagnostics.push(location(
+                code[range.0].bytes.start,
+                Problem::Type {
+                    name: name.to_owned(),
+                    expected,
+                    actual,
+                },
+            ));
+        }
+    }
+    // Returns against the enclosing definition's declared type.
+    for i in 0..code.len() {
+        if code[i].kind != Lex::Word || text(i) != "return" {
+            continue;
+        }
+        let Some(scope) = enclosing_def(i) else { continue };
+        let Some(expected) = defs[scope].ret.clone() else { continue };
+        let range = slice_until_semicolon(i + 1);
+        if range.0 >= range.1 {
+            diagnostics.push(location(
+                code[i].bytes.start,
+                Problem::Type {
+                    name: "return".to_owned(),
+                    expected,
+                    actual: "void".to_owned(),
+                },
+            ));
+        } else if let Some(actual) = expr_type(range, i)
+            && !compatible(&expected, &actual)
+        {
+            diagnostics.push(location(
+                code[range.0].bytes.start,
+                Problem::Type {
+                    name: "return".to_owned(),
+                    expected,
+                    actual,
+                },
+            ));
+        }
+    }
+    // Undeclared names: values, calls and state transitions.
+    for i in 0..code.len() {
+        if code[i].kind != Lex::Word || skip_tokens.contains(&i) {
+            continue;
+        }
+        let name = text(i);
+        if syntax::catalog(false).word(name).is_some() || TYPES.contains(&name) || name == "default" {
+            continue;
+        }
+        if i > 0 && text(i - 1) == "state" {
+            if !states.contains(name) {
+                diagnostics.push(location(code[i].bytes.start, Problem::Undeclared { name: name.to_owned() }));
+            }
+            continue;
+        }
+        if i > 0 && code[i - 1].kind == Lex::Word && TYPES.contains(&text(i - 1)) {
+            continue; // a declaration or parameter name the scans missed
+        }
+        if code.get(i + 1).is_some_and(|_| text(i + 1) == "(") {
+            if !functions.contains_key(name) {
+                diagnostics.push(location(code[i].bytes.start, Problem::Undeclared { name: name.to_owned() }));
+            }
+            continue;
+        }
+        if var_type_at(i, name).is_none() {
+            diagnostics.push(location(code[i].bytes.start, Problem::Undeclared { name: name.to_owned() }));
+        }
+    }
+
+    for i in 0..code.len().saturating_sub(1) {
+        if code[i].kind != Lex::Word || text(i + 1) != "(" {
+            continue;
+        }
+        let name = text(i);
+        // The declared parameters of a user function, or the catalogue
+        // signature of a built-in: both give an arity and parameter types.
+        let (expected, param_types, builtin): (usize, Vec<String>, bool) = if let Some(def_idx) = functions.get(name).copied() {
+            let params = &defs[def_idx].params;
+            (params.len(), params.iter().map(|(ty, _)| ty.clone()).collect(), false)
+        } else if syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Function) {
+            let Some(entry) = super::reference::get(name, false) else {
+                continue;
+            };
+            let Some((_, signature)) = entry.signature.split_once('(') else {
+                continue;
+            };
+            let Some((signature, _)) = signature.split_once(')') else {
+                continue;
+            };
+            if signature.trim().is_empty() {
+                (0, Vec::new(), true)
+            } else {
+                let types: Vec<String> = signature
+                    .split(',')
+                    .map(|param| param.split_whitespace().next().unwrap_or("").to_owned())
+                    .collect();
+                (types.len(), types, true)
+            }
         } else {
-            signature.split(',').count()
+            continue;
         };
         let mut depth = 0usize;
         let mut count = 0usize;
@@ -143,27 +502,42 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             ));
         }
         if complete && !uncertain && count == expected && count > 0 {
-            for ((start, end), parameter) in starts.into_iter().zip(ends).zip(signature.split(',')) {
-                if end != start + 1 || code[start].kind != Lex::Atom {
+            for ((start, end), want) in starts.into_iter().zip(ends).zip(param_types.iter()) {
+                if want.is_empty() || start >= code.len() {
                     continue;
                 }
-                let want = parameter.split_whitespace().next().unwrap_or("");
-                let literal = text(start);
-                let actual = if literal.starts_with('"') {
-                    "string"
-                } else if !literal.starts_with("0x") && !literal.starts_with("0X") && literal.contains(['.', 'e', 'E']) {
-                    "float"
-                } else {
-                    "integer"
-                };
-                // Scalar literals cannot implicitly become compound values.
-                if matches!(want, "vector" | "rotation" | "list") {
+                if builtin {
+                    if end != start + 1 || code[start].kind != Lex::Atom {
+                        continue;
+                    }
+                    let literal = text(start);
+                    let actual = if literal.starts_with('"') {
+                        "string"
+                    } else if !literal.starts_with("0x") && !literal.starts_with("0X") && literal.contains(['.', 'e', 'E']) {
+                        "float"
+                    } else {
+                        "integer"
+                    };
+                    // Scalar literals cannot implicitly become compound values.
+                    if matches!(want.as_str(), "vector" | "rotation" | "list") {
+                        diagnostics.push(location(
+                            code[start].bytes.start,
+                            Problem::Type {
+                                name: name.to_owned(),
+                                expected: want.clone(),
+                                actual: actual.to_owned(),
+                            },
+                        ));
+                    }
+                } else if let Some(actual) = expr_type((start, end), i)
+                    && !compatible(want, &actual)
+                {
                     diagnostics.push(location(
                         code[start].bytes.start,
                         Problem::Type {
                             name: name.to_owned(),
-                            expected: want.to_owned(),
-                            actual: actual.to_owned(),
+                            expected: want.clone(),
+                            actual,
                         },
                     ));
                 }
@@ -321,6 +695,70 @@ mod tests {
         let errors = analyse("default { state_entry() { llSetColor(123, 0); } }");
         assert!(errors.iter().any(|d| matches!(&d.problem, Problem::Type { name, expected, actual } if name == "llSetColor" && expected == "vector" && actual == "integer")));
         assert!(analyse("default { state_entry() { llSetColor(<1, 0, 0>, 0); llSetTimerEvent(1); } }").is_empty());
+    }
+
+    #[test]
+    fn script_live_diagnostics_report_undeclared_names() {
+        let found = analyse("default { state_entry() { llSay(0, missing); } }");
+        assert!(
+            found
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Undeclared { name } if name == "missing"))
+        );
+        let found = analyse("default { state_entry() { nosuch(1); } }");
+        assert!(
+            found
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Undeclared { name } if name == "nosuch"))
+        );
+        // A local of another function is not visible here.
+        let found = analyse("integer f() { integer x = 1; return x; } integer g() { return x; }");
+        assert!(
+            found
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Undeclared { name } if name == "x"))
+        );
+        // Declared globals, locals, parameters and state names are fine.
+        assert!(analyse("integer g; string greet(string n) { return n; } default { state other { } state_entry() { integer local = g; llSay(0, greet((string)local)); state other; } touch_start(integer num) { llSay(0, (string)num); } }").is_empty());
+        assert!(analyse("default { state_entry() { for (integer i = 0; i < 3; ++i) { llSay(0, (string)i); } } }").is_empty());
+    }
+
+    #[test]
+    fn script_live_diagnostics_check_declared_variable_types() {
+        assert!(analyse("default { state_entry() { integer x = \"s\"; } }").iter().any(
+            |d| matches!(&d.problem, Problem::Type { name, expected, actual } if name == "x" && expected == "integer" && actual == "string")
+        ));
+        assert!(analyse("default { state_entry() { string s; s = 1.5; } }").iter().any(
+            |d| matches!(&d.problem, Problem::Type { name, expected, actual } if name == "s" && expected == "string" && actual == "float")
+        ));
+        assert!(analyse("integer x; string s; default { state_entry() { x = s; } }").iter().any(
+            |d| matches!(&d.problem, Problem::Type { name, expected, actual } if name == "x" && expected == "integer" && actual == "string")
+        ));
+        // Integer widens to float; a cast settles the type.
+        assert!(analyse("default { state_entry() { float f = 1; integer x = (integer)1.5; f = x; } }").is_empty());
+    }
+
+    #[test]
+    fn script_live_diagnostics_check_user_functions_and_returns() {
+        assert!(analyse("string greet(string n) { return n; } default { state_entry() { greet(1); } }")
+            .iter()
+            .any(|d| matches!(&d.problem, Problem::Type { name, expected, actual } if name == "greet" && expected == "string" && actual == "integer")));
+        assert!(
+            analyse("greet(string n) { } default { state_entry() { greet(); } }")
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Arguments { name, expected: 1, actual: 0 } if name == "greet"))
+        );
+        assert!(
+            analyse("integer f() { return \"s\"; }")
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Type { expected, actual, .. } if expected == "integer" && actual == "string"))
+        );
+        assert!(
+            analyse("integer f() { return; }")
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Type { expected, actual, .. } if expected == "integer" && actual == "void"))
+        );
+        assert!(analyse("integer f() { return 1; } default { state_entry() { llSay(0, (string)f()); } }").is_empty());
     }
 
     #[test]
