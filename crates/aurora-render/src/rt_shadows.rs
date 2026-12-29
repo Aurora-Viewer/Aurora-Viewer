@@ -6778,9 +6778,6 @@ impl RtShadows {
         let half_res = tuning.half_res_shadows;
         self.half_res_shadows = half_res;
         self.skeleton_pacing = tuning.skeleton_pacing;
-        if !half_res {
-            self.prev_half_serial = None;
-        }
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let light_dir = light.normalize_or(glam::Vec3::Z);
         let hist_ok = half_res
@@ -6825,6 +6822,9 @@ impl RtShadows {
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         self.sun = u;
+        // Advancing the camera and parity consumes the previous bank. Only
+        // a trace that writes metadata can make the new bank reusable.
+        self.prev_half_serial = None;
         self.half_frame = next_frame;
         self.prev_half_unjittered = unjittered_clip_from_world;
         self.prev_half_camera = camera;
@@ -7739,7 +7739,6 @@ impl RtShadows {
             pass.set_bind_group(0, &upsample_group, &[]);
             pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
         } else {
-            self.prev_half_serial = None;
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows"),
                 timestamp_writes: self
@@ -16994,6 +16993,29 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) MSL failed: {e:?}"));
             assert_eq!(umsl.contains("half3"), f16, "rt_shadows_upsample (f16={f16}) half usage mismatch");
         }
+    }
+
+    #[test]
+    fn rt_shadows_history_needs_bounded_motion_matching_the_camera_gpu() {
+        let shader = include_str!("shaders/rt_shadows_reproject.wgsl");
+        let source = crate::blend_tests::shader_function(shader, "motion_matches_camera", &[])
+            + "fn rule(v: vec4<f32>) -> f32 {
+                return select(0.0, 1.0, motion_matches_camera(v.xy, v.zw, vec2<f32>(1024.0, 512.0)));
+            }";
+        // Measured UV motion, then that of a static surface under the camera.
+        let cases = [
+            [0.0; 4],
+            [0.25, -0.5, 0.25, -0.5],
+            [0.75 / 1024.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0 / 512.0, 0.0, 0.0],
+            [2.25, 0.0, 0.0, 0.0],
+            [0.0, -2.0, 0.0, 0.0],
+            [2.0, 0.0, 2.0, 0.0],
+        ];
+        let Some(reuse) = crate::blend_tests::evaluate(&source, &cases) else {
+            return;
+        };
+        assert_eq!(reuse, [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
