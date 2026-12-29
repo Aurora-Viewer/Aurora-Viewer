@@ -110,6 +110,10 @@ const CARD_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 /// `CARD_RETRY`, or a drawing that does not end).
 const CARDS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a render's first frame waits for the animations of its track, at
+/// the most (a download, the first time).
+const ANIMATIONS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The live film's sound, once its recording ends: what gives it to the
 /// picture when the encoder has finished.
 struct SoundToMux {
@@ -263,15 +267,38 @@ impl App {
     /// At the start of a frame, during a render: the world's instant for it
     /// (`snapshot::Hold`), the film's next frame or the window's.
     pub(super) fn director_render_hold(&mut self, now: Instant) -> Option<crate::snapshot::Hold> {
-        let job = self.director.films.job.as_mut()?;
-        job.plan(now);
-        Some(job.hold())
+        let hold = self.director.films.job.as_mut().map(|job| {
+            job.plan(now);
+            job.hold()
+        });
+        self.world.film_now = hold.map(|hold| hold.at);
+        hold
     }
 
     /// The time this frame steps, during a render: one frame of the film,
     /// none between its frames.
     pub(super) fn director_render_dt(&self) -> Option<f32> {
         self.director.films.job.as_ref().map(RenderJob::dt)
+    }
+
+    /// The track's time this frame shows, during a render.
+    pub(super) fn director_render_time(&self) -> Option<f32> {
+        self.director.films.job.as_ref().map(RenderJob::time)
+    }
+
+    /// The render's first frame waits for the animations of its track.
+    pub(super) fn director_render_awaits_animations(&self) -> bool {
+        self.director.films.job.as_ref().is_some_and(RenderJob::awaits_animations)
+    }
+
+    /// They are loaded: it waits no longer.
+    pub(super) fn director_render_animations_loaded(&mut self) {
+        if let Some(waited) = self.director.films.job.as_mut().and_then(RenderJob::animations_loaded) {
+            log::info!(
+                "director: the first frame waited {:.1} ms for its animations",
+                waited.as_secs_f32() * 1000.0
+            );
+        }
     }
 
     /// A network event's instant, on the render's clock: the world shows a
@@ -296,10 +323,7 @@ impl App {
             self.director_render_stop(Some(aurora_i18n::tr!("director-render-interrupted").to_owned()));
             return;
         }
-        let time = match job.step {
-            Some(Step::Film { time, .. } | Step::Window { time }) => time,
-            None => 0.0,
-        };
+        let time = job.time();
         self.director.d.scrub(time);
     }
 
@@ -444,6 +468,9 @@ impl App {
         // the titles are drawn for the window's height so far
         if self.director.d.finish.titles.iter().any(|t| !t.text.trim().is_empty()) {
             job.wait_for_titles(CARDS_WAIT);
+        }
+        if self.director.d.track.keys().iter().any(|key| key.extra.start.is_some()) {
+            job.wait_for_animations(ANIMATIONS_WAIT);
         }
         self.director.films.jobs += 1;
         self.director.films.job = Some(match shutter {

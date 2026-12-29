@@ -44,7 +44,8 @@
 /crates/aurora-net/lindenlab.pem   @Aurora-Viewer/founders
 /crates/aurora-net/src/sim_tls.rs  @Aurora-Viewer/founders
 
-# Licences, credits and the way to report a vulnerability
+# The licence and the way to report a vulnerability. NOTICE.md is left out on
+# purpose: most ports add a credit there, and the review of the pull request
+# checks it (AGENTS.md section 11).
 /LICENSE                        @Aurora-Viewer/founders
-/NOTICE.md                      @Aurora-Viewer/founders
 /SECURITY.md                    @Aurora-Viewer/founders
