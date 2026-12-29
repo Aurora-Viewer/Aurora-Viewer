@@ -61,9 +61,15 @@ pub const DISTANCE: RangeInclusive<f32> = 0.3..=20.0;
 /// Above or under the subject (degrees): short of straight up and down,
 /// where "around" would lose its direction.
 pub const HEIGHT: RangeInclusive<f32> = -89.0..=89.0;
-/// A light put at the camera stays this near the subject (m), for its
-/// reach to get there when the photo is taken from afar.
-const FROM_CAMERA: f64 = 5.0;
+/// Where a light brought to the camera goes, as a share of the camera's
+/// distance from the subject: just in front of the camera, where its handles
+/// can be seen and held (kiss-spicoli, issue #7289). On the camera itself
+/// there are none.
+const AT_CAMERA: f64 = 0.9;
+/// It stays this near the subject all the same (m), when the photo is taken
+/// from afar: the farthest where a new light still lights it as from 5 m
+/// ([`reach_for`], within [`REACH`]).
+const FROM_SUBJECT: f64 = 10.0;
 /// The side of the face a spot leaves (m): a small one, its beam starts at
 /// the light. A softbox's face is as deep.
 const SPOT_FACE: f32 = 0.1;
@@ -387,6 +393,13 @@ pub struct Orbit {
     pub distance: f32,
 }
 
+/// The reach that lights a subject `away` metres from the light as brightly
+/// from near and from far: a light fades with the part of its reach it has
+/// come (5 m away, the 10 m of a new light).
+fn reach_for(away: f32) -> f32 {
+    (away * 2.0).clamp(*REACH.start(), *REACH.end())
+}
+
 /// `degrees` within -180 (left out) to 180.
 fn wrapped(degrees: f64) -> f64 {
     let turned = degrees.rem_euclid(360.0);
@@ -479,11 +492,16 @@ impl PlacedLight {
         self.place(direction, f64::from(o.distance));
     }
 
-    /// Put it at the camera (`eye`), or on the way to it when the camera is
-    /// far from the subject ([`FROM_CAMERA`]).
+    /// Put it just in front of the camera (`eye`, [`AT_CAMERA`]), or on the
+    /// way to it when the camera is far from the subject ([`FROM_SUBJECT`]).
+    /// The reach chosen stays, unless the subject is now out of it.
     pub fn move_to_camera(&mut self, eye: [f64; 3]) {
         let camera = DVec3::from(eye) - DVec3::from(self.target);
-        self.place(camera, camera.length().min(FROM_CAMERA));
+        self.place(camera, (camera.length() * AT_CAMERA).min(FROM_SUBJECT));
+        let away = self.offset().length() as f32;
+        if self.reach < away {
+            self.reach = reach_for(away);
+        }
     }
 
     /// Move it to `position` (its handles), kept within [`DISTANCE`] of its
@@ -723,7 +741,8 @@ impl PlacedLights {
     }
 
     /// A new light at the camera (`eye`) aimed at `subject` (render space),
-    /// selected; None when there are [`MAX`] around already.
+    /// which it reaches from there, selected; None when there are [`MAX`]
+    /// around already.
     pub fn add(&mut self, stage: &Stage, eye: Vec3, subject: Vec3) -> Option<u8> {
         if self.here(stage).count() >= MAX {
             return None;
@@ -741,6 +760,7 @@ impl PlacedLights {
             ..Default::default()
         };
         light.move_to_camera(space.store(eye));
+        light.reach = light.reach.max(reach_for(light.offset().length() as f32));
         self.put(light);
         self.selected = Some(slot);
         Some(slot)
@@ -1041,18 +1061,60 @@ mod tests {
         DVec3::from(a).distance(DVec3::from(b)) < 1e-3
     }
 
+    /// Just in front of the camera, at nine tenths of its 4 m.
     #[test]
     fn a_new_light_is_at_the_camera_and_never_far_from_the_subject() {
-        assert!(near(one().position, EYE));
+        assert!(near(one().position, [256_124.4, 256_128.0, 25.0]), "{:?}", one().position);
         assert_eq!(one().target, SUBJECT);
-        // a photo taken from 40 m: 5 m from the subject, on the camera's side
+        // a photo taken from 40 m: 10 m from the subject, on the camera's side
         let mut lights = PlacedLights::default();
         add(&mut lights, [256_088.0, 256_128.0, 25.0], SUBJECT);
-        assert!(near(lights.lights[0].position, [256_123.0, 256_128.0, 25.0]));
+        assert!(near(lights.lights[0].position, [256_118.0, 256_128.0, 25.0]));
         // the camera on the subject: somewhere, at the least distance
         add(&mut lights, SUBJECT, SUBJECT);
         let o = lights.lights[1].orbit(EYE);
         assert!((o.distance - 0.3).abs() < 1e-4, "{o:?}");
+    }
+
+    /// Past 5 m, a new light's reach grows with its distance from the subject,
+    /// which is as brightly lit wherever the camera is. Nearer, the reach is a
+    /// new light's own.
+    #[test]
+    fn a_new_light_reaches_the_subject_from_any_camera() {
+        let from = |away: f64| {
+            let mut lights = PlacedLights::default();
+            add(&mut lights, [SUBJECT[0] - away, SUBJECT[1], SUBJECT[2]], SUBJECT);
+            let l = lights.lights[0];
+            (l.orbit(EYE).distance, l.reach)
+        };
+        for away in [0.5, 2.0, 5.5] {
+            assert_eq!(from(away).1, PlacedLight::default().reach, "{away}");
+        }
+        for away in [6.0, 9.0, 11.0, 12.0, 40.0, 500.0] {
+            let (distance, reach) = from(away);
+            assert!(
+                (reach / distance - 2.0).abs() < 1e-3,
+                "{away}: {reach} m of reach from {distance} m"
+            );
+            assert!(REACH.contains(&reach), "{away}: {reach}");
+        }
+    }
+
+    /// Moved to the camera, a light keeps the reach chosen for it as long as
+    /// it gets to the subject.
+    #[test]
+    fn moved_to_the_camera_a_light_keeps_its_reach_or_gets_to_the_subject() {
+        let moved = |reach: f32, away: f64| {
+            let mut l = PlacedLight { reach, ..one() };
+            l.move_to_camera([SUBJECT[0] - away, SUBJECT[1], SUBJECT[2]]);
+            l.reach
+        };
+        // 3.6 m, then 9 m, then 10 m from it
+        assert_eq!(moved(4.0, 4.0), 4.0);
+        assert_eq!(moved(20.0, 4.0), 20.0);
+        assert_eq!(moved(9.5, 10.0), 9.5);
+        assert!((moved(4.0, 10.0) - 18.0).abs() < 1e-3);
+        assert_eq!(moved(4.0, 60.0), 20.0);
     }
 
     #[test]
@@ -1676,7 +1738,8 @@ mod tests {
         let mut l = lights.lights[0];
         (l.kind, l.tilt, l.turn, l.roll) = (Kind::Spot, -10.0, 15.0, 20.0);
         let from = l.frame_light(&before, 7, Some(ASSET)).unwrap().light;
-        assert!(from.position.distance(here + Vec3::new(3.0, 1.0, 2.0)) < 1e-4, "{}", from.position);
+        // (nine tenths of the way from the head to the camera)
+        assert!(from.position.distance(here + Vec3::new(2.7, 0.9, 1.96)) < 1e-4, "{}", from.position);
         for facing in [0.4, std::f32::consts::FRAC_PI_2, -2.9] {
             let turned = Quat::from_rotation_z(facing);
             let to = l.frame_light(&space(there, facing), 7, Some(ASSET)).unwrap().light;
@@ -1726,7 +1789,7 @@ mod tests {
         let (subject, eye) = ([500_000.0, 300_000.0, 30.0], [500_003.0, 300_000.0, 30.0]);
         l.aim_at(subject);
         l.move_to_camera(eye);
-        assert!(near(l.position, eye), "{:?}", l.position);
+        assert!(near(l.position, [500_002.7, 300_000.0, 30.0]), "{:?}", l.position);
         assert_eq!((l.target, l.tilt, l.turn), (subject, 0.0, 0.0));
     }
 
@@ -1735,7 +1798,7 @@ mod tests {
         let mut l = one();
         (l.tint, l.brightness) = (Tint::Rgb([255; 3]), 1.0);
         let p = drawn(&l).expect("on");
-        assert_eq!(p.position, Vec3::new(124.0, 128.0, 25.0));
+        assert!(p.position.distance(Vec3::new(124.4, 128.0, 25.0)) < 1e-4, "{}", p.position);
         assert_eq!((p.radius, p.falloff), (15.0, 0.375));
         assert!((p.color - Vec3::splat(3.25)).length() < 1e-3, "{}", p.color);
         assert!(p.projector.is_none() && is_placed(&p));

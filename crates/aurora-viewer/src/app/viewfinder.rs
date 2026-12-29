@@ -1355,6 +1355,7 @@ impl App {
                 }
                 Out::Inventory => self.photo_inventory_toggle(),
                 Out::Edit => self.photo_edit_toggle(),
+                Out::LightSettings => self.light_settings(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
