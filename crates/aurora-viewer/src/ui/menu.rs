@@ -2377,6 +2377,9 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// The rows the last filtered frame listed, greyed ones too, by path and
+    /// label.
+    static LISTED: std::cell::RefCell<Vec<(Vec<String>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The row the last filtered frame lit on this thread.
     static LIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -2385,6 +2388,12 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn lit() -> Option<String> {
     LIT.with_borrow(Clone::clone)
+}
+
+/// The rows the last filtered frame listed on this thread, by path and label.
+#[cfg(test)]
+pub(crate) fn listed() -> Vec<(Vec<String>, String)> {
+    LISTED.with_borrow(Clone::clone)
 }
 
 /// A [`searchable`] menu is being filtered: its rows not matching, its
@@ -2488,6 +2497,8 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
             return None;
         }
         f.matches += 1;
+        #[cfg(test)]
+        LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
         Some(above(&f.path, &mut f.shown, &mut f.headed))
     });
     match lead {
@@ -2607,6 +2618,8 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         body(ui);
         return;
     }
+    #[cfg(test)]
+    LISTED.with_borrow_mut(Vec::clear);
     #[cfg(test)]
     LIT.set(None);
     FILTER.set(Some(Filter {
