@@ -406,13 +406,13 @@ mod tests {
     if (w.w > 0.0) { product += d; }
     return product * (1.0 / ws);
 }";
-        let current = shader_function(include_str!("shaders/object.wgsl"), "weighted_products", &[]);
+        let current = shader_function(crate::object_wgsl(), "weighted_products", &[]);
         let source = format!(
             "{original}
 {current}
 struct Data {{products: array<mat4x4<f32>, 5>}}
 var<private> avatar_data: Data;
-fn compare(v: vec4<f32>, edge: f32) -> bool {{
+fn compare(v: vec4<f32>, edge: f32) -> f32 {{
     for (var k = 1u; k <= 4u; k++) {{
         let a = f32(k) * 0.125 - 0.32;
         avatar_data.products[k] = mat4x4<f32>(
@@ -425,19 +425,21 @@ fn compare(v: vec4<f32>, edge: f32) -> bool {{
     let sum = max(v.x + v.y + v.z + v.w, 1e-4);
     let reference = original(1u, j, v, sum);
     let candidate = weighted_products(1u, j, v, sum);
+    var result = 1.0;
     for (var k = 0u; k < 4u; k++) {{
         let bits = bitcast<vec4<u32>>(candidate[k]);
         // Matching infinities or NaNs must not pass the comparison.
         let exponent = vec4<u32>(0x7f800000u);
-        if (any((bits & exponent) == exponent) || any(bits != bitcast<vec4<u32>>(reference[k]))) {{ return false; }}
+        if (any((bits & exponent) == exponent)) {{ return -1.0; }}
+        if (any(bits != bitcast<vec4<u32>>(reference[k]))) {{ result = 0.0; }}
     }}
-    return true;
+    return result;
 }}
 fn rule(v: vec4<f32>) -> f32 {{
     // skin_binds.rs caps both factors at 2^60. A product entry
     // can reach 4 * (2^60)^2 = 2^122, with either sign.
     let largest = bitcast<f32>(0x7c800000u);
-    return select(0.0, 1.0, compare(v, 0.0) && compare(v, largest));
+    return min(compare(v, 0.0), compare(v, largest));
 }}"
         );
         let mut cases = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0 / 65535.0, 0.0, 0.0], [0.0; 4]];
@@ -458,7 +460,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         let Some(results) = evaluate(&source, &cases) else { return };
         assert_eq!(results.len(), cases.len());
         for (case, passed) in cases.iter().zip(results) {
-            assert_eq!(passed, 1.0, "joint weights {case:?}");
+            assert_ne!(passed, -1.0, "non-finite joint matrix for weights {case:?}");
+            assert_eq!(passed, 1.0, "joint matrix differs from the reference for weights {case:?}");
         }
     }
 

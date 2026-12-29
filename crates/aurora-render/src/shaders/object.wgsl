@@ -374,11 +374,25 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
     if (w.x == 1.0 && all(w.yzw == vec3<f32>(0.0))) {
         return first;
     }
-    // Preserve the sum's order even with holes in the weights.
+    // Preserve the sum's order even with holes in the weights. Keep the
+    // multiply in its own statement, as in the original Metal shader.
+    // Inlining it into the addition can change rounding on macOS.
     var product = first * w.x;
-    if (w.y > 0.0) { product += avatar_data.products[base + j.y] * w.y; }
-    if (w.z > 0.0) { product += avatar_data.products[base + j.z] * w.z; }
-    if (w.w > 0.0) { product += avatar_data.products[base + j.w] * w.w; }
+    if (w.y > 0.0) {
+        let previous = product;
+        let b = avatar_data.products[base + j.y] * w.y;
+        product = previous + b;
+    }
+    if (w.z > 0.0) {
+        let previous = product;
+        let c = avatar_data.products[base + j.z] * w.z;
+        product = previous + c;
+    }
+    if (w.w > 0.0) {
+        let previous = product;
+        let d = avatar_data.products[base + j.w] * w.w;
+        product = previous + d;
+    }
     return product * (1.0 / ws);
 }
 
