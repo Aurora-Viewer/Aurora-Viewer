@@ -14399,6 +14399,11 @@ impl App {
                     ears: self.settings.avatar_physics_ears,
                 },
                 hair_wind: self.settings.avatar_physics_hair_wind,
+                jewelry: [
+                    self.settings.avatar_physics_earrings,
+                    self.settings.avatar_physics_necklaces,
+                    self.settings.avatar_physics_bracelets,
+                ],
             };
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);

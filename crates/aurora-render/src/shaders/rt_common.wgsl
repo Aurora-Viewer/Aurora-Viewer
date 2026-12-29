@@ -1576,6 +1576,10 @@ fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
     let flags = record_vec(record, RECORD_FLAGS);
     let ident = record_vec(record, RECORD_HAIR);
     let p = attached_world_pos(record, v, flags, ident);
+    if (ident.w >= 2u && (flags.x & FLAG_ANCHORED) != 0u) {
+        let i = jewelry_first(ident.w, flags.y);
+        return jewelry_pose(ident, p, vec3<f32>(0.0), palettes[i], palettes[i + 1u]).pos;
+    }
     return p;
 }
 

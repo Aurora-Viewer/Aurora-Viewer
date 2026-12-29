@@ -4504,6 +4504,10 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        let jewelry = include_str!("shaders/jewelry.wgsl");
+        assert!(jewelry.contains(&format!("const AVATAR_JEWELRY: u32 = {AVATAR_JEWELRY}u;")));
+        assert!(jewelry.contains(&format!("const JEWELRY_MARK: f32 = {AVATAR_JEWELRY_MARK:.1};")));
+        assert!(crate::common_shader().contains(jewelry));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
         assert!(wgsl.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));

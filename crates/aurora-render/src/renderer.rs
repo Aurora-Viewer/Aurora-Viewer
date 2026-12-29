@@ -28313,6 +28313,25 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(body.contains("return cofactor(model);"));
     }
 
+    /// The previous pose only feeds motion vectors. Shading uses the
+    /// rotation cached by the current pose for the entire tangent frame.
+    #[test]
+    fn jewelry_normals_and_tangents_follow_the_current_pose() {
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let body = |name| crate::blend_tests::shader_function(&object, name, &[]);
+        assert!(body("eye_vertex").contains("cached_jewelry_rot = pose.rotation;"));
+        let previous = body("prev_eye_vertex");
+        assert!(previous.contains("jewelry_vertex(rec, p, frame.eye.xyz, true).pos"));
+        assert!(!previous.contains("cached_jewelry_rot"));
+        assert!(body("eye_normal").contains("return jewelry_rotate(cached_jewelry_rot, n);"));
+        assert!(body("eye_tangent").contains("t = jewelry_rotate(cached_jewelry_rot, t);"));
+        for entry in ["vs_main", "thin_vertex"] {
+            let stage = body(entry);
+            let (_, shaded) = stage.split_once("out.normal = eye_normal(").expect("posed normal");
+            assert!(shaded.contains("eye_tangent(rec, model, vt.xyz, out.normal)"), "{entry}");
+        }
+    }
+
     /// The traced reflections take the shading's reflection out of the lit
     /// colour by the G-buffer's roughness (ssr.wgsl `fs_ssr_rt`): while
     /// they are on, the shading takes that roughness for it, not the one

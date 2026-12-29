@@ -155,6 +155,7 @@ fn modules() -> Vec<Module> {
         "common.wgsl",
         "shadow_plane.wgsl",
         "softbox_shadow.wgsl",
+        "jewelry.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",

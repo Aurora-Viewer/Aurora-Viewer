@@ -1981,8 +1981,26 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     return HairEval(p_skel, rot_vec);
 }
 
+// Apply the same correction after placement for weighted meshes and
+// ordinary prims. Keep current rotation for shading through the motion pass.
+var<private> cached_jewelry_rot: vec3<f32>;
+
+fn has_jewelry(rec: DrawRecord) -> bool {
+    return rec.hair.w >= 2u && (rec.flags.x & FLAG_ANCHORED) != 0u;
+}
+
+fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool) -> JewelryPose {
+    let i = jewelry_first(rec.hair.w, rec.flags.y);
+    return jewelry_pose(rec.hair, p, eye, soft_palette(i, use_prev), soft_palette(i + 1u, use_prev));
+}
+
 fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f32>) -> vec4<f32> {
     let p = attached_eye_vertex(rec, in, model, vp);
+    if (has_jewelry(rec)) {
+        let pose = jewelry_vertex(rec, p, frame.eye.xyz, false);
+        cached_jewelry_rot = pose.rotation;
+        return pose.pos;
+    }
     return p;
 }
 
@@ -2015,6 +2033,9 @@ fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f
 
 fn prev_eye_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>) -> vec4<f32> {
     let p = attached_prev_eye_vertex(rec, in, vp);
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, frame.eye.xyz, true).pos;
+    }
     return p;
 }
 
@@ -2039,6 +2060,9 @@ fn attached_prev_eye_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>) -> vec4<f3
 fn world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     let p = attached_world_vertex(rec, in, vp);
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, vec3<f32>(0.0), false).pos;
+    }
     return p;
 }
 
@@ -2204,7 +2228,10 @@ fn normal_matrix(rec: DrawRecord, model: mat4x4<f32>) -> mat3x3<f32> {
 
 // Both forward and thin shading use the same tangent frame after deformation.
 fn eye_tangent(rec: DrawRecord, model: mat4x4<f32>, t_local: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let t = normal_matrix(rec, model) * t_local;
+    var t = normal_matrix(rec, model) * t_local;
+    if (has_jewelry(rec)) {
+        t = jewelry_rotate(cached_jewelry_rot, t);
+    }
     if (has_hair_physics(rec, false)) {
         return hair_eye_direction(rec, t);
     }
@@ -2236,6 +2263,9 @@ fn hair_eye_direction(rec: DrawRecord, n_world: vec3<f32>) -> vec3<f32> {
 // avatars evaluate twice per vertex.
 fn eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: vec3<f32>) -> vec3<f32> {
     let n = attached_eye_normal(rec, in, model, n_local);
+    if (has_jewelry(rec)) {
+        return jewelry_rotate(cached_jewelry_rot, n);
+    }
     return n;
 }
 
