@@ -681,7 +681,8 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
 /// What a cloud of bokeh lights is like, under its brightness and its colour.
 fn cloud_rows(ui: &mut egui::Ui, p: &Palette, cloud: &mut cloud::Cloud) {
     let mut percent = cloud.mix * 100.0;
-    if slider(ui, p, tr!("photo-placed-cloud-mix"), &mut percent, 0.0..=100.0, "%", 0) {
+    let (label, tip) = (tr!("photo-placed-cloud-mix"), tr!("photo-placed-cloud-mix-tip"));
+    if slider_row(ui, p, (label, Some(tip)), &mut percent, 0.0..=100.0, ("%", 0)) {
         cloud.mix = percent / 100.0;
     }
     let mut count = f32::from(cloud.count);
@@ -780,6 +781,18 @@ fn slider_room(ui: &mut egui::Ui, p: &Palette) {
 /// A row with a slider and its value; true when it was moved. A value out of
 /// `range` (a light aimed at another subject) shows as it is until then.
 fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
+    slider_row(ui, p, (label, None), value, range, (unit, decimals))
+}
+
+/// A `slider` whose tooltip says what it does, if its label does not.
+fn slider_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    (label, tip): (&str, Option<&str>),
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    (unit, decimals): (&str, usize),
+) -> bool {
     let mut changed = false;
     // (a hair under zero, as a new light may be around its subject, would
     // read "-0")
@@ -796,7 +809,11 @@ fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: R
                 .suffix(unit)
                 .clamping(egui::SliderClamping::Edits)
                 .custom_parser(aurora_i18n::parse_number);
-            changed = ui.add(slider).changed();
+            let mut moved = ui.add(slider);
+            if let Some(tip) = tip {
+                moved = moved.on_hover_text(tip);
+            }
+            changed = moved.changed();
         });
     });
     if changed {

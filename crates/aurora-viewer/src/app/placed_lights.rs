@@ -489,7 +489,7 @@ impl App {
 
     /// The light of the frame's `source_id` is still on, in another place: the
     /// camera went away from it, or eight nearer ones shine. The probes near
-    /// it hold the light it still gives there.
+    /// it hold the light it still gives there. (Made a cloud, it gives none.)
     fn placed_left_behind(&self, source_id: u32) -> bool {
         let kept_only = match self.placed_shine() {
             Some(shine) => shine == Shine::Kept,
@@ -497,7 +497,7 @@ impl App {
         };
         let lights = self.snapshots.ui.placed.lights.iter();
         let mut same = lights.filter(|l| l.stays != Stays::Studio && l.source_id() == source_id);
-        same.any(|l| l.shines() && (l.keep || !kept_only))
+        same.any(|l| l.gives_light() && (l.keep || !kept_only))
     }
 
     /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:<word>…]`, in the world or with

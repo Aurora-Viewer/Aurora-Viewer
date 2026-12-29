@@ -365,6 +365,8 @@ mod tests {
         y: f32,
         size: f32,
         light: f32,
+        /// How blue it is, for its light of 1.
+        blue: f32,
         /// Positive in front of the focus.
         circle: f32,
         /// The scene says it is a light.
@@ -386,6 +388,7 @@ mod tests {
             y,
             size,
             light: 1.0,
+            blue: 1.0,
             circle: -FAR,
             lamp: true,
             own: None,
@@ -403,8 +406,8 @@ mod tests {
         scale: u32,
         /// The part of the image drawn: its corner, its sides (its pixels).
         part: (u32, u32),
-        /// How blue the wall and the squares are, for their light of 1.
-        blue: (f32, f32),
+        /// How blue the wall is, for its light of 1.
+        blue: f32,
     }
 
     struct Image {
@@ -459,7 +462,7 @@ mod tests {
             squares,
             scale: 1,
             part: (0, SIDE),
-            blue: (1.0, 1.0),
+            blue: 1.0,
         }
     }
 
@@ -480,7 +483,7 @@ mod tests {
         };
         let mut pixels = Vec::with_capacity((side * side * 4) as usize);
         for i in 0..side * side {
-            let (light, blue) = square_at(i % side, i / side).map_or((scene.wall, scene.blue.0), |s| (s.light, scene.blue.1));
+            let (light, blue) = square_at(i % side, i / side).map_or((scene.wall, scene.blue), |s| (s.light, s.blue));
             pixels.extend([light, light, light * blue, 0.0]);
         }
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -871,10 +874,11 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 let from = MIDDLE - (size * 0.5_f32).floor() + off;
                 let amber = [Square {
                     light: 1.3,
+                    blue: 0.2,
                     ..lamp(from, from, size)
                 }];
                 let scene = Scene {
-                    blue: (1.6, 0.2),
+                    blue: 1.6,
                     ..whole(0.6, &amber)
                 };
                 let image = drawn(&gpu, &scene, &discs(0, 0.0));
@@ -883,6 +887,42 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 assert!(red > 1.0 && blue < 0.4 * red, "{size} px, {off}: red {red}, blue {blue}");
             }
         }
+    }
+
+    /// Faint glass has its disc, over a wall almost as bright, beside a lamp of
+    /// another colour too: that it is hardly there does not make it a part of
+    /// what is behind it.
+    #[test]
+    fn a_lamp_of_faint_glass_keeps_its_disc_beside_another() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let beside = Square {
+            light: 0.3,
+            blue: 4.0,
+            ..lamp(MIDDLE - 8.0, MIDDLE, 4.0)
+        };
+        let glass = Square {
+            light: 0.84,
+            blue: 0.5,
+            glass: Some(-FAR),
+            cover: 0.2,
+            ..lamp(MIDDLE, MIDDLE, 4.0)
+        };
+        // How much less blue its disc makes the wall, at its far side, out of
+        // the other's.
+        let disc = |others: &[Square]| {
+            let blue = |lamp: bool| {
+                let squares = [others, &[Square { lamp, ..glass }]].concat();
+                let image = drawn(&gpu, &whole(0.8, &squares), &discs(0, 0.0));
+                image.mean(&image.blue, MIDDLE + FAR - 1.0, MIDDLE + 2.0)
+            };
+            blue(false) - blue(true)
+        };
+        let (alone, both) = (disc(&[]), disc(&[beside]));
+        // (less of one there: lamps side by side share the light)
+        assert!(alone > 0.05 && both > 0.01, "{alone} alone, {both} beside another");
     }
 
     /// The bright side of a panel, a pixel wide and half of it lost between the
@@ -1080,6 +1120,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             y: 40.0,
             size: 100.0,
             light: 0.3,
+            blue: 1.0,
             circle: 0.0,
             lamp: false,
             own: None,
@@ -1237,6 +1278,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 y: 60.0,
                 size: 100.0,
                 light: 1.0,
+                blue: 1.0,
                 circle: 0.0,
                 // (worn full bright, it is a light itself)
                 lamp: true,

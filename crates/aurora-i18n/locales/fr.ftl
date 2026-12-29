@@ -9041,6 +9041,7 @@ photo-placed-cloud-off = Les points ne sont que de petites taches : la profondeu
 photo-placed-cloud-away = Les points ne sont ici que de petites taches. La profondeur de champ du mode photo les change en disques.
 photo-placed-cloud-cut-out = Absent de cette photo : son fond est transparent.
 photo-placed-cloud-mix = Mélange de couleurs
+photo-placed-cloud-mix-tip = L'écart permis entre la couleur des points et celle de la lumière. À 0 %, ils ont tous cette couleur ; à 100 %, il y en a de toutes les couleurs.
 photo-placed-cloud-count = Points
 photo-placed-cloud-spread = Étendue
 photo-placed-cloud-point = Taille des points

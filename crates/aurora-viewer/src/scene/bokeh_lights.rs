@@ -14,7 +14,8 @@ use glam::{Mat4, Vec3};
 #[derive(Default)]
 pub struct BokehLights {
     ball: Option<MeshAlloc>,
-    records: Vec<u32>,
+    /// The record of each point of the frame, and which one it is.
+    records: Vec<((u64, u32), u32)>,
 }
 
 impl BokehLights {
@@ -26,21 +27,28 @@ impl BokehLights {
         }
         // (no room for it: tried again at the next frame)
         let glows = if self.ball.is_some() { glows } else { &[] };
-        for id in self.records.drain(glows.len().min(self.records.len())..) {
+        for (_, id) in self.records.drain(glows.len().min(self.records.len())..) {
             renderer.records.free(id);
         }
         let Some(ball) = self.ball else { return };
         for (i, glow) in glows.iter().enumerate() {
             let look = record(glow);
-            // (each point keeps its record: what moves is told from it)
-            let id = match self.records.get(i) {
-                Some(&id) => {
-                    renderer.records.set_if_changed(id, look);
-                    id
+            // Each point keeps its record: what moves is told from it. One that
+            // comes after a cloud switched off is now where another was: it
+            // starts anew, or it would seem to come from there.
+            let id = match self.records.get_mut(i) {
+                Some((which, id)) if *which == glow.which => {
+                    renderer.records.set_if_changed(*id, look);
+                    *id
+                }
+                Some(other) => {
+                    renderer.records.free(other.1);
+                    *other = (glow.which, renderer.records.alloc(look));
+                    other.1
                 }
                 None => {
                     let id = renderer.records.alloc(look);
-                    self.records.push(id);
+                    self.records.push((glow.which, id));
                     id
                 }
             };
@@ -57,7 +65,7 @@ impl BokehLights {
 
     /// Everything goes, of the renderer it was made on.
     pub(super) fn clear(&mut self, renderer: &mut Renderer) {
-        for id in self.records.drain(..) {
+        for (_, id) in self.records.drain(..) {
             renderer.records.free(id);
         }
         if let Some(ball) = self.ball.take() {
@@ -138,6 +146,7 @@ mod tests {
     use super::*;
 
     const AHEAD: Glow = Glow {
+        which: (0, 0),
         at: Vec3::new(10.0, 0.0, 0.0),
         radius: 0.03,
         color: Vec3::new(4.0, 1.0, 0.0),

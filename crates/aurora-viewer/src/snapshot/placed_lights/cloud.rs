@@ -73,6 +73,8 @@ impl Cloud {
 /// A point of the frame, in render space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glow {
+    /// Which one it is: its light, and its number in the cloud.
+    pub which: (u64, u32),
     pub at: Vec3,
     pub radius: f32,
     /// Linear light; over 1, brighter than white.
@@ -151,7 +153,7 @@ impl PlacedLight {
 
     /// Bring a cloud back behind the subject, as far from it as it is.
     pub fn bring_behind(&mut self, eye: [f64; 3]) {
-        self.move_behind(eye, self.orbit(eye).distance.max(1.0));
+        self.move_behind(eye, self.orbit(eye).distance);
     }
 
     /// The points of the frame of a cloud that shines, its places in `space`.
@@ -169,6 +171,7 @@ impl PlacedLight {
         out.extend((0..u32::from(self.cloud.count)).map(|i| {
             let bright = DIMMEST + (1.0 - DIMMEST) * chance(seed, 8 * i + 12);
             Glow {
+                which: (seed, i),
                 at: at + turn * (place(seed, i) * half),
                 radius: self.cloud.point * 0.5,
                 color: tinted(color, seed, i, self.cloud.mix) * (self.brightness * GLOW * bright),
@@ -260,17 +263,22 @@ mod tests {
         light.move_behind([SUBJECT[0], SUBJECT[1], 45.0], 6.0);
         assert!((light.orbit(EYE).distance - 6.0).abs() < 1e-3);
         // brought back from the side, it keeps the distance chosen
-        light.set_orbit(
-            Orbit {
-                around: 70.0,
-                height: 10.0,
-                distance: 11.0,
-            },
-            EYE,
-        );
-        light.bring_behind(EYE);
-        let o = light.orbit(EYE);
-        assert!((o.around.abs() - 180.0).abs() < 0.1 && (o.distance - 11.0).abs() < 1e-3, "{o:?}");
+        for distance in [11.0, 0.5] {
+            light.set_orbit(
+                Orbit {
+                    around: 70.0,
+                    height: 10.0,
+                    distance,
+                },
+                EYE,
+            );
+            light.bring_behind(EYE);
+            let o = light.orbit(EYE);
+            assert!(
+                (o.around.abs() - 180.0).abs() < 0.1 && (o.distance - distance).abs() < 1e-3,
+                "{o:?}"
+            );
+        }
     }
 
     /// The slider of their number adds points and takes them away; it does not
@@ -384,6 +392,7 @@ mod tests {
             target: SUBJECT,
             ..Default::default()
         };
+        assert!(at(0, Kind::Bokeh).shines() && !at(0, Kind::Bokeh).gives_light() && at(0, Kind::Spot).gives_light());
         let shown = |clouds: &[usize]| {
             let kind = |i| if clouds.contains(&i) { Kind::Bokeh } else { Kind::Spot };
             let lights = PlacedLights {

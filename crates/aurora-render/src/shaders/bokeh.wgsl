@@ -239,9 +239,11 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             // looked at for the light of a thin one, which falls between the
             // pixels of its mask, but a bright sky there is none: a small amber
             // lamp before it had a disc of its blue.
-            let its = max(max(lamp_in(here), smoothstep(0.02, 0.1, c.a)), smoothstep(1.0, 2.0, peak / around.x));
+            let in_mask = lamp_in(here);
+            let its = max(max(in_mask, smoothstep(0.02, 0.1, c.a)), smoothstep(1.0, 2.0, peak / around.x));
             color[side] += c.rgb * (w / peak) * mix(BESIDE, 1.0, its);
-            held[side] = max(held[side], its);
+            // (faint glass is a lamp as well, whatever is beside it)
+            held[side] = max(held[side], select(its, 1.0, in_mask > 0.05));
             place[side] += vec3<f32>(vec2<f32>(at) + 0.5, own) * w;
             light[side] += w;
             wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;

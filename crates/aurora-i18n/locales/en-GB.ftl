@@ -482,6 +482,8 @@ photo-placed-color-tip = Choose any colour
 
 photo-placed-cloud-mix = Colour mix
 
+photo-placed-cloud-mix-tip = How far the points’ colours may be from the light’s own. At 0% they are all of that colour, at 100% of every colour.
+
 studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
 
 photo-look-colors-1970 = 1970s colours

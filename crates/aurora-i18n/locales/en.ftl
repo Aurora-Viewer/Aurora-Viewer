@@ -9030,6 +9030,7 @@ photo-placed-cloud-off = The points are only small dots: the depth of field is o
 photo-placed-cloud-away = The points are only small dots here. The depth of field of photo mode turns them into discs.
 photo-placed-cloud-cut-out = Not in this photo: its background is transparent.
 photo-placed-cloud-mix = Color mix
+photo-placed-cloud-mix-tip = How far the points’ colors may be from the light’s own. At 0% they are all of that color, at 100% of every color.
 photo-placed-cloud-count = Points
 photo-placed-cloud-spread = Spread
 photo-placed-cloud-point = Point size

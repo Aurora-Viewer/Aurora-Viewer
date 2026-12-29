@@ -461,9 +461,14 @@ impl PlacedLight {
         }
     }
 
-    /// Whether it gives light: it is on, and neither dark nor black.
+    /// Whether it shines: it is on, and neither dark nor black.
     pub fn shines(&self) -> bool {
         self.on && (tint_linear(self.tint) * self.brightness).max_element() >= 0.001
+    }
+
+    /// Whether what is around it has light of it: a cloud is only seen.
+    pub fn gives_light(&self) -> bool {
+        self.shines() && self.kind != Kind::Bokeh
     }
 
     /// From the subject to the light; the camera's side of nowhere when the
@@ -636,7 +641,7 @@ impl PlacedLight {
     /// (`Scene::light_candidates`): 1.5 times its radius, 3.25 for the PBR
     /// intensity.
     pub fn frame_light(&self, space: &Space, beam: u32, texture: Option<Uuid>) -> Option<FrameLight> {
-        if !self.shines() || self.kind == Kind::Bokeh {
+        if !self.gives_light() {
             return None;
         }
         let color = tint_linear(self.tint) * self.brightness;
