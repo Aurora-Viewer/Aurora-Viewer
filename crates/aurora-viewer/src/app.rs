@@ -4041,6 +4041,11 @@ impl App {
             }
             if let NetCommand::UpdateOutfit { request, change } = &cmd {
                 let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
+                if result.is_ok()
+                    && let Some(folder) = &change.create
+                {
+                    self.on_app_event(NetEvent::OutfitFolderCreated(folder.clone()));
+                }
                 self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
                 return;
             }
@@ -4819,6 +4824,26 @@ impl App {
             return;
         }
         if self.login_cancel_event(&ev) {
+            return;
+        }
+        // Folders created inside colored ones take their color, whoever made
+        // them: RLVa's replies and the other early handlers below return before
+        // the general InventoryEdited handler.
+        let created_folders = match &ev {
+            NetEvent::InventoryEdited { result: Ok(reply), .. } => reply.folders.as_slice(),
+            NetEvent::OutfitFolderCreated(folder) => std::slice::from_ref(folder),
+            _ => &[],
+        };
+        if !created_folders.is_empty() {
+            if self.demo && std::env::var("AURORA_DEMO_INVENTORY").as_deref() == Ok("aurora-folder-colors-inherit") {
+                self.settings.for_this_launch(|settings| {
+                    ui::inventory::folder_colors_inherit(&mut settings.inventory, created_folders);
+                });
+            } else if ui::inventory::folder_colors_inherit(&mut self.settings.inventory, created_folders) {
+                self.inventory_ui.preferences_dirty = true;
+            }
+        }
+        if matches!(&ev, NetEvent::OutfitFolderCreated(_)) {
             return;
         }
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
@@ -16305,7 +16330,15 @@ impl App {
             raw.events
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
-            ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            if let Some(action) = ui::inventory::folder_colors_demo_frame(
+                &ctx,
+                &self.world.inventory,
+                &mut self.inventory_ui,
+                &mut self.settings,
+                self.frame_count,
+            ) {
+                self.apply_inventory_action(action);
+            }
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -28543,6 +28576,8 @@ impl ApplicationHandler for App {
                         | "aurora-folder-colors"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
+                        | "aurora-folder-colors-subfolders"
+                        | "aurora-folder-colors-inherit"
                         | "aurora-explorer"
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
@@ -28568,7 +28603,15 @@ impl ApplicationHandler for App {
                             || view.starts_with("search-selection")
                             || view.contains("keyboard-click-"),
                     );
-                    self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    if view.contains("folder-colors") {
+                        self.settings.for_this_launch(|settings| {
+                            settings.inventory = ui::inventory::InventoryPreferences::default();
+                            ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut settings.inventory);
+                            settings.inventory.folder_colors_inherit = view == "aurora-folder-colors-inherit";
+                        });
+                    } else {
+                        self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    }
                     self.inventory_ui.show_original(&self.world.inventory, self.world.inventory.root);
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);
@@ -28576,9 +28619,6 @@ impl ApplicationHandler for App {
                         self.inventory_ui
                             .show_original(&self.world.inventory, crate::world::inventory::demo::LOST_FOLDER);
                         self.inventory_ui.expand_all = Some(true);
-                    }
-                    if view.contains("folder-colors") {
-                        ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut self.settings.inventory);
                     }
                     self.inventory_ui.filters_open = view == "filters";
                     self.inventory_ui.preferences_open = view == "preferences";
