@@ -14,6 +14,7 @@
 //! it takes for a keyframe, the camera it moves to one, the playback that
 //! hides the interface and the HUDs, the keys that end it, and its demo.
 
+mod lights;
 mod shots;
 
 use super::App;
@@ -1363,6 +1364,7 @@ impl App {
             self.director.d.track.duration(),
             self.director.d.track.length()
         );
+        self.director_lights_demo();
         if mode == "montage" {
             self.director_demo_montage();
         }

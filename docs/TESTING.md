@@ -1253,7 +1253,9 @@ back at the next start with `none` or without the variable.
 With `AURORA_DEMO_DIRECTOR=play` or `render` and `AURORA_FPS_LIMIT=60`, those kept
 on shine while the track plays and in the film's images (`four:kept`), and the
 others go out for it, their window open or not (`four:panel`): the avatar is lit
-as without them, and no handle nor bulb is in the picture.
+as without them, and no handle nor bulb is in the picture. A track with light
+changes (`AURORA_DEMO_DIRECTOR_LIGHTS`) shows its own lights instead, and none of
+these.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
@@ -1633,6 +1635,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
+| `AURORA_DEMO_DIRECTOR_LIGHTS=<seconds>\|edit\|around` | With `AURORA_DEMO_DIRECTOR`, studio lights that change along its track, the playhead at that second, the first light change open in the Studio lights window, or the lights around and none in the track (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
 | `AURORA_DEMO_VEHICLE=boating\|flying\|driving[,live]` | The vehicle instruments of that mode, on made-up figures or on the demo's world (see Details) |
@@ -1720,6 +1723,24 @@ when unfocused") is ignored during a screenshot.
   picture … refused`, then `the picture drawn with at most … pixels`, and
   the window shows a smaller picture a moment later, the 3D view never
   black.
+- **`AURORA_DEMO_DIRECTOR_LIGHTS=<seconds>|edit|around`**, with
+  `AURORA_DEMO_DIRECTOR` and `AURORA_FPS_LIMIT=60`: the track has three lights
+  around our avatar, a warm one before it, a violet one behind it and a cool
+  spot, off until it comes on from 3 s to 4.5 s; all of them go out from 7 s to 9 s
+  (`director demo: 3 lights in the track, changes [(0.0, 0.0, 0), (3.0, 1.5, 1),
+  (7.0, 2.0, 3)]` in the log: when, how long, and how many lights each sets).
+  With `1`, a capture at frame 900 shows the avatar as it is lit at that second:
+  the same at `0` and `3`, brighter and cooler at `3.75` and more so at `5`,
+  dim at `8`, dark of its lights at `9`. On the strip, the lights' row under the
+  camera's has three dots, the bars of the last two behind them, and the
+  playhead crosses both. `edit` selects the change at 3 s, with the Studio lights
+  window on it (`Light change 1, at 0:03.0` at its top, Brightness in violet with
+  an x at the end of its row, no "Keep on"). `around` leaves the lights to the
+  user: the row is there and empty. Without the variable nor any light around,
+  the strip has no second row. With `play` or `render`, the light changes in the
+  film; with `montage`, in its first shot alone. With
+  `AURORA_DEMO_PLACED_LIGHTS=<scenario>`, its lights take the place of the three
+  (`eight:kept` and the second `8`, for what they cost in the middle of a fade).
 - **`AURORA_DEMO_DIRECTOR=1|play|lock|green|record|record-alpha|orbit|capture|anim|montage|titles|render`**: at frame 620, the Director (toolbar
   `director`) opens on a track of four keyframes around our avatar, 9 s
   long, the third keyframe selected (`director demo: 4 keyframes over 9.0 s`

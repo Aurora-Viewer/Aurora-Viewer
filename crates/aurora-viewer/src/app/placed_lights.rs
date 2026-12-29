@@ -16,7 +16,6 @@
 //! works on them ([`App::placed_desk`]).
 
 use super::App;
-use crate::director::lights::MAX_CHANGES;
 use crate::director::lights::desk::{clear_away, lay};
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
@@ -25,7 +24,7 @@ use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, WINDOW, window};
+use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, window};
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_render::Renderer;
@@ -153,7 +152,7 @@ impl App {
     /// or those of the Director's track for as long as it lasts. What it changed
     /// is then the track's, in the light change selected, and the user's own are
     /// as they were.
-    fn placed_desk<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
+    pub(super) fn placed_desk<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
         self.placed_same_desk();
         if !self.track_lights_on() {
             return f(self);
@@ -348,74 +347,6 @@ impl App {
         self.placed_on().map_or(0, |stage| self.snapshots.ui.placed.here(&stage).count())
     }
 
-    /// What the page is told of the Director's track, when its lights are the
-    /// ones it is about. (Asked before they are laid there: it counts the user's
-    /// own.)
-    fn placed_on_track(&self) -> Option<OnTrack> {
-        let stage = self.placed_on().filter(|_| self.track_lights_on())?;
-        let (d, own) = (&self.director.d, &self.snapshots.ui.placed);
-        let lights = &d.track.lights;
-        let change = d.light_change();
-        Some(OnTrack {
-            change: change.and_then(|i| Some((i, lights.changes().get(i)?.time))),
-            marks: change.map(|i| lights.marks(i)).unwrap_or_default(),
-            lights: lights.lights().len(),
-            lacking: lights.lacking(own.here(&stage)),
-            full: lights.changes().len() >= MAX_CHANGES,
-        })
-    }
-
-    /// What the page asked of the track, once what it did to the lights is
-    /// written there.
-    fn placed_track_ask(&mut self, ask: TrackAsk) {
-        match ask {
-            TrackAsk::AddChange => self.director_light_change(),
-            TrackAsk::TakeMine => {
-                let Some(stage) = self.placed_on() else { return };
-                let own = &self.snapshots.ui.placed;
-                let lights = &mut self.director.d.track.lights;
-                // (when there is no room for all, the nearest that shine first)
-                lights.take(&own.picture(&stage));
-                lights.take(&own.here(&stage).copied().collect::<Vec<_>>());
-            }
-            TrackAsk::Unset(slot, side) => {
-                if let Some(i) = self.director.d.light_change() {
-                    self.director.d.track.lights.unset(i, slot, side);
-                }
-            }
-        }
-    }
-
-    /// "Light change" of the Director: one at the playhead, or the one there,
-    /// selected and open in the Studio lights window. The first time, the
-    /// track takes copies of the lights around.
-    pub(super) fn director_light_change(&mut self) {
-        let Some(stage) = self.placed_on().filter(|_| !self.director_restricted()) else {
-            return;
-        };
-        let around = self.snapshots.ui.placed.picture(&stage);
-        let d = &mut self.director.d;
-        let Some(i) = d.add_light_change(&around) else {
-            return;
-        };
-        let lights = &d.track.lights;
-        log::info!(
-            "director: light change {i} at {:.1} s, {} lights in the track",
-            d.time,
-            lights.lights().len()
-        );
-        // (one is open there from the first change on, to be set)
-        if self.director.light_open.is_none() {
-            self.director.light_open = lights.lights().first().map(|l| l.slot);
-        }
-        self.director_show_lights();
-    }
-
-    /// The Studio lights window, before the others.
-    pub(super) fn director_show_lights(&mut self) {
-        crate::ui::widgets::show_floater(&self.egui_ctx, WINDOW, &mut self.panels.studio_lights);
-    }
-
     /// What the lens makes of the points of a bokeh light now.
     fn placed_lens(&self) -> Lens {
         if self.world.photo_isolation.empty_background() {
@@ -463,10 +394,10 @@ impl App {
     /// handles over the stage and the choice of a texture. In the photo mode,
     /// the viewfinder has all three.
     pub(super) fn studio_lights(&mut self, ctx: &egui::Context, projector: &Projector) {
-        let track = self.placed_on_track();
+        let track = self.director_on_track();
         let asked = self.placed_desk(|app| app.studio_lights_on(ctx, projector, track));
         if let Some(ask) = asked {
-            self.placed_track_ask(ask);
+            self.director_track_ask(ask);
         }
     }
 
