@@ -963,6 +963,7 @@ impl App {
                         .loaded(request, target, Err(aurora_i18n::tr!("script-no-permission").into()));
                     return;
                 };
+                self.script_editors.begin_load_clear_epoch(target);
                 self.send(NetCommand::LoadScript {
                     request,
                     target,
