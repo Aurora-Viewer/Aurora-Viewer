@@ -2535,8 +2535,10 @@ when unfocused") is ignored during a screenshot.
   Find") opens the palette without a keyboard; a click on it while the
   palette is open only closes it, and so does a key given to that button.
   Preferences' search finds its settings and its shortcut by its former name
-  too: `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four
-  rows, all called Quick Find.
+  too: with `--language en`,
+  `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four rows, all
+  called Quick Find. In French the former name is "recherche de commandes", in
+  Japanese "コマンド検索".
   "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
