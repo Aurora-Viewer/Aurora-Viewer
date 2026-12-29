@@ -1034,6 +1034,9 @@ pub struct Imports {
     pub demo_drop_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// the frame the demo's drag started on, once its files were ready
     pub demo_drop_from: Option<u64>,
+    /// The demo's synthetic events sent so far: a frame may run the
+    /// interface twice, each event goes once.
+    pub demo_drop_sent: u8,
     pub demo_local_applied: bool,
     /// `AURORA_DEMO_IMPORTS=live`: a streamed object was added.
     pub demo_live_added: bool,
@@ -1163,6 +1166,7 @@ impl Default for Imports {
             demo_mode: String::new(),
             demo_drop_ready: Default::default(),
             demo_drop_from: None,
+            demo_drop_sent: 0,
             demo_local_applied: false,
             demo_live_added: false,
             demo_upload_started: false,
@@ -1999,7 +2003,7 @@ impl Imports {
             .iter()
             .any(|entry| !entry.reloading && matches!(entry.status, Status::Preparing | Status::Uploading));
         if !self.left_out.is_empty() && !self.busy() && !uploading {
-            let left_out = std::mem::take(&mut self.left_out);
+            let left_out: HashSet<Uuid> = std::mem::take(&mut self.left_out).into_iter().collect();
             if std::mem::take(&mut self.retire_unreadable) {
                 for index in (0..self.entries.len()).rev() {
                     let entry = &self.entries[index];
