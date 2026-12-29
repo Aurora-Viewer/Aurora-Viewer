@@ -1277,12 +1277,17 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         let lexed = super::syntax::lexed_tokens(&tokens, shown);
         e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build_lexed(shown, processed, lua, &lexed));
     }
-    let steps = e
-        .tools
-        .breadcrumb_cache
-        .as_ref()
-        .expect("just rebuilt")
-        .path_at(e.tools.position.0, e.tools.position.1);
+    // The caret straight from the field's own state: `tools.position`
+    // only refreshes on frames where the field reports a cursor, and
+    // the row must not lag a click or a view switch behind it.
+    let caret = {
+        let shown = if processed { &e.tools.processed_source } else { &e.source };
+        egui::TextEdit::load_state(ui.ctx(), visible_id(id, processed))
+            .and_then(|state| state.cursor.char_range())
+            .map_or(e.tools.position, |range| editing::position(shown, range.primary.index.0))
+    };
+    e.tools.position = caret;
+    let steps = e.tools.breadcrumb_cache.as_ref().expect("just rebuilt").path_at(caret.0, caret.1);
 
     // The right-hand controls first: the view switch (both words, or
     // one dropdown reading the current view when the row is too
@@ -1391,14 +1396,31 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             id.with(("path_step", at, line.unwrap_or(usize::MAX))),
             if clickable { egui::Sense::click() } else { egui::Sense::hover() },
         );
-        let face = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
-        );
         let active = at + 1 == crumbs_len;
         let (active_fill, active_color) = bar_control_colors(p, true, active, resp.hovered());
         let color = if active { active_color } else { color };
+        // The active step's face reaches back to the centre of the
+        // chevron before it, so the selection reads as one tab joined
+        // to that chevron (the chevron is redrawn over the fill below).
+        let mut face = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
+        );
+        if active && at > 0 {
+            face.min.x -= PATH_SEP_W / 2.0;
+        }
         painter.rect_filled(face, 0.0, active_fill.unwrap_or_else(|| p.raised.gamma_multiply(0.24)));
+        if active && at > 0 {
+            let mid = rect.left() - PATH_SEP_W / 2.0;
+            painter.line(
+                vec![
+                    egui::pos2(mid - 3.0, row.top()),
+                    egui::pos2(mid + 3.0, cy),
+                    egui::pos2(mid - 3.0, row.bottom()),
+                ],
+                egui::Stroke::new(1.0, p.muted_dim),
+            );
+        }
         if resp.hovered() && clickable {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -6284,6 +6306,78 @@ mod tests {
             line_start(source, 1),
             "clicking the touch step lands the caret on its line"
         );
+    }
+
+    #[test]
+    fn path_row_shows_the_function_on_its_own_line() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "// Edit the call to clear the local warning.\ndefault\n{\n    state_entry()\n    {\n        llSay(PUBLIC_CHANNEL);\n    }\n}\n";
+        let mut e = path_editor("Demo script", source, aurora_net::scripts::CompileTarget::Mono);
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_own_line");
+        let size = Vec2::new(660.0, 520.0);
+        let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        // Click on the llSay line, as a user would: find its painted
+        // text shape and press/release over the call.
+        fn find_in(shapes: &[egui::Shape], at: usize) -> Option<egui::Pos2> {
+            for shape in shapes {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains("llSay(PUBLIC_CHANNEL)") => {
+                        return Some(t.pos + t.galley.pos_from_cursor(egui::text::CCursor::new(at)).min.to_vec2() + Vec2::new(2.0, 2.0));
+                    }
+                    egui::Shape::Vec(inner) => {
+                        if let Some(found) = find_in(inner, at) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        fn find_llsay(shapes: &[egui::epaint::ClippedShape], at: usize) -> Option<egui::Pos2> {
+            shapes.iter().find_map(|s| find_in(std::slice::from_ref(&s.shape), at))
+        }
+        let click = find_llsay(&warmup.shapes, line_start(source, 5) + 14).expect("the llSay line is painted");
+        warmup.textures_delta.clear();
+        for events in [
+            vec![egui::Event::PointerMoved(click)],
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, events, &mut console);
+            out.textures_delta.clear();
+        }
+        let mut output = {
+            let mut last = None;
+            for _ in 0..3 {
+                let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            last.expect("frames")
+        };
+        let row = e.tools.path_rect.expect("the path row shows");
+        assert_eq!(e.tools.position.0, 5, "the caret is on the llSay line: {:?}", e.tools.position);
+        let (_, color) = path_text(&output.shapes, "state_entry()", row).expect("the function on its own line shows");
+        assert_eq!(color, p.violet_light, "it is the active step");
+        output.textures_delta.clear();
     }
 
     #[test]

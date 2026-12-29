@@ -363,6 +363,9 @@ impl App {
         if matches!(self.frame_count, 322 | 324) && mode == "aids" {
             self.script_editors.demo_aids_caret(&self.egui_ctx);
         }
+        if matches!(self.frame_count, 400 | 402) && mode == "live-diagnostics" {
+            self.script_editors.demo_live_caret(&self.egui_ctx);
+        }
         if self.frame_count == 321 && mode == "completion" {
             raw.events.push(egui::Event::Text("y".into()));
         }

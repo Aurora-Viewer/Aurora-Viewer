@@ -1573,6 +1573,18 @@ impl Editors {
 
     /// The aids demo's caret, placed again two frames after the move (the
     /// sizing pass after placing the window drops the first request).
+    /// Places the caret just after `llSay` in the live-diagnostics demo
+    /// script, inside `state_entry`, so captures show its breadcrumb path.
+    pub fn demo_live_caret(&mut self, ctx: &egui::Context) {
+        let Some(e) = self.demo_doc() else { return };
+        if let Some(at) = e.source.find("llSay(PUBLIC_CHANNEL)") {
+            let caret = e.source[..at + "llSay".len()].chars().count();
+            let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
+            let id = egui::Id::unique((&id, "source_text"));
+            editing::select(ctx, id, caret..caret, true);
+        }
+    }
+
     pub fn demo_aids_caret(&mut self, ctx: &egui::Context) {
         let Some(e) = self.demo_doc() else { return };
         if let Some(at) = e.source.find("(string)count") {

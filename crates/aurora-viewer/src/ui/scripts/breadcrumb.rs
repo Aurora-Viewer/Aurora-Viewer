@@ -658,6 +658,20 @@ mod tests {
     }
 
     #[test]
+    fn lsl_caret_on_a_statement_line_shows_its_function() {
+        let source = "// Edit the call to clear the local warning.\ndefault\n{\n    state_entry()\n    {\n        llSay(PUBLIC_CHANNEL);\n    }\n}\n";
+        let cache = Cache::build(source, false, false);
+        let names: Vec<_> = cache.path_at(5, 12).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["default", "state_entry()"]);
+        // The view builds from the shared tokenization instead.
+        let tokens = crate::ui::scripts::syntax::tokenize(source, false);
+        let lexed = crate::ui::scripts::syntax::lexed_tokens(&tokens, source);
+        let cache = Cache::build_lexed(source, false, false, &lexed);
+        let names: Vec<_> = cache.path_at(5, 12).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["default", "state_entry()"]);
+    }
+
+    #[test]
     fn cache_rebuilds_only_for_a_new_text_view_or_language() {
         let mut cache = Cache::build("default {\n}\n", false, false);
         assert!(cache.is_fresh("default {\n}\n", false, false));
