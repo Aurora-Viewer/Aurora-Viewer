@@ -1733,6 +1733,12 @@ both are done:
   hypothesis is not enough to close it. If new evidence
   invalidates the resolution, reopen it (`gh issue reopen`), explain why and
   resume the triage.
+- **A reply on a closed issue**: the Issue reopen workflow reopens an issue
+  closed `not planned` when its reporter comments, once per issue
+  ([HUMANS.md](HUMANS.md), "Issue reopen"). The rest is yours to read and to
+  reopen when the reply calls for it: an issue closed `completed`, one closed
+  a second time, a comment from someone else. The workflow does not move the
+  board: set the Status of an issue it reopened.
 - **No reply for a week**: when the last comment is the team's question or
   request to the reporter and nobody answered for more than 7 days, close
   the issue with `--reason "not planned"`. The comment says that we asked
