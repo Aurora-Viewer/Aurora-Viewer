@@ -199,6 +199,9 @@ impl BarStyle {
     }
 }
 
+/// The command of the Quick Find button (`migrate_command_search_button`).
+const COMMAND_SEARCH: &str = "command_search";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarSettings {
@@ -520,6 +523,19 @@ impl ToolbarSettings {
         true
     }
 
+    /// Whether the discovery below is still to come and will add the button.
+    pub(crate) fn command_search_button_due(&self) -> bool {
+        let Some(bottom) = &self.buttons else { return false };
+        let placed = bottom
+            .iter()
+            .chain(&self.left)
+            .chain(&self.right)
+            .chain(&self.top)
+            .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
+            .any(|b| b.command == COMMAND_SEARCH);
+        !self.command_search_button_migrated && !bottom.is_empty() && !placed
+    }
+
     /// One-time discovery of Command Search (0.9.16): a bar the user
     /// arranged gets its button right after Search, on whichever bar that
     /// one stands, else at the end of the bottom bar. A bar that follows the
@@ -527,25 +543,15 @@ impl ToolbarSettings {
     /// button already placed (a bar, a drawer or a floating block) or
     /// removed later are left alone.
     pub fn migrate_command_search_button(&mut self) -> bool {
-        const COMMAND: &str = "command_search";
         if self.command_search_button_migrated {
             return false;
         }
+        let due = self.command_search_button_due();
         self.command_search_button_migrated = true;
-        let Some(bottom) = &mut self.buttons else {
+        let Some(bottom) = self.buttons.as_mut().filter(|_| due) else {
             return true;
         };
-        let placed = bottom
-            .iter()
-            .chain(&self.left)
-            .chain(&self.right)
-            .chain(&self.top)
-            .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
-            .any(|b| b.command == COMMAND);
-        if bottom.is_empty() || placed {
-            return true;
-        }
-        let button = crate::ui::bars::top::button(COMMAND, "keyboard-filled");
+        let button = crate::ui::bars::top::button(COMMAND_SEARCH, "keyboard-filled");
         for bar in [&mut *bottom, &mut self.left, &mut self.right, &mut self.top] {
             if let Some(search) = bar.iter().position(|b| b.command == "search") {
                 bar.insert(search + 1, button);

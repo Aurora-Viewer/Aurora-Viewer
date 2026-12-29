@@ -44,6 +44,9 @@ impl Source {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Selection {
     pub source: Source,
+    /// Its `command_search_button_migrated` is off for a saved interface
+    /// whose bars got the Command Search button from the one-time discovery,
+    /// and only then (`migrate_command_search_button`).
     pub baseline: profile::Profile,
     /// The revision of the saved interface (`saved::Entry::revision`) the
     /// bars were last loaded from or saved to: another one in the list means
@@ -85,28 +88,40 @@ impl Selection {
     /// (`ToolbarSettings::migrate_command_search_button`): a built-in
     /// interface has the button now, so its bars do not read as edited. A
     /// saved interface stays as it was saved: the button its bars got shows
-    /// as unsaved, and Save keeps it.
-    pub fn migrate_command_search_button(&mut self) -> bool {
+    /// as unsaved, and Save keeps it. It only notes whether they got it from
+    /// the discovery: `bars` are the bars in place, before it runs on them.
+    pub fn migrate_command_search_button(&mut self, bars: &ToolbarSettings) -> bool {
         let clean = &mut self.baseline.toolbar;
         if matches!(self.source, Source::Builtin(_)) {
-            clean.migrate_command_search_button()
-        } else {
-            !std::mem::replace(&mut clean.command_search_button_migrated, true)
+            return clean.migrate_command_search_button();
         }
+        if bars.command_search_button_migrated {
+            return false;
+        }
+        let not_added = !bars.command_search_button_due();
+        std::mem::replace(&mut clean.command_search_button_migrated, not_added) != not_added
+    }
+
+    /// Whether `current` (`profile::snapshot`) is the interface as it was
+    /// saved.
+    fn as_saved(&self, current: &profile::Profile) -> bool {
+        if self.baseline.toolbar.command_search_button_migrated {
+            return *current == self.baseline;
+        }
+        let mut clean = self.baseline.clone();
+        clean.toolbar.command_search_button_migrated = true;
+        *current == clean
     }
 
     /// Whether the user left `current` (`profile::snapshot`) as the interface
-    /// was: the button that discovery added is no change of theirs, whether
-    /// it ran already or not.
+    /// was: the button that discovery added is no change of theirs, one they
+    /// added themselves is.
     pub fn untouched(&self, current: &profile::Profile) -> bool {
-        let mut clean = self.baseline.clone();
-        clean.toolbar.command_search_button_migrated = true;
-        if *current == clean {
+        if self.as_saved(current) {
             return true;
         }
-        clean.toolbar.command_search_button_migrated = false;
-        clean.toolbar.migrate_command_search_button();
-        *current == clean
+        let mut clean = self.baseline.clone();
+        clean.toolbar.migrate_command_search_button() && *current == clean
     }
 }
 
@@ -144,7 +159,9 @@ impl View {
 
     pub fn dirty(&self, selected: Option<&Selection>) -> bool {
         match selected {
-            Some(selection) => selection.source == Source::Custom || self.snapshot.as_ref() != Some(&selection.baseline),
+            Some(selection) => {
+                selection.source == Source::Custom || !self.snapshot.as_ref().is_some_and(|current| selection.as_saved(current))
+            }
             None => self.inferred.is_none(),
         }
     }
