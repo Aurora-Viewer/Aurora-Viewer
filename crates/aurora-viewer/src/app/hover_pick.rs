@@ -161,6 +161,13 @@ fn behind(hit: Hit, question: &Question) -> f32 {
 }
 
 impl Kept {
+    // A move can shorten the next request interval while the last idle
+    // answer still tracks the surface. Allow one readback after the longest
+    // idle interval. An actual request timeout clears the answer sooner.
+    fn fresh(&self, now: Instant) -> bool {
+        now.duration_since(self.at) < IDLE_REFRESH + TIMEOUT
+    }
+
     /// The object to take for the one under the pointer, and the depth
     /// there, when `question` is asked from another pixel than the answer:
     /// the surface under the pointer is about where the answer's was.
@@ -376,7 +383,9 @@ impl HoverDrawn {
             let late = now.duration_since(started) >= TIMEOUT;
             if let Some(drawn) = renderer.take_drawn(ticket) {
                 self.pending = None;
-                if !late {
+                if late {
+                    self.kept = None;
+                } else {
                     let started = timed.then(Instant::now);
                     let objects = scene.drawn_objects(&drawn);
                     if let Some(started) = started {
@@ -403,7 +412,7 @@ impl HoverDrawn {
             self.pending = Some((ticket, question, now));
             self.last_request = Some(now);
         }
-        let Some(kept) = self.kept.filter(|kept| now.duration_since(kept.at) < period * 2) else {
+        let Some(kept) = self.kept.filter(|kept| kept.fresh(now)) else {
             return (cpu, Source::Fallback);
         };
         let posed = kept_posed;
@@ -688,6 +697,32 @@ mod tests {
             ),
             MOVING_REFRESH
         );
+    }
+
+    #[test]
+    fn moving_after_idle_keeps_the_surface_while_the_next_pick_is_pending() {
+        let q = Question {
+            ray: (Vec3::ZERO, Vec3::X),
+            depth: Some(Vec3::X * 5.0),
+            far: 128.0,
+        };
+        let kept = Kept {
+            question: q,
+            hit: (q.depth, Some(1)),
+            at: Instant::now(),
+            under: Some((1, 5.0)),
+            behind: 0.0,
+        };
+        let moved = Question {
+            ray: (Vec3::ZERO, Vec3::new(1.0, 0.001, 0.0).normalize()),
+            ..q
+        };
+        let age = Duration::from_millis(600);
+        assert!(age < refresh_period(Some(kept), &q, true, true));
+        assert!(age > refresh_period(Some(kept), &moved, true, true));
+        assert!(kept.fresh(kept.at + age));
+        assert_eq!(kept.between(&moved), Some((1, Vec3::X * 5.0)));
+        assert!(!kept.fresh(kept.at + IDLE_REFRESH + TIMEOUT));
     }
 
     #[test]

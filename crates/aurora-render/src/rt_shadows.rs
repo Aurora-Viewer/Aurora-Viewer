@@ -4782,6 +4782,7 @@ pub struct RtStats {
 /// What an effect turned on needs and the ray tracer lacks
 /// ([`RtShadows::parts_maker`]), made like it on a worker thread.
 pub(crate) struct Parts {
+    shader_f16: bool,
     reflect: Option<Reflect>,
     gi: Option<Gi>,
 }
@@ -9481,18 +9482,31 @@ impl RtShadows {
         }
         let (device, queue, scene, textures) = (device.clone(), queue.clone(), self.scene_layout.clone(), textures.clone());
         Some(move || Parts {
+            shader_f16,
             reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures, shader_f16)),
             gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures, shader_f16)),
         })
     }
 
     /// Takes the parts a worker made, those it still lacks.
-    pub(crate) fn take(&mut self, parts: Parts) {
-        if self.reflect.is_none() {
-            self.reflect = parts.reflect;
+    pub(crate) fn take(&mut self, device: &wgpu::Device, parts: Parts) {
+        // The active tracer can already have switched precision during the build.
+        if self.reflect.is_none()
+            && let Some(mut r) = parts.reflect
+        {
+            if parts.shader_f16 != self.shader_f16 {
+                r.denoise.rebuild_pipelines(device, self.shader_f16);
+            }
+            self.reflect = Some(r);
         }
-        if self.gi.is_none() {
-            self.gi = parts.gi;
+        if self.gi.is_none()
+            && let Some(mut g) = parts.gi
+        {
+            if parts.shader_f16 != self.shader_f16 {
+                g.denoise.rebuild_pipelines(device, self.shader_f16);
+                g.shares.rebuild_pipelines(device, self.shader_f16);
+            }
+            self.gi = Some(g);
         }
     }
 

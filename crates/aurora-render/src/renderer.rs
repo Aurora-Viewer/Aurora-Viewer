@@ -2470,6 +2470,7 @@ struct Pipelines {
     /// `Flow`, object.wgsl `fs_fog_voxel`).
     fog_voxel: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    post_f16: bool,
     /// Faces drawn under a pixel (drawn_pick.rs): culled like the scene's
     /// one-sided and two-sided faces.
     pick: wgpu::RenderPipeline,
@@ -12244,12 +12245,10 @@ impl Backend {
                 ..shadow_desc("fog walls", Some("fs_fog_voxel"))
             },
         );
+        let post_f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
-            source: wgpu::ShaderSource::Wgsl(f16_shader_source(
-                include_str!("shaders/post.wgsl"),
-                shader_f16 && device.features().contains(wgpu::Features::SHADER_F16),
-            )),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), post_f16)),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post"),
@@ -12427,6 +12426,7 @@ impl Backend {
             shore: shore.resolve(&mut done),
             fog_voxel: fog_voxel.resolve(&mut done),
             post: post.resolve(&mut done),
+            post_f16,
             pick: pick.resolve(&mut done),
             pick_terrain: pick_terrain.resolve(&mut done),
             pick_terrain_mask: pick_terrain_mask.resolve(&mut done),
@@ -14856,7 +14856,9 @@ impl Backend {
         };
         let ms = build.started.elapsed().as_millis() as u64;
         let current = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
-        let scene = (build.samples, build.gbuf, build.albedo, build.paths) == current && self.pipeline_build.is_none();
+        let scene = (build.samples, build.gbuf, build.albedo, build.paths) == current
+            && made.scene.post_f16 == self.shader_f16
+            && self.pipeline_build.is_none();
         if scene {
             self.pipelines = made.scene;
             self.impostors.set_pipelines(made.impostors);
@@ -15144,21 +15146,16 @@ impl Backend {
             self.glow.rebuild_pipelines(&self.device, &self.post_layout, f16);
             self.smaa
                 .rebuild_post_ldr(&self.device, [&self.post_layout, &self.bloom.post_layout], f16);
-            self.pipelines.post =
-                Self::make_post_pipeline(&self.device, [&self.post_layout, &self.bloom.post_layout], self.config.format, f16);
             self.sun_shafts = None;
             if let Some(rt) = &mut self.rt {
                 rt.set_shader_f16(&self.device, f16);
             }
-        } else if pipelines_dirty {
-            // Ensure an in-flight pipeline build that started before a `shader_f16`
-            // flip uses the current `post` precision.
-            self.pipelines.post = Self::make_post_pipeline(
-                &self.device,
-                [&self.post_layout, &self.bloom.post_layout],
-                self.config.format,
-                self.shader_f16,
-            );
+        }
+        // Both path-only and full scene builds can finish after a precision change.
+        if self.pipelines.post_f16 != f16 {
+            self.pipelines.post =
+                Self::make_post_pipeline(&self.device, [&self.post_layout, &self.bloom.post_layout], self.config.format, f16);
+            self.pipelines.post_f16 = f16;
         }
         if !s.rt_tuning.csm_cache {
             self.fallback_csm = None;
@@ -15415,8 +15412,7 @@ impl Backend {
             RtMade::Parts(parts) => {
                 log::info!("ray tracer: the effects turned on made in {spent} ms on a worker");
                 if let Some(rt) = &mut self.rt {
-                    rt.take(*parts);
-                    rt.set_shader_f16(&self.device, self.shader_f16);
+                    rt.take(&self.device, *parts);
                 }
             }
         }

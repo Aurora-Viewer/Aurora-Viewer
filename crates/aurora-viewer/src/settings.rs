@@ -6493,8 +6493,11 @@ mod tests {
         assert!(def.shader_f16);
         assert!(def.hover_pick_throttle);
 
-        // Older settings files without these keys inherit safe defaults.
-        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        // Version 61 only preserves unknown fields on save for newer files.
+        const _: () = assert!(SETTINGS_VERSION > 61);
+        let old: Settings = serde_json::from_str(r#"{"settings_version":61}"#).expect("older preferences");
+        let old = old.sanitized();
+        assert_eq!(old.settings_version, SETTINGS_VERSION);
         assert_eq!(
             (
                 old.rt_half_res_shadows,
@@ -6520,6 +6523,16 @@ mod tests {
             }"#,
         )
         .expect("custom preferences");
+        let bytes = custom.sanitized().saved_bytes().expect("saved preferences");
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["settings_version"], SETTINGS_VERSION);
+        // An older build knows the draw distance, but none of the new switches.
+        let loaded = serde_json::json!({"settings_version": 61, "draw_distance": 128});
+        let edited = serde_json::json!({"settings_version": 61, "draw_distance": 192});
+        let merged = crate::tolerant::merge_over_newer(&saved, edited, &loaded, &["settings_version".into()]);
+        let custom: Settings = serde_json::from_value(merged).expect("reloaded preferences");
+        assert_eq!(custom.settings_version, SETTINGS_VERSION);
+        assert_eq!(custom.draw_distance, 192.0);
         let rs = custom.render_settings();
         assert!(rs.rt_tuning.half_res_shadows);
         assert!(!rs.rt_tuning.checkerboard);

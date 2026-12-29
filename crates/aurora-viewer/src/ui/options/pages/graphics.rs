@@ -442,17 +442,17 @@ fn ray_tracing(cx: &mut Cx) {
             );
             cx.keywords("RT raytracing translucent hair occlusion").toggle(
                 tr!("ui-options-rt-translucent-shadows"),
-                tr!("ui-options-rt-translucent-shadows-help"),
+                tr!("ui-options-rt-translucent-lighting-help"),
                 &field!(rt_translucent_shadows),
             );
             cx.keywords("RT raytracing avatar skeleton BLAS pacing").toggle(
                 tr!("ui-options-rt-skeleton-pacing"),
-                tr!("ui-options-rt-skeleton-pacing-help"),
+                tr!("ui-options-rt-avatar-shadow-budget-help"),
                 &field!(rt_skeleton_pacing),
             );
             cx.keywords("RT raytracing CSM fallback shadow cache").toggle(
                 tr!("ui-options-rt-csm-cache"),
-                tr!("ui-options-rt-csm-cache-help"),
+                tr!("ui-options-rt-fallback-refresh-help"),
                 &field!(rt_csm_cache),
             );
         });
