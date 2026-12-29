@@ -53,6 +53,10 @@ const STILL_SPEED: f32 = 0.1;
 /// How much nearer than another, in metres, someone gets before their tag
 /// passes in front of the other's.
 const HOLD: f32 = 0.25;
+/// How far a tag's edges move, in points, before its place is worked out
+/// again: less than a screen shows. A plate's size is read back from where
+/// it was drawn, so its last digits change as it slides.
+const SAME: f32 = 0.05;
 
 /// A name tag on screen, where its avatar puts it.
 #[derive(Debug, Clone, PartialEq)]
@@ -220,6 +224,18 @@ struct Solved {
     places: Vec<Vec2>,
 }
 
+impl Item {
+    /// Whether it is where `other` was, to less than a screen shows.
+    fn same(&self, other: &Self) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() <= SAME;
+        let corners = |a: egui::Pos2, b: egui::Pos2| near(a.x, b.x) && near(a.y, b.y);
+        self.id == other.id
+            && corners(self.rect.min, other.rect.min)
+            && corners(self.rect.max, other.rect.max)
+            && near(self.height, other.height)
+    }
+}
+
 impl Declutter {
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -260,7 +276,9 @@ impl Declutter {
     /// `solve`, kept until one of its inputs changes: in a still crowd it
     /// would give the same places every frame.
     fn places(&mut self, items: &[Item], screen: Rect, o: &Options) -> &[Vec2] {
-        let same = |s: &Solved| s.screen == screen && s.options == *o && s.items == items;
+        let same = |s: &Solved| {
+            s.screen == screen && s.options == *o && s.items.len() == items.len() && s.items.iter().zip(items).all(|(a, b)| a.same(b))
+        };
         let solved = self.solved.take().filter(same).unwrap_or_else(|| Solved {
             items: items.to_vec(),
             screen,
@@ -576,6 +594,10 @@ mod tests {
             places[0] == mark
         };
         assert!(kept(&items, SCREEN, &OPTIONS));
+        // a plate's size, read back from where it was drawn: the last digits
+        let mut next = items.to_vec();
+        next[2].rect.max += vec2(0.0001, -0.0001);
+        assert!(kept(&next, SCREEN, &OPTIONS));
         // someone moves, a tag's text grows, a bubble opens under it
         for change in [
             tag(3, pos2(800.5, 400.0), NAME),
