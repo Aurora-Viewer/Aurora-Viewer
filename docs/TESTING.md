@@ -781,7 +781,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
@@ -1192,6 +1192,15 @@ demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
 `AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
 eight softboxes cost: their beams, 90° and not 40°, light more of the view.
 `softboxes` is those.)
+`bokeh` is a cloud of bokeh lights 6 m behind our avatar, as the type makes one of
+a new light; `bokeh-warm` a warm one, whose points go from red to gold,
+`bokeh-colors` of every colour, `bokeh-plain` all of its own amber, `bokeh-most`
+eight clouds of 150 points, the most there can be. With
+`AURORA_DEMO_DOF=1.2:3.3:90:bokeh=60` they are discs, of the points' own colour
+in front of a bright sky too, hidden behind the avatar; without it, small dots,
+and their page (`:panel`) says why. They are in the water and in a mirror, and light
+neither the ground nor the avatar. Best seen in the Avatar Studio's photo mode
+(`AURORA_DEMO_AVATAR_STUDIO=1`, captured at frame 960).
 `new` is a light as "Add light" gives it: just in front of the camera, 10 m from
 the subject at most, and with a reach that gets there (the log gives both).
 `new-3:panel`, `new-9:panel` and `new-40:panel` put the camera that far (in metres)
