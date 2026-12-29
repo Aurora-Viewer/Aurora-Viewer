@@ -3122,6 +3122,39 @@ mod tests {
         assert_eq!(run("sky"), ["Sky presets"]);
     }
 
+    /// The menu's search forgives a letter off on its second look; Command
+    /// Search, where Enter runs the best name, never guesses.
+    #[test]
+    fn a_letter_off_is_forgiven_in_a_menu_but_not_in_command_search() {
+        let p = crate::theme::Theme::default().palette();
+        let ran = |query: &str, command_search: bool| {
+            let ctx = egui::Context::default();
+            let key = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut ran = false;
+            for events in [vec![], vec![egui::Event::Text(query.to_owned())], vec![], vec![], vec![key]] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    searchable_with_prompt(ui, &p, "", command_search, |ui| {
+                        ran |= row(ui, &p, "", "Property lines", true, End::None, false).clicked();
+                    });
+                }));
+            }
+            ran
+        };
+        assert!(ran("property", false) && ran("property", true));
+        assert!(ran("proprty", false));
+        assert!(!ran("proprty", true));
+    }
+
     /// Only switches found: none is lit until the arrows light one, and
     /// Enter turns nothing off.
     #[test]
