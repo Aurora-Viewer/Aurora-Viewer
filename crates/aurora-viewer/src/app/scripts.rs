@@ -196,6 +196,9 @@ greet("Avatar")
 
 struct ScriptInfo {
     name: String,
+    /// The container the script lives in: its object's name, or its
+    /// inventory folder's, for the editor breadcrumb's first step.
+    container: String,
     handle: u64,
     owner: Uuid,
     asset: Uuid,
@@ -872,6 +875,7 @@ impl App {
             let (can_read, can_edit) = permissions(rules::held(inv, it), library, self.world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
+                container: inv.folders.get(&it.parent).map_or_else(String::new, |f| f.info.name.clone()),
                 handle: self.world.main_region.unwrap_or_default(),
                 owner: it.owner,
                 asset: it.asset_id,
@@ -901,6 +905,7 @@ impl App {
             let (can_read, can_edit) = task_permissions(mask, self.world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
+                container: self.build.props.get(&target.object).map_or_else(String::new, |p| p.name.clone()),
                 handle: object.key.region,
                 owner: it.owner_id,
                 asset: it.asset_id,
@@ -939,11 +944,13 @@ impl App {
             return;
         }
         let Some(info) = self.script_info(target) else { return };
+        let container = info.container.clone();
         let request = self
             .script_editors
             .open(target, info.name, info.can_read, info.can_edit, info.flags);
         if let Some(editor) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
             editor.inventory_owner = owner;
+            editor.container = container;
         }
         if let Some(request) = request {
             // an SLua script, or one that may become one: its keywords are

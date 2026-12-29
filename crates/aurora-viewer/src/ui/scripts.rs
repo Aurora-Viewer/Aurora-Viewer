@@ -116,6 +116,10 @@ pub struct Editor {
     /// Inventory list that opened this editor, if any.
     pub(crate) inventory_owner: Option<egui::Id>,
     pub name: String,
+    /// The container the script lives in (its object's name, or its
+    /// inventory folder's), set when it opens there; empty when
+    /// unknown, and the breadcrumb then starts at the script itself.
+    pub(crate) container: String,
     pub source: String,
     highlighter: syntax::Highlighter,
     colors: colors::State,
@@ -1044,7 +1048,7 @@ impl Editors {
                 self.documents
                     .iter()
                     .find(|e| e.target == *target)
-                    .is_none_or(|e| t.target != e.target || t.name != e.name || t.dirty != e.dirty())
+                    .is_none_or(|e| t.target != e.target || t.name != e.name || t.dirty != e.dirty() || t.lua != e.lua())
             });
         if stale {
             self.windows[wi].tab_infos = self.windows[wi]
@@ -1055,7 +1059,7 @@ impl Editors {
                         target: e.target,
                         name: e.name.clone(),
                         dirty: e.dirty(),
-                        object: !e.target.object.is_nil(),
+                        lua: e.lua(),
                     })
                 })
                 .collect();
@@ -1918,6 +1922,7 @@ impl Editors {
             target,
             inventory_owner: None,
             name,
+            container: String::new(),
             source: String::new(),
             highlighter: syntax::Highlighter::default(),
             colors: colors::State::new(format!("script_color_picker_{}_{}", target.object, target.item)),
@@ -6810,7 +6815,7 @@ print(\"bye\")"
             over_window: None,
             name: "Beta".into(),
             dirty: false,
-            object: false,
+            lua: false,
         });
         editors.resolve_tab_drop(&ctx);
         assert!(editors.drag_tab.is_none(), "the stale drag is dropped");

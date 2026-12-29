@@ -1319,7 +1319,9 @@ const PATH_SEP_W: f32 = 10.0;
 
 /// The caret-path row inside the bottom of the text editor frame
 /// (spanning full width under both the code and the minimap): the
-/// script's name, then the header of each block enclosing the caret
+/// container the script lives in (its object's or folder's name,
+/// when known), the script's name, then the header of each block
+/// enclosing the caret
 /// (the top-level function enclosing it for SLua), outermost first —
 /// plus, at the right end, the Source/Preprocessed switch and the
 /// read-only lock. The right controls are measured first; the path is
@@ -1415,12 +1417,20 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // while anything else shares the row).
     let name_text_w = measure(ui, &e.name);
     let name_step_w = |text_w: f32| 2.0 * PATH_PAD + 12.0 + 4.0 + text_w;
+    // The container step, when the script's home is known: it always
+    // shows (only the script name truncates), ahead of the name.
+    let container_text_w = measure(ui, &e.container);
+    let container_w = if e.container.is_empty() {
+        0.0
+    } else {
+        name_step_w(container_text_w)
+    };
     let step_text_ws: Vec<f32> = steps.iter().map(|step| measure(ui, &step.text)).collect();
     let chip_w = 2.0 * PATH_PAD + measure(ui, "…");
     let plan_total = |keep_from: usize, chip: bool, name_tw: f32| -> f32 {
-        let elements = 1 + usize::from(chip) + (steps.len() - keep_from);
+        let elements = usize::from(!e.container.is_empty()) + 1 + usize::from(chip) + (steps.len() - keep_from);
         let kept: f32 = step_text_ws[keep_from..].iter().map(|w| 2.0 * PATH_PAD + w).sum();
-        name_step_w(name_tw) + kept + if chip { chip_w } else { 0.0 } + PATH_SEP_W * elements.saturating_sub(1) as f32
+        container_w + name_step_w(name_tw) + kept + if chip { chip_w } else { 0.0 } + PATH_SEP_W * elements.saturating_sub(1) as f32
     };
     let mut planned: Option<(usize, bool, f32)> = None;
     for name_tw in [name_text_w, 48.0] {
@@ -1437,23 +1447,31 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     }
     let (keep_from, chip_shown, name_text_w) = planned.unwrap_or_else(|| {
         // Even the name at its least room and the chip do not fit:
-        // the name alone, cut to what there is.
-        let room = (path_avail - (2.0 * PATH_PAD + 12.0 + 4.0)).max(0.0);
+        // the container (if any) and the name alone, cut to what
+        // there is.
+        let room =
+            (path_avail - container_w - if e.container.is_empty() { 0.0 } else { PATH_SEP_W } - (2.0 * PATH_PAD + 12.0 + 4.0)).max(0.0);
         (steps.len(), false, room.min(48.0))
     });
 
-    // What is drawn, left to right: the name (never a jump target),
-    // the folded chip holding the dropped outer blocks, then each
-    // kept block. The innermost block reads lit, the rest muted.
+    // What is drawn, left to right: the container and the name (never
+    // jump targets), the folded chip holding the dropped outer blocks,
+    // then each kept block. The innermost block reads lit, the rest
+    // muted.
     enum Crumb {
+        Container,
         Name,
         Chip,
         Block,
     }
     let mut crumbs: Vec<(Crumb, f32, String, egui::Color32, Option<usize>)> = Vec::new();
-    let name_icon = if e.target.object.is_nil() { "folder-filled" } else { "cube" };
+    let container_icon = if e.target.object.is_nil() { "folder-filled" } else { "cube" };
+    let name_icon = if lua { "moon" } else { "file-code" };
     let name_tint = if e.running == Some(true) { p.teal } else { p.muted };
     let name_color = if steps.is_empty() { p.ink } else { p.muted };
+    if !e.container.is_empty() {
+        crumbs.push((Crumb::Container, container_w, e.container.clone(), p.muted, None));
+    }
     crumbs.push((Crumb::Name, name_step_w(name_text_w), e.name.clone(), name_color, None));
     if chip_shown {
         crumbs.push((Crumb::Chip, chip_w, "…".to_string(), p.muted, None));
@@ -1517,10 +1535,15 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         if at > 0 && at + 1 == crumbs_len {
             text_from -= PATH_SEP_W / 4.0;
         }
-        if matches!(crumb, Crumb::Name) {
-            crate::ui::sheet::icon_at(ui, name_icon, egui::pos2(text_from + 6.0, cy), 12.0, name_tint);
+        let crumb_icon = match crumb {
+            Crumb::Container => Some((container_icon, p.muted)),
+            Crumb::Name => Some((name_icon, name_tint)),
+            Crumb::Chip | Crumb::Block => None,
+        };
+        if let Some((icon, tint)) = crumb_icon {
+            crate::ui::sheet::icon_at(ui, icon, egui::pos2(text_from + 6.0, cy), 12.0, tint);
             text_from += 16.0;
-            if name_text_w < measure(ui, &e.name) - 0.5 {
+            if matches!(crumb, Crumb::Name) && name_text_w < measure(ui, &e.name) - 0.5 {
                 resp.clone().on_hover_text(text.clone());
             }
         }
@@ -1554,7 +1577,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                     jump_to = picked;
                 }
             }
-            Crumb::Name => {}
+            Crumb::Container | Crumb::Name => {}
         }
         x += width;
         if at + 1 < crumbs_len {
@@ -1663,9 +1686,9 @@ pub(super) struct TabInfo {
     pub(super) target: aurora_net::scripts::ScriptTarget,
     pub(super) name: String,
     pub(super) dirty: bool,
-    /// An object's script (its tab carries the cube glyph; an
-    /// inventory script carries the folder's).
-    pub(super) object: bool,
+    /// An SLua script (its tab carries the moon glyph; an LSL
+    /// script carries the code file's).
+    pub(super) lua: bool,
 }
 
 /// Everything the document tab bar keeps between frames, owned by
@@ -1781,7 +1804,7 @@ pub(super) struct TabDrag {
     pub(super) over_window: Option<usize>,
     pub(super) name: String,
     pub(super) dirty: bool,
-    pub(super) object: bool,
+    pub(super) lua: bool,
 }
 
 fn tab_icon(painter: &egui::Painter, name: &str, fallback: &str, center: egui::Pos2, size: f32, color: egui::Color32) {
@@ -1866,8 +1889,8 @@ fn paint_document_tab(
     }
     tab_icon(
         painter,
-        if e.object { "cube" } else { "folder-filled" },
-        if e.object { "▦" } else { "▤" },
+        if e.lua { "moon" } else { "file-code" },
+        if e.lua { "☾" } else { "▤" },
         egui::pos2(left + 6.0, rect.center().y),
         12.0,
         p.muted,
@@ -1952,8 +1975,8 @@ pub(super) fn paint_tab_drag_preview(
     }
     tab_icon(
         &painter,
-        if d.object { "cube" } else { "folder-filled" },
-        if d.object { "▦" } else { "▤" },
+        if d.lua { "moon" } else { "file-code" },
+        if d.lua { "☾" } else { "▤" },
         egui::pos2(left + 6.0, rect.center().y),
         12.0,
         p.muted,
@@ -2180,10 +2203,10 @@ pub(super) fn document_tabs(
             hovered = resp.hovered();
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, e.name.clone()));
             if collides[index] {
-                let kind: &str = if e.object {
-                    aurora_i18n::tr!("script-tab-kind-object")
+                let kind: &str = if e.lua {
+                    aurora_i18n::tr!("script-tab-kind-lua")
                 } else {
-                    aurora_i18n::tr!("script-tab-kind-inventory")
+                    aurora_i18n::tr!("script-tab-kind-lsl")
                 };
                 resp = resp.on_hover_text(aurora_i18n::tr!("script-tab-kind-name", name = e.name.as_str(), kind = kind));
             } else if truncated[index] {
@@ -2235,7 +2258,7 @@ pub(super) fn document_tabs(
                     over_window: Some(group),
                     name: e.name.clone(),
                     dirty: e.dirty,
-                    object: e.object,
+                    lua: e.lua,
                 });
                 if !sel && pick.is_none() {
                     pick = Some(TabPick::Select(e.target));
@@ -2331,10 +2354,10 @@ pub(super) fn document_tabs(
                     hovered = resp.hovered();
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, e.name.clone()));
                     if collides[d.from] {
-                        let kind: &str = if e.object {
-                            aurora_i18n::tr!("script-tab-kind-object")
+                        let kind: &str = if e.lua {
+                            aurora_i18n::tr!("script-tab-kind-lua")
                         } else {
-                            aurora_i18n::tr!("script-tab-kind-inventory")
+                            aurora_i18n::tr!("script-tab-kind-lsl")
                         };
                         resp.on_hover_text(aurora_i18n::tr!("script-tab-kind-name", name = e.name.as_str(), kind = kind));
                     } else if truncated[d.from] {
@@ -2359,7 +2382,7 @@ pub(super) fn document_tabs(
                     target: d.target,
                     name: d.name.clone(),
                     dirty: d.dirty,
-                    object: d.object,
+                    lua: d.lua,
                 };
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(pointer.x - d.grab_dx, pointer.y - d.grab_dy),
@@ -2452,7 +2475,7 @@ pub(super) fn document_tabs(
             let query = state.tab_search.to_lowercase();
             crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for tab in tabs.iter().filter(|tab| tab.name.to_lowercase().contains(&query)) {
-                    let icon = if tab.object { "cube" } else { "folder-filled" };
+                    let icon = if tab.lua { "moon" } else { "file-code" };
                     if menu::item(ui, p, icon, &tab.name) {
                         pick = Some(TabPick::Select(tab.target));
                         ui.close();
@@ -6550,6 +6573,38 @@ mod tests {
         let (_, color) = path_text(&output.shapes, "state_entry()", row).expect("the function on its own line shows");
         assert_eq!(color, p.violet_light, "it is the active step");
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn path_row_leads_with_the_container_name() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n";
+        let mut e = path_editor("Door script", source, aurora_net::scripts::CompileTarget::Mono);
+        e.container = "Front Door".into();
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_container");
+        let size = Vec2::new(800.0, 600.0);
+        let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        warmup.textures_delta.clear();
+        let caret = line_start(source, 4) + 10;
+        editing::select(&ctx, id, caret..caret, true);
+        let mut output = None;
+        for _ in 0..3 {
+            let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.expect("frames");
+        let row = e.tools.path_rect.expect("the path row shows");
+        let (container_pos, _) = path_text(&output.shapes, "Front Door", row).expect("the container shows");
+        let (name_pos, _) = path_text(&output.shapes, "Door script", row).expect("the script name shows");
+        assert!(container_pos.x < name_pos.x, "the container leads the path");
     }
 
     #[test]
