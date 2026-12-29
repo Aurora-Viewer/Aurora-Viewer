@@ -57,9 +57,10 @@ usually without a port. Use it exactly as the grid gives it:
 
 - `https://` with the plain port (`https://<host>:8002/`) never works: that
   port does not speak https. When it answers without encryption, the viewer
-  stops and says so, and nothing is sent. Retrieve puts back the login the grid
-  publishes; if "Grid address" has the same `https://` mistake, correct it to
-  `http://` first, or Retrieve cannot reach the grid.
+  stops and says so, and nothing is sent. When the grid publishes an `http://`
+  login on that same host and port, Retrieve puts it back; if "Grid address" has
+  the same `https://` mistake, correct it to `http://` first, or Retrieve cannot
+  reach the grid.
 - An `https://` login URI you typed yourself, on the grid's own host, stays
   when you retrieve that grid's details again, even if it publishes only its
   `http://` one (Firestorm takes the published one).
