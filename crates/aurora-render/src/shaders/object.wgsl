@@ -5165,6 +5165,51 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     return a;
 }
 
+// The light the face is here, into the mask the discs of the lens are drawn from
+// (bokeh.wgsl). Only the faces that are lights are drawn (glowing, full bright,
+// emissive, of a light prim: `DrawLists::lens_lights`). Red: how much of one it
+// is, by what its texture lets through. Green, of an emissive one: how bright its
+// own light is, since the sun on its edge is no light of its own. Blue, 1 over its
+// distance along the view (m), which the lens focuses by: the depth of the image
+// does not tell, a lamp of blended glass writes none and would be as far as what is
+// behind it. Alpha, the same for a faint one in place of the blue: a lamp seen
+// through it is where it is itself. (The nearest of each: `Max`.)
+@fragment
+fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) { discard; }
+    portal_clip(rec, in.world_pos);
+    if (edge_out(in.record, in.clip.xy)) { discard; }
+    let blended = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u;
+    if (!blended) {
+        lod_fade_clip(rec, in.clip.xy);
+    }
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    let base = sample_tex(rec.tex.x, in.uv);
+    let alpha = base.a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < mask_cutoff(rec)) { discard; }
+    let through = select(1.0, alpha, blended);
+    var light = vec2<f32>(through, 0.0);
+    if (rec.emissive.w <= 0.0 && (rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
+        // (a lamp post of one material shines by its bulb alone)
+        var own = vec3<f32>(-1.0);
+        if ((rec.flags.x & FLAG_PBR) != 0u) {
+            if (rec.legacy.w >= 0.0 && any(rec.emissive.rgb > vec3<f32>(0.0))) {
+                own = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb) * through;
+            }
+        } else if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
+            own = srgb_to_linear(base.rgb * rec.base_color.rgb) * base.a;
+        }
+        let most = max(own.r, max(own.g, own.b));
+        if (most >= 0.0) {
+            light = vec2<f32>(0.0, most);
+        }
+    }
+    if (light.x + light.y <= 0.0) { discard; }
+    let solid = through >= 0.5;
+    return vec4<f32>(light, select(0.0, in.clip.w, solid), select(in.clip.w, 0.0, solid));
+}
+
 // Debug overlays ("Show transparency", wireframe): one flat
 // translucent color per pipeline.
 override debug_r: f32 = 1.0;

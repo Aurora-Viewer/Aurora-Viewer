@@ -14939,6 +14939,7 @@ impl App {
                 let far = self.far_drawn.as_ref().filter(|_| self.far_terrain_shown(studio_view.is_some()));
                 self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
+                self.scene.lens_lights = self.lens_draws_discs();
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones

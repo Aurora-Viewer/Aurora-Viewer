@@ -171,6 +171,7 @@ pub const AUTHORS: &[&str] = &[
     "WolfGang Senizen",
     "Wolfspirit Magic",
     "Xenhat Liamano",
+    "Zanibar",
     "Zi Ree",
     "Zwagoth Klaar",
 ];
