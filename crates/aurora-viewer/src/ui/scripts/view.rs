@@ -689,6 +689,9 @@ pub(super) fn body(
     p: &Palette,
     e: &mut Editor,
     id: Id,
+    mut other: Option<&mut Editor>,
+    other_id: Option<Id>,
+    mut split: Option<&mut SplitState>,
     settings: &mut ScriptSettings,
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
@@ -797,7 +800,86 @@ pub(super) fn body(
     if console.open {
         ui.spacing_mut().item_spacing.y = 0.0;
     }
-    source(ui, p, e, id, settings, height, &prefs.search, !tabs.is_empty());
+    // The source, once per pane when this window is split: the tab
+    // bar above and the console and status bar below render once, for
+    // the active pane's document (`e`); the other pane is `other`.
+    // Too narrow for both panes' minimum widths, only the active pane
+    // renders, at full width, and the split record is kept.
+    const SPLIT_MIN_W: f32 = 200.0;
+    const DIVIDER_W: f32 = 8.0;
+    let right_active = split.as_ref().is_some_and(|s| s.right_active);
+    let total_w = ui.available_width();
+    let panes = if total_w >= 2.0 * SPLIT_MIN_W + DIVIDER_W {
+        match (split.as_mut(), other.as_deref_mut()) {
+            (Some(split_state), Some(other_e)) => Some((split_state, other_e)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some((split_state, other_e)) = panes {
+        if !view_switch_applies(other_e, settings) {
+            other_e.tools.processed = false;
+        }
+        let avail = total_w - DIVIDER_W;
+        let min_ratio = SPLIT_MIN_W / avail;
+        split_state.ratio = split_state.ratio.clamp(min_ratio, 1.0 - min_ratio);
+        let left_w = avail * split_state.ratio;
+        let panes_left = ui.cursor().min.x;
+        let (left_e, right_e): (&mut Editor, &mut Editor) = if right_active { (other_e, &mut *e) } else { (&mut *e, other_e) };
+        let (left_id, right_id) = if right_active {
+            (other_id.expect("split pane id"), id)
+        } else {
+            (id, other_id.expect("split pane id"))
+        };
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(Vec2::new(left_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                source(ui, p, left_e, left_id, settings, height, &prefs.search, !tabs.is_empty());
+            });
+            let (divider_rect, resp) = ui.allocate_exact_size(Vec2::new(DIVIDER_W, height), egui::Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let mid = divider_rect.center().x;
+            let stroke = if resp.hovered() || resp.dragged() {
+                egui::Stroke::new(1.0, p.violet_light)
+            } else {
+                surface_stroke(p)
+            };
+            ui.painter().line_segment(
+                [egui::pos2(mid, divider_rect.top()), egui::pos2(mid, divider_rect.bottom())],
+                stroke,
+            );
+            if resp.dragged()
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                split_state.ratio = ((pointer.x - panes_left) / avail).clamp(min_ratio, 1.0 - min_ratio);
+            }
+            ui.allocate_ui_with_layout(Vec2::new(avail - left_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                source(ui, p, right_e, right_id, settings, height, &prefs.search, !tabs.is_empty());
+            });
+        });
+        if !ui.is_sizing_pass()
+            && let Some(other_e) = other.as_deref_mut()
+            && other_e.loaded
+            && other_e.can_read
+        {
+            let lua = other_e.lua();
+            let shown = if other_e.tools.processed {
+                &other_e.tools.processed_source
+            } else {
+                &other_e.source
+            };
+            other_e.tools.live_diagnostics.update(shown, lua, other_e.tools.processed, &ctx);
+        }
+    } else {
+        if let Some(other_e) = other.as_deref_mut() {
+            // Not rendered this frame: its old rect must not answer a drop.
+            other_e.tools.source_rect = None;
+        }
+        source(ui, p, e, id, settings, height, &prefs.search, !tabs.is_empty());
+    }
     if !ui.is_sizing_pass() && e.loaded && e.can_read {
         let lua = e.lua();
         let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
@@ -805,9 +887,14 @@ pub(super) fn body(
     }
     // The source frame paints after the tabs. Erase only its top stroke
     // inside the visible selected tab, leaving both tab side strokes intact.
+    let seam_rect = if right_active {
+        other.as_ref().and_then(|o| o.tools.source_rect)
+    } else {
+        e.tools.source_rect
+    };
     if !tabs.is_empty()
         && drag.is_none()
-        && let (Some(target), Some(view), Some(source)) = (selected, tabs_state.viewport, e.tools.source_rect)
+        && let (Some(target), Some(view), Some(source)) = (selected, tabs_state.viewport, seam_rect)
         && let Some(tab) = tabs_state.rects.get(target)
     {
         let left = (tab.left() + 1.0).max(view.left()).max(source.left() + 1.0);
@@ -1604,6 +1691,31 @@ pub(super) struct TabBarState {
     widths: std::collections::HashMap<aurora_net::scripts::ScriptTarget, (String, bool, egui::FontId, f32)>,
 }
 
+/// One window's split view: two documents side by side in the one
+/// window, the left pane being the window's selected tab and this
+/// record's document the right pane's. Session state only, never
+/// persisted: the tab list stays the single source of truth, so a
+/// split is a view assignment and close/dirty handling is untouched.
+pub(super) struct SplitState {
+    /// The document the right pane shows.
+    pub(super) right: aurora_net::scripts::ScriptTarget,
+    /// The left pane's share of the two panes' combined width.
+    pub(super) ratio: f32,
+    /// Whether the right pane is the active one (its document takes
+    /// tab loads, the console, the status bar and the search).
+    pub(super) right_active: bool,
+}
+
+impl SplitState {
+    pub(super) fn new(right: aurora_net::scripts::ScriptTarget) -> Self {
+        Self {
+            right,
+            ratio: 0.5,
+            right_active: true,
+        }
+    }
+}
+
 /// The output console panel's retained state, kept by the editors
 /// and drawn by every editor window: folded or open, the line filter,
 /// whether every object's lines show or only the shown script's
@@ -1778,7 +1890,13 @@ fn paint_document_tab(
 /// clipped to its window. The bar under the pointer paints its own
 /// preview at the pointer; this covers everywhere else, so the tab
 /// never vanishes mid-drag.
-pub(super) fn paint_tab_drag_preview(ctx: &egui::Context, p: &Palette, d: &TabDrag, panel_fill: egui::Color32) {
+pub(super) fn paint_tab_drag_preview(
+    ctx: &egui::Context,
+    p: &Palette,
+    d: &TabDrag,
+    panel_fill: egui::Color32,
+    targets: &[(Option<egui::Rect>, Option<egui::Rect>)],
+) {
     let Some(pointer) = ctx.input(|i| i.pointer.interact_pos()) else {
         return;
     };
@@ -1790,6 +1908,31 @@ pub(super) fn paint_tab_drag_preview(ctx: &egui::Context, p: &Palette, d: &TabDr
         egui::Order::Foreground,
         egui::Id::unique("script_tab_drag_preview"),
     ));
+    // The pane half the drop would land on, lit under the carried tab.
+    for &(left, right) in targets {
+        let highlight = match right {
+            Some(right) if right.contains(pointer) => Some(right),
+            _ if left.is_some_and(|left| left.contains(pointer)) => {
+                let left = left.expect("checked above");
+                Some(match right {
+                    Some(_) => left,
+                    None => {
+                        let mid = left.center().x;
+                        if pointer.x >= mid {
+                            egui::Rect::from_min_max(egui::pos2(mid, left.top()), left.max)
+                        } else {
+                            egui::Rect::from_min_max(left.min, egui::pos2(mid, left.bottom()))
+                        }
+                    }
+                })
+            }
+            _ => None,
+        };
+        if let Some(rect) = highlight {
+            painter.rect_filled(rect, 0.0, p.raised.gamma_multiply(0.35));
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, p.violet_light), egui::StrokeKind::Inside);
+        }
+    }
     let radius = ctx.global_style().visuals.window_corner_radius;
     let mut top_radius = radius;
     top_radius.sw = 0;
@@ -6123,6 +6266,9 @@ mod tests {
             p,
             e,
             id,
+            None,
+            None,
+            None,
             settings,
             prefs,
             actions,
@@ -6170,6 +6316,9 @@ mod tests {
                     p,
                     e,
                     id,
+                    None,
+                    None,
+                    None,
                     settings,
                     prefs,
                     &mut actions,
