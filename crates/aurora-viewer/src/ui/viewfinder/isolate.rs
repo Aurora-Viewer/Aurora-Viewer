@@ -6,10 +6,10 @@
 //! it (`app::photo_isolate`). The rule is `snapshot::isolate`.
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, side_panel, widgets};
+use super::{Frame, Out, Viewfinder, dock_left, icon, keep_keys, side_panel, widgets};
 use crate::snapshot::isolate::Mode;
 use crate::theme::Palette;
-use egui::{Align2, Id, Order, Pos2, Rect, Sense, Vec2};
+use egui::{Id, Order, Pos2, Rect, Sense, Vec2};
 
 /// What the panel and the choosing ask of the app.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +188,7 @@ impl Viewfinder {
         if !f.isolation.picking {
             return;
         }
+        let mut hovered_at = None;
         egui::Area::new(Id::unique("vf_isolate_pick"))
             .order(Order::Middle)
             .fade_in(false)
@@ -206,23 +207,11 @@ impl Viewfinder {
                 if resp.clicked() && rect.contains(at) {
                     out.push(Out::Isolate(Isolate::Click(at)));
                 }
-                if let Some((name, chosen)) = &f.isolate_hover {
-                    let removing = if f.isolation.mode == Mode::Excluded { !*chosen } else { *chosen };
-                    let text = if removing {
-                        aurora_i18n::tr!("photo-isolate-hover-remove", name = name.as_str())
-                    } else {
-                        aurora_i18n::tr!("photo-isolate-hover-add", name = name.as_str())
-                    };
-                    shadow_text(
-                        ui.painter(),
-                        p,
-                        at + Vec2::new(16.0, 14.0),
-                        Align2::LEFT_TOP,
-                        &text,
-                        bold(ctx, 13.0),
-                        if removing { p.danger } else { p.ink },
-                    );
-                }
+                hovered_at = Some(at);
             });
+        if let (Some(at), Some((name, chosen))) = (hovered_at, &f.isolate_hover) {
+            let removing = if f.isolation.mode == Mode::Excluded { !*chosen } else { *chosen };
+            crate::ui::director::isolate_hover_tip(ctx, p, at, frame, name, removing);
+        }
     }
 }
