@@ -11,6 +11,7 @@ consumer's own DLL.
    way with dullahan_host.exe back.
  - setOnRenderProcessGoneCallback(..) says that a page has no process any more,
    or never got one.
+ - init() keeps the sign-in methods with a typed name and password only.
  - The application of the sub-processes moves from dullahan_host.cpp to
    dullahan_host_app.h, unchanged but for its name.
 
@@ -210,7 +211,7 @@ index cac7952..d0ae25f 100644
          std::function<void(const unsigned char*, int, int, int, int)> mOnPageChangedCallbackFunc;
          std::function<void(const std::string)> mOnStatusMessageCallbackFunc;
 diff --git a/src/dullahan_impl.cpp b/src/dullahan_impl.cpp
-index bdd938f..9cf72f4 100644
+index bdd938f..655c55c 100644
 --- a/src/dullahan_impl.cpp
 +++ b/src/dullahan_impl.cpp
 @@ -241,31 +241,44 @@ bool dullahan_impl::initCEF(dullahan::dullahan_settings& user_settings)
@@ -278,7 +279,7 @@ index bdd938f..9cf72f4 100644
  #elif __APPLE__
      NSString* appBundlePath = [[NSBundle mainBundle] bundlePath];
      CefString(&settings.browser_subprocess_path) =
-@@ -420,7 +433,11 @@ bool dullahan_impl::initCEF(dullahan::dullahan_settings& user_settings)
+@@ -420,12 +433,40 @@ bool dullahan_impl::initCEF(dullahan::dullahan_settings& user_settings)
  	}
  
      // initiaize CEF
@@ -290,6 +291,50 @@ index bdd938f..9cf72f4 100644
      return result;
  }
  
+ 
+ 
++#ifdef WIN32
++// Leaves a site or a proxy that asks for a sign-in the methods with a typed name and password only,
++// the ones the consumer can answer. Returns whether the browser says so afterwards
++static bool offerTypedPasswordsOnly()
++{
++    const CefString name("auth.schemes");
++    const CefString schemes("basic,digest");
++    CefRefPtr<CefPreferenceManager> preferences = CefPreferenceManager::GetGlobalPreferenceManager();
++    if (!preferences || !preferences->HasPreference(name))
++    {
++        return false;
++    }
++    CefRefPtr<CefValue> value = CefValue::Create();
++    value->SetString(schemes);
++    CefString error;
++    if (!preferences->SetPreference(name, value, error))
++    {
++        return false;
++    }
++    value = preferences->GetPreference(name);
++    return value && value->GetType() == VTYPE_STRING && value->GetString() == schemes;
++}
++#endif
++
+ bool dullahan_impl::init(dullahan::dullahan_settings& user_settings)
+ {
+     DLNOUT("dullahan_impl::init()");
+@@ -437,6 +478,14 @@ bool dullahan_impl::init(dullahan::dullahan_settings& user_settings)
+         return false;
+     }
+ 
++#ifdef WIN32
++    // before the first page, or none is shown
++    if (!offerTypedPasswordsOnly())
++    {
++        return false;
++    }
++#endif
++
+     CefBrowserSettings browser_settings;
+     browser_settings.windowless_frame_rate = user_settings.frame_rate;
+     browser_settings.webgl = user_settings.webgl_enabled ? STATE_ENABLED : STATE_DISABLED;
 diff --git a/src/dullahan_impl.h b/src/dullahan_impl.h
 index 4a3b735..c22ca63 100644
 --- a/src/dullahan_impl.h

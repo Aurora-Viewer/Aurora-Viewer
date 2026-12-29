@@ -40,6 +40,10 @@ impl App {
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
             }
+            Action::ShowMenus(on) => {
+                self.settings.command_search_menus = on;
+                self.settings.save();
+            }
             // the exit dialog, where Enter then logs out as was chosen
             Action::LogOut => {
                 self.request_exit();

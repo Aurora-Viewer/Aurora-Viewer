@@ -3178,12 +3178,13 @@ mod tests {
             h.frame(Vec::new());
         }
         let window = h.st.windows[0].id;
-        h.ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique(format!("inventory_{window}")).with("place_pos"),
-                egui::pos2(30.0, 50.0),
-            )
-        });
+        // tall enough for every row: the object is the last one in some languages
+        super::super::super::widgets::place_floater(
+            &h.ctx,
+            &format!("inventory_{window}"),
+            egui::pos2(30.0, 50.0),
+            egui::vec2(420.0, 900.0),
+        );
         for _ in 0..4 {
             h.frame(Vec::new());
         }

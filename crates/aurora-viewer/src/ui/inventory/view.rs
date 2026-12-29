@@ -2717,8 +2717,10 @@ mod tests {
         jacket.inv_type = 18;
         inv.add_items(vec![jacket, item(21, id(2), "Spare Jacket", 100)]);
         facts.worn.insert(id(20));
-        let worn = aurora_i18n::tr!("common-worn").to_lowercase();
-        let text = format!("\"({worn})\"");
+        // the first word of the label: quotes find a whole word, and some
+        // languages write "worn" in two
+        let worn = format!("({})", aurora_i18n::tr!("common-worn").to_lowercase());
+        let text = format!("\"{}\"", worn.split_whitespace().next().expect("a word"));
         let quick = search_text(&inv, &facts, SearchField::Name, &text);
         assert_eq!(quick, [id(20)]);
         let filters = Filters {
