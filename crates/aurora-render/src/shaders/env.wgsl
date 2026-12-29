@@ -1637,8 +1637,10 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
 // it, one of them can be the bare sky, which the water then took for seabed
 // and laid no fog over: a dotted line of bright pixels along the region's
 // edge. There one pixel is read, a step from the edge on the depth's own
-// side, since with multisampling the edge's own pixel holds both.
-fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+// side, since with multisampling the edge's own pixel holds both. What stands
+// in front of the water (nearer than `surface`, the water's own depth) is not
+// stepped to: its color would show in the water beside it.
+fn water_scene_under(uv: vec2<f32>, depth: f32, surface: f32) -> vec3<f32> {
     // (the same four the filter mixes)
     let four = textureGather(depth_tex, point_clamp, uv) > vec4<f32>(0.0);
     if (all(four == vec4<bool>(depth > 0.0))) {
@@ -1651,13 +1653,14 @@ fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     for (var i = 0; i < 9; i++) {
         let way = vec2<i32>(i % 3, i / 3) - vec2<i32>(1);
         let beside = textureLoad(depth_tex, clamp(own + way, vec2<i32>(0), last), 0);
-        if ((beside > 0.0) == (depth > 0.0)) {
+        if ((beside > 0.0) == (depth > 0.0) && beside <= surface) {
             inward += vec2<f32>(way);
         }
     }
     let far = max(max(abs(inward.x), abs(inward.y)), 1.0);
     var from_px = clamp(own + vec2<i32>(round(inward / far)), vec2<i32>(0), last);
-    if ((textureLoad(depth_tex, from_px, 0) > 0.0) != (depth > 0.0)) {
+    let there = textureLoad(depth_tex, from_px, 0);
+    if ((there > 0.0) != (depth > 0.0) || there > surface) {
         from_px = own; // (a thing a pixel wide: the step would leave it)
     }
     return textureLoad(scene_tex, from_px, 0).rgb;
@@ -2246,7 +2249,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         d1 = d0;
         ref_pos = frame.camera_pos.xyz + view_vec * refr_dist;
     }
-    var fb = water_scene_under(distort2, d1);
+    var fb = water_scene_under(distort2, d1, in.clip.z);
     // Fog of the water volume between the surface and the refracted point.
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
