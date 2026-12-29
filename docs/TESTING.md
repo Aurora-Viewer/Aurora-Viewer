@@ -7098,7 +7098,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass`, `lamps` or `colours` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
-| `AURORA_DEMO_NEON_MIRROR=1` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections) |
+| `AURORA_DEMO_NEON_MIRROR=1\|tilted` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections); `tilted`: turned and leant a few degrees |
 | `AURORA_DEMO_NEON_PROBE=0` | With `AURORA_DEMO_NEON_ROOM`: the room without its reflection probe |
 | `AURORA_DEMO_NEON_LIFT=<metres>` | With `AURORA_DEMO_NEON_ROOM`: the room that much higher, 0 to 4000 (a skybox) |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
@@ -19226,7 +19226,8 @@ What the inventory must show with these scenarios:
   from the traced pixels of the same facing as well as the same depth).
 - **`AURORA_DEMO_NEON_MIRROR=1`** (with `AURORA_DEMO_NEON_ROOM`): a flat
   metal panel 2.4 m a side on the room's south wall, metallic 1 and
-  roughness 0. Best seen with
+  roughness 0 (`tilted`: a few degrees off the wall, so that the G-buffer
+  rounds its normal). Best seen with
   `AURORA_DEMO_NEON_ROOM=colours` (walled up and without its neons, a red
   globe lamp and a blue one before the east wall),
   `AURORA_DEMO_NEON_LOOK=335`, `AURORA_DEMO_SKY=midday`,

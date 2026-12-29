@@ -1716,13 +1716,23 @@ fn env_roughness(m: Material) -> f32 {
 // taken out that far beside where it was given, which left pale lines.
 struct TracedView { at: vec3<f32>, v: vec3<f32>, n: vec3<f32> }
 
+// `n` as the G-buffer gives it back: a normal along no axis is rounded there,
+// and a mirror doubles what it is off by. At the Standard precision (8 bits)
+// the shading keeps the finer normal: its lamps' highlights would step too.
+fn held_normal(n: vec3<f32>) -> vec3<f32> {
+    let e = oct_encode(normalize(n));
+    if ((frame_light_mode_w() & GBUF_FLOAT) != 0u) {
+        return oct_decode(unpack2x16float(pack2x16float(e)));
+    }
+    return oct_decode(unpack2x16unorm(pack2x16unorm(e)));
+}
+
 fn seen_as_traced(m: Material, clip: vec4<f32>, world_pos: vec3<f32>) -> TracedView {
     if (!traced_mode(TRACED_REFLECTIONS) || m.own_roughness > 0.6) {
         return TracedView(world_pos, normalize(frame.camera_pos.xyz - world_pos), m.n);
     }
     let away = view_ray_to(clip.xy, clip.z);
-    let n = oct_decode(unpack2x16float(pack2x16float(oct_encode(normalize(m.n)))));
-    return TracedView(frame.camera_pos.xyz + away, -normalize(away), n);
+    return TracedView(frame.camera_pos.xyz + away, -normalize(away), held_normal(m.n));
 }
 
 // The normal that moves a fragment's shadow lookup off its surface. The

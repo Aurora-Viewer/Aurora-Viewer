@@ -17773,6 +17773,10 @@ impl Backend {
             && self.rt.as_ref().is_some_and(|rt| rt.reflects())
         {
             main.light_sets.mode[3] |= 0x4000;
+            // (common.wgsl GBUF_FLOAT)
+            if self.targets.gbuf.as_ref().is_some_and(|g| g.texture().format() == HDR_FORMAT) {
+                main.light_sets.mode[3] |= 0x40000;
+            }
         }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
@@ -27882,6 +27886,14 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(traced.contains("let away = view_ray_to(in.clip.xy, d);"));
         let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
         assert!(object.contains("let away = view_ray_to(clip.xy, clip.z);"));
+        // and the normal as the G-buffer holds it, in each of its formats
+        assert!(object.contains("-normalize(away), held_normal(m.n));"));
+        assert!(object.contains("return oct_decode(unpack2x16unorm(pack2x16unorm(e)));"));
+        assert_eq!(
+            (gbuf_format(true, true), gbuf_format(true, false)),
+            (wgpu::TextureFormat::Rgba16Unorm, HDR_FORMAT)
+        );
+        assert!(common.contains("const GBUF_FLOAT: u32 = 0x40000u;"));
         for shading in ["ll_classic_pbr", "shade_pbr"] {
             let call = format!("col = {shading}(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at,");
             assert!(

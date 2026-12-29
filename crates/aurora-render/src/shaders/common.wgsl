@@ -2264,6 +2264,9 @@ const GRAIN_OWN_OFF: u32 = 0x10000u;
 // which works it out again from the G-buffer's roughness (object.wgsl
 // `env_roughness`)
 const TRACED_REFLECTIONS: u32 = 0x4000u;
+// with it: the G-buffer holds 16-bit floats, on a device without 16
+// normalized bits (renderer.rs `gbuf_format`; object.wgsl `held_normal`)
+const GBUF_FLOAT: u32 = 0x40000u;
 // the traced bounce and the light the probes hold of it: the larger of the
 // two, not their sum (`ambient_with_bounce`, RtTuning::larger_bounce)
 const TRACED_LARGER: u32 = 0x20000u;

@@ -49,7 +49,8 @@
 //! avatar faces the east wall, the rods to its left, one, two and five
 //! pixels wide from there.
 //!
-//! AURORA_DEMO_NEON_MIRROR=1 hangs, in any of them, a flat polished metal
+//! AURORA_DEMO_NEON_MIRROR=1 hangs, in any of them (tilted: a few degrees off
+//! the wall), a flat polished metal
 //! panel on the south wall, a resident's mirror: it must show the room as
 //! light as the room is, nothing of the sky outside and no outline of what
 //! hides the reflected wall from the camera.
@@ -221,10 +222,32 @@ fn glitter() -> bool {
     glitter_variant().is_some()
 }
 
-/// AURORA_DEMO_NEON_MIRROR=1, in the room.
-fn mirror() -> bool {
-    static MIRROR: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| enabled() && std::env::var("AURORA_DEMO_NEON_MIRROR").is_ok_and(|v| v.trim() == "1"));
+/// The mirror of AURORA_DEMO_NEON_MIRROR.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mirror {
+    /// `1`: flat against the south wall.
+    Straight,
+    /// `tilted`: turned and leant a few degrees. Its normal is along no axis,
+    /// so the G-buffer rounds it, where a straight one's is held exactly.
+    Tilted,
+}
+
+fn mirror_of(value: &str) -> Option<Mirror> {
+    match value.trim() {
+        "1" => Some(Mirror::Straight),
+        "tilted" => Some(Mirror::Tilted),
+        _ => None,
+    }
+}
+
+/// AURORA_DEMO_NEON_MIRROR, in the room.
+fn mirror() -> Option<Mirror> {
+    static MIRROR: std::sync::LazyLock<Option<Mirror>> = std::sync::LazyLock::new(|| {
+        std::env::var("AURORA_DEMO_NEON_MIRROR")
+            .ok()
+            .filter(|_| enabled())
+            .and_then(|v| mirror_of(&v))
+    });
     *MIRROR
 }
 
@@ -243,7 +266,7 @@ pub fn count() -> u32 {
     } else {
         0
     };
-    COUNT + lamps + if glitter() { GLITTER_COUNT } else { 0 } + u32::from(mirror())
+    COUNT + lamps + if glitter() { GLITTER_COUNT } else { 0 } + u32::from(mirror().is_some())
 }
 
 /// The room's floor level: a metre over the ground at its center, clear of
@@ -549,8 +572,8 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
         objects.extend(glitter_objects(next));
         next += GLITTER_COUNT;
     }
-    if mirror() {
-        objects.push(mirror_object(next));
+    if let Some(mirror) = mirror() {
+        objects.push(mirror_object(next, mirror));
     }
     // (made here, with the demo's world and before its first frame:
     // demo.rs `events`, from the app's start)
@@ -562,11 +585,15 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
 
 /// AURORA_DEMO_NEON_MIRROR: the panel on the south wall, far enough from the
 /// start for the wall it mirrors to be straight in view too.
-fn mirror_object(id: u32) -> ObjectUpdate {
+fn mirror_object(id: u32, mirror: Mirror) -> ObjectUpdate {
+    let (from_wall, turn) = match mirror {
+        Mirror::Straight => (0.13, Quat::IDENTITY),
+        Mirror::Tilted => (0.45, Quat::from_rotation_z(0.13) * Quat::from_rotation_x(0.07)),
+    };
     prim(
         id,
-        at(1.7, -WIDTH * 0.5 + 0.13, 1.5),
-        Quat::IDENTITY,
+        at(1.7, -WIDTH * 0.5 + from_wall, 1.5),
+        turn,
         Vec3::new(2.4, 0.04, 2.4),
         shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
         te([1.0; 4], 0, false, 0.0),
@@ -967,12 +994,23 @@ mod tests {
         assert_eq!(Variant::parse("0"), None);
         // the mirror: a polished metal panel flat against the south wall,
         // whole inside the room
-        let mirror = mirror_object(40);
+        let mirror = mirror_object(40, Mirror::Straight);
         let from = mirror.position - at(0.0, 0.0, 0.0);
         assert!(from.y - mirror.scale.y * 0.5 > -WIDTH * 0.5 && from.y < -WIDTH * 0.5 + 0.2);
         assert!(from.x.abs() + mirror.scale.x * 0.5 < LENGTH * 0.5);
         assert!(from.z - mirror.scale.z * 0.5 > 0.0 && from.z + mirror.scale.z * 0.5 < HEIGHT);
         assert!(mirror.extra.render_materials.iter().all(|(_, id)| *id == MIRROR));
+        assert_eq!(
+            (mirror_of(" 1 "), mirror_of("tilted"), mirror_of("0")),
+            (Some(Mirror::Straight), Some(Mirror::Tilted), None)
+        );
+        // tilted: along no axis, and every corner inside the room still
+        let tilted = mirror_object(40, Mirror::Tilted);
+        assert!((tilted.rotation * Vec3::Y).abs().min_element() > 0.001);
+        for (x, z) in [(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)] {
+            let corner = tilted.position + tilted.rotation * (tilted.scale * Vec3::new(x, -0.5, z)) - at(0.0, 0.0, 0.0);
+            assert!(corner.y > -WIDTH * 0.5 && corner.z > 0.0 && corner.z < HEIGHT, "{corner}");
+        }
         let (id, material) = mirror_material();
         assert_eq!((id, material.metallic_factor, material.roughness_factor), (MIRROR, 1.0, 0.0));
         let (pos, look) = start();
