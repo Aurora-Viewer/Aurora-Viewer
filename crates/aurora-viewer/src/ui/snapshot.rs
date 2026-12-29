@@ -2983,7 +2983,9 @@ mod tests {
     fn a_refusal_wraps_in_the_warning_colour() {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let title = aurora_i18n::tr!("photo-folder-dialog");
-        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        // said twice: longer than a row in every language
+        let refusal = aurora_i18n::tr!("photo-dialog-already-open", dialog = title);
+        let message = (format!("{refusal} {refusal}"), false);
         let drawn = |refusal: bool| {
             let view = View {
                 message: Some(&message),
@@ -3032,6 +3034,11 @@ mod tests {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let message = ("the line".to_owned(), false);
         let photo = std::path::Path::new("photo.png");
+        let labels = [
+            aurora_i18n::tr!("photo-show-in-inventory"),
+            aurora_i18n::tr!("photo-profile-show"),
+            aurora_i18n::tr!("photo-open"),
+        ];
         let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
             let view = View {
                 message: Some(&message),
@@ -3043,20 +3050,13 @@ mod tests {
             };
             let texts = actions_texts(&view);
             assert!(texts.iter().any(|text| text == "the line"));
-            [
-                aurora_i18n::tr!("photo-show-in-inventory"),
-                aurora_i18n::tr!("photo-profile-show"),
-                aurora_i18n::tr!("photo-open"),
-            ]
-            .map(|label| texts.iter().any(|text| text == label))
+            labels.map(|label| texts.iter().filter(|text| *text == label).count())
         };
-        for (item, profile, action) in [
-            (true, false, [true, false, false]),
-            (false, true, [false, true, false]),
-            (false, false, [false, false, true]),
-        ] {
-            assert_eq!(shown(item, profile, false), action, "a result");
-            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
+        for (item, profile, action) in [(true, false, 0), (false, true, 1), (false, false, 2)] {
+            // the action alone (the first two have one name in some languages)
+            let alone = labels.map(|label| usize::from(label == labels[action]));
+            assert_eq!(shown(item, profile, false), alone, "a result");
+            assert_eq!(shown(item, profile, true), [0; 3], "a refusal");
         }
     }
 
