@@ -863,7 +863,7 @@ fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
             let ctx = egui::Context::default();
             // (dropped by a panic too: the writer never outlives the reader)
             let reads = Arc::new(());
-            std::thread::spawn({
+            let writer = std::thread::spawn({
                 let (ctx, writes, reads) = (ctx.clone(), writes.clone(), Arc::downgrade(&reads));
                 move || {
                     while reads.strong_count() > 0 {
@@ -882,6 +882,8 @@ fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
                 }
             });
             crate::ui::login::test_output(output);
+            drop(reads);
+            writer.join().expect("the writer ends without a panic");
             let _ = done.send(());
         }
     });
