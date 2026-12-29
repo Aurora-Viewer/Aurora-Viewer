@@ -15,8 +15,8 @@ pub const WIKI: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/wiki";
 pub const LINUX_WEB_PAGES: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/wiki/Installing-on-Linux#web-pages-and-video";
 /// Community Discord invite.
 pub const DISCORD: &str = "https://discord.gg/TK4nbMGmKt";
-/// Project website, at its main address; aurora-viewer.org answers with the
-/// same pages. `link_trust` trusts both.
+/// Project website. Its former address, aurora-viewer.org, sends each page to
+/// the same one here. `link_trust` trusts both.
 pub const WEBSITE: &str = "https://auroraviewer.com";
 /// The privacy policy on the website (Preferences › Privacy › Your data).
 pub const PRIVACY_POLICY: &str = "https://auroraviewer.com/privacy/";

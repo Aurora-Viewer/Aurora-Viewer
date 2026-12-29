@@ -302,7 +302,7 @@ choose the best implementation for Aurora.
     only with your human's decision, a comment included.
 - **The website lists the same people.** A new author, project, library,
   asset or licence in [NOTICE.md](NOTICE.md) also goes on the Attributions
-  page of aurora-viewer.org (repository Aurora-Viewer/Aurora-Viewer-Website),
+  page of auroraviewer.com (repository Aurora-Viewer/Aurora-Viewer-Website),
   in its own PR there, once the viewer's PR is merged. Tell your human if you
   cannot open it.
 - **Credit the authors of what you port, in the same PR.** Open the header
