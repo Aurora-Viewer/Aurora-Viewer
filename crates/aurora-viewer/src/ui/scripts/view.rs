@@ -744,11 +744,68 @@ pub(super) fn body(
     // tabs are passed with separate windows (single window mode off).
     // The selected tab takes the source panel's own fill, so the
     // panel's border shows on it and the two read as one surface.
+    // Split wide, each pane carries its own bar in its column (the
+    // left bar the window's state, the right bar the split's), and a
+    // pick loads into that pane; split narrow, the one bar shown is
+    // the active pane's, with its state.
     let panel_fill = settings.color(ColorRole::Background, p);
     let tab_pick = if tabs.is_empty() {
         None
+    } else if split.is_some() && other.is_some() && ui.available_width() >= 2.0 * SPLIT_MIN_W + DIVIDER_W {
+        let total_w = ui.available_width();
+        let avail = total_w - DIVIDER_W;
+        let split_state = split.as_mut().expect("checked above");
+        let min_ratio = SPLIT_MIN_W / avail;
+        split_state.ratio = split_state.ratio.clamp(min_ratio, 1.0 - min_ratio);
+        let left_w = avail * split_state.ratio;
+        let right_selected = Some(split_state.right);
+        let mut pick = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                if let Some(picked) = document_tabs(ui, p, tabs, selected, tabs_state, drag, group, panel_fill, false) {
+                    pick = Some(picked);
+                }
+            });
+            ui.add_space(DIVIDER_W);
+            ui.allocate_ui_with_layout(Vec2::new(avail - left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                if let Some(picked) = document_tabs(
+                    ui,
+                    p,
+                    tabs,
+                    &right_selected,
+                    &mut split_state.tabs_state,
+                    drag,
+                    group,
+                    panel_fill,
+                    true,
+                ) {
+                    pick = Some(picked);
+                }
+            });
+        });
+        pick
     } else {
-        document_tabs(ui, p, tabs, selected, tabs_state, drag, group, panel_fill)
+        match split.as_mut() {
+            Some(split_state) if split_state.right_active => {
+                let active_selected = Some(e.target);
+                document_tabs(
+                    ui,
+                    p,
+                    tabs,
+                    &active_selected,
+                    &mut split_state.tabs_state,
+                    drag,
+                    group,
+                    panel_fill,
+                    true,
+                )
+            }
+            _ => {
+                let active_selected = if split.is_some() { Some(e.target) } else { *selected };
+                document_tabs(ui, p, tabs, &active_selected, tabs_state, drag, group, panel_fill, false)
+            }
+        }
     };
     // Measure the actual controls: the tabs and diagnostics.
     // Repaint after a width/status change, without replaying
@@ -805,8 +862,6 @@ pub(super) fn body(
     // the active pane's document (`e`); the other pane is `other`.
     // Too narrow for both panes' minimum widths, only the active pane
     // renders, at full width, and the split record is kept.
-    const SPLIT_MIN_W: f32 = 200.0;
-    const DIVIDER_W: f32 = 8.0;
     let right_active = split.as_ref().is_some_and(|s| s.right_active);
     let total_w = ui.available_width();
     let panes = if total_w >= 2.0 * SPLIT_MIN_W + DIVIDER_W {
@@ -841,16 +896,16 @@ pub(super) fn body(
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            let mid = divider_rect.center().x;
-            let stroke = if resp.hovered() || resp.dragged() {
-                egui::Stroke::new(1.0, p.violet_light)
-            } else {
-                surface_stroke(p)
-            };
-            ui.painter().line_segment(
-                [egui::pos2(mid, divider_rect.top()), egui::pos2(mid, divider_rect.bottom())],
-                stroke,
-            );
+            // No resting separator: the split reads from the two
+            // source frames themselves, and the divider shows only
+            // while it is being hovered or dragged.
+            if resp.hovered() || resp.dragged() {
+                let mid = divider_rect.center().x;
+                ui.painter().line_segment(
+                    [egui::pos2(mid, divider_rect.top()), egui::pos2(mid, divider_rect.bottom())],
+                    egui::Stroke::new(1.0, p.violet_light),
+                );
+            }
             if resp.dragged()
                 && let Some(pointer) = resp.interact_pointer_pos()
             {
@@ -1310,6 +1365,10 @@ fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
     !e.lua() && (settings.preprocessor || e.tools.has_processed || e.tools.processed)
 }
 
+/// The narrowest width either split pane renders at.
+const SPLIT_MIN_W: f32 = 200.0;
+/// The split divider's hit width between the panes.
+const DIVIDER_W: f32 = 8.0;
 /// Height of the caret-path row inside the bottom of the source frame.
 const PATH_ROW_H: f32 = 22.0;
 /// Room inside one path step on each side of its text.
@@ -1727,6 +1786,9 @@ pub(super) struct SplitState {
     /// Whether the right pane is the active one (its document takes
     /// tab loads, the console, the status bar and the search).
     pub(super) right_active: bool,
+    /// The right pane's own tab bar state (scroll and rects), kept
+    /// apart from the left bar's so the two bars never share rects.
+    pub(super) tabs_state: TabBarState,
 }
 
 impl SplitState {
@@ -1735,6 +1797,7 @@ impl SplitState {
             right,
             ratio: 0.5,
             right_active: true,
+            tabs_state: TabBarState::default(),
         }
     }
 }
@@ -1778,7 +1841,9 @@ pub(super) enum ConsolePick {
 
 /// What a click on the document tab bar asked for.
 pub(super) enum TabPick {
-    Select(aurora_net::scripts::ScriptTarget),
+    /// A tab was picked to show, and whether the pick came from the
+    /// right pane's bar (it loads into the right pane).
+    Select(aurora_net::scripts::ScriptTarget, bool),
     Close(aurora_net::scripts::ScriptTarget),
     CloseOthers(aurora_net::scripts::ScriptTarget),
     CloseAll,
@@ -1799,6 +1864,8 @@ pub(super) struct TabDrag {
     pub(super) width: f32,
     pub(super) from: usize,
     pub(super) from_window: usize,
+    /// Picked up from the right pane's bar (its rects answer the drop).
+    pub(super) from_right: bool,
     pub(super) insert_at: usize,
     pub(super) torn_off: bool,
     pub(super) over_window: Option<usize>,
@@ -2014,6 +2081,7 @@ pub(super) fn document_tabs(
     drag: &mut Option<TabDrag>,
     group: usize,
     panel_fill: egui::Color32,
+    right_pane: bool,
 ) -> Option<TabPick> {
     state.rects.clear();
     state.close_rects.clear();
@@ -2197,7 +2265,7 @@ pub(super) fn document_tabs(
         if visible.width() >= 8.0 {
             let mut resp = ui.interact(
                 visible,
-                egui::Id::unique(("script_document_tab", e.target.object, e.target.item)),
+                egui::Id::unique(("script_document_tab", e.target.object, e.target.item, right_pane)),
                 egui::Sense::click_and_drag(),
             );
             hovered = resp.hovered();
@@ -2253,6 +2321,7 @@ pub(super) fn document_tabs(
                     width: *w,
                     from: index,
                     from_window: group,
+                    from_right: right_pane,
                     insert_at: index,
                     torn_off: false,
                     over_window: Some(group),
@@ -2261,11 +2330,11 @@ pub(super) fn document_tabs(
                     lua: e.lua,
                 });
                 if !sel && pick.is_none() {
-                    pick = Some(TabPick::Select(e.target));
+                    pick = Some(TabPick::Select(e.target, right_pane));
                 }
             }
             if resp.clicked() && !sel && pick.is_none() {
-                pick = Some(TabPick::Select(e.target));
+                pick = Some(TabPick::Select(e.target, right_pane));
             }
         }
         let close = egui::Rect::from_center_size(egui::pos2(tab.right() - 8.0 - 9.0, tab.center().y), Vec2::splat(18.0));
@@ -2285,7 +2354,7 @@ pub(super) fn document_tabs(
         if (sel || hovered) && close_visible.width() >= 8.0 {
             let resp = ui.interact(
                 close_visible,
-                egui::Id::unique(("script_document_tab_close", e.target.object, e.target.item)),
+                egui::Id::unique(("script_document_tab_close", e.target.object, e.target.item, right_pane)),
                 egui::Sense::click(),
             );
             close_hovered = resp.hovered();
@@ -2348,7 +2417,7 @@ pub(super) fn document_tabs(
                 if visible.width() >= 8.0 {
                     let resp = ui.interact(
                         visible,
-                        egui::Id::unique(("script_document_tab", e.target.object, e.target.item)),
+                        egui::Id::unique(("script_document_tab", e.target.object, e.target.item, right_pane)),
                         egui::Sense::click_and_drag(),
                     );
                     hovered = resp.hovered();
@@ -2429,7 +2498,7 @@ pub(super) fn document_tabs(
             let enabled = if left_side { state.scroll > 0.0 } else { state.scroll < max_scroll };
             let resp = ui.interact(
                 rect,
-                egui::Id::unique(if left_side { "script_tabs_left" } else { "script_tabs_right" }),
+                egui::Id::unique((if left_side { "script_tabs_left" } else { "script_tabs_right" }, right_pane)),
                 if enabled { egui::Sense::click() } else { egui::Sense::hover() },
             );
             if resp.hovered() && enabled {
@@ -2458,7 +2527,11 @@ pub(super) fn document_tabs(
         egui::pos2(bar.right() - pad - list_w / 2.0, control_center_y),
         Vec2::new(list_w, DOCUMENT_TAB_H - 6.0),
     );
-    let response = ui.interact(list_rect, egui::Id::unique(("script_tab_list", group)), egui::Sense::click());
+    let response = ui.interact(
+        list_rect,
+        egui::Id::unique(("script_tab_list", group, right_pane)),
+        egui::Sense::click(),
+    );
     if response.hovered() {
         ui.painter().rect_filled(list_rect, radius, p.raised);
     }
@@ -2477,7 +2550,7 @@ pub(super) fn document_tabs(
                 for tab in tabs.iter().filter(|tab| tab.name.to_lowercase().contains(&query)) {
                     let icon = if tab.lua { "moon" } else { "file-code" };
                     if menu::item(ui, p, icon, &tab.name) {
-                        pick = Some(TabPick::Select(tab.target));
+                        pick = Some(TabPick::Select(tab.target, right_pane));
                         ui.close();
                     }
                 }

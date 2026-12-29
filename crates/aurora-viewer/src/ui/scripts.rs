@@ -985,17 +985,25 @@ impl Editors {
         // have not).
         let insert_at = |wi: usize| {
             let centre = pointer.x - d.grab_dx + d.width / 2.0;
+            // The origin bar's own rects answer a reorder in it; another
+            // window's left bar answers a move into it.
+            let state = if wi == d.from_window && d.from_right {
+                self.windows[wi].split.as_ref().map(|s| &s.tabs_state)
+            } else {
+                Some(&self.windows[wi].tabs_state)
+            };
             self.windows[wi]
                 .tabs
                 .iter()
-                .filter(|t| **t != d.target && self.windows[wi].tabs_state.rects.get(t).is_some_and(|r| r.center().x < centre))
+                .filter(|t| **t != d.target && state.and_then(|s| s.rects.get(t)).is_some_and(|r| r.center().x < centre))
                 .count()
         };
-        let torn_now = self
-            .windows
-            .get(d.from_window)
-            .and_then(|w| w.tabs_state.bar_rect)
-            .is_some_and(|r| pointer.y < r.top() - 4.0 || pointer.y > r.bottom() + 4.0);
+        let origin_bar = if d.from_right {
+            self.windows[d.from_window].split.as_ref().and_then(|s| s.tabs_state.bar_rect)
+        } else {
+            self.windows[d.from_window].tabs_state.bar_rect
+        };
+        let torn_now = origin_bar.is_some_and(|r| pointer.y < r.top() - 4.0 || pointer.y > r.bottom() + 4.0);
         if !torn_now {
             // Never left the bar vertically: a reorder in place,
             // wherever horizontally it was let go.
@@ -1003,11 +1011,12 @@ impl Editors {
             self.move_tab(d.target, at);
             return;
         }
-        if let Some(wi) = self
-            .windows
-            .iter()
-            .rposition(|w| w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
-            && wi != d.from_window
+        if let Some(wi) = self.windows.iter().rposition(|w| {
+            w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer))
+                || w.split
+                    .as_ref()
+                    .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+        }) && wi != d.from_window
         {
             let at = insert_at(wi);
             self.move_tab_to_window(d.target, wi, at);
@@ -2575,10 +2584,12 @@ impl Editors {
                     }
                 }
                 match tab_pick {
-                    Some(view::TabPick::Select(picked)) => {
-                        // A click loads into the active pane.
-                        if self.windows[wi].split.as_ref().is_some_and(|s| s.right_active) {
+                    Some(view::TabPick::Select(picked, right_pane)) => {
+                        // A click loads into the pane whose bar was clicked.
+                        if right_pane {
                             self.load_into_right_pane(wi, picked);
+                        } else if self.windows[wi].split.is_some() {
+                            self.load_into_left_pane(wi, picked);
                         } else {
                             self.select_tab(picked);
                         }
@@ -6323,6 +6334,68 @@ print(\"bye\")"
     }
 
     #[test]
+    fn each_pane_bar_loads_into_its_own_pane() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(201);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(202),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(203),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Each pane has its own bar, drawn over its own pane.
+        let left_bar = editors.windows[0].tabs_state.bar_rect.expect("left bar");
+        let right_bar = editors.windows[0]
+            .split
+            .as_ref()
+            .expect("split")
+            .tabs_state
+            .bar_rect
+            .expect("right bar");
+        assert!(right_bar.left() > left_bar.left(), "the bars stand over their panes");
+        assert!(
+            editors.windows[0]
+                .split
+                .as_ref()
+                .expect("split")
+                .tabs_state
+                .rects
+                .contains_key(&gamma)
+        );
+        // Clicking Gamma in the right bar loads it on the right only.
+        let gamma_right = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&gamma].center();
+        click_at(&ctx, &mut editors, &mut settings, gamma_right);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").right,
+            gamma,
+            "Gamma took the right pane"
+        );
+        // Clicking Beta in the left bar loads it on the left only.
+        let beta_left = editors.windows[0].tabs_state.rects[&beta].center();
+        click_at(&ctx, &mut editors, &mut settings, beta_left);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].selected, Some(beta), "Beta took the left pane");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").right,
+            gamma,
+            "the right pane is untouched"
+        );
+    }
+
+    #[test]
     fn escape_cancels_a_tab_drag() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
@@ -6816,6 +6889,7 @@ print(\"bye\")"
             name: "Beta".into(),
             dirty: false,
             lua: false,
+            from_right: false,
         });
         editors.resolve_tab_drop(&ctx);
         assert!(editors.drag_tab.is_none(), "the stale drag is dropped");
