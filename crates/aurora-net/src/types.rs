@@ -860,6 +860,13 @@ pub enum NetEvent {
         handle: RegionHandle,
         objects: Vec<ObjectUpdate>,
     },
+    /// Objects the region had sent and has only named again, by local id and
+    /// CRC: nothing of them has changed. Just before the `ObjectUpdates` that
+    /// repeats them from the object cache.
+    ObjectsUnchanged {
+        handle: RegionHandle,
+        local_ids: Vec<u32>,
+    },
     /// What the region has at local ids of the `NetCommand::CheckObjects` of
     /// this number, just before the `ObjectUpdates` of the same message.
     ObjectsAnswered {
@@ -1580,6 +1587,8 @@ pub enum NetEvent {
     },
     /// SaveAssetIntoInventory confirms that a detached object's asset is saved.
     AttachmentAssetSaved(Uuid),
+    /// An inventory server confirmed creation of this outfit folder.
+    OutfitFolderCreated(crate::inventory::InvFolder),
     OutfitUpdated {
         request: Uuid,
         result: Result<Vec<crate::inventory::FolderContents>, String>,

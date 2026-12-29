@@ -360,7 +360,7 @@ impl HoverDrawn {
             }
         }
         if self.pending.is_none() && self.last_request.is_none_or(|at| now.duration_since(at) >= REFRESH) {
-            let ticket = renderer.request_drawn(cursor.0, cursor.1, DrawnMode::Left);
+            let ticket = renderer.request_drawn(cursor.0, cursor.1, DrawnMode::Hover);
             log::debug!("drawn hover: requested ticket {ticket}");
             self.pending = Some((ticket, question, now));
             self.last_request = Some(now);

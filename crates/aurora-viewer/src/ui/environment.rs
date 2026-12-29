@@ -143,6 +143,9 @@ pub struct EnvironmentUi {
     /// everywhere as deep as a long snowfall leaves it).
     pub weather_fill: bool,
     catalog: SettingsCatalog,
+    /// The command palette's lists, and the inventory (its root and
+    /// generation) they were read from.
+    named: (Option<(Uuid, u64)>, SettingsCatalog),
     /// Inventory generation, sort and A–Z choice the lists were built
     /// from, and when.
     built: Option<(u64, super::inventory::view::Sort, bool)>,
@@ -198,6 +201,21 @@ impl EnvironmentUi {
 
     pub fn catalog(&self) -> &SettingsCatalog {
         &self.catalog
+    }
+
+    /// The lists by name (`SettingsCatalog::by_name`), read again when the
+    /// inventory changed.
+    pub fn by_name(&mut self, inv: &mut Inventory) -> &SettingsCatalog {
+        let version = Some((inv.root, inv.generation));
+        if self.named.0 != version {
+            self.named = (version, SettingsCatalog::by_name(inv));
+        }
+        &self.named.1
+    }
+
+    /// The name of an environment of any of the lists.
+    pub fn name_of(&self, kind: SettingsKind, asset: Uuid) -> Option<&str> {
+        self.catalog.name_of(kind, asset).or_else(|| self.named.1.name_of(kind, asset))
     }
 
     /// The selector window. `lighting` opens "Personal lighting".

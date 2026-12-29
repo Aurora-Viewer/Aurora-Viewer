@@ -905,6 +905,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Graphics › Light on the nearby lights, their
+    /// shadows under them (the studio lights' page).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
@@ -1456,15 +1463,44 @@ fn gpu_resets_warning(
     deluxe: egui::Id,
     close_risk: Option<std::time::Instant>,
 ) -> bool {
-    use super::widgets::{ActionKind, action_button};
     use crate::graphics_presets::Preset;
-    use aurora_i18n::tr;
     let Some(level) = ui.data(|d| d.get_temp::<Preset>(id)) else {
         return false;
     };
+    let answer = gpu_resets_ask(ui.ctx(), p, "options_gpu_resets_warning_modal");
+    if answer.is_some() {
+        ui.data_mut(|d| d.remove::<Preset>(id));
+    }
+    if answer != Some(true) {
+        return false;
+    }
+    if level == Preset::Deluxe && !s.deluxe_rt_warned {
+        // answered for this recovery: Deluxe (RT)'s warning does not ask
+        // this one again, unless another recovery comes meanwhile
+        ui.data_mut(|d| {
+            d.insert_temp(deluxe, true);
+            match close_risk {
+                Some(until) => {
+                    d.insert_temp(resets_answered(id), until);
+                }
+                None => d.remove::<std::time::Instant>(resets_answered(id)),
+            }
+        });
+        return false;
+    }
+    level.apply(s);
+    true
+}
+
+/// That warning's window, also Photo quality's (app/snapshot.rs
+/// `QualityAsk::Resets`): Some(true) for "Raise anyway", Some(false) for
+/// "Keep the safe graphics" or closed.
+pub(crate) fn gpu_resets_ask(ctx: &egui::Context, p: &Palette, id: &str) -> Option<bool> {
+    use super::widgets::{ActionKind, action_button};
+    use aurora_i18n::tr;
     let mut raise = false;
     let mut keep = false;
-    let modal = super::widgets::Modal::new(egui::Id::unique("options_gpu_resets_warning_modal")).show(ui.ctx(), |ui| {
+    let modal = super::widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
             RichText::new(tr!("ui-options-gpu-resets-warning-title"))
@@ -1506,28 +1542,7 @@ fn gpu_resets_warning(
             }
         });
     });
-    if raise || keep || modal.should_close() {
-        ui.data_mut(|d| d.remove::<Preset>(id));
-    }
-    if !raise {
-        return false;
-    }
-    if level == Preset::Deluxe && !s.deluxe_rt_warned {
-        // answered for this recovery: Deluxe (RT)'s warning does not ask
-        // this one again, unless another recovery comes meanwhile
-        ui.data_mut(|d| {
-            d.insert_temp(deluxe, true);
-            match close_risk {
-                Some(until) => {
-                    d.insert_temp(resets_answered(id), until);
-                }
-                None => d.remove::<std::time::Instant>(resets_answered(id)),
-            }
-        });
-        return false;
-    }
-    level.apply(s);
-    true
+    (raise || keep || modal.should_close()).then_some(raise)
 }
 
 /// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`:
@@ -1747,7 +1762,9 @@ fn binding_cell(
         .as_ref()
         .map(|b| kb.rivals(a, b).into_iter().map(crate::keybinds::label).collect())
         .unwrap_or_default();
-    let tip = if capturing {
+    let tip = if capturing && a == crate::keybinds::Action::CommandSearch {
+        aurora_i18n::tr!("common-press-a-key").to_owned()
+    } else if capturing {
         aurora_i18n::tr!("ui-options-key-combination-ctrl-shift-alt-or-mouse-button-wheel").to_owned()
     } else if others.is_empty() {
         aurora_i18n::tr!("ui-options-click-change-right-click-clear").to_owned()

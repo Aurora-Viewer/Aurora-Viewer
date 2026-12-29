@@ -74,6 +74,28 @@ fn auto_reply_messages_open_the_away_and_replies_tab() {
     );
 }
 
+/// The cog of the studio lights' page opens the tab of the nearby lights on
+/// their own row, wherever that row is.
+#[test]
+fn the_light_settings_open_on_the_nearby_lights() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("local_light_count".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    let Some((page, tab, _)) = st.go_to else {
+        panic!("no such row");
+    };
+    st.open_lights();
+    assert_eq!((st.page, st.tab), (page, tab));
+    assert_eq!(st.reveal, Some((page, tab, aurora_i18n::tr!("ui-options-max-nearby-lights"))));
+}
+
 #[test]
 fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
     let ctx = egui::Context::default();

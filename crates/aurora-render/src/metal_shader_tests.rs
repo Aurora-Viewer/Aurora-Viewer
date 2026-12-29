@@ -222,17 +222,21 @@ fn modules() -> Vec<Module> {
             crate::soft_shadows::source().to_owned()
         }),
         plain!("shadow_merge.wgsl"),
+        plain!("shadow_occlusion.wgsl"),
+        plain!("shadow_occlusion_check.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
         plain!("taa.wgsl"),
         plain!("post.wgsl"),
         plain!("glow.wgsl"),
         plain!("bloom.wgsl"),
-        plain!("dof.wgsl"),
+        module("depth of field", &["iris.wgsl", "dof.wgsl"], |_| crate::dof::source()),
+        module("bokeh", &["iris.wgsl", "bokeh.wgsl"], |_| crate::bokeh::source()),
         plain!("motion_blur.wgsl"),
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
+        plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),
         plain!("looks.wgsl"),
@@ -298,6 +302,7 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("pick_bounds.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
             crate::contact_shadows::variant_source(crate::contact_shadows::Variant::Bend)
