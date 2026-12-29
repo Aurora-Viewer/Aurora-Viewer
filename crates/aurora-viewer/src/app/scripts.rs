@@ -46,6 +46,16 @@ default {
 }
 "#;
 
+const LIVE_DIAGNOSTICS_DEMO_SOURCE: &str = r#"// Edit the call to clear the local warning.
+default
+{
+    state_entry()
+    {
+        llSay(PUBLIC_CHANNEL);
+    }
+}
+"#;
+
 const COLORS_DEMO_SOURCE: &str = r#"vector red = <1.0, 0.0, 0.0>;
 vector blue = <0, .25, 1>;
 list colors = [<.8, .2, .6>, <0, 1, .5>];
@@ -414,6 +424,7 @@ impl App {
                 | "no-word-wrap"
                 | "word-wrap-preferences"
                 | "completion"
+                | "live-diagnostics"
                 | "snippet"
                 | "aids"
                 | "long"
@@ -502,7 +513,9 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
-                    let source: String = if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
+                    let source: String = if mode == "live-diagnostics" {
+                        LIVE_DIAGNOSTICS_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
                         COLORS_DEMO_SOURCE.to_owned()
                     } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
                         WORD_WRAP_DEMO_SOURCE.to_owned()
@@ -579,7 +592,7 @@ impl App {
                     }
                 }
             }
-            if mode == "console" {
+            if matches!(mode.as_str(), "console" | "live-diagnostics") {
                 // The console demo is about the editor: keep the
                 // inventory that opened it from covering it.
                 self.panels.inventory = false;

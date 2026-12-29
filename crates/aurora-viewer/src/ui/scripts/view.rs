@@ -274,6 +274,7 @@ pub(super) struct Tools {
     pub(super) path_rect: Option<egui::Rect>,
     /// The background index worker state (see `spawn_index_worker`).
     index: IndexState,
+    live_diagnostics: super::live_diagnostics::State,
     pub focus_start: bool,
     pub body_top: f32,
     pub search_slot: Option<egui::Ui>,
@@ -797,6 +798,11 @@ pub(super) fn body(
         ui.spacing_mut().item_spacing.y = 0.0;
     }
     source(ui, p, e, id, settings, height, &prefs.search, !tabs.is_empty());
+    if !ui.is_sizing_pass() && e.loaded && e.can_read {
+        let lua = e.lua();
+        let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+        e.tools.live_diagnostics.update(shown, lua, e.tools.processed, &ctx);
+    }
     // The source frame paints after the tabs. Erase only its top stroke
     // inside the visible selected tab, leaving both tab side strokes intact.
     if !tabs.is_empty()
@@ -1254,7 +1260,12 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         let shown = if processed { &e.tools.processed_source } else { &e.source };
         e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build(shown, processed, lua));
     }
-    let steps = e.tools.breadcrumb_cache.as_ref().expect("just rebuilt").path(e.tools.position.0);
+    let steps = e
+        .tools
+        .breadcrumb_cache
+        .as_ref()
+        .expect("just rebuilt")
+        .path_at(e.tools.position.0, e.tools.position.1);
 
     // The right-hand controls first: the view switch (both words, or
     // one dropdown reading the current view when the row is too
@@ -1367,11 +1378,10 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             rect.min,
             egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
         );
-        painter.rect_filled(
-            face,
-            0.0,
-            p.raised.gamma_multiply(if resp.hovered() && clickable { 0.55 } else { 0.24 }),
-        );
+        let active = at + 1 == crumbs_len;
+        let (active_fill, active_color) = bar_control_colors(p, true, active, resp.hovered());
+        let color = if active { active_color } else { color };
+        painter.rect_filled(face, 0.0, active_fill.unwrap_or_else(|| p.raised.gamma_multiply(0.24)));
         if resp.hovered() && clickable {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -1563,6 +1573,7 @@ pub(super) struct TabBarState {
 pub(super) struct ConsolePanelState {
     pub(super) open: bool,
     pub(super) all: bool,
+    problems: bool,
     pub(super) filter: String,
     /// The filter popup below its icon is open; closing it clears
     /// the filter.
@@ -1575,6 +1586,7 @@ impl Default for ConsolePanelState {
         Self {
             open: true,
             all: true,
+            problems: false,
             filter: String::new(),
             filter_open: false,
             rect: None,
@@ -2256,7 +2268,7 @@ pub(super) fn document_tabs(
             ui.set_min_width(220.0);
             ui.add(egui::TextEdit::singleline(&mut state.tab_search).hint_text(aurora_i18n::tr!("common-search")));
             let query = state.tab_search.to_lowercase();
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for tab in tabs.iter().filter(|tab| tab.name.to_lowercase().contains(&query)) {
                     let icon = if tab.object { "cube" } else { "folder-filled" };
                     if menu::item(ui, p, icon, &tab.name) {
@@ -2697,6 +2709,31 @@ fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut 
     }
 }
 
+fn live_problem_message(diagnostic: &super::live_diagnostics::Diagnostic) -> String {
+    match &diagnostic.problem {
+        super::live_diagnostics::Problem::Unexpected(delimiter) => {
+            aurora_i18n::tr!("script-live-unexpected", delimiter = delimiter.to_string()).to_string()
+        }
+        super::live_diagnostics::Problem::Unclosed(delimiter) => {
+            aurora_i18n::tr!("script-live-unclosed", delimiter = delimiter.to_string()).to_string()
+        }
+        super::live_diagnostics::Problem::Arguments { name, expected, actual } => aurora_i18n::tr!(
+            "script-live-arguments",
+            name = name.as_str(),
+            expected = *expected as i64,
+            actual = *actual as i64
+        )
+        .to_string(),
+        super::live_diagnostics::Problem::Type { name, expected, actual } => aurora_i18n::tr!(
+            "script-live-type",
+            name = name.as_str(),
+            expected = expected.as_str(),
+            actual = actual.as_str()
+        )
+        .to_string(),
+    }
+}
+
 /// The zoom unit: steppers around a draggable whole-point number. Every
 /// change writes the shared setting, so all editor windows follow.
 fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
@@ -2754,6 +2791,7 @@ fn status_bar(
     ui: &mut egui::Ui,
     p: &Palette,
     e: &mut Editor,
+    _id: Id,
     settings: &mut ScriptSettings,
     actions: &mut Vec<Action>,
     console_open: &mut bool,
@@ -3038,84 +3076,154 @@ fn console_panel(
                         // title reads as the panel's heading next
                         // to the 20pt icon buttons.
                         let title_size = ui.style().text_styles.get(&egui::TextStyle::Small).map_or(11.0, |font| font.size) + 2.0;
-                        ui.label(RichText::new(aurora_i18n::tr!("script-output-title")).size(title_size).strong());
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(aurora_i18n::tr!("script-output-title")).size(title_size))
+                                    .selected(!state.problems),
+                            )
+                            .clicked()
+                        {
+                            state.problems = false;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(aurora_i18n::tr!("script-problems-title")).size(title_size))
+                                    .selected(state.problems),
+                            )
+                            .clicked()
+                        {
+                            state.problems = true;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if bare_icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true, false, 20.0) {
                                 state.open = false;
                             }
-                            if bare_icon_button(
-                                ui,
-                                p,
-                                "copy-filled",
-                                aurora_i18n::tr!("common-copy"),
-                                !visible.is_empty(),
-                                false,
-                                20.0,
-                            ) {
-                                let mut text = String::new();
-                                for entry in &visible {
-                                    if !text.is_empty() {
-                                        text.push('\n');
+                            if !state.problems {
+                                if bare_icon_button(
+                                    ui,
+                                    p,
+                                    "copy-filled",
+                                    aurora_i18n::tr!("common-copy"),
+                                    !visible.is_empty(),
+                                    false,
+                                    20.0,
+                                ) {
+                                    let mut text = String::new();
+                                    for entry in &visible {
+                                        if !text.is_empty() {
+                                            text.push('\n');
+                                        }
+                                        text.push_str(&format!("{} {}: {}", console_time(entry.time), entry.from, entry.text));
                                     }
-                                    text.push_str(&format!("{} {}: {}", console_time(entry.time), entry.from, entry.text));
+                                    ui.ctx().copy_text(text);
                                 }
-                                ui.ctx().copy_text(text);
-                            }
-                            if bare_icon_button(
-                                ui,
-                                p,
-                                "trash-filled",
-                                aurora_i18n::tr!("common-clear"),
-                                !visible.is_empty(),
-                                false,
-                                20.0,
-                            ) {
-                                pick = Some(ConsolePick::Clear);
-                            }
-                            let filter_resp = bare_icon_button_resp(
-                                ui,
-                                p,
-                                "filter-filled",
-                                aurora_i18n::tr!("script-console-filter"),
-                                true,
-                                state.filter_open,
-                                20.0,
-                            );
-                            let was_open = state.filter_open;
-                            let open_now = menu::dropdown_placed(
-                                &filter_resp,
-                                p,
-                                egui::PopupCloseBehavior::CloseOnClickOutside,
-                                Some((egui::RectAlign::BOTTOM_END, 4.0)),
-                                |ui| {
-                                    ui.set_width(220.0);
-                                    let edit = ui.add(
-                                        egui::TextEdit::singleline(&mut state.filter)
-                                            .frame(egui::Frame::NONE)
-                                            .hint_text(aurora_i18n::tr!("script-console-filter"))
-                                            .desired_width(208.0),
-                                    );
-                                    edit.request_focus();
-                                },
-                            );
-                            if was_open && !open_now {
-                                state.filter.clear();
-                            }
-                            state.filter_open = open_now;
-                            let (scope_icon, scope_tip) = if state.all {
-                                ("globe-filled", aurora_i18n::tr!("script-console-this-object"))
-                            } else {
-                                ("cube", aurora_i18n::tr!("script-console-all"))
-                            };
-                            if bare_icon_button(ui, p, scope_icon, scope_tip, true, !state.all, 20.0) {
-                                state.all = !state.all;
+                                if bare_icon_button(
+                                    ui,
+                                    p,
+                                    "trash-filled",
+                                    aurora_i18n::tr!("common-clear"),
+                                    !visible.is_empty(),
+                                    false,
+                                    20.0,
+                                ) {
+                                    pick = Some(ConsolePick::Clear);
+                                }
+                                let filter_resp = bare_icon_button_resp(
+                                    ui,
+                                    p,
+                                    "filter-filled",
+                                    aurora_i18n::tr!("script-console-filter"),
+                                    true,
+                                    state.filter_open,
+                                    20.0,
+                                );
+                                let was_open = state.filter_open;
+                                let open_now = menu::dropdown_placed(
+                                    &filter_resp,
+                                    p,
+                                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    Some((egui::RectAlign::BOTTOM_END, 4.0)),
+                                    |ui| {
+                                        ui.set_width(220.0);
+                                        let edit = ui.add(
+                                            egui::TextEdit::singleline(&mut state.filter)
+                                                .frame(egui::Frame::NONE)
+                                                .hint_text(aurora_i18n::tr!("script-console-filter"))
+                                                .desired_width(208.0),
+                                        );
+                                        edit.request_focus();
+                                    },
+                                );
+                                if was_open && !open_now {
+                                    state.filter.clear();
+                                }
+                                state.filter_open = open_now;
+                                let (scope_icon, scope_tip) = if state.all {
+                                    ("globe-filled", aurora_i18n::tr!("script-console-this-object"))
+                                } else {
+                                    ("cube", aurora_i18n::tr!("script-console-all"))
+                                };
+                                if bare_icon_button(ui, p, scope_icon, scope_tip, true, !state.all, 20.0) {
+                                    state.all = !state.all;
+                                }
                             }
                         });
                     });
                     ui.add_space(4.0);
                     // No lines: the panel stays empty, at the
                     // dragged height either way (see above).
-                    if !visible.is_empty() {
+                    if state.problems {
+                        let mut jump = None;
+                        let mut compiler_jump = None;
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt("script_problems")
+                            .min_scrolled_height(0.0)
+                            .max_height((inner_h - (ui.cursor().top() - inner_top)).max(0.0))
+                            .show(ui, |ui| {
+                                for (index, error) in e.errors.iter().enumerate() {
+                                    if ui
+                                        .add(egui::Button::new(RichText::new(error).small().color(p.danger)).frame(false))
+                                        .clicked()
+                                    {
+                                        compiler_jump = Some(index);
+                                    }
+                                }
+                                for diagnostic in &e.tools.live_diagnostics.diagnostics {
+                                    let message = live_problem_message(diagnostic);
+                                    let place = aurora_i18n::tr!(
+                                        "script-top-diag-location",
+                                        line = (diagnostic.line + e.first_line()) as i64,
+                                        column = (diagnostic.column + e.first_line()) as i64
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new(format!("{message} — {place}")).small().color(p.warn))
+                                                .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        jump = Some((diagnostic.line, diagnostic.column));
+                                    }
+                                }
+                            });
+                        if let Some(index) = compiler_jump
+                            && let Some(error) = e.errors.get(index)
+                            && let Some((line, column)) = editing::error_location(error)
+                        {
+                            let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                            e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                            let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                            let at = editing::line_cursor(shown, line.saturating_sub(1), column);
+                            editing::select(ui.ctx(), visible_id(id, e.tools.processed), at..at, true);
+                            e.tools.scroll_to_cursor = true;
+                        }
+                        if let Some((line, column)) = jump {
+                            let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                            let at = editing::line_cursor(shown, line, column);
+                            editing::select(ui.ctx(), visible_id(id, e.tools.processed), at..at, true);
+                            e.tools.scroll_to_cursor = true;
+                        }
+                    } else if !visible.is_empty() {
                         // The scroll area gets exactly the inner
                         // height the header leaves: sized from the
                         // allocated inner height, not from the
@@ -3124,7 +3232,7 @@ fn console_panel(
                         // frame past the reserved panel height), and
                         // with egui's 64pt minimum scrolled height
                         // lifted, which would do the same.
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("script_console")
                             .auto_shrink([false, false])
                             .min_scrolled_height(0.0)
@@ -3218,14 +3326,14 @@ fn footer(
     ui: &mut egui::Ui,
     p: &Palette,
     e: &mut Editor,
-    _id: Id,
+    id: Id,
     settings: &mut ScriptSettings,
     actions: &mut Vec<Action>,
     console_open: &mut bool,
 ) {
-    // Every word — status, conditions and diagnostics — rides over the
-    // source now (`top_strip`); only the status bar stays down here.
-    status_bar(ui, p, e, settings, actions, console_open);
+    // Compiler results ride over the source; local findings are listed in
+    // the console panel's Problems tab, beside the compiler output.
+    status_bar(ui, p, e, id, settings, actions, console_open);
 }
 
 fn edit_menu(ui: &mut egui::Ui, p: &Palette, e: &Editor, id: Id, chosen: &mut Option<Command>) {
@@ -3820,6 +3928,31 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 &font,
                                                 e.tools.bracket_now.as_ref(),
                                             );
+                                            let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                                            let painter = ui.painter().with_clip_rect(output.text_clip_rect);
+                                            for (index, error) in e.errors.iter().enumerate() {
+                                                let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                                                let processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                                                if processed != e.tools.processed { continue; }
+                                                if let Some((line, _)) = editing::error_location(error) {
+                                                    let line = line.saturating_sub(1);
+                                                    let start = editing::line_cursor(shown, line, 0);
+                                                    let end = editing::line_cursor(shown, line, usize::MAX);
+                                                    for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, start..end) {
+                                                        painter.line_segment([egui::pos2(rect.left(), rect.bottom() - 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0)], egui::Stroke::new(1.0, p.danger));
+                                                    }
+                                                }
+                                            }
+                                            if e.tools.live_diagnostics.matches(shown, lua, e.tools.processed) {
+                                                let painter = ui.painter().with_clip_rect(output.text_clip_rect);
+                                                for diagnostic in &e.tools.live_diagnostics.diagnostics {
+                                                    let start = editing::line_cursor(shown, diagnostic.line, 0);
+                                                    let end = editing::line_cursor(shown, diagnostic.line, usize::MAX);
+                                                    for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, start..end) {
+                                                        painter.line_segment([egui::pos2(rect.left(), rect.bottom() - 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0)], egui::Stroke::new(1.0, p.warn));
+                                                    }
+                                                }
+                                            }
                                         }
                                         let mut popup_clicked: Option<super::completion::Candidate> = None;
                                         if settings.completion_popup && editable && !ui.is_sizing_pass() {
@@ -5888,7 +6021,7 @@ mod tests {
         let row = e.tools.path_rect.expect("the path row shows");
         assert!(path_text(&output.shapes, "CrumbScript", row).is_some(), "the script name shows");
         let (inner_pos, inner_color) = path_text(&output.shapes, "if (n > 0)", row).expect("the innermost header shows");
-        assert_eq!(inner_color, p.ink, "the innermost header is lit");
+        assert_eq!(inner_color, p.violet_light, "the innermost header uses the selected control color");
         let (_, outer_color) = path_text(&output.shapes, "touch_start(integer n)", row).expect("the outer header shows");
         assert_eq!(outer_color, p.muted, "outer headers are muted");
         output.textures_delta.clear();
@@ -7149,7 +7282,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| status_bar(ui, p, e, settings, &mut actions, &mut console_open),
+                |ui| status_bar(ui, p, e, Id::unique("status_test"), settings, &mut actions, &mut console_open),
             );
             let shapes = std::mem::take(&mut output.shapes);
             output.textures_delta.clear();

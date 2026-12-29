@@ -34,6 +34,7 @@ pub(crate) use files::live_folder;
 mod focus;
 mod folding;
 mod indent;
+mod live_diagnostics;
 mod preprocessor;
 pub mod recovery;
 mod reference;

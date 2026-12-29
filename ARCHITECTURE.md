@@ -3392,6 +3392,12 @@ When accounts exceed the central capacity, neighbours remain visible at reduced 
 
 The derez transition emits one login request after 0.1 seconds while centering the chosen card in 0.62 seconds and finishing fragments by 0.7 seconds. Its action-area snapshot anchors live server progress, preserving the Aurora background until authentication returns. Fragment preparation never delays the connection request. Login success/failure clears this presentation before region loading or a credential challenge; first/Add forms display the same progress helper and disable editing while pending.
 
+`ui/scripts/live_diagnostics.rs` runs conservative local LSL checks on a
+per-document worker, separate from server compiler diagnostics; its built-in
+signatures come from the region-aware catalogue. Directives defer checks to
+the compiler. The Problems tab lists findings and jumps to their source;
+the editor underlines affected lines.
+
 `ui/scripts/indent.rs` handles the tab stops for Tab and Backspace
 (four columns in the shared editors, the script editor's own tab-size
 setting in scripts) and keeps the indentation on Enter in both editors, with

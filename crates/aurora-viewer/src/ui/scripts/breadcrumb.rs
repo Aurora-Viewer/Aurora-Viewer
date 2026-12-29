@@ -112,6 +112,24 @@ impl Cache {
         }
     }
 
+    /// Path at the actual caret, including a block once its opening brace is passed.
+    pub(super) fn path_at(&self, line: usize, column: usize) -> Vec<Step> {
+        if self.lua {
+            return self.path(line);
+        }
+        let start = self.line_starts.get(line).copied().unwrap_or(self.chars.len());
+        let end = self.line_starts.get(line + 1).copied().unwrap_or(self.chars.len());
+        let caret = start.saturating_add(column).min(end);
+        self.blocks
+            .iter()
+            .filter(|block| block.open < caret && start <= block.close)
+            .map(|block| Step {
+                text: block.text.clone(),
+                line: block.line,
+            })
+            .collect()
+    }
+
     /// The path of caret line `caret_line` (0-based): enclosing steps,
     /// outermost first.
     pub(super) fn path(&self, caret_line: usize) -> Vec<Step> {
@@ -433,6 +451,19 @@ mod tests {
             .into_iter()
             .map(|step| (step.text, step.line))
             .collect()
+    }
+
+    #[test]
+    fn script_breadcrumb_uses_caret_position_on_a_function_line() {
+        let cache = Cache::build(
+            "default {
+    state_entry() { llSay(0, \"hello\"); }
+}",
+            false,
+            false,
+        );
+        let names: Vec<_> = cache.path_at(1, 24).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["default", "state_entry()"]);
     }
 
     #[test]
