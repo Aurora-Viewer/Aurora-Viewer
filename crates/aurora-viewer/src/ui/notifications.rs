@@ -2032,6 +2032,7 @@ mod tests {
                     .collect();
                 assert!(centers.iter().all(|y| (y - centers[0]).abs() < 0.5), "aurora={aurora}: {centers:?}");
             }
+            let mut line = egui::Rangef::NOTHING;
             for (index, label) in labels.iter().enumerate() {
                 let (output, _) = frame(vec![]);
                 let pos = output
@@ -2042,6 +2043,16 @@ mod tests {
                         _ => None,
                     })
                     .expect("button visible");
+                let face = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(face) if face.rect.contains(pos) => Some(face.rect),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("button face");
+                line = egui::Rangef::new(line.min.min(face.left()), line.max.max(face.right()));
                 frame(vec![egui::Event::PointerMoved(pos)]);
                 let click = |pressed| {
                     vec![egui::Event::PointerButton {
@@ -2090,8 +2101,15 @@ mod tests {
                 );
             }
             assert!(!footer[0].intersects(footer[1]));
-            assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
-            assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            // the script's buttons fill the line both have to fit
+            let spacing = ctx.global_style().spacing.clone();
+            let needed = footer[0].width() + footer[1].width() + 4.0 * spacing.button_padding.x + spacing.item_spacing.x;
+            if needed <= line.span() {
+                assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
+                assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            } else {
+                assert!(footer[1].bottom() < footer[0].top(), "each long name has its own line");
+            }
         }
     }
 

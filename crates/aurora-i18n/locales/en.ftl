@@ -18812,9 +18812,11 @@ import-li-reason-near = Set by the download: mostly the { $level } level, seen f
 import-li-reason-download = Set by the download: the data viewers stream to show it.
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
-command-search-title = Command Search
-command-search-enable = Enable Command Search
-command-search-enable-hint = Its shortcut opens Command Search. A Command Search button placed on a toolbar still opens it when this is off.
+command-search-title = Quick Find
+# Its former name: never shown, only words the search of Preferences finds it by
+command-search-former-name = Command Search
+command-search-enable = Enable Quick Find
+command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button placed on a toolbar still opens it when this is off.
 command-search-menus = Show the menus while nothing is typed
-ui-options-opacity-command-search-override = Override Command Search’s opacity
-ui-options-opacity-command-search-override-hint = Off, Command Search follows the Menus slider. On, the slider below sets its opacity alone.
+ui-options-opacity-command-search-override = Override Quick Find’s opacity
+ui-options-opacity-command-search-override-hint = Off, Quick Find follows the Menus slider. On, the slider below sets its opacity alone.
