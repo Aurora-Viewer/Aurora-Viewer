@@ -511,15 +511,6 @@ pub(crate) fn below_normal_priority() {
         let nice = libc::getpriority(libc::PRIO_PROCESS, tid);
         libc::setpriority(libc::PRIO_PROCESS, tid, (nice + 10).min(19));
     }
-    // macOS: Utility QoS routes decode bursts to efficiency cores first on
-    // Apple Silicon while still using idle performance cores, keeping them
-    // off the frame's User-Interactive threads (frame_priority.rs).
-    #[cfg(target_os = "macos")]
-    // SAFETY: `pthread_set_qos_class_self_np` operates only on the calling
-    // thread with a valid QoS class and relative priority 0.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
 }
 
 impl JobResult {
@@ -3870,22 +3861,5 @@ mod tests {
             assert!(std::time::Instant::now() < until, "the hold still counted once it ended");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn below_normal_priority_sets_utility_qos_on_macos() {
-        std::thread::spawn(|| {
-            below_normal_priority();
-            let mut qos = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
-            let mut rel = 0;
-            // SAFETY: `pthread_self()` is always valid for the calling thread;
-            // both out-pointers are valid writable stack locations.
-            let rc = unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut qos, &mut rel) };
-            assert_eq!(rc, 0);
-            assert!(matches!(qos, libc::qos_class_t::QOS_CLASS_UTILITY));
-        })
-        .join()
-        .expect("thread");
     }
 }

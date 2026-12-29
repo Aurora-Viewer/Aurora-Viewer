@@ -97,9 +97,8 @@ fn set_thread_priority(raised: bool) {
             SetThreadPriority(GetCurrentThread(), priority);
         }
     }
-    // macOS: Quality of Service steers XNU's scheduler toward P-cores on
-    // Apple Silicon and preempts Utility background jobs (scene/jobs.rs)
-    // without requiring special privileges.
+    // Raise the frame threads alone. Lowering decode workers to Utility
+    // delayed texture arrivals under CPU contention on Apple Silicon.
     #[cfg(target_os = "macos")]
     {
         // <sys/qos.h> ABI constants (stable since macOS 10.10).
