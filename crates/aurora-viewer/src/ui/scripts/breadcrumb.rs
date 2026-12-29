@@ -350,7 +350,11 @@ fn lua_functions(cache: &Cache, lexed: &[super::syntax::Lexed]) -> Vec<LuaFuncti
         let range = tok.0.clone();
         match text(tok).as_str() {
             "function" => {
-                let function = if open.is_empty() {
+                // An if-expression has no `end` of its own, so its span
+                // stays on the stack past the expression: it must not
+                // make the next top-level function look nested.
+                let top_level = open.iter().all(|o| o.kind == Span::ExprIf);
+                let function = if top_level {
                     declared_name(source, &code, cp).map(|name| {
                         functions.push(LuaFunction {
                             name,
@@ -579,6 +583,13 @@ mod tests {
         // An anonymous function handed to a call is no declaration.
         let callback = "register(function()\n    go();\nend)\n";
         assert!(steps(callback, true, 1).is_empty());
+    }
+
+    #[test]
+    fn lua_if_expression_does_not_swallow_later_functions() {
+        let source = "local pick = if ready then 1 else 2\nfunction first()\n    go();\nend\nfunction second()\n    go();\nend\n";
+        assert_eq!(steps(source, true, 2), [("first".to_string(), 1)]);
+        assert_eq!(steps(source, true, 5), [("second".to_string(), 4)]);
     }
 
     #[test]

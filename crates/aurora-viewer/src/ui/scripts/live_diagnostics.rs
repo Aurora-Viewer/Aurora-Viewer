@@ -389,6 +389,12 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             ));
         }
     }
+    // Labels are function-scoped names of their own: `@name;` defines
+    // one and `jump name;` targets it. Collect the definitions first.
+    let labels: std::collections::HashSet<&str> = (0..code.len().saturating_sub(1))
+        .filter(|&i| text(i) == "@" && code[i + 1].kind == Lex::Word)
+        .map(|i| text(i + 1))
+        .collect();
     // Undeclared names: values, calls and state transitions.
     for i in 0..code.len() {
         if code[i].kind != Lex::Word || skip_tokens.contains(&i) {
@@ -400,6 +406,17 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
         }
         if i > 0 && text(i - 1) == "state" {
             if !states.contains(name) {
+                diagnostics.push(location(code[i].bytes.start, Problem::Undeclared { name: name.to_owned() }));
+            }
+            continue;
+        }
+        // A component is not a name (`v.x`, `r.s`), and neither is a
+        // label definition; a jump target is checked against the labels.
+        if i > 0 && matches!(text(i - 1), "." | "@") {
+            continue;
+        }
+        if i > 0 && text(i - 1) == "jump" {
+            if !labels.contains(name) {
                 diagnostics.push(location(code[i].bytes.start, Problem::Undeclared { name: name.to_owned() }));
             }
             continue;
@@ -721,6 +738,14 @@ mod tests {
         // Declared globals, locals, parameters and state names are fine.
         assert!(analyse("integer g; string greet(string n) { return n; } default { state other { } state_entry() { integer local = g; llSay(0, greet((string)local)); state other; } touch_start(integer num) { llSay(0, (string)num); } }").is_empty());
         assert!(analyse("default { state_entry() { for (integer i = 0; i < 3; ++i) { llSay(0, (string)i); } } }").is_empty());
+        // Components and labels are not variable names.
+        assert!(analyse("default { state_entry() { vector v = <1.0, 2.0, 3.0>; float f = v.x; jump skip_here; f = 2.0; @skip_here; llSay(0, (string)f); } }").is_empty());
+        let found = analyse("default { state_entry() { jump nowhere; } }");
+        assert!(
+            found
+                .iter()
+                .any(|d| matches!(&d.problem, Problem::Undeclared { name } if name == "nowhere"))
+        );
     }
 
     #[test]

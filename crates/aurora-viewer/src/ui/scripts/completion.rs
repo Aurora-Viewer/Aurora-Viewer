@@ -671,6 +671,31 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                 && code.get(i + 2).is_none_or(|t| t.text(source) != "(")
             {
                 let ty = ty.to_owned();
+                // A for-initialiser's scope is the loop body, not the
+                // enclosing block the header sits in: find the body's
+                // block (the `{` after the header's closing paren) when
+                // the body is braced, else keep the enclosing block.
+                let mut decl_block = *scope.last().unwrap_or(&0);
+                if i > 0 && code[i - 1].text(source) == "(" && parens.last().is_some_and(|head| head == "for") {
+                    let mut depth = 1i32;
+                    let mut j = i;
+                    while j < code.len() && depth > 0 {
+                        match code[j].text(source) {
+                            "(" => depth += 1,
+                            ")" => depth -= 1,
+                            _ => {}
+                        }
+                        if depth > 0 {
+                            j += 1;
+                        }
+                    }
+                    if depth == 0
+                        && code.get(j + 1).is_some_and(|t| t.text(source) == "{")
+                        && let Some(id) = open_block.get(&(j + 1))
+                    {
+                        decl_block = *id;
+                    }
+                }
                 let mut at = i + 1;
                 loop {
                     let name_tok = &code[at];
@@ -681,9 +706,9 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                         is_param: false,
                         detail: format!("{ty} {name}"),
                         is_function: false,
-                        global: *scope.last().unwrap_or(&0) == 0,
+                        global: decl_block == 0,
                         at: name_tok.chars.end,
-                        block: *scope.last().unwrap_or(&0),
+                        block: decl_block,
                     });
                     // further declarators of the same statement
                     let mut depth = 0i32;
@@ -1726,6 +1751,13 @@ default {
         let source = "default { state_entry() { for (integer idx = 0; idx < 3; ++idx) { id } } }";
         let found = candidates(source, source.find("id }").unwrap() + 2, false, &catalogue());
         assert!(found.iter().any(|c| c.name == "idx"), "for-initialiser local");
+        // …but not after the loop: its scope is the loop body.
+        let source = "default { state_entry() { for (integer idx = 0; idx < 3; ++idx) { } id } }";
+        let found = candidates(source, source.find("id }").unwrap() + 2, false, &catalogue());
+        assert!(
+            !found.iter().any(|c| c.name == "idx"),
+            "for-initialiser does not leak past the loop"
+        );
         // script words: code only, once, never catalogue or declared names
         let source = "integer total;\ndefault { state_entry() { total = total_value; tot";
         let found = candidates(source, source.chars().count(), false, &catalogue());
