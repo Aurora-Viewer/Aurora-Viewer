@@ -653,13 +653,13 @@ mod tests {
     }
 
     #[test]
-    fn a_searched_list_ends_after_16_rows_or_inside_a_small_window() {
+    fn a_searched_list_ends_after_9_rows_or_inside_a_small_window() {
         for font in [1.0, 2.0] {
             let (palette, rows, row) = searched(1600.0, font, "kelpmere", &[]);
             // (over the list, the field)
             let tall = palette.height() / row;
             assert!(
-                (16.0..19.0).contains(&tall) && rows.len() <= 16,
+                (9.0..12.0).contains(&tall) && rows.len() <= 9,
                 "{font}: {tall} rows, {}",
                 rows.len()
             );
