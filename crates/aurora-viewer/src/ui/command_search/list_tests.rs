@@ -1116,6 +1116,25 @@ fn a_row_found_by_its_name_comes_before_one_found_by_another() {
     assert!(both > 0, "no word finds rows both ways");
 }
 
+/// "version" is typed for About Aurora Viewer, and settings have the word in
+/// their names ("Skipped version"). Only what is called just that comes before
+/// it, as a setting is in Japanese.
+#[test]
+fn a_whole_other_name_comes_before_the_names_that_contain_it() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let about = tr!("ui-bars-about");
+    b.type_in("version");
+    assert_eq!(b.lit(), about, "{:?}", b.search.list.names());
+    assert!(b.search.list.names().len() > 1, "others contain it");
+    b.clear();
+    let word = in_language("version", "version", "バージョン");
+    b.type_in(word);
+    let mut names = b.search.list.names();
+    names.retain(|name| name != word);
+    assert_eq!(names.first().map(String::as_str), Some(about), "{names:?}");
+}
+
 #[test]
 fn a_row_found_by_another_name_says_which() {
     let mut b = Bench::new();

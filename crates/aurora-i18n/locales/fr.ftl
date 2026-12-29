@@ -18852,7 +18852,7 @@ ui-options-opacity-command-search-override-hint = Désactivé, la recherche écl
 # Menu search: other names an entry is found by (comma separated), for the
 # menu command of the same key (`menu-keywords-<command key>`). Searched in
 # the interface's language and in English.
-menu-keywords-entry-ban = liste des ignorés, liste noire
+menu-keywords-entry-ban = liste des ignorés
 menu-keywords-ui-bars-log-out = reconnexion
 menu-keywords-about = version, infos système, notes de version
 menu-keywords-ui-bars-wiki = manuel, tutoriel, mode d'emploi, documentation

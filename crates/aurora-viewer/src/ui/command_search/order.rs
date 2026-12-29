@@ -47,11 +47,13 @@ pub(super) struct Order {
 
 /// The name is what was typed.
 const NAMED: u8 = 0;
+/// Another name of it is.
+const OTHERWISE: u8 = 1;
 /// Every word typed starts one of the name.
-const STARTS: u8 = 1;
-const OWN: u8 = 2;
-const SERIES: u8 = 3;
-const REST: u8 = 4;
+const STARTS: u8 = 2;
+const OWN: u8 = 3;
+const SERIES: u8 = 4;
+const REST: u8 = 5;
 
 impl Order {
     /// Of a command, a page or something of the inventory. `one_word`: only
@@ -82,6 +84,7 @@ impl Order {
             // ground" is looked for with)
             (Tier::Equals, Kind::Series) if one_word => SERIES,
             (Tier::Equals, _) => NAMED,
+            (Tier::OtherEquals, _) => OTHERWISE,
             (Tier::Starts | Tier::Words, Kind::Plain) => STARTS,
             (Tier::Starts | Tier::Words, Kind::Own) => OWN,
             (Tier::Starts | Tier::Words, Kind::Series) => SERIES,

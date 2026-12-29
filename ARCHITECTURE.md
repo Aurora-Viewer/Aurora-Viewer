@@ -2892,13 +2892,15 @@ are matched when the query or a list changes, not on every frame, and only those
 in sight are written. The list ends after 9 of its rows (`list::MOST_ROWS`), as
 high as the 16 rows a long sub-menu shows at most.
 `ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
-its start, its words, another name of it, inside its name, where it lives, its
-help or choices, and when next to nothing fits, a few letters in order. The other names
+the whole of another name of it, the start of its name, its words, the start of
+another name, inside its name, where it lives, its help or choices, and when next
+to nothing fits, a few letters in order. The other names
 are words of the catalogues (`ui/search_words.rs`: `menu-keywords-<command key>`,
 `prefs-keywords-<label key>`, `page-keywords-<label key>`), looked up in the
 interface's language and in English; a row found by one says which.
 `ui/command_search/order.rs` says
-which of the rows that fit comes first: a whole name, then the names with the
+which of the rows that fit comes first: a whole name, then a whole other name
+("version" is About Aurora Viewer before Skipped version), then the names with the
 words at the start of one of theirs (settings, pages and commands before
 landmarks and environments, and these before the rows of a long series,
 `Cx::series`: keys, buttons, sounds of events, colors of names), then the rest.

@@ -13,13 +13,15 @@ use std::ops::Range;
 pub(crate) enum Tier {
     /// The name is what was typed.
     Equals,
+    /// Another name of the entry (`ui::search_words`) is what was typed:
+    /// "version" finds About Aurora Viewer before Skipped version.
+    OtherEquals,
     /// The name starts with it.
     Starts,
     /// Every word typed starts a word of the name.
     Words,
-    /// Every word starts one of another name of the entry
-    /// (`ui::search_words`): "gamepad" finds Controller, and "ping"
-    /// Performance before Tone mapping.
+    /// Every word starts one of another name of the entry: "gamep" finds
+    /// Controller.
     OtherName,
     /// Every word is somewhere in the name.
     Inside,
@@ -192,20 +194,32 @@ impl Query {
         } else {
             None
         };
-        let other = self.in_other_name(text).map(|_| Tier::OtherName);
+        let other = if text.others.iter().any(|(_, name)| *name == self.whole) {
+            Some(Tier::OtherEquals)
+        } else {
+            self.in_other_name(text).map(|_| Tier::OtherName)
+        };
         own.into_iter().chain(other).min()
     }
 
-    /// The first of its other names every word typed starts a word of.
+    /// Its other name that is what was typed, else the first of them every
+    /// word typed starts a word of.
     fn in_other_name<'t>(&self, text: &'t Text) -> Option<&'t str> {
         let has = |name: &str| self.words.iter().all(|w| starts_word(name, w));
-        text.others.iter().find(|(_, folded)| has(folded)).map(|(name, _)| name.as_str())
+        let mut found = text.others.iter().filter(|(_, folded)| has(folded));
+        let first = found.clone().next();
+        found
+            .find(|(_, folded)| *folded == self.whole)
+            .or(first)
+            .map(|(name, _)| name.as_str())
     }
 
     /// The other name `text` was found by, where its name does not say why
     /// it is listed.
     pub(super) fn found_as<'t>(&self, text: &'t Text) -> Option<&'t str> {
-        self.in_other_name(text).filter(|_| self.tier(text) == Some(Tier::OtherName))
+        let in_name = self.words.iter().all(|w| starts_word(&text.name, w));
+        let by_other = matches!(self.tier(text), Some(Tier::OtherEquals | Tier::OtherName));
+        self.in_other_name(text).filter(|_| by_other && !in_name)
     }
 
     /// How `text` fits by the letters typed, in order in its name: the first

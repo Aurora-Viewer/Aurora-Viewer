@@ -18533,7 +18533,7 @@ menu-keywords-import-menu-textures = 画像をアップロード
 menu-keywords-import-menu-meshes = メッシュをアップロード
 menu-keywords-entry-circle-plus-filled = オブジェクトを作成
 menu-keywords-toolbox = 開発者, コンソール
-menu-keywords-toolbar-command-director = 録画, 動画
+menu-keywords-toolbar-command-director = 録画
 
 # Preferences search: other names a setting is found by (comma separated),
 # for the row whose label has the key after `prefs-keywords-`. Searched in
