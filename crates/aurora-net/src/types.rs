@@ -1587,6 +1587,8 @@ pub enum NetEvent {
     },
     /// SaveAssetIntoInventory confirms that a detached object's asset is saved.
     AttachmentAssetSaved(Uuid),
+    /// An inventory server confirmed creation of this outfit folder.
+    OutfitFolderCreated(crate::inventory::InvFolder),
     OutfitUpdated {
         request: Uuid,
         result: Result<Vec<crate::inventory::FolderContents>, String>,

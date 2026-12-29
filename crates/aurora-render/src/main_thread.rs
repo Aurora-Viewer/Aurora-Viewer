@@ -483,6 +483,8 @@ pub struct Renderer {
     /// lost nor given twice.
     gpu_new: crate::gpu_times::GpuSums,
     gpu_outside: Option<crate::gpu_outside::GpuOutside>,
+    /// Frame results come back since the start.
+    returned: u64,
     /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
     probe_slots_seen: u32,
     /// `RenderStats::probe_set` of that frame.
@@ -1205,6 +1207,7 @@ impl Renderer {
             last_stats: RenderStats::default(),
             gpu_new: Default::default(),
             gpu_outside: None,
+            returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
             fresh: false,
@@ -1412,7 +1415,13 @@ impl Renderer {
     /// Whether the ray tracer drew the last frame that came back: not while
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
-        self.rt_made != 0
+        self.last_stats.traced
+    }
+
+    /// The frames come back so far: the same number twice means that
+    /// [`Self::rt_tracing`] still speaks of the same frame.
+    pub fn frames_returned(&self) -> u64 {
+        self.returned
     }
 
     /// Remember the weather headers and, for ray tracing, the pose itself.
@@ -2048,6 +2057,7 @@ impl Renderer {
         if let Some(outside) = &r.stats.gpu_outside {
             self.gpu_outside.get_or_insert_default().merge(outside);
         }
+        self.returned += 1;
         if r.stats.probe_slots != 0 {
             self.probe_slots_seen = r.stats.probe_slots;
             self.probe_set_seen = r.stats.probe_set;
@@ -2293,6 +2303,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 ..Default::default()
             };
         }
@@ -2404,6 +2415,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                         id: 0,
+                        preview: false,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2610,6 +2622,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,

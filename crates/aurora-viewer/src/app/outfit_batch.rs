@@ -666,6 +666,7 @@ impl App {
         b.start_parts = parts;
         b.rewore = None;
         b.phase = Phase::Running { paused: false };
+        self.picture_order.batch_begun();
         log::info!(
             "outfit batch: started on {} outfits, {start:?} put back at the end",
             b.entries.iter().filter(|e| e.chosen).count()

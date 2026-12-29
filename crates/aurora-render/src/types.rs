@@ -826,6 +826,10 @@ pub struct DrawLists {
     pub blend_coverage: Vec<RiggedCoverage>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
+    /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
+    /// sorted while the video memory has no room for it
+    /// (`RenderStats::blend_exact_refused`): it is tried again.
+    pub blend_exact_held: bool,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
     /// in its exact place.
     pub blend_precision: BlendPrecision,
@@ -886,6 +890,10 @@ pub struct DrawLists {
     /// each first dims the glow under it by its alpha, then adds its own,
     /// so stacked body / clothing layers do not add up.
     pub glow_alpha: Vec<DrawCmd>,
+    /// The faces that are lights (glowing, full bright, of a light prim), while
+    /// the lens draws discs (`DepthOfField::highlights`): drawn once more into
+    /// the mask it knows them by (bokeh.rs). Empty otherwise.
+    pub lens_lights: Vec<DrawCmd>,
     /// Debug "Show transparency" (LLDrawPoolAlpha::renderDebugAlpha):
     /// blended, alpha-masked and invisible faces in translucent red...
     pub debug_red: Vec<DrawCmd>,
@@ -1054,6 +1062,7 @@ impl DrawLists {
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
         self.blend_depth_mode = src.blend_depth_mode;
+        self.blend_exact_held = src.blend_exact_held;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
         self.blend_depth_quiet.clone_from(&src.blend_depth_quiet);
@@ -1078,6 +1087,7 @@ impl DrawLists {
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
+        self.lens_lights.clone_from(&src.lens_lights);
         self.debug_red.clone_from(&src.debug_red);
         self.debug_blue.clone_from(&src.debug_blue);
         self.debug_green.clone_from(&src.debug_green);
@@ -1129,6 +1139,7 @@ impl DrawLists {
         self.blend_depth = 0;
         self.blend_coverage.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
+        self.blend_exact_held = false;
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
         self.blend_depth_quiet.clear();
@@ -1154,6 +1165,7 @@ impl DrawLists {
         self.blend_double_sided.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
+        self.lens_lights.clear();
         self.debug_red.clear();
         self.debug_blue.clear();
         self.debug_green.clear();
@@ -1452,6 +1464,9 @@ pub struct SnapshotSpec {
     /// The photo this frame is of, which its GPU time comes back with
     /// ([`SnapshotTime`]); 0 where nobody asks.
     pub id: u32,
+    /// A preview, drawn again and again and kept by nobody: what the blended
+    /// faces' order has no memory for, it is drawn without, as the window is.
+    pub preview: bool,
 }
 
 /// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
@@ -3055,6 +3070,15 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+    /// How strongly small bright points out of focus become discs of light
+    /// (bokeh.rs), 0 (none) to 1.
+    pub highlights: f32,
+    /// The sides of the lens's opening, which what is out of focus takes the
+    /// shape of: under 3, round.
+    pub blades: u32,
+    /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
+    /// ring.
+    pub rim: f32,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
@@ -3337,6 +3361,10 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
+    /// The video memory refused the targets of the exact order
+    /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
+    /// for a device that cannot draw it, until there is room for them.
+    pub blend_exact_refused: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3420,6 +3448,11 @@ pub struct RenderStats {
     /// The frame's blended faces dropped their invisible fragments before
     /// the lighting ([`BlendDiscard`]).
     pub blend_early_discard: bool,
+    /// The frame lit each pixel of its solid faces once (shade_once.rs).
+    pub shade_once: bool,
+    /// Triangles of the solid faces in view and not hidden (a frame or two
+    /// late), which that choice follows.
+    pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
     /// occlusion culling, and with MSAA the prepass of the multisampled
@@ -3437,6 +3470,9 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// This draw submitted the traced mask. Unlike `gpu_traced` this
+    /// needs no timestamp and belongs to this frame.
+    pub traced: bool,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
@@ -4249,6 +4285,19 @@ mod tests {
         assert!(destination.portal_clipping);
         destination.clear();
         assert!(!destination.portal_clipping);
+    }
+
+    #[test]
+    fn the_exact_order_given_sorted_is_said_to_the_frame() {
+        let source = DrawLists {
+            blend_exact_held: true,
+            ..Default::default()
+        };
+        let mut destination = DrawLists::default();
+        destination.copy_from(&source);
+        assert!(destination.blend_exact_held);
+        destination.clear();
+        assert!(!destination.blend_exact_held);
     }
 
     /// The order of the blended faces and its precision reach the frame

@@ -101,7 +101,9 @@ pub const AUTHORS: &[&str] = &[
     "Discrete Dreamscape",
     "Drake Arconis",
     "Fernando Navarro",
+    "Gaia Clary",
     "Greatfox Snowpaw",
+    "HadetTheUndying",
     "Hecklezz",
     "Henri Beauchamp",
     "Holger Dammertz",
@@ -169,6 +171,7 @@ pub const AUTHORS: &[&str] = &[
     "WolfGang Senizen",
     "Wolfspirit Magic",
     "Xenhat Liamano",
+    "Zanibar",
     "Zi Ree",
     "Zwagoth Klaar",
 ];

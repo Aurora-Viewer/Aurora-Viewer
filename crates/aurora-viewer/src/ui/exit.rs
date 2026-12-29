@@ -31,6 +31,8 @@ pub struct ExitPrompt {
     pending: Option<(Action, Instant)>,
     focus_move: Option<egui::FocusDirection>,
     answer_key: Option<egui::Key>,
+    /// Enter logs out rather than quits: asked by a Log out choice.
+    enter_logs_out: bool,
 }
 
 impl ExitPrompt {
@@ -38,8 +40,13 @@ impl ExitPrompt {
         if !self.open {
             self.focus_move = None;
             self.answer_key = None;
+            self.enter_logs_out = false;
             self.open = true;
         }
+    }
+    /// Asked by a Log out entry: Enter answers Log out.
+    pub fn enter_logs_out(&mut self) {
+        self.enter_logs_out = true;
     }
     /// Keep keys out of the background and answer them when the dialog's
     /// buttons take focus. Tab followed by Enter can arrive in one frame.
@@ -89,7 +96,19 @@ impl ExitPrompt {
         aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(id).layer());
         let busy = self.pending.is_some();
         let key = self.answer_key.take();
-        let mut action = (!busy && key == Some(egui::Key::Enter)).then_some(Action::Quit);
+        let enter = match self.enter_logs_out {
+            // disconnected meanwhile: nothing to log out of, and never Quit
+            // in its place
+            true => can_logout.then_some(Action::Logout),
+            false => Some(Action::Quit),
+        };
+        // highlighted like Quit when Enter answers it
+        let log_out = if enter == Some(Action::Logout) {
+            ActionKind::Primary
+        } else {
+            ActionKind::Flat
+        };
+        let mut action = enter.filter(|_| !busy && key == Some(egui::Key::Enter));
         let activate = matches!(key, Some(egui::Key::Enter | egui::Key::Space));
         let clicked = |button: egui::Response| button.clicked() || (activate && button.enabled() && button.has_focus());
         let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 440.0);
@@ -150,7 +169,7 @@ impl ExitPrompt {
                     }
                     if clicked(
                         ui.add_enabled_ui(can_logout, |ui| {
-                            widgets::action_button(ui, p, "logout", aurora_i18n::tr!("exit-logout"), ActionKind::Flat, size)
+                            widgets::action_button(ui, p, "logout", aurora_i18n::tr!("exit-logout"), log_out, size)
                         })
                         .inner
                         .on_hover_text(aurora_i18n::tr!("exit-logout-hint")),
@@ -410,6 +429,66 @@ mod tests {
         f.prompt.key(egui::Key::Enter, none);
         f.prompt.key(egui::Key::Escape, none);
         assert_eq!(f.show(vec![]).0, None, "waiting for the logout");
+    }
+
+    /// The colour of the button under `label`, the dialog faded in.
+    fn face(f: &mut Fixture, label: &str) -> egui::Color32 {
+        for _ in 0..60 {
+            f.show(vec![]);
+        }
+        let (_, shapes) = f.show(vec![]);
+        let at = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+            .expect("button label is visible");
+        let under = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(at) => Some(r.fill),
+            _ => None,
+        };
+        shapes.iter().filter_map(under).next_back().expect("a button under its label")
+    }
+
+    #[test]
+    fn log_out_is_highlighted_only_while_enter_answers_it() {
+        let (cancel, log_out) = (aurora_i18n::tr!("common-cancel"), aurora_i18n::tr!("exit-logout"));
+        let mut f = Fixture::new(true);
+        let plain = face(&mut f, cancel);
+        assert_eq!(face(&mut f, log_out), plain, "asked by Quit");
+        f.prompt.enter_logs_out();
+        assert_ne!(face(&mut f, log_out), plain, "asked by Log out");
+        assert_eq!(face(&mut f, cancel), plain);
+        f.prompt.confirm(Action::Cancel, Instant::now());
+        f.prompt.request();
+        assert_eq!(face(&mut f, log_out), plain, "asked by Quit again");
+    }
+
+    #[test]
+    fn enter_never_quits_in_place_of_the_log_out_asked_for() {
+        let none = egui::Modifiers::NONE;
+        let mut f = Fixture::new(true);
+        f.prompt.enter_logs_out();
+        f.can_logout = false;
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, None, "disconnected while the dialog was open");
+        assert!(f.prompt.open, "its buttons still answer");
+        f.prompt.key(egui::Key::Escape, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Cancel));
+    }
+
+    #[test]
+    fn enter_logs_out_when_asked_by_log_out_and_quits_the_next_time() {
+        let none = egui::Modifiers::NONE;
+        let mut f = Fixture::new(true);
+        f.prompt.enter_logs_out();
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Logout));
+        f.prompt.confirm(Action::Cancel, Instant::now());
+        f.prompt.request();
+        f.prompt.key(egui::Key::Enter, none);
+        assert_eq!(f.show(vec![]).0, Some(Action::Quit));
     }
 
     #[test]

@@ -1575,6 +1575,9 @@ struct Targets {
     /// pixel (env.wgsl `snow_mask`; the size of `depth_ss`, made on its
     /// first use: `Renderer::snow_mask_wanted`).
     snow_mask: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// What the shade-once pass lights (object.wgsl `ThinOut`), and the
+    /// group it reads them by; made on its first use.
+    thin: Option<Thin>,
     /// The lists of the blended fragments of each pixel
     /// (`RiggedBlendDepth::Exact`, made on its first use).
     blend_exact: Option<crate::blend_exact::Lists>,
@@ -1929,6 +1932,8 @@ struct Pipelines {
     glow_water: wgpu::RenderPipeline,
     glow_max: wgpu::RenderPipeline,
     glow_suppress: wgpu::RenderPipeline,
+    /// The lens's lights in their mask (`DrawLists::lens_lights`).
+    lens_light: wgpu::RenderPipeline,
     /// Debug "Show transparency": red and blue translucent faces.
     debug_red: wgpu::RenderPipeline,
     land_overlay: wgpu::RenderPipeline,
@@ -1971,6 +1976,14 @@ struct Pipelines {
     pre_portal_2s: wgpu::RenderPipeline,
     pre_mask: wgpu::RenderPipeline,
     pre_mask_2s: wgpu::RenderPipeline,
+    /// The same four writing what `once` lights (object.wgsl `fs_thin`).
+    /// Alone, then beside the mesh normals.
+    thin: [[wgpu::RenderPipeline; MAIN_BINS]; 2],
+    /// What the forward pass still lights, in the same pass: the terrain.
+    thin_none: [wgpu::RenderPipeline; 2],
+    /// Lights each pixel of `thin` once.
+    once: wgpu::RenderPipeline,
+    once_planes: wgpu::RenderPipeline,
     /// The same four writing GTAO's mesh normals as well
     /// (`gtao::NORMAL_FORMAT`), in the order of the main bins.
     pre_normal: [wgpu::RenderPipeline; MAIN_BINS],
@@ -2930,6 +2943,57 @@ mod mask_depth_tests {
     }
 }
 
+/// The attributes `fs_thin` writes, twice (object.wgsl `ThinOut`).
+const THIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+/// The planes of the faces beside them (`ThinNormalOut::c`).
+const THIN_PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+/// The targets of the shade-once pass, and the group it reads them by.
+struct Thin {
+    views: [wgpu::TextureView; 3],
+    group: wgpu::BindGroup,
+    /// The third one has the window's size: the prepass writes the mesh
+    /// normals too (one texel otherwise, nothing reads it).
+    planes: bool,
+}
+
+impl Thin {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool) -> Self {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let (w, h) = (size.width, size.height);
+        let plane = if planes { (w, h) } else { (1, 1) };
+        let views = [
+            ("thin a", THIN_FORMAT, (w, h)),
+            ("thin b", THIN_FORMAT, (w, h)),
+            ("thin planes", THIN_PLANE_FORMAT, plane),
+        ]
+        .map(|(label, format, (w, h))| make_view(device, label, w, h, format, 1, usage).1);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shade once"),
+            layout: &thin_layout(device),
+            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2])],
+        });
+        Self { views, group, planes }
+    }
+
+    /// Whether a prepass that writes the mesh normals, or not, can use them:
+    /// beside the normals, every target has the window's size.
+    fn serves(&self, normals: bool) -> bool {
+        self.planes || !normals
+    }
+}
+
+fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shade once"),
+        entries: &[
+            tex_entry(40, wgpu::TextureSampleType::Uint),
+            tex_entry(41, wgpu::TextureSampleType::Uint),
+            tex_entry(42, wgpu::TextureSampleType::Uint),
+        ],
+    })
+}
+
 /// AURORA_REFLECT_LATE_MASK=1: the planar reflections light their faces
 /// before the clip plane and the alpha mask, as before (fs_reflect's A/B).
 fn reflect_late_mask() -> bool {
@@ -3362,6 +3426,8 @@ pub(crate) struct Backend {
     film_dlss_retried: bool,
     /// `SnapshotSpec::id` of the snapshot `snapshot_window` stands for.
     snapshot_id: u32,
+    /// `SnapshotSpec::preview` of it.
+    snapshot_preview: bool,
     /// Video memory the size-dependent render targets took when last made,
     /// and their pixels (`RenderStats::target_bytes_per_pixel`); the TAA
     /// history, made apart, in `taa_bytes`.
@@ -3370,6 +3436,8 @@ pub(crate) struct Backend {
     /// Since when `Targets::water_copy` has gone unused (the scene dry, no
     /// water drawn): released after `WATER_COPY_IDLE`.
     water_copy_idle: Option<Instant>,
+    /// Whether the frames light each pixel once (shade_once.rs).
+    shade_once: crate::shade_once::Choice,
     surface_srgb: bool,
     egui: EguiSlot,
     /// egui's textures video memory refused, kept to be made again
@@ -3490,6 +3558,7 @@ pub(crate) struct Backend {
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
+    rt_retired: crate::rt_retirement::Retired<wgpu::Blas>,
     /// The ray tracer, or what an effect turned on needs, being made.
     rt_build: Option<RtBuild>,
     /// The worker making it stopped (a panic) or could not start: nothing is
@@ -3678,6 +3747,7 @@ pub(crate) struct Backend {
     depth_pick: crate::pick::DepthPick,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
+    pick_bounds: Option<pick_bounds::Cache>,
     /// The poser's part under the cursor (part_pick.rs), and this frame's
     /// pixel to read; whether the part overlay draws this frame (a part is
     /// lit: the subject's faces are also listed for the pick alone).
@@ -3998,6 +4068,8 @@ impl Drop for Backend {
             self.present_gate.leak();
             return;
         }
+        self.stop_tracing();
+        self.rt_retired.finish(&self.queue);
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
         self.pipeline_build = None;
@@ -4387,6 +4459,8 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 
 #[path = "depth_commands.rs"]
 mod depth_commands;
+#[path = "pick_bounds.rs"]
+mod pick_bounds;
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
@@ -5845,7 +5919,16 @@ fn make_pipeline_folded(
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         }));
-        if d.albedo {
+        if d.albedo && format == THIN_FORMAT {
+            // (beside the mesh normals: `ThinNormalOut`)
+            for format in [crate::gtao::NORMAL_FORMAT, THIN_PLANE_FORMAT] {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }));
+            }
+        } else if d.albedo {
             targets.push(Some(wgpu::ColorTargetState {
                 format: ALBEDO_FORMAT,
                 blend: None,
@@ -6063,6 +6146,95 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
+/// What a frame that draws the blended faces is for, see [`blend_target`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlendFrame {
+    Window,
+    /// A photo's preview (`SnapshotSpec::preview`).
+    Preview,
+    /// A photo, a 360° face or a film frame.
+    Photo,
+}
+
+/// A target of the blended faces' order made on its first use with `make`,
+/// checked: `None` while refused or waiting, and the frame draws them
+/// without it ([`blend_outcome`]). Only the window waits between its tries.
+fn blend_target<T>(
+    oom: &mut crate::gpu_alloc::Refusals,
+    device: &wgpu::Device,
+    lost: bool,
+    frame: BlendFrame,
+    exact: bool,
+    make: impl FnOnce(&wgpu::Device) -> T,
+) -> Option<T> {
+    let now = Instant::now();
+    if frame == BlendFrame::Window && !oom.blend_ready(exact, now, WATER_COPY_IDLE) {
+        return None;
+    }
+    let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
+    // (a lost device's refusals are the device-loss path's, `lost`)
+    let refused = (refused && !lost) || crate::gpu_alloc::first_use_refused();
+    blend_outcome(oom, frame, exact, refused, now).then_some(made)
+}
+
+/// The outcome of that target; whether the frame draws into it. A photo keeps
+/// the order its faces came in: refused, its frame is lost, as for the render
+/// targets. A preview is drawn without it, and leaves the window's waits as
+/// they are: its size is not the window's.
+fn blend_outcome(oom: &mut crate::gpu_alloc::Refusals, frame: BlendFrame, exact: bool, refused: bool, now: Instant) -> bool {
+    let what = if exact { "blend order fronts" } else { "rigged blend layers depth" };
+    match frame {
+        BlendFrame::Photo => {
+            first_use(oom, what, true, refused);
+            true
+        }
+        BlendFrame::Preview => !refused,
+        BlendFrame::Window => {
+            if oom.blend(exact, refused, now) {
+                let without = if exact { "in another order" } else { "drawn without it" };
+                log::warn!("{what}: out of video memory, the transparent surfaces {without} for now");
+            }
+            !refused
+        }
+    }
+}
+
+/// The order the rigged blended faces are drawn in when `mode` is asked,
+/// without the copy of the depth `Layered` draws into (`made`,
+/// `Targets::blend_layers`): the one that draws them the same way into the
+/// scene depth itself. (`Layers` does so in its own arm: `Split`, close to
+/// it, has a body add-on show in speckles through a sheer dress, #1300.)
+fn blend_order_of(mode: RiggedBlendDepth, made: bool) -> RiggedBlendDepth {
+    match mode {
+        RiggedBlendDepth::Layered if !made => RiggedBlendDepth::Write,
+        mode => mode,
+    }
+}
+
+/// The blended faces `from..to` in the calls that draw them back to front:
+/// `draw(first, count, glow)`, `glow` when the last of them adds its glow
+/// (`glows`), before the next. `turned`: the faces are given nearest first,
+/// for `RiggedBlendDepth::Exact`, and are drawn without it: one by one from
+/// the last, until the viewer gives them sorted (the window's from its next
+/// frame or two, `RenderStats::blend_exact_refused`; the second camera's
+/// and a photo's preview's never, #7166).
+fn blend_calls(from: u32, to: u32, turned: bool, glows: impl Fn(u32) -> bool, mut draw: impl FnMut(u32, u32, bool)) {
+    if turned {
+        for i in (from..to).rev() {
+            draw(i, 1, glows(i));
+        }
+        return;
+    }
+    let mut start = from;
+    for i in from..to {
+        if glows(i) {
+            draw(start, i + 1 - start, true);
+            start = i + 1;
+        }
+    }
+    draw(start, to - start, false);
+}
+
 /// How long `Targets::water_copy` is kept unused before it is let go: a
 /// shower that stops and starts again does not make it anew each time. Also
 /// how long the large sets that can wait do so after a required target was
@@ -6187,18 +6359,20 @@ fn dof_targets(
     device: &wgpu::Device,
     post: &crate::dof::PostInputs,
     size: (u32, u32),
+    scene: (u32, u32),
+    (lens, cutout): (&crate::DepthOfField, bool),
     lost: bool,
 ) -> bool {
     let d = dof.get_or_insert_with(|| crate::dof::Dof::new(device, HDR_FORMAT));
-    if d.has_targets(size) {
+    if d.has_targets(size, scene, lens, cutout) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, HDR_FORMAT, post));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, scene, lens, cutout, HDR_FORMAT, post));
     if first_use(oom, "depth of field", false, refused && !lost) {
-        d.release();
+        d.refused();
         return false;
     }
     true
@@ -7081,6 +7255,7 @@ struct Ranges {
     blend_under: (u64, u32),
     glow: (u64, u32),
     glow_alpha: (u64, u32),
+    lens_lights: (u64, u32),
     debug_red: (u64, u32),
     land_overlay: (u64, u32),
     debug_blue: (u64, u32),
@@ -8188,6 +8363,7 @@ impl Backend {
         });
         let depth_pick = crate::pick::DepthPick::new(&device);
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
+        let pick_bounds = gpu_cull.then(|| pick_bounds::Cache::new(&device));
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
@@ -8243,9 +8419,11 @@ impl Backend {
             aside: None,
             film_dlss_retried: false,
             snapshot_id: 0,
+            snapshot_preview: false,
             target_bytes: None,
             taa_bytes: 0,
             water_copy_idle: None,
+            shade_once: Default::default(),
             surface_srgb,
             egui,
             ui_textures: Default::default(),
@@ -8309,6 +8487,7 @@ impl Backend {
             far_terrain: None,
             far_survey: None,
             rt,
+            rt_retired: Default::default(),
             rt_build: None,
             rt_failed: false,
             rt_now: false,
@@ -8399,6 +8578,7 @@ impl Backend {
             gpu_cull,
             depth_pick,
             drawn_pick,
+            pick_bounds,
             part_pick,
             part_pick_px: None,
             part_lit: false,
@@ -9857,6 +10037,29 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             ..base("parcel overlays", "vs_land_overlay", "fs_land_overlay")
         });
+        // what is a light, for the discs of the lens: into their own mask, over
+        // the scene's single-sample depth. Pulled a little toward the camera:
+        // that depth is the prepass's, and the mask is no colour to show
+        let most = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
+        };
+        let lens_light = pipe(PipeDesc {
+            cull: None,
+            blend: Some(wgpu::BlendState { color: most, alpha: most }),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            depth_bias: wgpu::DepthBiasState {
+                constant: 16,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+            samples: 1,
+            format: Some(crate::bokeh::LIGHTS_FORMAT),
+            ..base("lens lights", "vs_main", "fs_lens_light")
+        });
         let debug_red = debug(
             "debug red",
             &[("debug_r", 1.0), ("debug_g", 0.0), ("debug_b", 0.0), ("debug_a", 0.35)],
@@ -10177,6 +10380,69 @@ impl Backend {
         };
         let blend_under_depth_ss = under_depth("blend under water depth", 1);
         let blend_under_depth_msaa = (samples > 1).then(|| under_depth("blend under water msaa depth", samples));
+        // the shade-once pass (`shade_once`): the depth prepass with the
+        // surface's attributes, then one full-screen triangle
+        let thin = |label: &'static str, vs: &'static str, fs: &'static str, cull: Option<wgpu::Face>, normals: bool| {
+            pipe(PipeDesc {
+                cull,
+                samples: 1,
+                format: Some(THIN_FORMAT),
+                gbuf: Some(THIN_FORMAT),
+                albedo: normals,
+                write_mask: wgpu::ColorWrites::ALL,
+                // (of two faces at the same depth the last drawn shows, as
+                // in the forward pass)
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                ..base(label, vs, fs)
+            })
+        };
+        let back = Some(wgpu::Face::Back);
+        let thin_none = [
+            thin("thin none", "vs_depth", "fs_thin_none", back, false),
+            thin("thin none normals", "vs_depth_normal", "fs_thin_none_n", back, true),
+        ];
+        let thin = [
+            [
+                thin("thin", "vs_thin", "fs_thin", back, false),
+                thin("thin 2s", "vs_thin", "fs_thin", None, false),
+                thin("thin mask", "vs_thin", "fs_thin_mask", back, false),
+                thin("thin mask 2s", "vs_thin", "fs_thin_mask", None, false),
+            ],
+            [
+                thin("thin normals", "vs_thin_n", "fs_thin_n", back, true),
+                thin("thin normals 2s", "vs_thin_n", "fs_thin_n", None, true),
+                thin("thin mask normals", "vs_thin_n", "fs_thin_mask_n", back, true),
+                thin("thin mask normals 2s", "vs_thin_n", "fs_thin_mask_n", None, true),
+            ],
+        ];
+        let once_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shade once"),
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(records_layout),
+                Some(tex_layout),
+                Some(&thin_layout(device)),
+            ],
+            immediate_size: 0,
+        });
+        let once_desc = |label, constants| PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Less,
+            constants,
+            ..base(label, "vs_once", "fs_once")
+        };
+        const PLANES: &[(&str, f64)] = &[("ONCE_PLANES", 1.0)];
+        fold.note(pipeline_fold::Slot::Once, &module, &once_pl, once_desc("shade once", &[]));
+        fold.note(
+            pipeline_fold::Slot::OncePlanes,
+            &module,
+            &once_pl,
+            once_desc("shade once planes", PLANES),
+        );
+        let once = batch.add(&module, &once_pl, once_desc("shade once", &[]));
+        let once_planes = batch.add(&module, &once_pl, once_desc("shade once planes", PLANES));
         // the same with GTAO's mesh normals (gtao.rs)
         let pre_n = |label: &'static str, vs: &'static str, fs: &'static str, cull: Option<wgpu::Face>| {
             pipe(PipeDesc {
@@ -10675,6 +10941,7 @@ impl Backend {
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
             glow_suppress: glow_suppress.resolve(&mut done),
+            lens_light: lens_light.resolve(&mut done),
             debug_red: debug_red.resolve(&mut done),
             land_overlay: land_overlay.resolve(&mut done),
             debug_blue: debug_blue.resolve(&mut done),
@@ -10701,6 +10968,10 @@ impl Backend {
             pre_portal_2s: pre_portal_2s.resolve(&mut done),
             pre_mask: pre_mask.resolve(&mut done),
             pre_mask_2s: pre_mask_2s.resolve(&mut done),
+            thin: thin.resolve(&mut done),
+            thin_none: thin_none.resolve(&mut done),
+            once: once.resolve(&mut done),
+            once_planes: once_planes.resolve(&mut done),
             pre_normal: pre_normal.resolve(&mut done),
             pre_normal_portal: pre_normal_portal.resolve(&mut done),
             pre_contact: pre_contact.resolve(&mut done),
@@ -11045,6 +11316,7 @@ impl Backend {
             depth_msaa_tex,
             blend_layers: None,
             snow_mask: None,
+            thin: None,
             blend_exact: None,
             depth_ss,
             water_interface,
@@ -12326,6 +12598,7 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        self.targets.thin = None;
         if self.targets.water_copy.take().is_some() {
             self.groups.b_water = None;
         }
@@ -13260,8 +13533,20 @@ impl Backend {
         matches!(self.settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(self.settings.dlss)
     }
 
+    /// Even when the surface and device live on, the old tracer will
+    /// receive no more frames to collect its bottom levels (#7388).
+    fn stop_tracing(&mut self) {
+        if let Some(mut rt) = self.rt.take() {
+            let levels = rt.stop();
+            if profile() {
+                log::info!("ray tracer {} stopped, {} bottom levels left for the GPU", rt.made, levels.len());
+            }
+            self.rt_retired.submit(&self.queue, levels);
+        }
+    }
+
     /// The ray tracer follows the settings: made when they turn ray
-    /// tracing on, dropped with the levels it built when they turn it off
+    /// tracing on, retired when they turn it off
     /// (its targets go with the others, `make_targets`). It is made on a
     /// worker thread ([`RtBuild`]), as is what an effect turned on later
     /// needs: called again at each frame until the worker is done. A worker
@@ -13274,7 +13559,8 @@ impl Backend {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
             self.rt_failed = false;
-            if self.rt.take().is_some() {
+            if self.rt.is_some() {
+                self.stop_tracing();
                 log::info!("ray tracing off");
             }
             return;
@@ -14842,9 +15128,12 @@ impl Backend {
     fn begin_snapshot(&mut self, s: SnapshotSpec, film: bool) {
         let held = self.cube_hold && self.snapshot_window.is_some();
         self.snapshot_id = s.id;
+        self.snapshot_preview = s.preview;
         if !held {
             self.snapshot_window = Some((self.config.width, self.config.height));
         }
+        // (a film's targets are made beside the window's, which wait then)
+        self.oom.photo = !film;
         let same = held && (self.config.width, self.config.height) == (s.width, s.height);
         // the stochastic transparency's targets go before the photo's memory
         // is taken: its tiles (and the 360° faces) draw the sorted order
@@ -15104,6 +15393,7 @@ impl Backend {
         let Some((w, h)) = self.snapshot_window.take() else {
             return;
         };
+        self.oom.photo = false;
         // the video memory at the photo's peak (its targets still alive)
         let live = self.device.get_internal_counters().hal;
         log::info!(
@@ -15428,9 +15718,12 @@ impl Backend {
         packet.drawn.clear();
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view(packet);
-        let _second = world.backends[1].render_view(other);
+        let second = world.backends[1].render_view(other);
         world.drew = true;
         first.stats = with_eye_probes(first.stats, &world.backends);
+        // (one eye without memory for the exact order: both come sorted, so
+        // that they show the same)
+        first.stats.blend_exact_refused |= second.stats.blend_exact_refused;
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -15470,6 +15763,7 @@ impl Backend {
     }
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
+        self.rt_retired.collect();
         // the 360° snapshot's panorama, before the frame: projected from the
         // cube the faces filled, its readback begun and answered by a later
         // frame (equirect.rs). The cube is let go once the GPU has the job.
@@ -15862,6 +16156,10 @@ impl Backend {
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
                 fresh.present_gate = std::mem::take(&mut self.present_gate);
+                // Same device, same queue. Its new renderer continues
+                // releasing the old one's levels within the frame budget.
+                self.stop_tracing();
+                fresh.rt_retired = std::mem::take(&mut self.rt_retired);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -16455,7 +16753,7 @@ impl Backend {
             // again here, the thread that owns the surface; not while
             // minimised, where it cannot be made: left for the restore, and
             // frame generation is off until then)
-            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
+            if !self.external && !surface.minimised && crate::present::take_main_outdated() {
                 self.quiet_fsr_fg();
                 self.present_gate.release();
                 crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
@@ -16585,6 +16883,7 @@ impl Backend {
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
+        stats.blend_exact_refused = self.oom.exact_refused;
         stats.window_refused = self.first_configuration.given_up();
         // (nor the Weather window's buttons, sent with this frame alone: the
         // window may be outside, in use, while the viewer's takes no frames)
@@ -17041,7 +17340,14 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows
+            && self.shader_paths.traced()
+            && self.targets.rt.is_some()
+            && self
+                .rt
+                .as_mut()
+                .zip(rt_faces.as_ref())
+                .is_some_and(|(rt, faces)| rt.prepare_scene(&self.device, faces, &self.queue, &mut self.rt_retired));
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -17123,6 +17429,19 @@ impl Backend {
                 self.targets.snow_mask = Some(made);
                 self.remake_frame_groups();
             }
+        }
+        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY;
+        if !still && self.targets.thin.is_some() && self.shade_once.lets_go(Instant::now()) {
+            self.targets.thin = None;
+        }
+        let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.serves(self.motion_now));
+        // (what video memory refuses is tried again later: the forward pass
+        // lights the faces meanwhile)
+        if self.shade_once.makes_targets(crate::shade_once::Mode::from_env()) && !still && !thin_fits {
+            let size = self.targets.depth_ss_tex.size();
+            let planes = self.motion_now;
+            let lost = self.lost.get();
+            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| Thin::new(d, size, planes));
         }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
         self.follow_shelter(f.camera_pos);
@@ -17736,6 +18055,7 @@ impl Backend {
         } else {
             None
         };
+        let mut pick_projection = None;
         if let Some((x, y, mode)) = drawn_px {
             let narrow = crate::drawn_pick::narrow(x, y, self.config.width, self.config.height);
             let mut u = main;
@@ -17745,7 +18065,10 @@ impl Backend {
             // (what fades is still there to be clicked on)
             u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
-            u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
+            let clip = narrow * Mat4::from_cols_array_2d(&main.eye_view_proj);
+            u.eye_view_proj = clip.to_cols_array_2d();
+            // A press, photo or editing tool always gets the original lists.
+            pick_projection = (mode == crate::DrawnMode::Hover).then_some(clip);
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
         }
         if let Some(view) = lists.hud_view {
@@ -18507,6 +18830,7 @@ impl Backend {
         let hud_outline_root = push(cpu, &lists.hud_select_outline_root);
         let hud_outline_child = push(cpu, &lists.hud_select_outline_child);
         let hud_select_pattern_range = push(cpu, &lists.hud_select_pattern);
+        rg.lens_lights = push(cpu, &lists.lens_lights);
         rg.debug_red = push(cpu, &lists.debug_red);
         rg.land_overlay = push(cpu, &lists.land_overlay);
         rg.debug_blue = push(cpu, &lists.debug_blue);
@@ -18675,6 +18999,17 @@ impl Backend {
             stats.occluded = occl.then_some(self.occlusion.last_hidden + c.hidden);
             stats.visible_objects = Some(c.visible_objects);
             stats.gpu_cull = true;
+        }
+        // what the next frame's pass is chosen by (shade_once.rs)
+        if !rt_still {
+            let solid = main_lists.iter().filter(|(_, kind)| *kind == crate::occlusion::KIND_PREPASS);
+            let listed: u64 = solid.flat_map(|(list, _)| list.iter()).map(|c| u64::from(c.index_count / 3)).sum();
+            let hidden = if occl { self.occlusion.last_hidden_triangles } else { 0 };
+            let from_cpu = listed.saturating_sub(u64::from(hidden));
+            let from_gpu = if gpu.is_some() { self.cull.last.solid_triangles() } else { 0 };
+            let pixels = u64::from(world_size.0) * u64::from(world_size.1);
+            stats.solid_triangles = from_cpu + from_gpu;
+            self.shade_once.follow(stats.solid_triangles, pixels, Instant::now());
         }
 
         let mut water_settings = self.settings.water_effects;
@@ -18907,9 +19242,26 @@ impl Backend {
             }
         };
 
-        // ---- faces drawn under a clicked pixel: opaque and masked, then
-        // blended ones in front of them (only in the frame of a click)
+        // ---- faces drawn under a requested pixel: opaque and masked, then
+        // blended ones in front of them. Only hover uses the filtered copy.
+        let pick_commands = pick_projection.filter(|_| gpu_on).and_then(|projection| {
+            self.pick_bounds.as_mut()?.prepare(
+                &self.device,
+                &self.queue,
+                pick_bounds::View {
+                    cull: cull.casters(&scene.faces, &scene.objects),
+                    commands: &self.indirect,
+                    alpha: [rg.blend, rg.blend_under],
+                    projection,
+                    eye: main.eye,
+                    curve: main.curvature,
+                },
+            )
+        });
         let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+            if let Some(filtered) = &pick_commands {
+                filtered.encode(encoder);
+            }
             let mode = mode.alpha_mode();
             let blend_pick = match mode {
                 crate::DrawnMode::Visible => &self.pipelines.pick_visible,
@@ -18988,9 +19340,28 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.refl[6]);
                 for (pipe, range, bin) in draws.iter() {
-                    draw(&mut pass, pipe, *range);
-                    if let Some(b) = bin {
-                        draw_bin(&mut pass, Some(pipe), *b, *b);
+                    if let Some(filtered) = &pick_commands {
+                        if let Some(part) = filtered.blend(*range) {
+                            draw_from(&mut pass, pipe, &filtered.buffer, part);
+                        } else {
+                            draw(&mut pass, pipe, *range);
+                        }
+                        if let Some(b) = bin {
+                            calls.set(calls.get() + 1);
+                            pass.set_pipeline(pipe);
+                            pass.multi_draw_indexed_indirect_count(
+                                &filtered.buffer,
+                                filtered.bin(*b),
+                                cull.counts(),
+                                GpuCull::count_offset(*b),
+                                filtered.cap,
+                            );
+                        }
+                    } else {
+                        draw(&mut pass, pipe, *range);
+                        if let Some(b) = bin {
+                            draw_bin(&mut pass, Some(pipe), *b, *b);
+                        }
                     }
                 }
                 // Last in the opaque layer so the card's depth also hides
@@ -19637,7 +20008,51 @@ impl Backend {
                 })
             })
         };
-        let pre_pipes: [&wgpu::RenderPipeline; MAIN_BINS] = if normals.is_some() {
+        // each pixel lit once (`shade_once`): the prepass writes what the
+        // full-screen pass of scene pass A lights
+        let limits = crate::shade_once::Limits {
+            other_targets: self.targets.color_msaa.is_some() || self.targets.gbuf.is_some(),
+            shadows_alone: normals.is_none() && main.params[2] >= 0.5,
+            other_prepass: draw_lists.portal_clipping || snow_in_prepass,
+            wet_avatars: !scene.dry_avatars,
+            terrain_mask: rg.terrain_mask.1 != 0,
+            mip_bias: main.tex_lod[0] != 0.0,
+            derived_tangents: main.light_sets.mode[2] & 0x800 == 0,
+            still: rt_still,
+            records: scene.records.size() / std::mem::size_of::<DrawRecord>() as u64,
+        };
+        let takes_once = self.shade_once.takes(crate::shade_once::Mode::from_env(), limits);
+        // (made without the planes, before a frame it could not light: the
+        // forward pass, until the next one makes them again)
+        let thin_made = self.targets.thin.as_ref().filter(|t| t.serves(normals.is_some()));
+        let once = if takes_once { thin_made } else { None };
+        stats.shade_once = once.is_some();
+        let thin_target = |load: wgpu::LoadOp<wgpu::Color>| -> Vec<Option<wgpu::RenderPassColorAttachment<'_>>> {
+            let kept = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            match once {
+                Some(Thin { views: [a, b, c], .. }) => {
+                    let mut views = vec![kept(a), kept(b)];
+                    if let Some(normal) = normal_target(load) {
+                        views.extend([normal, kept(c)]);
+                    }
+                    views
+                }
+                None => normal_target(load).into_iter().collect(),
+            }
+        };
+        let pre_pipes: [&wgpu::RenderPipeline; MAIN_BINS] = if once.is_some() {
+            self.pipelines.thin[usize::from(normals.is_some())].each_ref()
+        } else if normals.is_some() {
             let mut pipes = self.pipelines.pre_normal.each_ref();
             if draw_lists.portal_clipping {
                 pipes[..2].copy_from_slice(&self.pipelines.pre_normal_portal.each_ref());
@@ -19655,7 +20070,7 @@ impl Backend {
             let ts = if take_first() { ts_begin(&self.timer) } else { None };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
-                color_attachments: normal_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)).as_slice(),
+                color_attachments: &thin_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.targets.depth_ss,
                     depth_ops: Some(wgpu::Operations {
@@ -19674,8 +20089,13 @@ impl Backend {
             } else {
                 &self.pipelines.pre_terrain
             };
-            draw(&mut pass, pre_pipes[0], rg.terrain);
-            draw(&mut pass, pre_pipes[0], rg.terrain_pbr);
+            let ground = if once.is_some() {
+                &self.pipelines.thin_none[usize::from(normals.is_some())]
+            } else {
+                pre_pipes[0]
+            };
+            draw(&mut pass, ground, rg.terrain);
+            draw(&mut pass, ground, rg.terrain_pbr);
             draw(&mut pass, terrain_pipe, rg.terrain_mask);
             let pre = if occl { &self.occlusion.pre1 } else { &self.indirect };
             draw_from(&mut pass, pre_pipes[0], pre, rg.opaque);
@@ -19779,7 +20199,7 @@ impl Backend {
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass 2"),
-                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                color_attachments: &thin_target(wgpu::LoadOp::Load),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.targets.depth_ss,
                     depth_ops: Some(wgpu::Operations {
@@ -21344,9 +21764,20 @@ impl Backend {
                 (mask, rg.mask),
                 (mask_2s, rg.mask_2s),
             ];
-            for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
-                draw(&mut pass, pipe, r);
-                draw_bin(&mut pass, Some(pipe), b, b);
+            if let Some(Thin { group, .. }) = once {
+                let (generic, folded) = if normals.is_some() {
+                    (&p.once_planes, folded.map(|s| &s.once_planes))
+                } else {
+                    (&p.once, folded.map(|s| &s.once))
+                };
+                pass.set_pipeline(folded.unwrap_or(generic));
+                pass.set_bind_group(3, group, &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
+                    draw(&mut pass, pipe, r);
+                    draw_bin(&mut pass, Some(pipe), b, b);
+                }
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
             // impostor cards (last: they rebind vertex buffer 0)
@@ -21679,12 +22110,19 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        let photo = self.snapshot_window.is_some();
+        let frame = match (photo, self.snapshot_preview) {
+            (false, _) => BlendFrame::Window,
+            (true, true) => BlendFrame::Preview,
+            (true, false) => BlendFrame::Photo,
+        };
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = blend_target(&mut self.oom, &self.device, lost, frame, false, |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -21693,21 +22131,37 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
         // (the size of the scene depth)
-        if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
+        // (refused, the viewer gives the faces sorted from its next frames,
+        // `RenderStats::blend_exact_refused`: the fronts are then tried here,
+        // for as long as that order is the one asked. Not during a film rendered
+        // to files, which keeps the order it began in: nothing would use them)
+        let exact_wanted = exact_mode || (lists.blend_exact_held && !photo && f.film_job.is_none());
+        if exact_wanted && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
+            let lost = self.lost.get();
+            let ready = self.oom.blend_ready(true, Instant::now(), WATER_COPY_IDLE);
+            let order = blend_target(&mut self.oom, &self.device, lost, frame, true, |device| {
+                crate::blend_exact::Lists::new(device, (size.width, size.height), DEPTH_FORMAT)
+            })
+            .flatten();
+            if !photo {
+                // (a window too large for them is no lack of memory: the
+                // faces come as asked, for a photo of another size)
+                let max = self.device.limits().max_storage_buffer_binding_size;
+                let refused = crate::blend_exact::out_of_memory(order.is_some(), (size.width, size.height), max);
+                if self.oom.exact_outcome(refused, ready) {
+                    log::info!(
+                        "blend order fronts: a target the frames need was refused: the transparent surfaces in another order for {} s from then",
+                        WATER_COPY_IDLE.as_secs()
+                    );
+                }
+            }
             self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
         }
+        stats.blend_exact_refused = self.oom.exact_refused;
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
         // views until the larger one is there mix what found no page.)
@@ -21844,17 +22298,16 @@ impl Backend {
         };
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
+        let turned = exact_mode && exact.is_none();
+        let glows = |i: u32| glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false);
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
-            let mut start = from;
-            for i in from..to {
-                if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
-                    continue;
+            blend_calls(from, to, turned, glows, |first, count, glow| {
+                draw_covered(pass, pipe, (b0 + first as u64 * stride, count), first, test);
+                if glow {
+                    let last = first + count - 1;
+                    draw(pass, &self.pipelines.glow_water, (b0 + last as u64 * stride, 1));
                 }
-                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
-                draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
-                start = i + 1;
-            }
-            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
+            });
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -22352,7 +22805,7 @@ impl Backend {
             // (the frame group without the scene copy and the depth: the
             // depth is written here, and fs_blend reads neither; with the
             // occlusion's depth, which is not written here)
-            match lists.blend_depth_mode {
+            match blend_order_of(lists.blend_depth_mode, self.targets.blend_layers.is_some()) {
                 // the lists could not be made: as the Legacy Viewer
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
@@ -22404,43 +22857,48 @@ impl Backend {
                 RiggedBlendDepth::Layers => {
                     // object by object as `Split`, on a copy of the depth,
                     // each object's fringes then hiding behind them what is
-                    // drawn after them (#1300)...
+                    // drawn after them (#1300)... (Without room for the
+                    // copy, on the scene depth itself: the faces look the
+                    // same, and their fringes may hide the glass, water and
+                    // particles drawn after them, #7166.)
                     let t = &self.targets;
-                    if let Some((layers_tex, layers)) = &t.blend_layers {
+                    let mut pass = if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
-                        bind_mesh(&mut pass, &self.groups.blend);
-                        let mut from = 0;
-                        for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
-                            if end <= from {
-                                continue;
-                            }
-                            let run = (b0 + from as u64 * stride, end - from);
-                            if lists.blend_depth_quiet.binary_search(&end).is_ok() {
-                                // eyelashes and brows, drawn before the hair:
-                                // their depth where nearly opaque only (a
-                                // lash itself, in front of a strand), then
-                                // their colour, so that neither their
-                                // card's nearly empty part nor their lashes
-                                // blurred into a band by the mipmaps cut
-                                // the hair drawn after them in straight
-                                // edges (#2121)
-                                draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
-                                blended(&mut pass, colour, from, end, Coverage::All);
-                            } else {
-                                blended(&mut pass, solid, from, end, Coverage::Half);
-                                draw_covered(&mut pass, fringe, run, from, fringe_test);
-                                // Only subsequent runs read this temporary
-                                // depth. The last one's colour is complete.
-                                if end < n_depth {
-                                    draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
-                                }
-                            }
-                            from = end;
+                        begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers)
+                    } else {
+                        begin_scene_b(&mut encoder, t, "scene b rigged blend", false, true)
+                    };
+                    bind_mesh(&mut pass, &self.groups.blend);
+                    let mut from = 0;
+                    for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
+                        if end <= from {
+                            continue;
                         }
+                        let run = (b0 + from as u64 * stride, end - from);
+                        if lists.blend_depth_quiet.binary_search(&end).is_ok() {
+                            // eyelashes and brows, drawn before the hair:
+                            // their depth where nearly opaque only (a
+                            // lash itself, in front of a strand), then
+                            // their colour, so that neither their
+                            // card's nearly empty part nor their lashes
+                            // blurred into a band by the mipmaps cut
+                            // the hair drawn after them in straight
+                            // edges (#2121)
+                            draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
+                            blended(&mut pass, colour, from, end, Coverage::All);
+                        } else {
+                            blended(&mut pass, solid, from, end, Coverage::Half);
+                            draw_covered(&mut pass, fringe, run, from, fringe_test);
+                            // For the runs after this one: the last one's
+                            // colour is complete.
+                            if end < n_depth {
+                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                            }
+                        }
+                        from = end;
                     }
+                    drop(pass);
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
@@ -22764,10 +23222,35 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     post_size,
+                    world_size,
+                    (params, f.cutout),
                     self.lost.get(),
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
+                // the lights of the scene, which its discs are drawn for
+                if let Some(lights) = dof.lights() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("lens lights"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: lights,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.targets.depth_ss,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    bind_mesh(&mut pass, &self.groups.b);
+                    draw(&mut pass, &self.pipelines.lens_light, rg.lens_lights);
+                }
                 (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
@@ -22785,6 +23268,7 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     f.cutout,
+                    None,
                 );
             }
             // (refused by a full video memory: the frame goes without it)
@@ -24275,6 +24759,11 @@ impl Backend {
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
+                if self.rt_now
+                    && let Some(rt) = &mut self.rt
+                {
+                    self.rt_retired.submit(&self.queue, rt.submitted(false));
+                }
                 let spent = Spent { writes, lists: draw_lists };
                 return self.skip(index, stats, upload_cmds, frame_uploads, spent);
             }
@@ -24296,7 +24785,7 @@ impl Backend {
         });
         // (noted for the line of a device loss, device_lost.rs)
         let errors = crate::device_lost::gpu_errors();
-        let submission = crate::device_lost::submit_frame(
+        let (submission, draw_rejected) = crate::device_lost::submit_frame(
             &self.lost,
             &self.queue,
             index,
@@ -24305,6 +24794,12 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        if self.rt_now
+            && let Some(rt) = &mut self.rt
+        {
+            stats.traced = !draw_rejected;
+            self.rt_retired.submit(&self.queue, rt.submitted(!draw_rejected));
+        }
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
         }
@@ -24820,6 +25315,73 @@ mod tests {
         ] {
             assert!(!made_again.serves(), "{why}");
         }
+    }
+
+    /// #7166: the arm of `Layered` draws nothing but a depth without the
+    /// copy it draws into, so the faces go to another. `Layers` stays: its
+    /// arm draws on the scene depth then.
+    #[test]
+    fn the_rigged_blended_faces_are_drawn_without_the_copy_of_the_depth() {
+        use RiggedBlendDepth as Order;
+        assert_eq!(blend_order_of(Order::Layered, false), Order::Write);
+        for order in [
+            Order::Write,
+            Order::HalfCovered,
+            Order::Runs,
+            Order::Split,
+            Order::Exact,
+            Order::Layers,
+        ] {
+            assert_eq!(blend_order_of(order, false), order, "needs no copy");
+        }
+        for order in [Order::Layers, Order::Layered] {
+            assert_eq!(blend_order_of(order, true), order);
+        }
+    }
+
+    /// #7166: a preview without room for the order's targets is drawn without
+    /// them. Lost as a photo is, it took the world with it for a moment, and
+    /// kept the window without them for another minute.
+    #[test]
+    fn a_preview_refused_the_blend_order_is_drawn_and_leaves_the_window_as_it_is() {
+        let now = Instant::now();
+        let later = |seconds| now + std::time::Duration::from_secs(seconds);
+        for exact in [false, true] {
+            let ready = |oom: &crate::gpu_alloc::Refusals, at| oom.blend_ready(exact, at, WATER_COPY_IDLE);
+            let mut oom = crate::gpu_alloc::Refusals::default();
+            assert!(!blend_outcome(&mut oom, BlendFrame::Preview, exact, true, now), "drawn without it");
+            assert!(!oom.targets, "the world stays");
+            assert!(ready(&oom, now), "the window tries as soon as before");
+
+            // nor does it end the window's own wait, refused or not
+            assert!(!blend_outcome(&mut oom, BlendFrame::Window, exact, true, now));
+            for refused in [true, false] {
+                assert_eq!(blend_outcome(&mut oom, BlendFrame::Preview, exact, refused, now), !refused);
+                assert!(!ready(&oom, later(1)) && ready(&oom, later(2)));
+            }
+            assert!(!oom.targets);
+
+            // a photo is given up instead of drawn in another order
+            oom.photo = true;
+            assert!(blend_outcome(&mut oom, BlendFrame::Photo, exact, true, now));
+            assert!(oom.targets);
+            // (the window, back after it, has its own wait alone)
+            oom.photo = false;
+            assert!(!ready(&oom, later(1)) && ready(&oom, later(2)));
+        }
+    }
+
+    /// #7166: faces given nearest first and drawn without the exact order are
+    /// drawn from the last, each glow still right after its face.
+    #[test]
+    fn faces_given_nearest_first_are_drawn_from_the_last_without_the_exact_order() {
+        let calls = |turned| {
+            let mut calls = Vec::new();
+            blend_calls(2, 6, turned, |i| i == 3, |first, count, glow| calls.push((first, count, glow)));
+            calls
+        };
+        assert_eq!(calls(false), [(2, 2, true), (4, 2, false)]);
+        assert_eq!(calls(true), [(5, 1, false), (4, 1, false), (3, 1, true), (2, 1, false)]);
     }
 
     #[test]

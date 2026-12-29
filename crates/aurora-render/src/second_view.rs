@@ -207,7 +207,9 @@ pub(crate) fn replace(primitives: &mut [egui::ClippedPrimitive], texture: Option
 /// attachment points, not a distance), with the per-entry flags that go
 /// with them. The window's lists are sorted from its own camera: a face
 /// before our avatar for it is behind it for a camera that faces us. Equal
-/// distances keep their order.
+/// distances keep their order. For the exact order (`RiggedBlendDepth::Exact`)
+/// nearest first, as the window's lists are: the renderer turns them where it
+/// has no memory for that order (renderer.rs `blend_calls`).
 pub(crate) fn resort_blend(lists: &mut DrawLists, eye: Vec3) {
     let start = lists.blend_depth.min(lists.blend.len());
     let n = lists.blend.len();
@@ -217,6 +219,9 @@ pub(crate) fn resort_blend(lists: &mut DrawLists, eye: Vec3) {
     let distance = |c: &DrawCmd| eye.distance_squared(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
     let mut order: Vec<usize> = (start..n).collect();
     order.sort_by(|&a, &b| distance(&lists.blend[b]).total_cmp(&distance(&lists.blend[a])));
+    if lists.blend_depth_mode == crate::RiggedBlendDepth::Exact {
+        order.reverse();
+    }
     let permute = |v: &mut Vec<bool>| {
         if v.len() == n {
             let sorted: Vec<bool> = order.iter().map(|&i| v[i]).collect();
@@ -240,6 +245,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     lists.impostor_sprites.clear();
     lists.impostor_captures.clear();
     resort_blend(&mut lists, job.eye);
+    // (what the window's renderer waits for is not made for this one too)
+    lists.blend_exact_held = false;
     let [width, height] = job.size;
     if let Some(gpu) = &mut lists.gpu {
         gpu.planes = crate::gpu_cull::view_planes(job.proj * job.view);
@@ -401,6 +408,38 @@ mod tests {
         // the flags follow their faces
         assert_eq!(lists.blend_glow, [false, false, false, false, true]);
         assert_eq!(lists.blend_double_sided, [false, true, true, false, false]);
+    }
+
+    /// #7166: given nearest first, as the window's lists for the exact order:
+    /// drawn from the last where that order has no memory.
+    #[test]
+    fn blended_faces_go_nearest_first_from_the_second_camera_for_the_exact_order() {
+        let faces = |mode| DrawLists {
+            blend: vec![
+                cmd(1, 0.0, 1.0),
+                cmd(3, 5.0, 1.0),
+                cmd(4, 1.0, 1.0),
+                cmd(5, -2.0, 1.0),
+                cmd(6, -2.0, 1.0),
+            ],
+            blend_depth: 1,
+            blend_glow: vec![false, true, false, false, false],
+            blend_depth_mode: mode,
+            ..Default::default()
+        };
+        let resorted = |mode| {
+            let mut lists = faces(mode);
+            resort_blend(&mut lists, Vec3::new(10.0, 0.0, 0.0));
+            (lists.blend.iter().map(|c| c.record).collect::<Vec<_>>(), lists.blend_glow)
+        };
+        assert_eq!(
+            resorted(crate::RiggedBlendDepth::Layers),
+            (vec![1, 5, 6, 4, 3], vec![false, false, false, false, true])
+        );
+        assert_eq!(
+            resorted(crate::RiggedBlendDepth::Exact),
+            (vec![1, 3, 4, 6, 5], vec![false, true, false, false, false])
+        );
     }
 
     #[test]
