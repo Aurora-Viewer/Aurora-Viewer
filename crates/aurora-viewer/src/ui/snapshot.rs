@@ -3433,7 +3433,12 @@ mod tests {
         rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
         rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
-        rows.extend([tr!("photo-dof-focus-manual"), tr!("photo-looks")].map(label));
+        rows.push(label(tr!("photo-dof-focus-manual")));
+        rows.extend([tr!("photo-dof-bokeh"), tr!("photo-dof-highlights"), "0", " %"].map(label));
+        rows.extend([tr!("photo-dof-shape"), tr!("photo-dof-shape-round")].map(label));
+        rows.extend(["5", "6", "7", "8", "9"].map(label));
+        rows.extend([tr!("photo-dof-rim"), "0", " %"].map(label));
+        rows.push(label(tr!("photo-looks")));
         rows
     }
 
@@ -3642,6 +3647,8 @@ mod tests {
                 tr!("photo-profile-post"),
                 tr!("photo-save-inventory"),
                 tr!("photo-open-folder"),
+                // (a unit: the intensity of the look, the bokeh's sliders)
+                " %",
             ];
             for (i, texts) in tabs.iter().enumerate() {
                 assert!(texts.iter().any(|t| t == tr!("photo-open-folder")), "{texts:?}");
