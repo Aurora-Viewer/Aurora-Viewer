@@ -916,14 +916,32 @@ mod tests {
         (
             "shaders/exposure.wgsl",
             "for (var n = 128u; n > 0u; n >>= 1u)",
-            1,
-            "the count halves from 128: eight passes",
+            2,
+            "the count halves from 128: eight passes (pass 1 and pass 2)",
+        ),
+        (
+            "exposure.rs",
+            "for (var k = sg_lane; k < sg_count; k += sg_size)",
+            2,
+            "sg_size is the GPU subgroup width (>= 4) and sg_count <= 64",
         ),
         (
             "shaders/water_ocean.wgsl",
             "for (var len = 2u; len <= N; len = len << 1u)",
             1,
             "the length doubles from 2 to `N`, 256",
+        ),
+        (
+            "water_ocean_gpu.rs",
+            "for (var half = 2u; half <= reg_max_half; half = half << 1u)",
+            1,
+            "half doubles from 2 up to reg_max_half <= 64",
+        ),
+        (
+            "water_ocean_gpu.rs",
+            "for (var len = span << 1u; len <= N; len = len << 1u)",
+            1,
+            "len doubles from 2 * span up to N (256)",
         ),
         (
             "shaders/rt_pose.wgsl",

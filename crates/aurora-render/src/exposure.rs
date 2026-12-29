@@ -236,7 +236,8 @@ pub(crate) struct Eased {
 
 pub(crate) struct Exposure {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+    reduce_pipeline: wgpu::ComputePipeline,
+    finish_pipeline: wgpu::ComputePipeline,
     params: wgpu::Buffer,
     state: wgpu::Buffer,
     bg: Option<wgpu::BindGroup>,
@@ -302,18 +303,26 @@ impl Exposure {
         });
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("auto exposure"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/exposure.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source(device.features().contains(wgpu::Features::SUBGROUP))),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("auto exposure"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("auto exposure"),
+        let reduce_pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("auto exposure reduce"),
             layout: Some(&pipeline_layout),
             module: &module,
-            entry_point: Some("cs_exposure"),
+            entry_point: Some("cs_exposure_reduce"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let finish_pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("auto exposure finish"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_exposure_finish"),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -325,12 +334,14 @@ impl Exposure {
         });
         // the exposure starts at 0: the first update takes its target at
         // once; the whole exposure at 1, for a DLSS frame drawn before the
-        // first update
+        // first update, followed by 256 pairs of partial sums (2048 B).
+        let mut init = [0.0f32; 6 + 2 * 256];
+        init[3] = 1.0;
         let state = wgpu::util::DeviceExt::create_buffer_init(
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("auto exposure state"),
-                contents: bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                contents: bytemuck::cast_slice(&init),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             },
         );
@@ -343,7 +354,8 @@ impl Exposure {
         let now = Instant::now();
         Exposure {
             layout,
-            pipeline,
+            reduce_pipeline,
+            finish_pipeline,
             params,
             state,
             bg: None,
@@ -493,8 +505,10 @@ impl Exposure {
                 label: Some("auto exposure"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bg, &[]);
+            pass.set_pipeline(&self.reduce_pipeline);
+            pass.dispatch_workgroups(16, 16, 1);
+            pass.set_pipeline(&self.finish_pipeline);
             pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.state, 0, post, offset, 4);
@@ -513,6 +527,86 @@ impl Exposure {
     }
 }
 
+/// `exposure.wgsl`, switching its 256-thread reduction to `subgroupAdd`
+/// (one workgroup barrier instead of nine) when the device supports
+/// `Features::SUBGROUP`.
+fn shader_source(subgroups: bool) -> std::borrow::Cow<'static, str> {
+    const BASE: &str = include_str!("shaders/exposure.wgsl");
+    if !subgroups {
+        return std::borrow::Cow::Borrowed(BASE);
+    }
+    const MARKER: &str = "// --- exposure entry ---";
+    const SUBGROUP_ENTRY: &str = r#"@compute @workgroup_size(256)
+fn cs_exposure_reduce(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(num_subgroups) sg_count: u32,
+    @builtin(subgroup_size) sg_size: u32,
+) {
+    if (p.b.w < 0.0) {
+        return;
+    }
+    let lx = li & 15u;
+    let ly = li >> 4u;
+    let sg_sum = subgroupAdd(cell_levels(vec2<u32>(wg.x * SIDE + lx, wg.y * SIDE + ly)));
+    if (sg_lane == 0u) {
+        partial[sg_id] = sg_sum;
+    }
+    workgroupBarrier();
+    if (sg_id != 0u) {
+        return;
+    }
+    var total = vec2<f32>(0.0);
+    for (var k = sg_lane; k < sg_count; k += sg_size) {
+        total += partial[k];
+    }
+    let grand = subgroupAdd(total);
+    if (sg_lane == 0u) {
+        state.partials[wg.y * SIDE + wg.x] = grand;
+    }
+}
+
+@compute @workgroup_size(256)
+fn cs_exposure_finish(
+    @builtin(local_invocation_index) li: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(num_subgroups) sg_count: u32,
+    @builtin(subgroup_size) sg_size: u32,
+) {
+    if (p.b.w < 0.0) {
+        // the exposure held; Preferences' may still change
+        if (li == 0u) {
+            state.values[3] = state.values[0] * p.c.x;
+        }
+        return;
+    }
+    let sg_sum = subgroupAdd(state.partials[li]);
+    if (sg_lane == 0u) {
+        partial[sg_id] = sg_sum;
+    }
+    workgroupBarrier();
+    if (sg_id != 0u) {
+        return;
+    }
+    var total = vec2<f32>(0.0);
+    for (var k = sg_lane; k < sg_count; k += sg_size) {
+        total += partial[k];
+    }
+    let grand = subgroupAdd(total);
+    if (sg_lane == 0u) {
+        finish_exposure(grand);
+    }
+}
+"#;
+    match BASE.split_once(MARKER) {
+        Some((head, _)) => std::borrow::Cow::Owned(format!("{head}{SUBGROUP_ENTRY}")),
+        None => std::borrow::Cow::Borrowed(BASE),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,8 +619,8 @@ mod tests {
         assert_eq!(STATE_WHOLE_OFFSET, 3 * 4);
         let shader = include_str!("shaders/exposure.wgsl");
         assert!(shader.contains("c: vec4<f32>,"));
-        assert!(shader.contains("state[3] = s * p.c.x;"));
-        assert!(shader.contains("state: array<f32, 6>;"));
+        assert!(shader.contains("state.values[3] = s * p.c.x;"));
+        assert!(shader.contains("values: array<f32, 6>,"));
         assert_eq!(STATE_BYTES, 6 * 4);
     }
 
@@ -633,5 +727,180 @@ mod tests {
         assert_eq!(Override::parse(Some(" alt ")), Override::Alternate);
         assert!(Override::Alternate.on(4));
         assert!(!Override::Alternate.on(5));
+    }
+    #[test]
+    fn subgroup_and_portable_exposure_shaders_validate() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let check = |src: &str, caps: Capabilities| {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            Validator::new(ValidationFlags::all(), caps)
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        };
+        let portable = shader_source(false);
+        let subgroup = shader_source(true);
+        assert!(subgroup.contains("subgroupAdd"), "subgroup variant must use subgroupAdd");
+        check(&portable, Capabilities::empty());
+        check(&subgroup, Capabilities::SUBGROUP);
+    }
+
+    #[test]
+    #[ignore]
+    fn subgroup_exposure_matches_portable_on_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        if !adapter.features().contains(wgpu::Features::SUBGROUP) {
+            eprintln!("adapter lacks SUBGROUP: skipped");
+            return;
+        }
+        let run = |features: wgpu::Features| -> [f32; 4] {
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                ..Default::default()
+            }))
+            .expect("GPU device");
+            let (w, h) = (64u32, 64u32);
+            let scene = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("exposure test scene"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    pixels.extend_from_slice(&[x as f32 / w as f32, y as f32 / h as f32, 0.25, 1.0]);
+                }
+            }
+            queue.write_texture(
+                scene.as_image_copy(),
+                bytemuck::cast_slice(&pixels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 16),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let depth = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("exposure test depth"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let glow = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("exposure test glow"),
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let post = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("exposure test post"),
+                size: 16,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("exposure test readback"),
+                size: crate::readback::readback_size(16),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut exp = Exposure::new(&device);
+            exp.bind(
+                &device,
+                &scene.create_view(&Default::default()),
+                &depth.create_view(&Default::default()),
+                &glow.create_view(&Default::default()),
+            );
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear depth"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth.create_view(&Default::default()),
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.5),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            exp.encode(
+                &queue,
+                &mut encoder,
+                &FrameExposure {
+                    tone_mapped: true,
+                    hdr: true,
+                    hdr_scale: 2.0,
+                    scale: 1.5,
+                    hold: false,
+                    glow: false,
+                    film_dt: None,
+                    steady_dark: true,
+                },
+                &post,
+                0,
+            );
+            encoder.copy_buffer_to_buffer(&exp.state, 0, &readback, 0, 16);
+            queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("readback"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+            let bytes = readback.get_mapped_range(..).expect("mapped");
+            [
+                f32::from_le_bytes(bytes[0..4].try_into().expect("f32")),
+                f32::from_le_bytes(bytes[4..8].try_into().expect("f32")),
+                f32::from_le_bytes(bytes[8..12].try_into().expect("f32")),
+                f32::from_le_bytes(bytes[12..16].try_into().expect("f32")),
+            ]
+        };
+        let portable = run(wgpu::Features::empty());
+        let subgroup = run(wgpu::Features::SUBGROUP);
+        assert!(portable[2] > 0.05 && portable[2].is_finite(), "{portable:?}");
+        for i in 0..4 {
+            assert!(
+                (portable[i] - subgroup[i]).abs() < 1e-5,
+                "field {i}: portable {} vs subgroup {}",
+                portable[i],
+                subgroup[i]
+            );
+        }
     }
 }

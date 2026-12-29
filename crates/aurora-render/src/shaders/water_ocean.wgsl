@@ -86,6 +86,7 @@ fn reverse8(i: u32) -> u32 {
     return reverseBits(i) >> 24u;
 }
 
+// --- line_fft ---
 // One inverse FFT of 256 in workgroup memory (water_fft.rs inverse_fft:
 // e^{+i}, no 1/n), 128 threads a butterfly each per stage.
 fn line_fft(t: u32) {
@@ -133,6 +134,7 @@ fn cs_columns(@builtin(local_invocation_id) local: vec3<u32>, @builtin(workgroup
     fields[base + t * N] = line[t];
     fields[base + (t + 128u) * N] = line[t + 128u];
 }
+// --- line_fft end ---
 
 // The maps (layers: per cascade its displacement then its slopes). (The
 // foam the folds leave, which a fifth layer held, is the CPU's alone:

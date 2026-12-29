@@ -135,14 +135,20 @@ fn cs_reset(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-@compute @workgroup_size(GI_IRR_INTERIOR, GI_IRR_INTERIOR)
-fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
-    let k = wg.x;
+// Packed 64 threads per workgroup across probes (instead of 6x6 = 36 per
+// workgroup) so every 32-wide Apple Silicon / NVIDIA and 64-wide AMD subgroup
+// stays fully occupied.
+@compute @workgroup_size(64)
+fn cs_blend_irradiance(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let per_probe = GI_IRR_INTERIOR * GI_IRR_INTERIOR;
+    let k = gid.x / per_probe;
     let probe = gi_update_probe(k);
     if (probe.x == GI_NONE) {
         return;
     }
-    let dir = gi_texel_dir(lid.xy, GI_IRR_INTERIOR);
+    let local_t = gid.x % per_probe;
+    let lid = vec2<u32>(local_t % GI_IRR_INTERIOR, local_t / GI_IRR_INTERIOR);
+    let dir = gi_texel_dir(lid, GI_IRR_INTERIOR);
     var sum = vec3<f32>(0.0);
     var sky = 0.0;
     var weight = 0.0;
@@ -164,12 +170,12 @@ fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
     let fresh_sky = sky / max(weight, 1e-4);
     let global = probe.x * gi.dims.w + probe.y;
     let slot = gi_slot(probe.y);
-    let texel = global * GI_IRR_INTERIOR * GI_IRR_INTERIOR + lid.y * GI_IRR_INTERIOR + lid.x;
+    let texel = global * per_probe + local_t;
     let old = gi_unpack(gi_irr_hist[texel]);
     let state = gi_state[global];
     let v = vec4<f32>(gi_blend(old.rgb, fresh, state), gi_blend_sky(old.a, fresh_sky, state));
     gi_irr_hist[texel] = gi_pack(v);
-    gi_store_irr(gi_tile_origin(probe.x, slot, GI_IRR_TILE), lid.xy, v);
+    gi_store_irr(gi_tile_origin(probe.x, slot, GI_IRR_TILE), lid, v);
 }
 
 @compute @workgroup_size(GI_DEPTH_INTERIOR, GI_DEPTH_INTERIOR)

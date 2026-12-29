@@ -46,7 +46,11 @@ struct Params {
 // [4] the log-average luminance (`dark_factor`), [5] exposureF.glsl's own
 // exposure, without the dark scene's part and eased as [0] is: what the
 // local exposure may give back (local_exposure.wgsl)
-@group(0) @binding(4) var<storage, read_write> state: array<f32, 6>;
+struct State {
+    values: array<f32, 6>,
+    partials: array<vec2<f32>, 256>,
+};
+@group(0) @binding(4) var<storage, read_write> state: State;
 
 const SIDE: u32 = 16u;
 const GRID: f32 = 256.0;
@@ -93,39 +97,16 @@ fn dark_factor(level: f32, low: f32, stops: f32) -> f32 {
     return 0.4 * pow(2.5, t);
 }
 
-@compute @workgroup_size(16, 16)
-fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    if (p.b.w < 0.0) {
-        // the exposure held; Preferences' may still change
-        if (li == 0u) {
-            state[3] = state[0] * p.c.x;
-        }
-        return;
-    }
-    // each thread sums 16 x 16 cells, interleaved so that neighbouring
-    // threads read neighbouring texels
-    var sum = vec2<f32>(0.0);
-    for (var j = 0u; j < SIDE; j++) {
-        for (var i = 0u; i < SIDE; i++) {
-            let l = cell_luminance(vec2<u32>(i * SIDE + lid.x, j * SIDE + lid.y));
-            sum += vec2<f32>(l, log2(max(l, LEVEL_FLOOR)));
-        }
-    }
-    partial[li] = sum;
-    workgroupBarrier();
-    for (var n = 128u; n > 0u; n >>= 1u) {
-        if (li < n) {
-            partial[li] += partial[li + n];
-        }
-        workgroupBarrier();
-    }
-    if (li != 0u) {
-        return;
-    }
+fn cell_levels(cell: vec2<u32>) -> vec2<f32> {
+    let l = cell_luminance(cell);
+    return vec2<f32>(l, log2(max(l, LEVEL_FLOOR)));
+}
+
+fn finish_exposure(total: vec2<f32>) {
     // exposureF.glsl: the brighter the scene up to the coefficient, the
     // closer to the lowest exposure, on a square curve
-    let average = partial[0].x / (GRID * GRID);
-    let level = exp2(partial[0].y / (GRID * GRID));
+    let average = total.x / (GRID * GRID);
+    let level = exp2(total.y / (GRID * GRID));
     let max_l = max(p.b.x, 1e-4);
     let l = clamp(average, 0.0, max_l) / max_l;
     let curve = mix(p.b.z, p.b.y, l * l);
@@ -147,18 +128,63 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     }
     // USE_LAST_EXPOSURE: eased towards with the speed of
     // RenderDynamicExposureSpeedError / SpeedTarget
-    let prev = state[0];
+    let prev = state.values[0];
     var s = goal;
     var kept = curve;
     if (p.a.w < 0.5 && prev > 0.0 && prev == prev) {
         let step = 1.0 - exp(-p.b.w * p.a.x);
         s = mix(prev, goal, step);
-        kept = mix(state[5], curve, step);
+        kept = mix(state.values[5], curve, step);
     }
-    state[0] = s;
-    state[1] = goal;
-    state[2] = average;
-    state[3] = s * p.c.x;
-    state[4] = level;
-    state[5] = kept;
+    state.values[0] = s;
+    state.values[1] = goal;
+    state.values[2] = average;
+    state.values[3] = s * p.c.x;
+    state.values[4] = level;
+    state.values[5] = kept;
+}
+
+// --- exposure entry ---
+@compute @workgroup_size(16, 16)
+fn cs_exposure_reduce(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    if (p.b.w < 0.0) {
+        return;
+    }
+    partial[li] = cell_levels(vec2<u32>(wg.x * SIDE + lid.x, wg.y * SIDE + lid.y));
+    workgroupBarrier();
+    for (var n = 128u; n > 0u; n >>= 1u) {
+        if (li < n) {
+            partial[li] += partial[li + n];
+        }
+        workgroupBarrier();
+    }
+    if (li == 0u) {
+        state.partials[wg.y * SIDE + wg.x] = partial[0];
+    }
+}
+
+@compute @workgroup_size(256)
+fn cs_exposure_finish(@builtin(local_invocation_index) li: u32) {
+    if (p.b.w < 0.0) {
+        // the exposure held; Preferences' may still change
+        if (li == 0u) {
+            state.values[3] = state.values[0] * p.c.x;
+        }
+        return;
+    }
+    partial[li] = state.partials[li];
+    workgroupBarrier();
+    for (var n = 128u; n > 0u; n >>= 1u) {
+        if (li < n) {
+            partial[li] += partial[li + n];
+        }
+        workgroupBarrier();
+    }
+    if (li == 0u) {
+        finish_exposure(partial[0]);
+    }
 }

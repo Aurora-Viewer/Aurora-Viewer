@@ -1032,7 +1032,7 @@ impl GiVolume {
             pass.set_pipeline(&self.blend_depth);
             pass.dispatch_workgroups(updates, 1, 1);
             pass.set_pipeline(&self.blend_irr);
-            pass.dispatch_workgroups(updates, 1, 1);
+            pass.dispatch_workgroups((updates * IRR_INTERIOR * IRR_INTERIOR).div_ceil(64), 1, 1);
             pass.set_pipeline(&self.settle);
             pass.dispatch_workgroups(updates.div_ceil(64), 1, 1);
         }
