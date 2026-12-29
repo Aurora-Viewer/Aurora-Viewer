@@ -152,6 +152,10 @@ pub mod conference;
 /// Place details of place links (AURORA_DEMO_PLACE).
 #[path = "demo_contact_markers.rs"]
 pub mod contact_markers;
+/// Paws, thin things and a belted ball on a plate, close up, for the
+/// contact shadows (AURORA_DEMO_CONTACT_SHADOWS).
+#[path = "demo_contact_shadows.rs"]
+pub mod contact_shadows;
 /// The Conversations button flashing (AURORA_DEMO_CONV_BUTTON).
 #[path = "demo_conv_button.rs"]
 pub mod conv_button;
@@ -480,6 +484,10 @@ pub mod sound_reverb;
 /// The files the scenarios take from a folder, and which ones a build reads.
 #[path = "demo_source.rs"]
 pub mod source;
+/// A script moving its texture over an animation left on at rate 0
+/// (AURORA_DEMO_TEXANIM).
+#[path = "demo_sprite.rs"]
+pub mod sprite;
 /// The Aurora team's marks on demo residents (AURORA_DEMO_STAFF).
 #[path = "demo_staff.rs"]
 pub mod staff;
@@ -5903,7 +5911,7 @@ pub fn events() -> Vec<NetEvent> {
             // AURORA_DEMO_REGION: the avatar may own the estate or manage it;
             // AURORA_DEMO_ENV_EDITOR=region: the avatar manages the estate
             owner: region::estate_owner(),
-            is_estate_manager: region::is_manager() || env::estate_manager() || sim_extras::estate_manager(),
+            is_estate_manager: region::is_manager() || env::estate_manager() || sim_extras::estate_manager() || land::estate_manager(),
             product_name: "Estate / Full Region".into(),
             billable_factor: 1.0,
         })),
@@ -6081,7 +6089,7 @@ pub fn events() -> Vec<NetEvent> {
     // Keep the manual click-action targets unobstructed. Reserve the same
     // ids so other demo objects and replies retain their identities.
     // AURORA_DEMO_TEXANIM puts its own panels there.
-    let texanim = std::env::var_os("AURORA_DEMO_TEXANIM").is_some();
+    let texanim = sprite::active();
     if !std::env::var("AURORA_DEMO_ACTIONS").is_ok_and(|m| m == "1") && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_none() && !texanim {
         let yaw = 0.4f32.atan2(0.8);
         let across = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
@@ -6202,9 +6210,9 @@ pub fn events() -> Vec<NetEvent> {
     for o in light_pillars::objects() {
         add(o);
     }
-    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // AURORA_DEMO_PLACED_LIGHTS=texture… or gobo…: a pale wall behind our avatar, seen
     // from the photo mode's camera, for a studio spot's texture to be seen on
-    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture") || v.starts_with("gobo")) {
         add(prim(
             9719,
             Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
@@ -7252,6 +7260,14 @@ pub fn events() -> Vec<NetEvent> {
             add(o);
             id += 1;
         }
+        // a fifth in the lower row: a script's own frames
+        let p = center + across * (2.5 * 1.75);
+        add(sprite::panel(
+            Vec3::new(p.x, p.y, floor + 0.95),
+            Quat::from_rotation_z(yaw),
+            Vec3::new(0.06, 1.5, 1.5),
+            boxp,
+        ));
     }
     // Scripted wind / smoke in front of a dark panel for a visible comparison.
     let particles_mode = std::env::var("AURORA_DEMO_PARTICLES").unwrap_or_default();
@@ -8422,6 +8438,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
@@ -8847,7 +8864,7 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
     if source::reads_cache_files()
         && let Some(real) = demo_cache.parent()
         && let Ok(data) = crate::cache::read(
-            real.join(crate::settings::ASSET_STORE)
+            crate::cache::sound_store(&real.join(crate::settings::ASSET_STORE))
                 .join("sound")
                 .join(format!("{}.ogg", crate::cache::keyed_name(&id))),
         )
@@ -8872,6 +8889,36 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
 /// (clicks) and a text field (keyboard).
 pub fn demo_media_page() -> &'static str {
     aurora_i18n::tr!("demo-media-page")
+}
+
+/// The type of a media of the demo, which asks no server: read from the end
+/// of its address, a web page unless it is a film's or a sound's.
+pub fn media_type(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let ending = path.rsplit('/').next().and_then(|name| name.rsplit_once('.'));
+    match ending.map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        _ if url.starts_with("data:") => "text/html",
+        Some("mp4" | "m4v" | "mov" | "mkv" | "webm") => "video/mp4",
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("mp3" | "aac" | "m4a" | "ogg" | "opus" | "wav" | "flac") => "audio/mpeg",
+        _ => "text/html",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_demo_knows_a_film_by_its_address() {
+    for (url, mime) in [
+        ("https://a.example/films/one.MP4?x=1", "video/mp4"),
+        ("https://a.example/live.m3u8", "application/vnd.apple.mpegurl"),
+        ("https://a.example/song.ogg#t=3", "audio/mpeg"),
+        ("https://a.example/", "text/html"),
+        ("https://mp4", "text/html"),
+        ("https://a.example/v1.mp4/page", "text/html"),
+        ("data:text/html,one.mp4", "text/html"),
+    ] {
+        assert_eq!(media_type(url), mime, "{url}");
+    }
 }
 
 /// `AURORA_DEMO_MEDIA=links`: the reproduction page of a `secondlife://`
@@ -8975,6 +9022,20 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
             gain: 0.8,
         },
     ]
+}
+
+/// AURORA_DEMO_SOUND=wolf: Violet Wolf's hat loops the chime by an
+/// AttachedSound packet alone, as a resident's worn music player does: the
+/// hat's own update names no owner, the packet names the wolf (`wolf`), so
+/// Block worn sounds on the wolf silences it (issue #6689).
+pub fn wolf_sound_events(chime: Uuid, wolf: Uuid) -> Vec<NetEvent> {
+    vec![NetEvent::AttachedSound {
+        object: wolf_hat(),
+        sound: chime,
+        owner: wolf,
+        gain: 0.6,
+        flags: 1,
+    }]
 }
 
 pub fn idle_animation() -> aurora_assets::Animation {
@@ -11877,8 +11938,10 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(neon_room::glitter_materials());
+    list.push(neon_room::mirror_material());
     list.extend(deck::materials());
     list.extend(dome::materials());
+    list.extend(contact_shadows::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

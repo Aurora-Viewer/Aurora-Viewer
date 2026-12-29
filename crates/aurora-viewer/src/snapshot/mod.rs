@@ -28,8 +28,10 @@
 
 pub mod capture_360;
 pub mod gallery;
+pub mod gobos;
 pub mod inventory;
 pub mod isolate;
+pub mod kept_lights;
 pub mod knobs;
 pub mod light;
 pub mod look_thumbs;
@@ -316,20 +318,6 @@ pub struct Settings {
     pub look_favorites: Vec<String>,
     /// The 360° snapshot window's (`capture_360`).
     pub capture_360: capture_360::Settings,
-}
-
-/// The "Look intensity" steps of the viewfinder's quick menu, from full to
-/// a glance (%); a click takes the next one.
-pub const LOOK_INTENSITY_STEPS: [u8; 5] = [100, 75, 50, 25, 0];
-
-/// The step after `percent`: a value between steps goes to the next lower
-/// one, and after 0 back to 100.
-pub fn next_look_intensity(percent: u8) -> u8 {
-    LOOK_INTENSITY_STEPS
-        .iter()
-        .copied()
-        .find(|&s| s < percent)
-        .unwrap_or(LOOK_INTENSITY_STEPS[0])
 }
 
 impl Default for Settings {
@@ -999,10 +987,12 @@ impl PausedWait {
 
 /// A tiled photo's frame of the whole photo at a fraction of its size,
 /// drawn before its tiles: GTAO keeps its depth, which the tiles' samples
-/// past their border read (`aurora_render::PhotoContext`).
+/// past their border read, and the local exposure its measure, one for all
+/// the tiles (`aurora_render::PhotoContext`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextPass {
-    /// A photo in one pass, or without ambient occlusion.
+    /// A photo in one pass, or with neither ambient occlusion nor local
+    /// exposure.
     None,
     /// To draw, at this size.
     Pending((u32, u32)),
@@ -1017,10 +1007,10 @@ pub enum ContextPass {
 const CONTEXT_DIVISOR: u32 = 4;
 
 impl ContextPass {
-    /// What a photo of `size` drawn in `tiles` passes needs, with the
-    /// ambient occlusion on or not.
-    pub fn plan(size: (u32, u32), tiles: usize, occlusion: bool) -> Self {
-        if tiles > 1 && occlusion {
+    /// What a photo of `size` drawn in `tiles` passes needs, `whole` where
+    /// something reads the whole photo.
+    pub fn plan(size: (u32, u32), tiles: usize, whole: bool) -> Self {
+        if tiles > 1 && whole {
             ContextPass::Pending((size.0.div_ceil(CONTEXT_DIVISOR).max(16), size.1.div_ceil(CONTEXT_DIVISOR).max(16)))
         } else {
             ContextPass::None

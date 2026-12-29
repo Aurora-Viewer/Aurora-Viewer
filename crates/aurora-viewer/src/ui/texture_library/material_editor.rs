@@ -665,7 +665,7 @@ mod tests {
                 ui.settle(|ctx, p| {
                     editor.show_picker(ctx, p, &mut world, &HashMap::new());
                 });
-                ui.click(aurora_i18n::tr!("picker-local-tab"), |ctx, p| {
+                ui.click_tab(aurora_i18n::tr!("picker-local-tab"), |ctx, p| {
                     editor.show_picker(ctx, p, &mut world, &HashMap::new());
                 });
                 ui.settle(|ctx, p| {

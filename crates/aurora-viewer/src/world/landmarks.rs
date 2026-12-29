@@ -47,6 +47,9 @@ pub fn inventory_item(inv: &Inventory, id: Uuid) -> Option<&aurora_net::inventor
 pub enum Action {
     CopySlurl,
     ShowOnMap,
+    /// "Show on Map" of a Command Search place, which `@showloc` keeps off
+    /// the map as it keeps the places out of the palette.
+    SearchShowOnMap,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +57,9 @@ pub enum ActionResult {
     Slurl(String),
     Map(DVec3),
     Unavailable,
+    /// The answers to `Action::SearchShowOnMap`.
+    SearchMap(DVec3),
+    SearchUnavailable,
 }
 
 #[derive(Debug)]
@@ -62,6 +68,15 @@ struct PendingAction {
     action: Action,
     since: Instant,
     asked_region: bool,
+}
+
+/// The answer to a request whose place cannot be had.
+fn unavailable(action: Action) -> ActionResult {
+    if action == Action::SearchShowOnMap {
+        ActionResult::SearchUnavailable
+    } else {
+        ActionResult::Unavailable
+    }
 }
 
 /// Fetch key family of landmark assets (top four bits, as scene/*).
@@ -142,6 +157,9 @@ pub struct Landmarks {
     pub version: u64,
     /// [`named`] for the inventory generation it was built from.
     named: Option<(u64, std::sync::Arc<[Named]>)>,
+    saved: Option<(u64, std::sync::Arc<[SavedPlace]>)>,
+    /// The walk that makes the next `saved`.
+    walk: Option<PlacesWalk>,
 }
 
 /// LLViewerParcelMgr::inAgentParcel: is the global position `pos` on the
@@ -161,6 +179,30 @@ pub fn in_parcel(bitmap: &[u8], origin: (u32, u32), pos: DVec3) -> bool {
 }
 
 impl Landmarks {
+    /// Destinations available to Command Search, independent of asset fetches.
+    /// Asked for on every frame while the palette is open: past
+    /// [`PLACES_A_CALL`] of them, one call reads a part, and what was read
+    /// last stays until the new list is whole. An inventory that changes
+    /// meanwhile (it loads) is read again after that, so the list always
+    /// gets done.
+    pub(crate) fn saved_places(&mut self, inv: &Inventory) -> std::sync::Arc<[SavedPlace]> {
+        if let Some((generation, places)) = &self.saved
+            && *generation == inv.generation
+        {
+            return places.clone();
+        }
+        let walk = self.walk.get_or_insert_with(|| PlacesWalk::new(inv));
+        if walk.step(inv, PLACES_A_CALL)
+            && let Some(walk) = self.walk.take()
+        {
+            let generation = walk.generation;
+            let places: std::sync::Arc<[_]> = walk.finish().into();
+            self.saved = Some((generation, places.clone()));
+            return places;
+        }
+        self.saved.as_ref().map(|(_, places)| places.clone()).unwrap_or_default()
+    }
+
     /// [`named`], walked again only when the inventory changed.
     pub fn named(&mut self, inv: &Inventory) -> std::sync::Arc<[Named]> {
         match &self.named {
@@ -178,7 +220,8 @@ impl Landmarks {
     pub fn request_action(&mut self, asset: Uuid, action: Action, now: Instant) {
         let slot = match action {
             Action::CopySlurl => 0,
-            Action::ShowOnMap => 1,
+            // one map: the newest request, and whose it is, wins
+            Action::ShowOnMap | Action::SearchShowOnMap => 1,
         };
         self.actions[slot] = Some(PendingAction {
             asset,
@@ -194,16 +237,18 @@ impl Landmarks {
         for (slot, pending) in std::mem::take(&mut self.actions).into_iter().enumerate() {
             let Some(mut pending) = pending else { continue };
             if pending.asset.is_nil() || now.saturating_duration_since(pending.since) >= Duration::from_secs(30) {
-                results.push(ActionResult::Unavailable);
+                results.push(unavailable(pending.action));
                 continue;
             }
             match self.resolve(pending.asset) {
-                Resolved::Failed => results.push(ActionResult::Unavailable),
+                Resolved::Failed => results.push(unavailable(pending.action)),
                 Resolved::Ready { global, region_pos, .. } => {
                     if !global.is_finite() || global == DVec3::ZERO || global.x < 0.0 || global.y < 0.0 {
-                        results.push(ActionResult::Unavailable);
+                        results.push(unavailable(pending.action));
                     } else if pending.action == Action::ShowOnMap {
                         results.push(ActionResult::Map(global));
+                    } else if pending.action == Action::SearchShowOnMap {
+                        results.push(ActionResult::SearchMap(global));
                     } else if let Some(((x, y), sim)) = map.sim_at_global(global.x, global.y).filter(|(_, sim)| !sim.name.is_empty()) {
                         let local = Vec3::new(
                             (global.x - f64::from(x) * 256.0) as f32,
@@ -217,7 +262,7 @@ impl Landmarks {
                             ((global.y - f64::from(region_pos.y)) / 256.0).round() as u16,
                         );
                         if pending.asked_region && map.null_sims.contains(&(u32::from(x), u32::from(y))) {
-                            results.push(ActionResult::Unavailable);
+                            results.push(unavailable(pending.action));
                         } else {
                             if !pending.asked_region {
                                 // LLLandmarkActions::getSLURLfromPosGlobal /
@@ -407,6 +452,123 @@ pub struct Named {
     pub asset: Uuid,
 }
 
+#[derive(Debug)]
+pub(crate) struct SavedPlace {
+    pub name: String,
+    pub asset: Uuid,
+    pub favorite: bool,
+    /// Path below the localized Favorites or Landmarks root.
+    pub folders: String,
+}
+
+/// The landmarks read by one call of [`Landmarks::saved_places`], and the
+/// folders: about half a millisecond.
+const PLACES_A_CALL: usize = 500;
+
+/// A folder of the walk, with the path below its root.
+#[derive(Debug)]
+struct PlacesFolder {
+    id: Uuid,
+    path: String,
+    favorite: bool,
+    /// Its items read so far; `None`: not come to yet.
+    read: Option<usize>,
+}
+
+/// The landmarks of Favorites and Landmarks for Command Search, each where
+/// it is: a landmark kept in two places (a Favorite that links to one of
+/// Landmarks › Trips) is found by either path, once per folder.
+#[derive(Debug)]
+struct PlacesWalk {
+    /// The inventory's when the walk began.
+    generation: u64,
+    /// The folders still to read, the next one last.
+    stack: Vec<PlacesFolder>,
+    folders: HashSet<Uuid>,
+    seen: HashSet<(Uuid, bool, String)>,
+    /// With their names as they are sorted.
+    places: Vec<(crate::natural_order::Key, SavedPlace)>,
+}
+
+impl PlacesWalk {
+    fn new(inv: &Inventory) -> Self {
+        // Favorites first: it is on top of the stack
+        let roots = [(FOLDER_LANDMARKS, false), (FOLDER_FAVORITES, true)];
+        let root = |(kind, favorite)| {
+            Some(PlacesFolder {
+                id: super::appearance::system_folder(inv, kind)?,
+                path: String::new(),
+                favorite,
+                read: None,
+            })
+        };
+        Self {
+            generation: inv.generation,
+            stack: roots.into_iter().filter_map(root).collect(),
+            folders: HashSet::new(),
+            seen: HashSet::new(),
+            places: Vec::new(),
+        }
+    }
+
+    /// Reads up to `most` items and folders; true when nothing is left.
+    fn step(&mut self, inv: &Inventory, most: usize) -> bool {
+        let mut left = most;
+        while let Some(mut at) = self.stack.pop() {
+            if left == 0 {
+                self.stack.push(at);
+                return false;
+            }
+            // (a folder read in part was counted before)
+            left -= usize::from(at.read.is_none());
+            let folder = inv.folders.get(&at.id).filter(|f| !f.library);
+            let Some(folder) = folder.filter(|_| at.read.is_some() || self.folders.insert(at.id)) else {
+                continue;
+            };
+            let read = at.read.unwrap_or_default();
+            let ids = folder.items.get(read..).unwrap_or_default();
+            let part = &ids[..ids.len().min(left)];
+            for item in part.iter().filter_map(|id| inventory_item(inv, *id)) {
+                if !item.asset_id.is_nil() && self.seen.insert((item.asset_id, at.favorite, at.path.clone())) {
+                    let place = SavedPlace {
+                        name: item.name.clone(),
+                        asset: item.asset_id,
+                        favorite: at.favorite,
+                        folders: at.path.clone(),
+                    };
+                    self.places.push((crate::natural_order::key(&place.name), place));
+                }
+            }
+            left -= part.len();
+            if part.len() < ids.len() {
+                at.read = Some(read + part.len());
+                self.stack.push(at);
+                return false;
+            }
+            for child in folder.children.iter().rev().filter_map(|id| inv.folders.get(id)) {
+                let path = if at.path.is_empty() {
+                    child.info.name.clone()
+                } else {
+                    format!("{} › {}", at.path, child.info.name)
+                };
+                self.stack.push(PlacesFolder {
+                    id: child.info.id,
+                    path,
+                    favorite: at.favorite,
+                    read: None,
+                });
+            }
+        }
+        true
+    }
+
+    fn finish(mut self) -> Vec<SavedPlace> {
+        self.places
+            .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.folders.cmp(&b.1.folders)));
+        self.places.into_iter().map(|(_, place)| place).collect()
+    }
+}
+
 /// The landmarks of the Favorites tree, then of the Landmarks tree
 /// (subfolders included, as fetch_landmarks / collectDescendentsIf), one
 /// per lower-case name, the first one found winning (LLFetchLandmarksByName's
@@ -464,6 +626,24 @@ mod tests {
     use super::*;
 
     const REGION: Uuid = Uuid::from_u128(0x5E61_0000_0000_0000_0000_0000_0000_0001);
+
+    #[test]
+    fn a_map_answer_says_whether_the_palette_asked_and_the_newest_request_wins() {
+        let mut l = Landmarks::default();
+        let mut map = super::super::worldmap::WorldMap::default();
+        let now = Instant::now();
+        let asset = Uuid::from_u128(7);
+        let global = DVec3::new(256010.1, 256020.1, 30.0);
+        l.request_action(asset, Action::ShowOnMap, now);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.on_data(asset, Some(b"Landmark version 1\nposition 256010.1 256020.1 30\n"));
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchMap(global)]);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.request_action(asset, Action::ShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::Map(global)]);
+        l.request_action(Uuid::nil(), Action::SearchShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchUnavailable]);
+    }
 
     #[test]
     fn inventory_actions_wait_for_asset_handle_and_actual_region_name() {
@@ -758,6 +938,119 @@ mod tests {
                 ("Elsewhere".into(), Uuid::from_u128(1300)),
             ],
             "the Favorites copy wins; subfolders and links count; other folders and assetless items do not"
+        );
+        let mut lookup = Landmarks::default();
+        let saved = lookup.saved_places(&inv);
+        assert_eq!(saved.len(), 5, "equal names with different assets stay searchable");
+        assert!(saved.iter().any(|p| p.name == "Elsewhere" && p.folders == "f21" && !p.favorite));
+        assert!(saved.iter().any(|p| p.name == "Chonk Landing" && p.favorite));
+        assert!(std::sync::Arc::ptr_eq(&saved, &lookup.saved_places(&inv)));
+        assert!(lookup.take_wanted().is_empty());
+        // a Favorite that links to a landmark of Landmarks: the landmark is
+        // found under both, and once only where a folder holds it twice
+        let beach_link = |id: u128| InvItem {
+            id: Uuid::from_u128(id),
+            parent: Uuid::from_u128(10),
+            name: "Beach link".into(),
+            asset_id: Uuid::from_u128(201),
+            asset_type: 24,
+            inv_type: 3,
+            ..Default::default()
+        };
+        let mut favs = contents(
+            folder(10, 1, 23),
+            Vec::new(),
+            vec![landmark(100, 10, "Chonk Landing"), beach_link(102), beach_link(103)],
+        );
+        favs.version = 3;
+        inv.apply(vec![favs]);
+        let saved = lookup.saved_places(&inv);
+        let beach: Vec<bool> = saved
+            .iter()
+            .filter(|p| p.asset == Uuid::from_u128(1201))
+            .map(|p| p.favorite)
+            .collect();
+        assert_eq!(beach.len(), 2, "{saved:?}");
+        assert!(beach.contains(&true) && beach.contains(&false));
+    }
+
+    /// Thousands of landmarks are read over several frames, all of them, also
+    /// while the inventory changes on every one (it loads).
+    #[test]
+    fn thousands_of_saved_places_are_read_in_parts() {
+        use aurora_net::inventory::InvItem;
+        let id = Uuid::from_u128;
+        let folder = |n: u128, parent: u128, kind: i32| aurora_net::inventory::InvFolder {
+            id: id(n),
+            parent: id(parent),
+            name: format!("f{n}"),
+            type_default: kind,
+            version: 2,
+            ..Default::default()
+        };
+        let landmarks = |from: u128, count: u128, parent: u128| -> Vec<InvItem> {
+            (from..from + count)
+                .map(|n| InvItem {
+                    id: id(n),
+                    parent: id(parent),
+                    name: format!("Place {n}"),
+                    asset_id: id(n + 100_000),
+                    asset_type: 3,
+                    inv_type: 3,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let mut inv = Inventory::default();
+        let mut fill = |folder: &aurora_net::inventory::InvFolder, folders: Vec<_>, items| {
+            inv.apply(vec![aurora_net::inventory::FolderContents {
+                folder_id: folder.id,
+                owner_id: Uuid::nil(),
+                version: 2,
+                folders,
+                items,
+            }]);
+        };
+        let (root, favorites, all) = (folder(1, 0, 8), folder(10, 1, 23), folder(20, 1, 3));
+        let trips: Vec<_> = (30..60).map(|n| folder(n, 20, -1)).collect();
+        fill(&root, vec![favorites.clone(), all.clone()], Vec::new());
+        fill(&favorites, Vec::new(), landmarks(1000, 7, 10));
+        fill(&all, trips.clone(), landmarks(2000, 1200, 20));
+        for (n, trip) in trips.iter().enumerate() {
+            // (one of them ends exactly where a part does, whatever its size)
+            fill(
+                trip,
+                Vec::new(),
+                landmarks(4000 + n as u128 * 100, 60 + n as u128 % 3, trip.id.as_u128()),
+            );
+        }
+        let every: usize = 7 + 1200 + (0..30).map(|n| 60 + n % 3).sum::<usize>();
+
+        for part in [1, 2, 7, 61, 500, 10_000] {
+            let mut walk = PlacesWalk::new(&inv);
+            let mut read = 0;
+            while !walk.step(&inv, part) {
+                assert!(walk.places.len() - read <= part, "a call reads its part and no more");
+                read = walk.places.len();
+            }
+            let places = walk.finish();
+            assert_eq!(places.len(), every, "in parts of {part}");
+            assert_eq!((places[0].name.as_str(), places[0].favorite), ("Place 1000", true));
+            assert!(places.iter().any(|p| p.name == "Place 6900" && p.folders == "f59"));
+        }
+
+        let mut lookup = Landmarks::default();
+        assert!(lookup.saved_places(&inv).is_empty(), "not whole yet");
+        let mut calls = 1;
+        while lookup.saved_places(&inv).is_empty() {
+            inv.generation += 1;
+            calls += 1;
+            assert!(calls < 20, "an inventory that changes is never read to its end");
+        }
+        assert_eq!(
+            lookup.saved_places(&inv).len(),
+            every,
+            "the last whole list stays while the next one is read"
         );
     }
 

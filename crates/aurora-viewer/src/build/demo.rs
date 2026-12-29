@@ -301,14 +301,14 @@ pub fn apply_tab(tool: &mut BuildTool) {
     };
     tool.ui.tex_tab = match sub.trim() {
         "pbr" => 1,
-        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" => 0,
+        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" | "bp-loading" => 0,
         "media" => 2,
         _ => tool.ui.tex_tab,
     };
     // The scenario's tab, not the one its selection would open on.
     if matches!(
         sub.trim(),
-        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "media"
+        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" | "bp-loading" | "media"
     ) {
         tool.keep_texture_tab();
     }
@@ -317,6 +317,89 @@ pub fn apply_tab(tool: &mut BuildTool) {
         "bp-specular" => tool.ui.bp_channel = 2,
         _ => {}
     }
+}
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-pictures`: pictures with and without an
+/// alpha channel in the inventory, for the texture picker.
+pub fn alpha_pictures(world: &mut World) {
+    use aurora_net::build::perm;
+    if !texture_tab_demo("bp-pictures") {
+        return;
+    }
+    texture_inventory(world);
+    let pictures = [
+        (crate::demo::TEX_GRADIENT, aurora_i18n::tr!("demo-auto-blend")),
+        (crate::demo::TEX_HOLES, aurora_i18n::tr!("demo-auto-mask")),
+        (crate::demo::TEX_TILES, aurora_i18n::tr!("build-demo-sim-light-wood")),
+    ];
+    let items = pictures
+        .into_iter()
+        .enumerate()
+        .map(|(index, (asset_id, name))| aurora_net::inventory::InvItem {
+            id: uuid::Uuid::from_u128(99880 + index as u128),
+            parent: world.inventory.root,
+            owner: world.agent_id,
+            asset_id,
+            inv_type: 0,
+            owner_mask: perm::COPY | perm::MODIFY | perm::TRANSFER,
+            name: name.to_owned(),
+            ..Default::default()
+        });
+    let items = items.collect();
+    world.inventory.add_items(items);
+    world.inventory.generation += 1;
+}
+
+/// The material of `AURORA_DEMO_BUILD_TAB=texture:bp-loading`.
+const LATE_MATERIAL: uuid::Uuid = uuid::Uuid::from_u128(0xDE40_3A70_0000_0000_0002_0000_0000_0000);
+
+/// When `late_material` gave the faces their material.
+static LATE_SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-loading`: every face of the object the
+/// script edits has a Blinn-Phong material the region has not given yet.
+pub fn late_material(world: &mut World, spec: &str) {
+    if !texture_tab_demo("bp-loading") || LATE_SINCE.get().is_some() {
+        return;
+    }
+    let Some(object) = target_index(spec, world).and_then(|idx| world.objects.get_mut(idx)) else {
+        return;
+    };
+    let Some(mut te) = object.te.as_deref().cloned() else { return };
+    for face in &mut te.faces {
+        face.material_id = LATE_MATERIAL;
+    }
+    object.te = Some(std::sync::Arc::new(te));
+    object.material_dirty = true;
+    object.render.needs_records = true;
+    LATE_SINCE.get_or_init(std::time::Instant::now);
+}
+
+/// That material, once `AURORA_DEMO_MATERIAL_DELAY=<seconds>` (15 if not a
+/// number) has passed: bumps repeated twice, a specular map, glossiness and
+/// environment, which an edit made from an empty material would lose.
+pub fn late_material_due() -> Option<(uuid::Uuid, crate::scene::legacy_mat::LegacyMaterial)> {
+    static GIVEN: std::sync::Once = std::sync::Once::new();
+    let since = LATE_SINCE.get()?;
+    if GIVEN.is_completed() || since.elapsed().as_secs_f32() < material_delay() {
+        return None;
+    }
+    GIVEN.call_once(|| {});
+    let material = crate::scene::legacy_mat::LegacyMaterial {
+        normal_map: crate::demo::TEX_BUMPS,
+        normal_st: [2.0, 2.0, 0.0, 0.0],
+        specular_map: crate::demo::TEX_TILES,
+        specular_exp: 220,
+        env_intensity: 120,
+        ..Default::default()
+    };
+    Some((LATE_MATERIAL, material))
+}
+
+fn material_delay() -> f32 {
+    let seconds = std::env::var("AURORA_DEMO_MATERIAL_DELAY").ok();
+    let seconds = seconds.and_then(|value| value.trim().parse::<f32>().ok());
+    seconds.filter(|seconds| *seconds >= 0.0).unwrap_or(15.0)
 }
 
 pub fn texture_inventory(world: &mut World) {
@@ -345,7 +428,10 @@ pub fn texture_inventory(world: &mut World) {
                 library: false,
             },
         );
-        if let Some(folder) = world.inventory.folders.get_mut(&parent) {
+        // (the picker scenarios and `alpha_pictures` may both call this)
+        if let Some(folder) = world.inventory.folders.get_mut(&parent)
+            && !folder.children.contains(&id)
+        {
             folder.children.push(id);
         }
     }
@@ -1128,10 +1214,19 @@ fn bp_alpha_demo() -> bool {
     std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_bp_alpha_tab(&value))
 }
 
+/// `AURORA_DEMO_BUILD_TAB=texture:<wanted>`.
+pub(super) fn texture_tab_demo(wanted: &str) -> bool {
+    std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_texture_tab(&value, wanted))
+}
+
 fn is_bp_alpha_tab(value: &str) -> bool {
+    is_texture_tab(value, "bp-alpha")
+}
+
+fn is_texture_tab(value: &str, wanted: &str) -> bool {
     let head = value.split('+').next().unwrap_or("");
     head.split_once(':')
-        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == "bp-alpha")
+        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == wanted)
 }
 
 fn x_start(tool: &BuildTool) -> f32 {
@@ -1185,6 +1280,55 @@ mod tests {
         assert!(uses_cycle_objects("rect,1,2, keep:99610"));
         assert!(!uses_cycle_objects("rect-ctrl,object:996140"));
         assert!(!uses_cycle_objects("create,object:99614"));
+    }
+
+    #[test]
+    fn the_demo_pictures_are_listed_once_when_added_twice() {
+        use crate::world::inventory::{FetchState, Folder};
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let root = uuid::Uuid::from_u128(1);
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let listed = |world: &crate::world::World| {
+            let folders = world.inventory.folders.iter();
+            let mut listed: Vec<_> = folders.map(|(id, f)| (*id, f.children.clone(), f.items.clone())).collect();
+            listed.sort();
+            listed
+        };
+        super::texture_inventory(&mut world);
+        let once = listed(&world);
+        assert_eq!(world.inventory.folders[&root].children.len(), 1);
+        super::texture_inventory(&mut world);
+        assert_eq!(listed(&world), once);
+    }
+
+    /// A region without CreateTaskInventoryItem still gives materials.
+    #[test]
+    fn each_demo_capability_is_given_on_its_own() {
+        for contents in [false, true] {
+            for materials in [false, true] {
+                let caps = super::super::demo_sim::caps_with(contents, materials);
+                let given = |name: &str| caps.iter().any(|(cap, _)| cap == name);
+                assert_eq!(
+                    given(crate::build::contents::CREATE_TASK_ITEM_CAP),
+                    contents,
+                    "materials: {materials}"
+                );
+                assert_eq!(given("RenderMaterials"), materials, "contents: {contents}");
+            }
+        }
     }
 
     #[test]

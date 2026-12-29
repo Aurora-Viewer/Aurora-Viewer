@@ -40,6 +40,7 @@
 //! (menu_viewer.xml) and the secondary floaters (grid options, weights,
 //! media settings).
 
+mod alpha_follow;
 mod color;
 pub(crate) mod common;
 pub(crate) use common::swatch as texture_swatch;
@@ -58,6 +59,7 @@ mod item_properties;
 mod keyboard;
 mod layout;
 mod legacy;
+mod material_wait;
 mod notecards;
 pub use notecards::{loaded as layout_notecard_loaded, saved as layout_notecard_saved};
 mod mesh;
@@ -198,10 +200,12 @@ pub struct FeaturesClip {
 pub enum Confirm {
     /// DeedObjectToGroup.
     Deed(Uuid),
-    /// LandDivideWarning / JoinLandWarning / ReleaseLandWarning.
-    Divide,
-    Join,
-    Release,
+    /// LandDivideWarning / JoinLandWarning, for the land selected then: its
+    /// region, west, south, east and north (`LandTool::selection_local`).
+    Divide((u64, f32, f32, f32, f32)),
+    Join((u64, f32, f32, f32, f32)),
+    /// ReleaseLandWarning, the parcel asked about: its region and local id.
+    Release(u64, i32),
     /// DeleteMedia.
     DeleteMedia,
     /// WaterExclusionSurfacesWarning.
@@ -379,6 +383,18 @@ pub struct FloaterState {
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
+    /// The last request that sent it.
+    pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
+    color_materials: material_wait::LoadedMaterials,
+    /// What `take_back_preview` puts back.
+    before_preview: material_wait::BeforePreview,
+    /// A colour tried since the colour picker was opened was sent.
+    pub(super) color_sent: bool,
+    /// Faces given another picture, whose stored alpha mode is still to
+    /// follow it, per (object, face).
+    new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
+    /// The pictures the user chose a stored alpha mode on, per (object, face).
+    modes_chosen: std::collections::BTreeMap<(Uuid, u8), alpha_follow::ChosenOn>,
     /// "Align planar faces".
     pub planar_align: bool,
     pub bulk_perms_open: bool,
@@ -947,9 +963,16 @@ pub fn show(
     }
     if let Some((target, asset, item)) = tool.ui.slot_drop.take() {
         let sel = texture::selected(tool, world);
-        match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
-            Ok(()) => tool.apply_texture(world, env, target, asset, &sel),
-            Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
+        if !tool.picture_must_wait(env.scene, world, target, asset, &sel) {
+            match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
+                Ok(()) => {
+                    tool.apply_texture(world, env, target, asset, &sel);
+                    if target == PickTarget::Diffuse {
+                        tool.pictures_dropped(env.scene, world, &sel, asset);
+                    }
+                }
+                Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
+            }
         }
     }
     if let Some(anchor) = copy_uuid

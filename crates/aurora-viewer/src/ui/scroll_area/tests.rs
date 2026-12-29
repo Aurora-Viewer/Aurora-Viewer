@@ -846,34 +846,62 @@ fn a_held_auto_scroll_goes_on_over_a_claiming_widget() {
 #[test]
 fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
+    // Readings that a write came between. Not all readings: a busy machine
+    // lets one thread run while the other waits for its turn, and they never
+    // meet. (With the old lock 100 missed it once in 444 runs, 300 never; each
+    // takes a tenth of a second where 40 of these tests run at once.)
+    const MEETINGS: usize = 300;
+    let writes = Arc::new(AtomicUsize::new(0));
     let (done, finished) = std::sync::mpsc::channel();
     // on its own thread: a deadlock fails the test instead of hanging it
-    std::thread::spawn(move || {
-        let ctx = egui::Context::default();
-        let stop = Arc::new(AtomicBool::new(false));
-        let writer = std::thread::spawn({
-            let (ctx, stop) = (ctx.clone(), stop.clone());
-            move || {
-                while !stop.load(Ordering::Relaxed) {
-                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("bench writer"), 0_u8));
+    std::thread::spawn({
+        let writes = writes.clone();
+        move || {
+            let ctx = egui::Context::default();
+            // (dropped by a panic too: the writer never outlives the reader)
+            let reads = Arc::new(());
+            let writer = std::thread::spawn({
+                let (ctx, writes, reads) = (ctx.clone(), writes.clone(), Arc::downgrade(&reads));
+                move || {
+                    while reads.strong_count() > 0 {
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("bench writer"), 0_u8));
+                        writes.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-            }
-        });
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            for _ in 0..200_000 {
-                autoscroll_velocity(ui, egui::Id::unique("list"), &Bar::default());
-            }
-        });
-        crate::ui::login::test_output(output);
-        stop.store(true, Ordering::Relaxed);
-        if writer.join().is_ok() {
+            });
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let (mut met, mut seen) = (0, None);
+                while met < MEETINGS {
+                    autoscroll_velocity(ui, egui::Id::unique("list"), &Bar::default());
+                    let now = writes.load(Ordering::Relaxed);
+                    met += usize::from(seen.is_some_and(|before| before != now));
+                    seen = Some(now);
+                }
+            });
+            crate::ui::login::test_output(output);
+            drop(reads);
+            writer.join().expect("the writer ends without a panic");
             let _ = done.send(());
         }
     });
-    let finished = finished.recv_timeout(std::time::Duration::from_secs(60));
-    assert!(finished.is_ok(), "deadlock on the context's lock");
+    // A deadlock is a minute without one write, not a test that takes long, as
+    // on a busy Mac. (With debug assertions egui gives up by itself after 10
+    // seconds, and the thread ends.)
+    let mut before = 0;
+    loop {
+        match finished.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(()) => return,
+            Err(RecvTimeoutError::Disconnected) => panic!("deadlock on the context's lock"),
+            Err(RecvTimeoutError::Timeout) => {
+                let now = writes.load(Ordering::Relaxed);
+                assert_ne!(now, before, "deadlock on the context's lock");
+                before = now;
+            }
+        }
+    }
 }
 
 /// A page glide that reaches the bottom of a list stuck to its bottom

@@ -74,7 +74,8 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
+//     invitations, no flash for a dropped one, Legacy Bake), Cinder
+//     Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
 //     nearby chat, object IMs and friends' online lines after a patch by
@@ -744,8 +745,9 @@ pub struct World {
     /// blocked left out, nothing recorded in do not disturb (LLAgent::heardChat
     /// from process_chat_from_simulator): what Look at Last Chatter frames.
     pub last_speaker: Option<Uuid>,
-    /// What the nearby chat's entry counts as unread: `chat_unread`, or only
-    /// the people's lines while `quiet_automated_chat` is on.
+    /// What the nearby chat's entry counts as unread (`counts_as_unread`): the
+    /// residents' and the objects' lines of `chat_unread`, or only the
+    /// people's while `quiet_automated_chat` is on.
     pub chat_badge: usize,
     /// Lines not sent by a person neither count as unread nor alert
     /// (Preferences › Chat, #741, off), given every frame by the app.
@@ -1039,6 +1041,10 @@ pub struct World {
     own_drawn: Option<Vec<PlayingAnimation>>,
     /// When the network read the event being applied (`apply_received`).
     received: Option<Instant>,
+    /// The instant the world shows while the Director renders a film, behind
+    /// the real one when a frame takes longer to draw than to watch
+    /// (`App::director_render_hold`); `None` otherwise.
+    pub film_now: Option<Instant>,
     /// The animations played locally, oldest first: each runs until its own
     /// stop, like the motions LLVOAvatar::startMotion starts.
     local_previews: Vec<LocalPreview>,
@@ -1245,6 +1251,28 @@ pub struct World {
     pub reopen_ims: Vec<open_ims::Conversation>,
     /// Disk cache root (inventory cache).
     pub cache_dir: Option<std::path::PathBuf>,
+    /// What the session says of the host bakes (`TexSource::Host`), in the
+    /// order it came, drained by the frame.
+    host_images: Vec<HostImage>,
+}
+
+/// What the session says of a host bake.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostImage {
+    pub id: Uuid,
+    pub region: RegionHandle,
+    /// The want's.
+    pub generation: u64,
+    pub answer: HostAnswer,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostAnswer {
+    File(Vec<u8>),
+    /// The simulator does not have it.
+    Missing,
+    /// It was missing, and another circuit has its region now: to ask again.
+    Reopened,
 }
 
 /// Lines kept in memory for one conversation (the nearby chat is one). The
@@ -1285,6 +1313,70 @@ pub const MAX_REGION_SIZE: u32 = 4096;
 /// Key changes kept for the build tool between two of its frames
 /// (`World::take_rekeyed`): far more than the crossings of a frame.
 const REKEYS_KEPT: usize = 1024;
+
+/// A region handle that can be asked for a host bake. Zero is unset, and
+/// the preview region is not a simulator.
+fn usable_host_region(region: RegionHandle) -> Option<RegionHandle> {
+    (region != 0 && region != objects::PREVIEW_REGION).then_some(region)
+}
+
+/// Where a baked texture is fetched.
+///
+/// `LLVOAvatar::getBakedTextureImage` (Firestorm, `newview/llvoavatar.cpp`) and
+/// `LLVOAvatarSelf::setNewBakedTexture` (Firestorm, `newview/llvoavatarself.cpp`),
+/// for the grids without an appearance service (the Second Life viewer has
+/// that service alone): an empty one is `FTT_HOST_BAKE` from the avatar's
+/// object host. `getImageURL` with a service builds
+/// `appearance_service/texture/<avatar>/<bake>/<uuid>`.
+pub(crate) fn source_for_bake(service: &str, region: Option<RegionHandle>, avatar: Uuid, bake: &str, tex: Uuid) -> TexSource {
+    if !service.is_empty() {
+        let base = if service.ends_with('/') {
+            service.to_owned()
+        } else {
+            format!("{service}/")
+        };
+        return TexSource::Bake {
+            url: format!("{base}texture/{avatar}/{bake}/{tex}"),
+        };
+    }
+    match region.and_then(usable_host_region) {
+        Some(region) => TexSource::Host { region, avatar },
+        None => TexSource::Asset,
+    }
+}
+
+#[cfg(test)]
+mod bake_source_tests {
+    use super::source_for_bake;
+    use crate::scene::textures::TexSource;
+    use uuid::Uuid;
+
+    #[test]
+    fn an_empty_appearance_service_fetches_the_bake_from_the_host() {
+        let avatar = Uuid::from_u128(1);
+        let tex = Uuid::from_u128(2);
+        assert_eq!(
+            source_for_bake("", Some(0x100), avatar, "head", tex),
+            TexSource::Host { region: 0x100, avatar }
+        );
+        assert_eq!(source_for_bake("", None, avatar, "head", tex), TexSource::Asset);
+        assert_eq!(source_for_bake("", Some(0), avatar, "head", tex), TexSource::Asset);
+        assert_eq!(
+            source_for_bake("", Some(crate::world::objects::PREVIEW_REGION), avatar, "head", tex),
+            TexSource::Asset
+        );
+        let url = match source_for_bake("https://bake.example", Some(0x100), avatar, "head", tex) {
+            TexSource::Bake { url } => url,
+            other => panic!("expected a bake url, got {other:?}"),
+        };
+        assert_eq!(url, format!("https://bake.example/texture/{avatar}/head/{tex}"));
+        let url = match source_for_bake("https://bake.example/", None, avatar, "head", tex) {
+            TexSource::Bake { url } => url,
+            other => panic!("expected a bake url, got {other:?}"),
+        };
+        assert_eq!(url, format!("https://bake.example/texture/{avatar}/head/{tex}"));
+    }
+}
 
 impl World {
     /// At exit: the objects of the live store and of the regions parked
@@ -1527,6 +1619,7 @@ impl World {
             own_locomotion: Default::default(),
             own_drawn: None,
             received: None,
+            film_now: None,
             local_previews: Vec::new(),
             animation_preview_clock: None,
             animation_sources: HashMap::new(),
@@ -1611,6 +1704,7 @@ impl World {
             social_grid: String::new(),
             reopen_ims: Vec::new(),
             cache_dir: None,
+            host_images: Vec::new(),
         }
     }
 
@@ -3020,16 +3114,23 @@ impl World {
     }
 
     fn push_chat(&mut self, line: ChatLine) {
-        if self.alerts(line.kind) {
+        if self.counts_as_unread(line.kind) {
             self.chat_badge += 1;
         }
         self.nearby_push(line);
         self.chat_unread += 1;
     }
 
-    /// A line of this kind counts as unread and may alert (keyword sound,
-    /// flash, system notification): always, or only a person's while the
-    /// option asks for it (#741).
+    /// A line of this kind raises the nearby chat's unread count: a
+    /// resident's or an object's, never a notice of the viewer (a friend
+    /// online or offline, the radar, a teleport).
+    fn counts_as_unread(&self, kind: ChatKind) -> bool {
+        kind != ChatKind::System && self.alerts(kind)
+    }
+
+    /// A line of this kind may alert (keyword sound, flash, system
+    /// notification): always, or only a person's while the option asks for
+    /// it (#741).
     pub(crate) fn alerts(&self, kind: ChatKind) -> bool {
         !(self.quiet_automated_chat && kind.is_automated())
     }
@@ -3826,15 +3927,30 @@ impl World {
 
     pub fn bake_source(&self, avatar: Uuid, bake: &str, tex: Uuid) -> TexSource {
         let avatar = self.appearance_of(&avatar);
-        match self.login.as_ref().map(|l| l.agent_appearance_service.as_str()) {
-            Some(base) if !base.is_empty() => {
-                let base = if base.ends_with('/') { base.to_owned() } else { format!("{base}/") };
-                TexSource::Bake {
-                    url: format!("{base}texture/{avatar}/{bake}/{tex}"),
-                }
-            }
-            _ => TexSource::Asset,
-        }
+        let service = self.login.as_ref().map(|l| l.agent_appearance_service.as_str()).unwrap_or("");
+        source_for_bake(service, self.host_bake_region(avatar), avatar, bake, tex)
+    }
+
+    /// The simulator that holds this avatar's bakes: the object's region,
+    /// otherwise the region we are in. A preview attachment is not a grid.
+    fn host_bake_region(&self, avatar: Uuid) -> Option<RegionHandle> {
+        self.avatar_host_region(avatar)
+            .or_else(|| self.main_region.and_then(usable_host_region))
+    }
+
+    /// The simulator an avatar is on now, from its object: where its
+    /// unfinished host bakes are asked (`TextureStreamer::retarget_host_bakes`).
+    pub(crate) fn avatar_host_region(&self, avatar: Uuid) -> Option<RegionHandle> {
+        self.objects
+            .index_of_uuid(&avatar)
+            .and_then(|i| self.objects.get(i))
+            .and_then(|object| usable_host_region(object.key.region))
+    }
+
+    /// What the session says of the host bakes, for the texture streamer: in
+    /// the order it came, as a bake asked again may be missing there too.
+    pub fn take_host_images(&mut self) -> Vec<HostImage> {
+        std::mem::take(&mut self.host_images)
     }
 
     /// Apply one network event. Returns events the app layer must handle.
@@ -4223,6 +4339,11 @@ impl World {
                     self.objects.mark_saved(&ObjKey { region: handle, local_id });
                 }
                 applied
+            }
+            NetEvent::ObjectsUnchanged { handle, local_ids } => {
+                let at = self.received.unwrap_or_else(Instant::now);
+                self.objects.nothing_new(handle, &local_ids, at);
+                None
             }
             NetEvent::ObjectUpdates { handle, objects } => {
                 let me = self.agent_id;
@@ -4635,7 +4756,7 @@ impl World {
                 // Legacy Viewer process_teleport_finish: apply both states,
                 // including landing. Destination restrictions still take effect
                 // on arrival (land_if_fly_blocked).
-                self.agent.flying = flying || self.fly_after_teleport;
+                self.set_flying(flying || self.fly_after_teleport);
                 Some(NetEvent::TeleportFinished { handle, flying })
             }
             NetEvent::TeleportLocal { flying } => {
@@ -4653,7 +4774,8 @@ impl World {
                 // A friend hop preserves existing flight here, but defers
                 // taking off (even if flagged by the server) until its
                 // arrival position has been applied.
-                self.agent.flying = self.friend_join_local_flight(flying).unwrap_or(flying || self.fly_after_teleport);
+                let flying = self.friend_join_local_flight(flying).unwrap_or(flying || self.fly_after_teleport);
+                self.set_flying(flying);
                 None
             }
             NetEvent::TeleportStarted { flags } => {
@@ -5115,6 +5237,7 @@ impl World {
                 } else {
                     Vec::new()
                 };
+                let starts = self.animation_start();
                 let prev = self.animations.remove(&avatar).unwrap_or_default();
                 // ANIM_AGENT_TYPE starting: the typing sound at the avatar
                 const ANIM_AGENT_TYPE: Uuid = Uuid::from_u128(0xc541c47f_e0c0_058b_ad1a_d6ae3a4584d9);
@@ -5131,7 +5254,7 @@ impl World {
                                 *p
                             }
                         });
-                        PlayingAnimation::from_signal(id, seq, now, previous.as_ref())
+                        PlayingAnimation::from_signal(id, seq, starts, previous.as_ref())
                     })
                     .collect();
                 if avatar == self.agent_id {
@@ -5655,6 +5778,10 @@ impl World {
                 self.inventory.apply_snapshots(c, true);
                 None
             }
+            NetEvent::InventoryUdpContents(c) => {
+                self.inventory.apply_udp_snapshots(c, true);
+                None
+            }
             NetEvent::InventoryTreeFetched {
                 request,
                 mut result,
@@ -5753,6 +5880,21 @@ impl World {
                     self.inventory.bulk_updated(folders, items);
                 } else {
                     self.inventory.server_updated(folders, items);
+                }
+                None
+            }
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
+                folders,
+                items,
+            } => {
+                // Reject stale listings before reveal_added: a stale partial
+                // that names an already-deleted item must not turn a pending
+                // Reveal::Added into Reveal::Known and block the real delivery.
+                if !self.inventory.stale_descendents_listing(folder_id, version) {
+                    self.reveal_added(&folders, &items);
+                    self.inventory.descendents_updated(folder_id, version, folders, items);
                 }
                 None
             }
@@ -5920,6 +6062,29 @@ impl World {
             }
             NetEvent::ChatServiceResponse { id, status, body } => {
                 self.chat_service_response(id, status, body);
+                None
+            }
+            NetEvent::HostImage {
+                id,
+                region,
+                generation,
+                bytes,
+            } => {
+                self.host_images.push(HostImage {
+                    id,
+                    region,
+                    generation,
+                    answer: bytes.map_or(HostAnswer::Missing, HostAnswer::File),
+                });
+                None
+            }
+            NetEvent::HostImageReopened { id, region, generation } => {
+                self.host_images.push(HostImage {
+                    id,
+                    region,
+                    generation,
+                    answer: HostAnswer::Reopened,
+                });
                 None
             }
             other => Some(other),
@@ -6513,19 +6678,23 @@ impl World {
                 self.on_inventory_offer_card(im, &from, asset_type, entry);
             }
             // FSShowJoinedGroupInvitations (FIRE-20385): an invitation to a
-            // group we are already in is dropped unless asked for
+            // group we are already in is dropped unless asked for, before the
+            // window flashes, as in Firestorm
             d::GROUP_INVITATION if self.groups.is_member(&im.from_agent_id) && !self.groups.show_joined_invitations => {
                 log::info!("group invitation to a group we are already in: not shown");
+                return true;
             }
             d::GROUP_INVITATION => {
                 // invite_bucket_t: the membership fee, shown with the
                 // invitation and confirmed on Accept (send_join_group_response).
-                // A bucket of another size is dropped there; kept here with
-                // no fee, as before.
-                let fee = notifications::group_invite_fee(&im.binary_bucket).unwrap_or_else(|| {
-                    log::info!("group invitation without its fee ({}-byte bucket)", im.binary_bucket.len());
-                    0
-                });
+                // Without it nothing could name the cost of joining: a bucket
+                // of another size is dropped, as in the reference viewers
+                // (LLIMProcessing::processNewMessage), and before the window
+                // flashes, as in Firestorm.
+                let Some(fee) = notifications::group_invite_fee(&im.binary_bucket) else {
+                    log::warn!("malformed group invitation dropped ({}-byte bucket)", im.binary_bucket.len());
+                    return true;
+                };
                 let body = if fee > 0 {
                     format!("{}\n{}", im.message.trim_end(), notifications::group_fee_line(fee))
                 } else {
@@ -7129,6 +7298,7 @@ impl World {
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.route_script_dialog_replies_with_avatar(&mut out.0);
         self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
@@ -7142,6 +7312,50 @@ impl World {
             self.reveal_kept_offer(object, task);
         }
         out
+    }
+
+    /// After a region crossing, worn attachments and the vehicle we sit on
+    /// live on the current simulator. Clear `ScriptDialogReply.sender` so
+    /// session.rs routes those replies to `self.main` instead of the old
+    /// region's circuit. Stationary neighbour-region objects keep their
+    /// original sender.
+    fn route_script_dialog_replies_with_avatar(&self, commands: &mut [aurora_net::NetCommand]) {
+        for command in commands {
+            let object_id = match command {
+                aurora_net::NetCommand::ScriptDialogReply {
+                    sender: Some(_),
+                    object_id,
+                    ..
+                } => *object_id,
+                _ => continue,
+            };
+            let Some(idx) = self.objects.index_of_uuid(&object_id) else {
+                continue;
+            };
+            if !self.script_dialog_object_travels_with_avatar(idx) {
+                continue;
+            }
+            if let aurora_net::NetCommand::ScriptDialogReply { sender, .. } = command {
+                *sender = None;
+            }
+        }
+    }
+
+    /// Worn by us, or part of the linkset we are sitting on.
+    fn script_dialog_object_travels_with_avatar(&self, idx: usize) -> bool {
+        if crate::ui::context::wearer(self, idx) == Some(self.agent_id) {
+            return true;
+        }
+        let Some(me) = self.objects.index_of_uuid(&self.agent_id) else {
+            return false;
+        };
+        let Some(avatar) = self.objects.get(me) else {
+            return false;
+        };
+        if avatar.parent_id == 0 {
+            return false;
+        }
+        self.objects.linkset_root(me) == self.objects.linkset_root(idx)
     }
 
     /// A refused resident's offer is already in our inventory: it goes to
@@ -7775,6 +7989,13 @@ impl World {
         })
     }
 
+    /// When an animation heard of now starts: on the film's clock while the
+    /// Director renders. At the real instant it would start late in the film,
+    /// or never, with the animations synchronized (`Controller::sync`).
+    fn animation_start(&self) -> Instant {
+        self.film_now.unwrap_or_else(Instant::now)
+    }
+
     /// LLPreviewAnim::play locally: keep the motion across server signals,
     /// and restore a server-owned motion with the same UUID when stopping.
     /// Several play at once, blended like any other motions; a start of one
@@ -7786,10 +8007,11 @@ impl World {
             self.preview_animation(clock, false);
         }
         let server = self.end_preview(id);
+        let starts = self.animation_start();
         let motions = self.animations.entry(self.agent_id).or_default();
         if start {
             let server = server.or_else(|| motions.iter().find(|a| a.id == id).copied());
-            let signal = PlayingAnimation::from_signal(id, 0, Instant::now(), None);
+            let signal = PlayingAnimation::from_signal(id, 0, starts, None);
             motions.retain(|a| a.id != id);
             motions.push(signal);
             self.local_previews.push(LocalPreview {
@@ -8509,6 +8731,45 @@ mod motion_tests {
         let restarted = world.animations_of(&avatar)[0];
         assert_eq!(restarted.sequence_start, restarted.continuous_start);
         assert!(restarted.continuous_start > early);
+    }
+
+    #[test]
+    fn an_animation_starts_on_the_film_s_clock_while_the_director_renders() {
+        let (mut world, _, _) = fixture();
+        let (own, other, id) = (world.agent_id, Uuid::from_u128(19), Uuid::from_u128(20));
+        // a slow render: the film is a minute behind
+        let film = Instant::now() - std::time::Duration::from_secs(60);
+        world.film_now = Some(film);
+        for avatar in [own, other] {
+            world.apply_received(
+                NetEvent::AvatarAnimations {
+                    sources: Vec::new(),
+                    avatar,
+                    anims: vec![(id, 1)],
+                },
+                Instant::now(),
+            );
+            let started = world.animations_of(&avatar)[0];
+            assert_eq!((started.sequence_start, started.continuous_start), (film, film));
+        }
+        // the demo plays it here, as the inventory's preview does
+        let dance = Uuid::from_u128(21);
+        world.preview_animation(dance, true);
+        let dance = world
+            .animations_of(&own)
+            .iter()
+            .find(|a| a.id == dance)
+            .copied()
+            .expect("the preview");
+        assert_eq!(dance.sequence_start, film);
+        // no render: the real clock
+        world.film_now = None;
+        world.apply(NetEvent::AvatarAnimations {
+            sources: Vec::new(),
+            avatar: other,
+            anims: vec![(id, 2)],
+        });
+        assert!(world.animations_of(&other)[0].sequence_start > film);
     }
 
     fn fixture() -> (World, aurora_net::objects::ObjectUpdate, RegionHandle) {
@@ -11038,6 +11299,113 @@ mod motion_tests {
         assert!(matches!(commands.as_slice(), [aurora_net::NetCommand::ScriptDialogReply {
             sender: Some(to), object_id: object, channel: -42, index: 0, label,
         }] if *to == sender && *object == object_id && label == "  ✓ Original text  "));
+    }
+
+    #[test]
+    fn dialog_reply_after_crossing_uses_the_current_sim_for_worn_and_sat_on_objects() {
+        let sender = ([127, 0, 0, 1], 13001).into();
+        let open = |world: &mut World, object_id: Uuid, text_box: bool| {
+            world.apply(NetEvent::ScriptDialog {
+                sender,
+                object_id,
+                object_name: "Scripted".into(),
+                owner_name: "Example Resident".into(),
+                owner_id: Uuid::nil(),
+                message: if text_box { "Enter text" } else { "Choose" }.into(),
+                channel: -77,
+                buttons: if text_box {
+                    vec!["!!llTextBox!!".into()]
+                } else {
+                    vec!["Yes".into(), "No".into()]
+                },
+            });
+            // Menu can outlive a region crossing: main moves, object may travel.
+            world.main_region = world.main_region.map(|h| h + (256u64 << 32));
+            let id = world.notifications.list.last().expect("dialog").id;
+            if text_box {
+                world.notifications.list.last_mut().expect("text box").text = "typed".into();
+                world.respond_notification(id, notifications::Response::SendText).0
+            } else {
+                world.respond_notification(id, notifications::Response::Button(1)).0
+            }
+        };
+        let assert_cleared = |commands: &[aurora_net::NetCommand], object_id: Uuid, text_box: bool| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: None,
+                        object_id: id,
+                        channel: -77,
+                        index,
+                        label,
+                    }] if *id == object_id
+                        && *index == if text_box { 0 } else { 1 }
+                        && label == if text_box { "typed" } else { "No" }
+                ),
+                "travelling object {object_id} must clear sender: {commands:?}"
+            );
+        };
+        let assert_kept = |commands: &[aurora_net::NetCommand], object_id: Uuid| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: Some(to),
+                        object_id: id,
+                        ..
+                    }] if *to == sender && *id == object_id
+                ),
+                "stationary object {object_id} must keep sender: {commands:?}"
+            );
+        };
+
+        // Worn attachment: reply goes to the current simulator.
+        let (mut world, me, handle) = fixture();
+        let mut worn = me.clone();
+        worn.full_id = Uuid::from_u128(0xA771);
+        worn.local_id = 0xA771;
+        worn.parent_id = me.local_id;
+        worn.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), worn.clone()],
+        });
+        assert_eq!(
+            crate::ui::context::wearer(&world, world.objects.index_of_uuid(&worn.full_id).unwrap()),
+            Some(world.agent_id)
+        );
+        assert_cleared(&open(&mut world, worn.full_id, false), worn.full_id, false);
+        assert_cleared(&open(&mut world, worn.full_id, true), worn.full_id, true);
+
+        // Sat-on vehicle: root and child prim both clear sender.
+        let (mut world, _avatar, _handle, root, linked) = seated_fixture();
+        assert_cleared(&open(&mut world, root, false), root, false);
+        assert_cleared(&open(&mut world, linked, false), linked, false);
+        assert_cleared(&open(&mut world, root, true), root, true);
+        assert_cleared(&open(&mut world, linked, true), linked, true);
+
+        // Stationary neighbour-region object: keep the original circuit.
+        let (mut world, me, handle) = fixture();
+        let mut prop = me.clone();
+        prop.full_id = Uuid::from_u128(0x5701);
+        prop.local_id = 0x5701;
+        prop.parent_id = 0;
+        prop.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me, prop.clone()],
+        });
+        assert!(crate::ui::context::wearer(&world, world.objects.index_of_uuid(&prop.full_id).unwrap()).is_none());
+        assert_kept(&open(&mut world, prop.full_id, false), prop.full_id);
+        assert_kept(&open(&mut world, prop.full_id, true), prop.full_id);
+
+        // Unknown object (not in the scene): keep sender, as before.
+        let (mut world, _, _) = fixture();
+        let missing = Uuid::from_u128(0x4321);
+        assert!(world.objects.index_of_uuid(&missing).is_none());
+        assert_kept(&open(&mut world, missing, false), missing);
+        assert_kept(&open(&mut world, missing, true), missing);
     }
 
     #[test]
