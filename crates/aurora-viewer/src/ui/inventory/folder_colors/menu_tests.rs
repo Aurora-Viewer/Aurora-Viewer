@@ -142,6 +142,17 @@ impl Bench {
         }
     }
 
+    /// A few frames of the palette window alone.
+    fn window(&mut self) {
+        let p = crate::theme::Theme::default().palette();
+        for _ in 0..3 {
+            let output = self.ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::show(ui.ctx(), &p, &self.inv, &mut self.st, &mut self.prefs);
+            });
+            crate::ui::login::test_output(output);
+        }
+    }
+
     fn finish(&mut self, ctx: &egui::Context) {
         self.st.menu_editor.finish_inventory_frame(ctx, &mut self.prefs.context_menus);
     }
@@ -314,6 +325,55 @@ fn custom_color_opens_the_palette_window_on_the_folders() {
     assert!(!b.open);
     assert_eq!(b.st.folder_color.as_ref().expect("the window").ids, [CLOTHING, BODY]);
     assert!(b.colored().is_empty());
+}
+
+/// The window's switch is the sub-menu's: a color picked there goes where a
+/// preset of the sub-menu would have gone.
+#[test]
+fn custom_color_takes_the_switch_to_the_palette_window() {
+    let custom = aurora_i18n::tr!("ui-minimap-custom-marker");
+    let mut b = Bench::new(&[PERSONAL]);
+    // on, then off again: a window still open from the last time follows too
+    for on in [true, false] {
+        b.opened();
+        if on {
+            b.click_switch();
+        }
+        b.click_text(custom);
+        assert!(!b.open, "{on}");
+        b.window();
+        let window = b.st.folder_color.as_mut().expect("the window");
+        assert_eq!(window.subfolders, on);
+        assert_eq!(window.colored_by_a_click(&b.inv).len(), if on { 4 } else { 1 });
+        assert!(b.colored().is_empty(), "{on}: opening it colors nothing");
+    }
+}
+
+/// A right click in the Aurora inventory's folder column selects nothing: the
+/// window colors the folder of its menu, as the presets beside it do, then
+/// follows the selection.
+#[test]
+fn custom_color_stays_on_a_folder_that_is_not_selected() {
+    let custom = aurora_i18n::tr!("ui-minimap-custom-marker");
+    for selected in [Some(CLOTHING), None] {
+        let mut b = Bench::new(&[PERSONAL]);
+        b.st.selection.clear();
+        b.st.selection.extend(selected);
+        b.st.selected = selected;
+        b.opened();
+        b.click_switch();
+        b.click_text(custom);
+        b.window();
+        let window = b.st.folder_color.as_ref().expect("the window");
+        assert_eq!(window.ids, [PERSONAL], "{selected:?}");
+        assert!(window.subfolders, "{selected:?}");
+        b.st.selection.clear();
+        b.st.selection.insert(BODY);
+        b.window();
+        let window = b.st.folder_color.as_ref().expect("the window");
+        assert_eq!(window.ids, [BODY], "{selected:?}: it follows the selection");
+        assert!(!window.subfolders, "{selected:?}");
+    }
 }
 
 #[test]

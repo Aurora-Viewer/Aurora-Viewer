@@ -10556,7 +10556,7 @@ Viewer's upload window.
   count 3) and 760 (the switch on).
   In a running demo, check with the pointer: a color or Restore default closes
   the menu, the switch leaves it open and is off again at the next opening, and
-  "Custom color…" opens the palette window.
+  "Custom color…" opens the palette window, its switch as the sub-menu's was.
   `aurora-folder-colors-subfolders`: the tree open, "Also color subfolders"
   on at 700 and purple picked at 720: capture 690 (off, its count 3)
   and 780 (A — Personal folder and its three subfolders purple).

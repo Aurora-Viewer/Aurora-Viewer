@@ -103,8 +103,13 @@ pub(super) struct Picker {
     /// clicked since (the expanded window covers it).
     raise: bool,
     /// "Also color subfolders": off at every opening, so a click never
-    /// recolors a whole tree by surprise.
+    /// recolors a whole tree by surprise. On from the start only behind the
+    /// "Custom color…" of a sub-menu where it was on.
     subfolders: bool,
+    /// The folders selected when the sub-menu opened it: until they change it
+    /// stays on the menu's own, which a right click in the Aurora inventory's
+    /// folder column leaves unselected.
+    beside: Option<Vec<Uuid>>,
     /// The folders below `ids`, kept for the inventory generation they were
     /// gathered at (a tree under "My Inventory" can hold thousands).
     below: Option<(Vec<Uuid>, u64, Vec<Uuid>)>,
@@ -115,6 +120,17 @@ impl Picker {
         Self::of(&prefs.folder_colors, ids)
     }
 
+    /// The window behind "Custom color…", its switch as the sub-menu's was:
+    /// the color picked there goes to what a preset would have colored.
+    /// `selected`: the folders selected now.
+    pub(super) fn from_submenu(prefs: &InventoryPreferences, ids: Vec<Uuid>, subfolders: bool, selected: Vec<Uuid>) -> Self {
+        Self {
+            subfolders,
+            beside: Some(selected),
+            ..Self::new(prefs, ids)
+        }
+    }
+
     fn of(colors: &Colors, ids: Vec<Uuid>) -> Self {
         let [r, g, b] = shared_in(colors, &ids).unwrap_or(PRESETS[7]);
         Self {
@@ -122,6 +138,7 @@ impl Picker {
             custom: [r, g, b, 255],
             raise: true,
             subfolders: false,
+            beside: None,
             below: None,
         }
     }
@@ -200,7 +217,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut I
     let Some(picker) = &mut st.folder_color else {
         return;
     };
-    picker.retarget(prefs, selected);
+    let gone = picker.ids.iter().any(|id| !inv.folders.contains_key(id));
+    if gone || picker.beside.as_ref() != Some(&selected) {
+        picker.beside = None;
+        picker.retarget(prefs, selected);
+    }
     let target = match picker.ids.as_slice() {
         [] => None,
         [one] => Some(super::folder_name(inv, *one)),
@@ -367,7 +388,7 @@ pub(super) fn submenu(
         command = Some(Command::ColorFolders(picker.colored_by_a_click(inv), None));
     }
     if menu::item(ui, p, "palette-filled", aurora_i18n::tr!("ui-minimap-custom-marker")) {
-        command = Some(Command::FolderColor(ids.to_vec()));
+        command = Some(Command::FolderColor(ids.to_vec(), picker.subfolders));
     }
     #[cfg(test)]
     {

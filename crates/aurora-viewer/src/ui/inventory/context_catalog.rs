@@ -49,9 +49,9 @@ pub(super) enum Command {
     Rename(Uuid),
     Image(Uuid),
     Protect(Vec<Uuid>),
-    /// "Custom color…": the palette window on these folders. Also what the
-    /// folder color sub-menu is made for.
-    FolderColor(Vec<Uuid>),
+    /// "Custom color…": the palette window on these folders, with "Also color
+    /// subfolders" on or off. Also what the folder color sub-menu is made for.
+    FolderColor(Vec<Uuid>, bool),
     /// A color of the folder color sub-menu, or its "Restore default".
     ColorFolders(Vec<Uuid>, Option<[u8; 3]>),
     Reload(Uuid),
@@ -905,7 +905,7 @@ fn build_mode(
                 "palette-filled",
                 aurora_i18n::tr!("inventory-folder-color-title"),
                 !folders.is_empty(),
-                Command::FolderColor(folders),
+                Command::FolderColor(folders, false),
             );
         }
     }
@@ -1528,7 +1528,10 @@ pub(super) fn execute(
                 }
             }
         }
-        Command::FolderColor(ids) => st.folder_color = Some(super::folder_colors::Picker::new(prefs, ids)),
+        Command::FolderColor(ids, subfolders) => {
+            let selected = super::folder_colors::folders(inv, &st.selection);
+            st.folder_color = Some(super::folder_colors::Picker::from_submenu(prefs, ids, subfolders, selected));
+        }
         Command::ColorFolders(ids, color) => super::folder_colors::set(prefs, &ids, color),
         Command::Reload(id) => {
             st.message.clear();
