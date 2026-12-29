@@ -231,7 +231,7 @@ impl BuildTool {
             };
             let key = (saved.object, saved.face);
             let new = self.ui.color_materials.get(&key).is_some_and(|(id, _)| *id != te.material_id);
-            changed_elsewhere |= new && self.from_elsewhere(saved.object, saved.face, te.material_id);
+            changed_elsewhere |= new && self.is_from_elsewhere(saved.object, saved.face, te.material_id);
             // (while a new one is loading the entry keeps the id before it,
             // so `color_material` sees that it is out of date)
             let loaded = !self.material_missing(scene, world, idx, te);

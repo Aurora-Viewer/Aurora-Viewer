@@ -138,7 +138,7 @@ impl BuildTool {
     }
 
     /// The face's material is certainly not one sent from here.
-    pub(super) fn from_elsewhere(&self, object: Uuid, face: u8, material: Uuid) -> bool {
+    pub(super) fn is_from_elsewhere(&self, object: Uuid, face: u8, material: Uuid) -> bool {
         self.sent_here(object, face, material) == SentHere::No
     }
 
