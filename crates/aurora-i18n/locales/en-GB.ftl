@@ -964,4 +964,6 @@ object-export-materials-gltf-only = Only the glTF format saves PBR materials; th
 command-search-asks-colors = Press Enter again to reset all colours
 command-search-asks-interface-colors = Press Enter again to reset all interface colours
 
+# (a measuring device is a meter here too)
+menu-keywords-perf = show fps, fps counter, lag meter, statistics, stats, ping, benchmark
 menu-keywords-toolbar-interface-edit = toolbars, customise toolbar, edit toolbar

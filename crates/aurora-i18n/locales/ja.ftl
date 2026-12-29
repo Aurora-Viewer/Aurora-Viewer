@@ -18541,6 +18541,7 @@ menu-keywords-toolbar-command-director = 録画
 prefs-keywords-joystick-flycam-enabled = フリーカメラ
 prefs-keywords-ui-options-fsr-quality = アップスケーリング, 超解像
 prefs-keywords-ui-options-graphics-card-choice = ＧＰＵ, グラフィックカード
+prefs-keywords-ui-options-backup-save = 設定を保存
 prefs-keywords-ui-options-others-attached-lights = フェイスライト
 prefs-keywords-ui-options-clock-zone = タイムゾーン
 
