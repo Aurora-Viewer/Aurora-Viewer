@@ -2701,7 +2701,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 59;
+const SETTINGS_VERSION: u32 = 60;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4623,7 +4623,9 @@ impl Settings {
         // version 58 included, which reads it as newer, to keep these values
         // when it saves. An earlier Aurora that changes a shortcut writes its
         // own whole table, without Command Search; its key comes back from
-        // `command_search_keys`, which it keeps
+        // `command_search_keys`, which it keeps. Version 60
+        // (`command_search_menus`) migrates nothing either, for the same
+        // reason: version 59 is in a beta without it
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }

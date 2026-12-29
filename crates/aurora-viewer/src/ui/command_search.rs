@@ -5,6 +5,7 @@ use super::{Panels, menu};
 use crate::theme::Palette;
 use crate::world::landmarks::SavedPlace;
 use aurora_i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use uuid::Uuid;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,7 +180,7 @@ impl CommandSearch {
     ) -> (BarAction, Option<Action>) {
         let mut bar = BarAction::None;
         let mut action = None;
-        let mut menus = sources.menus || demo_menus();
+        let mut menus = demo_menus().map_or(sources.menus, |shown| shown.load(Relaxed));
         let shown = menus;
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
@@ -200,7 +201,10 @@ impl CommandSearch {
         });
         ask_first(&mut bar, &mut action);
         if menus != shown {
-            action = Some(Action::ShowMenus(menus));
+            match demo_menus() {
+                Some(shown) => shown.store(menus, Relaxed),
+                None => action = Some(Action::ShowMenus(menus)),
+            }
         }
         if !self.open {
             // a click that chose no row closed it from outside
@@ -226,7 +230,7 @@ impl CommandSearch {
         let (query, run) = [",run", ",confirm", ",menus"]
             .into_iter()
             .find_map(|suffix| query.strip_suffix(suffix))
-            .map_or((query, false), |q| (q, !demo_menus()));
+            .map_or((query, false), |q| (q, demo_menus().is_none()));
         match frame {
             620 => self.open = true,
             630 => input.events.push(egui::Event::Text(query.to_owned())),
@@ -247,9 +251,17 @@ pub(crate) fn demo_query() -> Option<&'static str> {
     QUERY.get_or_init(|| std::env::var("AURORA_DEMO_COMMAND_SEARCH").ok()).as_deref()
 }
 
-/// `,menus`: the menus show under the empty field, for this run only.
-fn demo_menus() -> bool {
-    demo_query().is_some_and(|query| query.ends_with(",menus"))
+/// `,menus`: the menus show under the empty field, and the toggle switches
+/// them for this run only, not `Settings::command_search_menus`.
+fn demo_menus() -> Option<&'static AtomicBool> {
+    static SHOWN: std::sync::OnceLock<Option<AtomicBool>> = std::sync::OnceLock::new();
+    SHOWN
+        .get_or_init(|| {
+            demo_query()
+                .is_some_and(|query| query.ends_with(",menus"))
+                .then(|| AtomicBool::new(true))
+        })
+        .as_ref()
 }
 
 pub(crate) fn demo_confirm() -> bool {
