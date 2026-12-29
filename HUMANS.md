@@ -362,6 +362,19 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     `\`; another language's own download, `python -c "…urlopen…"`). Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
+- **Issue reopen**: a reporter cannot reopen an issue the team closed, so
+  our closing comments say "reply here and we reopen it". The Issue reopen
+  workflow does it: when the reporter comments on an issue the team closed
+  as `not planned`, the issue opens again and a short comment tells them.
+  - It acts once per issue: if you close it again, it stays closed, and a
+    later reply is yours to read.
+  - It leaves alone the issues closed as completed, as a duplicate or by a
+    workflow (Crash triage), the comments of anyone but the reporter, and
+    the issues of the team. It never reads the comment: a mere "thank you"
+    reopens the issue too.
+  - It does not move the issue on the project board.
+  - `./scripts/issue-reopen.ps1 -Issue <number>` says what a reply would do
+    to an issue, without writing anything.
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -382,9 +395,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
-  workflow copies the README, this guide, `ARCHITECTURE.md`, `NOTICE.md` and
-  the files of `docs/` to the Wiki tab, with a sidebar by audience (testers,
-  contributors, technical). Never edit a page in the wiki: it is replaced at
+  workflow copies this guide, `ARCHITECTURE.md`, `NOTICE.md` and the files of
+  `docs/` to the Wiki tab, with a sidebar by use (start, use, create, get
+  help, take part); its home is `docs/WIKI_HOME.md`. A guide too long for
+  GitHub, which cuts a wiki page near 500 KB, becomes several pages. Never edit a page in the wiki: it is replaced at
   the next run; edit the Markdown file in the repository. Two settings are
   needed once, by hand, on GitHub: create a first page in the Wiki tab (its
   content does not matter, the wiki does not exist before that), and tick

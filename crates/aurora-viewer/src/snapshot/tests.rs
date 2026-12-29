@@ -844,6 +844,13 @@ fn profile_posts_escape_their_caption_like_lluri() {
         Some("https://my.secondlife.com/")
     );
     assert_eq!(profile::grid_web_profile(&crate::settings::GridChoice::Custom, ""), None);
+    let custom = |url| profile::grid_web_profile(&crate::settings::GridChoice::Custom, url);
+    assert_eq!(
+        custom("https://grid.example/profiles/").as_deref(),
+        Some("https://grid.example/profiles/")
+    );
+    assert_eq!(custom("file://computer/folder/"), None);
+    assert_eq!(custom("//computer/folder/"), None);
 }
 
 #[test]

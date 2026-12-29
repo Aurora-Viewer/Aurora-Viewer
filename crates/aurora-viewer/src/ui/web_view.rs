@@ -518,7 +518,7 @@ impl WebView {
                 (Err(e), _) => Some(Err(std::io::Error::new(e.kind(), e.to_string()))),
                 (Ok(settings), Some(paths)) => Some(MediaPlugin::launch(
                     paths,
-                    "media_plugin_cef",
+                    aurora_media::MediaHost::BROWSER,
                     px.0,
                     px.1,
                     settings.as_ref().unwrap_or(browser),

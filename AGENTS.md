@@ -529,12 +529,12 @@ cargo run -p aurora-viewer -- --title "Test avatar-gaze"
   `AURORA_CAPTURE_EXIT=1`, `AURORA_CAPTURE_FRAMES=620` (after the loading
   fade). Look at your screenshots: they are your visual check.
 - The full list of `AURORA_*` variables is in
-  [docs/TESTING.md](docs/TESTING.md); the command-line arguments are in the
-  [README](README.md#command-line). **If you add, change or remove a variable
+  [docs/TESTING.md](docs/TESTING.md); the command-line arguments are in
+  [docs/COMMAND_LINE.md](docs/COMMAND_LINE.md). **If you add, change or remove a variable
   or an argument, update the file concerned in the same PR.** For a
   variable: one short line in the table of its topic, and the details (modes,
   images, what to look for) in the "Details" paragraph below, never in the
-  table nor in the README.
+  table.
 - The asset files of the disk cache (`cache/store`) are only read and
   written through `crate::cache` (`read`, `read_touch`, `reader`,
   `write`): never with an outside tool or `std::fs`. A scenario that takes
@@ -637,6 +637,11 @@ Before each significant commit, and always before the PR:
 - The wiki is generated from the guides (`scripts/build-wiki.ps1`, run by
   the Wiki workflow): never edit it, and when you add a guide to `docs/`, add
   it to the page table of that script in the same PR.
+- **The README stays one short page**: a banner, badges, buttons, pictures and
+  the legal links. What the viewer does is listed in
+  [docs/FEATURES.md](docs/FEATURES.md), and how to use it is in the guides of
+  `docs/` ([docs/WIKI_HOME.md](docs/WIKI_HOME.md) lists them): a new feature
+  goes there, in the same PR, not in the README.
 - One module = one responsibility. Keep the tree described in
   [ARCHITECTURE.md](ARCHITECTURE.md); if you add a module or a folder, update
   ARCHITECTURE.md.
@@ -1223,8 +1228,8 @@ Before telling the human, review your own PR as a demanding reviewer would:
    and Alchemy, the one followed named; visible differences are justified.
 5. **Secrets and personal data**: `git diff origin/main...HEAD` contains no
    secret, capability URL, credential or personal path.
-6. **Quality**: readable code, no dead code, README / ARCHITECTURE / the AV issue
-   up to date.
+6. **Quality**: readable code, no dead code, the guides of `docs/`
+   (FEATURES.md for a new feature) / ARCHITECTURE / the AV issue up to date.
 
 **CodeRabbit** reviews every PR that is not a draft (`.coderabbit.yaml`):
 a summary comment, and one review thread per finding. It is a first reader,
@@ -1356,7 +1361,7 @@ outside contributor's own review doesn't move their PR there):
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
 | Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers, and names the contributors of the tagged or commit-credited changes it follows; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
-| Docs (README, ARCHITECTURE, AV issue) | ✅ |
+| Docs (guides of `docs/`, ARCHITECTURE, AV issue) | ✅ |
 
 ### Findings
 - Fixed: …
@@ -1728,6 +1733,12 @@ both are done:
   hypothesis is not enough to close it. If new evidence
   invalidates the resolution, reopen it (`gh issue reopen`), explain why and
   resume the triage.
+- **A reply on a closed issue**: the Issue reopen workflow reopens an issue
+  closed `not planned` when its reporter comments, once per issue
+  ([HUMANS.md](HUMANS.md), "Issue reopen"). The rest is yours to read and to
+  reopen when the reply calls for it: an issue closed `completed`, one closed
+  a second time, a comment from someone else. The workflow does not move the
+  board: set the Status of an issue it reopened.
 - **No reply for a week**: when the last comment is the team's question or
   request to the reporter and nobody answered for more than 7 days, close
   the issue with `--reason "not planned"`. The comment says that we asked
