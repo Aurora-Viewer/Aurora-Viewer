@@ -224,14 +224,28 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             let mut init = None;
             if code.get(k).is_some_and(|_| text(k) == "=") {
                 let start = k + 1;
+                // A vector or rotation literal's commas are not
+                // declarator separators: track `<>` when the value
+                // opens with one (possibly after a cast).
+                let mut angle = 0usize;
+                let at = |index: usize| code.get(index).map_or("", |_| text(index));
+                let track_angle = at(start) == "<"
+                    || (at(start) == "("
+                        && code
+                            .get(start + 1)
+                            .is_some_and(|t| t.kind == Lex::Word && TYPES.contains(&text(start + 1)))
+                        && at(start + 2) == ")"
+                        && at(start + 3) == "<");
                 let mut depth = 0usize;
                 let mut m = start;
                 while m < code.len() {
                     match text(m) {
+                        "<" if track_angle => angle += 1,
+                        ">" if track_angle => angle = angle.saturating_sub(1),
                         "(" | "[" | "{" => depth += 1,
                         ")" | "]" | "}" if depth == 0 => break,
                         ")" | "]" | "}" => depth -= 1,
-                        "," | ";" if depth == 0 => break,
+                        "," | ";" if depth == 0 && angle == 0 => break,
                         _ => {}
                     }
                     m += 1;

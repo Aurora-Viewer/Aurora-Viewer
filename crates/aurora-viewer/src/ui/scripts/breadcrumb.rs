@@ -31,6 +31,10 @@ struct LuaFunction {
     name: String,
     start_line: usize,
     end_line: usize,
+    /// Char span of the declaration: the `function` keyword to just
+    /// past its matching `end` (the text end while unclosed).
+    start_at: usize,
+    end_at: usize,
 }
 
 /// Everything the path of a text needs, built once and rebuilt only
@@ -47,6 +51,9 @@ pub(super) struct Cache {
     /// punctuation), as opposed to whitespace, a comment, a string or
     /// a directive.
     code: Vec<bool>,
+    /// Per character: inside a string literal. Not code (its braces
+    /// open nothing), but kept in header text, unlike comments.
+    strings: Vec<bool>,
     /// Char index at which each line starts, in `position` numbering:
     /// line 0 at 0, each line after a `\n`.
     line_starts: Vec<usize>,
@@ -77,6 +84,7 @@ impl Cache {
     pub(super) fn build_lexed(source: &str, processed: bool, lua: bool, lexed: &[super::syntax::Lexed]) -> Self {
         let chars: Vec<char> = source.chars().collect();
         let mut code = vec![false; chars.len()];
+        let mut strings = vec![false; chars.len()];
         let mut at = 0usize;
         for token in lexed {
             let text = &source[token.bytes.clone()];
@@ -87,9 +95,11 @@ impl Cache {
                 super::syntax::Lex::Atom => text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
                 super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive => false,
             };
+            let token_string = token.kind == super::syntax::Lex::Atom && text.starts_with('"');
             let count = text.chars().count();
-            for slot in code.iter_mut().skip(at).take(count) {
+            for (slot, string_slot) in code.iter_mut().skip(at).take(count).zip(strings.iter_mut().skip(at).take(count)) {
                 *slot = token_code;
+                *string_slot = token_string;
             }
             at += count;
         }
@@ -106,6 +116,7 @@ impl Cache {
             lua,
             chars,
             code,
+            strings,
             line_starts,
             blocks: Vec::new(),
             functions: Vec::new(),
@@ -134,15 +145,23 @@ impl Cache {
 
     /// Path at the actual caret, including a block once its opening brace is passed.
     pub(super) fn path_at(&self, line: usize, column: usize) -> Vec<Step> {
-        if self.lua {
-            return self.path(line);
-        }
         let start = self.line_starts.get(line).copied().unwrap_or(self.chars.len());
         let end = self.line_starts.get(line + 1).copied().unwrap_or(self.chars.len());
         let caret = start.saturating_add(column).min(end);
+        if self.lua {
+            return self
+                .functions
+                .iter()
+                .filter(|f| f.start_at <= caret && caret <= f.end_at)
+                .map(|f| Step {
+                    text: f.name.clone(),
+                    line: f.start_line,
+                })
+                .collect();
+        }
         self.blocks
             .iter()
-            .filter(|block| block.open < caret && start <= block.close)
+            .filter(|block| block.open < caret && caret <= block.close)
             .map(|block| Step {
                 text: block.text.clone(),
                 line: block.line,
@@ -151,7 +170,8 @@ impl Cache {
     }
 
     /// The path of caret line `caret_line` (0-based): enclosing steps,
-    /// outermost first.
+    /// outermost first. Test-only: production reads `path_at`.
+    #[cfg(test)]
     pub(super) fn path(&self, caret_line: usize) -> Vec<Step> {
         if self.lua {
             return self
@@ -195,7 +215,7 @@ pub(super) fn path(source: &str, lua: bool, caret_line: usize) -> Vec<Step> {
 /// collapsed to single spaces, trimmed) and the char index of its
 /// first word. A header of nothing but whitespace or dropped text
 /// yields no first word and an empty text.
-fn block_header(chars: &[char], code: &[bool], open: usize) -> (String, Option<usize>) {
+fn block_header(chars: &[char], code: &[bool], strings: &[bool], open: usize) -> (String, Option<usize>) {
     let mut depth = 0i32;
     let mut start = 0usize;
     for index in (0..open).rev() {
@@ -221,7 +241,7 @@ fn block_header(chars: &[char], code: &[bool], open: usize) -> (String, Option<u
     let mut spaced = false;
     for index in start..open {
         let c = chars[index];
-        if code[index] && !c.is_whitespace() {
+        if (code[index] || strings[index]) && !c.is_whitespace() {
             if first_word.is_none() {
                 first_word = Some(index);
             }
@@ -231,8 +251,9 @@ fn block_header(chars: &[char], code: &[bool], open: usize) -> (String, Option<u
             spaced = false;
             text.push(c);
         } else {
-            // Whitespace and dropped non-code runs (comments, strings,
-            // directives) both separate the words around them.
+            // Whitespace and dropped non-code runs (comments,
+            // directives) both separate the words around them; a
+            // string's characters stay, braces inside it aside.
             spaced = true;
         }
     }
@@ -247,7 +268,7 @@ fn lsl_blocks(cache: &Cache) -> Vec<Block> {
     let mut stack: Vec<usize> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let record = |open: usize, close: usize, blocks: &mut Vec<Block>| {
-        let (text, first_word) = block_header(&cache.chars, &cache.code, open);
+        let (text, first_word) = block_header(&cache.chars, &cache.code, &cache.strings, open);
         if let Some(first) = first_word
             && !text.is_empty()
         {
@@ -284,29 +305,24 @@ fn lsl_blocks(cache: &Cache) -> Vec<Block> {
 /// any of the spellings a top-level declaration takes:
 /// `function name(`, `function M.name(`, `function M:name(` (with
 /// `local` before `function`, too), or `local name = function(`.
-/// The name is returned as written, from the source between the first
-/// name token and the token before the `(`.
+/// The name is rebuilt from its own tokens, so a comment or stray
+/// spaces between them (`M /* note */ .run`) never reach the label.
 fn declared_name(source: &str, code: &[(Range<usize>, super::syntax::Lex, Range<usize>)], cp: usize) -> Option<String> {
     let text = |index: usize| source[code[index].2.clone()].to_owned();
     let word = |index: usize| index < code.len() && code[index].1 == super::syntax::Lex::Word;
     let punct = |index: usize, want: &str| index < code.len() && code[index].1 == super::syntax::Lex::Punct && text(index) == want;
-    let collapse = |raw: &str| raw.split_whitespace().collect::<Vec<_>>().join(" ");
     // `function <name>(`: one name token, then any `.name` / `:name`
     // pairs, then the opening parenthesis.
     if word(cp + 1) {
-        let first = cp + 1;
-        let mut last = first;
-        let mut next = first + 1;
+        let mut name = text(cp + 1);
+        let mut next = cp + 2;
         while (punct(next, ".") || punct(next, ":")) && word(next + 1) {
-            last = next + 1;
+            name.push_str(&text(next));
+            name.push_str(&text(next + 1));
             next += 2;
         }
-        if punct(next, "(") {
-            let raw = &source[code[first].2.start..code[last].2.end];
-            let name = collapse(raw);
-            if !name.is_empty() {
-                return Some(name);
-            }
+        if punct(next, "(") && !name.is_empty() {
+            return Some(name);
         }
     }
     // `local <name> = function(`.
@@ -380,6 +396,8 @@ fn lua_functions(cache: &Cache, lexed: &[super::syntax::Lexed]) -> Vec<LuaFuncti
                             name,
                             start_line: cache.line_of(range.start),
                             end_line: cache.line_of(cache.chars.len()),
+                            start_at: range.start,
+                            end_at: cache.chars.len(),
                         });
                         functions.len() - 1
                     })
@@ -457,6 +475,7 @@ fn lua_functions(cache: &Cache, lexed: &[super::syntax::Lexed]) -> Vec<LuaFuncti
                     open.truncate(pos);
                     if let Some(index) = opened.function {
                         functions[index].end_line = cache.line_of(range.start);
+                        functions[index].end_at = range.end;
                     }
                 }
             }
@@ -610,6 +629,32 @@ mod tests {
         let source = "local pick = if ready then 1 else 2\nfunction first()\n    go();\nend\nfunction second()\n    go();\nend\n";
         assert_eq!(steps(source, true, 2), [("first".to_string(), 1)]);
         assert_eq!(steps(source, true, 5), [("second".to_string(), 4)]);
+    }
+
+    #[test]
+    fn lsl_header_keeps_its_string_literal() {
+        let cache = Cache::build(
+            "default {\n    state_entry() {\n        if (greeting == \"hi there\") {\n            llSay(0, \"x\");\n        }\n    }\n}\n",
+            false,
+            false,
+        );
+        let names: Vec<_> = cache.path_at(3, 12).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["default", "state_entry()", "if (greeting == \"hi there\")"]);
+    }
+
+    #[test]
+    fn lua_path_at_uses_the_caret_column_on_a_shared_line() {
+        let cache = Cache::build("function f() end function g()\n    go();\nend\n", false, true);
+        let names: Vec<_> = cache.path_at(0, 30).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["g"], "the caret in g is past f's end");
+        let names: Vec<_> = cache.path_at(0, 5).into_iter().map(|step| step.text).collect();
+        assert_eq!(names, vec!["f"]);
+    }
+
+    #[test]
+    fn lua_dotted_name_ignores_a_comment_between_its_parts() {
+        let dotted = "function M -- the table\n    .run()\n    go();\nend\n";
+        assert_eq!(steps(dotted, true, 2), [("M.run".to_string(), 0)]);
     }
 
     #[test]

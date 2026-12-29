@@ -176,9 +176,16 @@ impl TagCache {
         self.ready = true;
     }
 
-    /// The cached tags when they belong to `source`, else none.
-    pub(super) fn cached(&self, source: &str) -> &[Tag] {
-        if self.ready && self.text == source { &self.tags } else { &[] }
+    /// The cached tags when they belong to `source` in this language
+    /// and font face, else none. (Generation and scale need no check
+    /// here: the layouter re-resolves against them earlier in the
+    /// frame, so a cache it left behind is current by construction.)
+    pub(super) fn cached(&self, source: &str, lua: bool, font: &egui::FontId) -> &[Tag] {
+        if self.ready && self.text == source && self.lua == lua && self.font == *font {
+            &self.tags
+        } else {
+            &[]
+        }
     }
 
     /// The cached tags carried onto `new_text` by the edit that

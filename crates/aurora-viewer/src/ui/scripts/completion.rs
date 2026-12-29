@@ -320,7 +320,7 @@ impl Document {
             if decl.name != word {
                 continue;
             }
-            let name_start = decl.at - decl.name.chars().count();
+            let name_start = decl.from;
             if name_start <= caret && caret <= decl.at {
                 return Some(to_declaration(decl, lua));
             }
@@ -368,6 +368,10 @@ struct Decl {
     global: bool,
     /// Char index just past the declared name.
     at: usize,
+    /// Char index where the declared name starts (before `at` by
+    /// the name's own length, except a dotted Lua name written
+    /// with spaces, whose written span is longer than its name).
+    from: usize,
     block: usize,
 }
 
@@ -452,6 +456,7 @@ fn parse_params(source: &str, code: &[Tok], from: usize, to: usize, typed: bool)
                     is_function: false,
                     global: false,
                     at: words[1].chars.end,
+                    from: words[1].chars.start,
                     block: usize::MAX,
                 });
             }
@@ -464,6 +469,7 @@ fn parse_params(source: &str, code: &[Tok], from: usize, to: usize, typed: bool)
                 is_function: false,
                 global: false,
                 at: first.chars.end,
+                from: first.chars.start,
                 block: usize::MAX,
             });
         }
@@ -570,6 +576,7 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                     is_function: true,
                                     global: true,
                                     at: before.chars.end,
+                                    from: before.chars.start,
                                     block: 0,
                                 });
                             } else if bare {
@@ -583,6 +590,7 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                     is_function: true,
                                     global: true,
                                     at: before.chars.end,
+                                    from: before.chars.start,
                                     block: 0,
                                 });
                             }
@@ -708,6 +716,7 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                         is_function: false,
                         global: decl_block == 0,
                         at: name_tok.chars.end,
+                        from: name_tok.chars.start,
                         block: decl_block,
                     });
                     // further declarators of the same statement
@@ -809,8 +818,9 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                 let local_kw = i > 0 && Tok::word(source, &code[i - 1]) == "local";
                 // optional dotted name, then the parameter list
                 let mut j = i + 1;
-                let mut name: Option<(String, usize)> = None;
+                let mut name: Option<(String, usize, usize)> = None;
                 if code.get(j).is_some_and(|t| t.kind == Lex::Word) {
+                    let name_from = code[j].chars.start;
                     let mut text = Tok::word(source, &code[j]).to_owned();
                     let mut end = code[j].chars.end;
                     while code.get(j + 1).is_some_and(|t| t.text(source) == ".") && code.get(j + 2).is_some_and(|t| t.kind == Lex::Word) {
@@ -820,7 +830,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         j += 2;
                     }
                     if code.get(j + 1).is_some_and(|t| t.text(source) == "(") {
-                        name = Some((text, end));
+                        name = Some((text, end, name_from));
                         j += 1;
                     }
                 }
@@ -844,7 +854,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     params = parse_params(source, code, j + 1, close, false);
                     j = close;
                 }
-                if let Some((name, at)) = name {
+                if let Some((name, at, from)) = name {
                     let list: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
                     let (block, global, detail) = if local_kw {
                         (current, false, format!("local function {name}({})", list.join(", ")))
@@ -861,6 +871,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         is_function: true,
                         global,
                         at,
+                        from,
                         block,
                     });
                 }
@@ -929,6 +940,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                                 is_function: false,
                                 global: false,
                                 at: tok.chars.end,
+                                from: tok.chars.start,
                                 block: usize::MAX,
                             });
                         }
@@ -1062,6 +1074,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         is_function: false,
                         global: false,
                         at: name_tok.chars.end,
+                        from: name_tok.chars.start,
                         block: current,
                     });
                     if code.get(j + 1).is_some_and(|t| t.text(source) == ",") && code.get(j + 2).is_some_and(|t| t.kind == Lex::Word) {
@@ -1373,7 +1386,7 @@ fn to_declaration(decl: &Decl, lua: bool) -> Declaration {
     Declaration {
         name: decl.name.clone(),
         signature,
-        range: decl.at - decl.name.chars().count()..decl.at,
+        range: decl.from..decl.at,
     }
 }
 

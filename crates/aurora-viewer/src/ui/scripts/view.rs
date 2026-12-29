@@ -3822,7 +3822,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                             e.tools.pill_cache.adopt(tags, source_text, lua, &font, generation, scale, frame, &mut measure);
                                                         }
                                                         if e.tools.pill_cache.is_fresh(source_text, lua, &font, generation, scale, installed_at) {
-                                                            e.tools.pill_cache.cached(source_text).iter().map(|tag| (tag.at, tag.room)).collect()
+                                                            e.tools.pill_cache.cached(source_text, lua, &font).iter().map(|tag| (tag.at, tag.room)).collect()
                                                         } else if source_text.len() <= 64 * 1024 {
                                                             // Small text: scan now (sub-millisecond), as the
                                                             // completion document does above its own threshold.
@@ -4129,7 +4129,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                                         e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
                                         if settings.param_pills && e.loaded && !e.tools.processed && !ui.is_sizing_pass() {
-                                            let fresh_tags = e.tools.pill_cache.cached(text);
+                                            let fresh_tags = e.tools.pill_cache.cached(text, lua, &font);
                                             let adjusted;
                                             let tags = if fresh_tags.is_empty() {
                                                 adjusted = e.tools.pill_cache.adjusted(text);
