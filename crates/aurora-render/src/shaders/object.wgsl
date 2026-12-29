@@ -5170,8 +5170,9 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
 // emissive, of a light prim: `DrawLists::lens_lights`). Red: how much of one it
 // is, by what its texture lets through. Green, of an emissive one: how bright its
 // own light is, since the sun on its edge is no light of its own. Blue: how near
-// it is (bokeh.wgsl `light_away`). The depth of the image does not tell: a lamp of
-// blended glass writes none, and would be as far as what is behind it.
+// it is (bokeh.wgsl `light_away`), 0 for a faint one: a lamp seen through it is
+// where it is itself. The depth of the image does not tell: a lamp of blended glass
+// writes none, and would be as far as what is behind it.
 @fragment
 fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
@@ -5203,10 +5204,11 @@ fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
             light = vec2<f32>(0.0, most);
         }
     }
-    // (a haze before a lamp is not where the lamp is; clip.w is 1 over the distance
-    // along the view, which the lens focuses by)
-    if (light.x + light.y < 0.1) { discard; }
-    return vec4<f32>(light, sqrt(clamp(0.3 * in.clip.w, 0.0, 1.0)), 1.0);
+    if (light.x + light.y <= 0.0) { discard; }
+    // (clip.w is 1 over the distance along the view, which the lens focuses by; from
+    // 5 cm, nearer than any camera sees)
+    let near = sqrt(clamp(0.05 * in.clip.w, 0.0, 1.0));
+    return vec4<f32>(light, select(0.0, near, through >= 0.5), 1.0);
 }
 
 // Debug overlays ("Show transparency", wireframe): one flat

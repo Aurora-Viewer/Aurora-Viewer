@@ -373,6 +373,8 @@ mod tests {
         /// It is of blended glass, which leaves the depth of what is behind it:
         /// its own circle.
         glass: Option<f32>,
+        /// A faint light, which lets most of what is behind it through.
+        faint: bool,
     }
 
     fn lamp(x: f32, y: f32, size: f32) -> Square {
@@ -385,6 +387,7 @@ mod tests {
             lamp: true,
             own: None,
             glass: None,
+            faint: false,
         }
     }
 
@@ -487,7 +490,7 @@ mod tests {
                 };
                 let (sure, own) = s.own.map_or((1.0, 0.0), |own| (0.0, own));
                 let away = focus / (1.0 + s.glass.unwrap_or(s.circle) / infinity);
-                bits(sure) | bits(own) << 10 | bits((0.3 / away).sqrt()) << 20
+                bits(sure) | bits(own) << 10 | bits(if s.faint { 0.0 } else { (0.05 / away).sqrt() }) << 20
             })
             .collect();
         queue.write_texture(
@@ -952,6 +955,28 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         let blur = drawn(&gpu, &whole(0.0, &strong), &DepthOfField { blades: 5, ..PLAIN });
         let sum = |degrees: f32| (-8..=8).map(|i| blur.around(degrees + i as f32, 31.0)).sum::<f32>();
         assert!(sum(0.0) > 1.5 * sum(180.0), "{} at the top, {} at the bottom", sum(0.0), sum(180.0));
+        // and the blur itself is even inside it, toward its corners as toward its
+        // sides
+        // (a narrow lamp and many samples, or it is smeared over both)
+        let narrow = [Square {
+            light: 2000.0,
+            ..lamp(MIDDLE - 3.0, MIDDLE - 3.0, 6.0)
+        }];
+        let lens = DepthOfField {
+            blades: 5,
+            samples: 128,
+            ..PLAIN
+        };
+        let blur = drawn(&gpu, &whole(0.0, &narrow), &lens);
+        let toward = |from: f32| -> f32 {
+            let rays = (0..5).flat_map(|side| (-8..=8).map(move |i| from + side as f32 * 72.0 + i as f32));
+            rays.map(|degrees| blur.around(degrees, 17.0)).sum()
+        };
+        let share = toward(0.0) / toward(36.0);
+        assert!(
+            (share - 1.0).abs() < 0.1,
+            "{share} as bright toward the corners as toward the sides"
+        );
     }
 
     /// A bright rim is a ring brighter than the middle; a soft one fades out.
@@ -988,6 +1013,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             lamp: false,
             own: None,
             glass: None,
+            faint: false,
         };
         let behind = [lamp(MIDDLE - 2.0, 88.0, 4.0), subject];
         let (plain, with) = (
@@ -1077,6 +1103,21 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(most < 0.01, "{most} apart");
+        // (a faint one gives no distance: it has that of the image)
+        let faint = [Square {
+            glass: Some(0.0),
+            faint: true,
+            ..small_lamp()[0]
+        }];
+        let seen_through = drawn(&gpu, &whole(0.1, &faint), &discs(0, 0.0));
+        assert!(seen_through.around(45.0, 16.0) > 0.8);
+    }
+
+    /// The distance of a light is written and read alike (two modules).
+    #[test]
+    fn a_lights_distance_is_read_as_it_is_written() {
+        assert!(include_str!("shaders/object.wgsl").contains("sqrt(clamp(0.05 * in.clip.w, 0.0, 1.0))"));
+        assert!(include_str!("shaders/bokeh.wgsl").contains("return 0.05 / max(near * near, 1e-6);"));
     }
 
     /// A far lamp right beside a blurred foreground is still behind it: it shares
@@ -1129,6 +1170,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 lamp: true,
                 own: None,
                 glass: None,
+                faint: false,
             });
             let scene = whole(0.02, &squares);
             let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));

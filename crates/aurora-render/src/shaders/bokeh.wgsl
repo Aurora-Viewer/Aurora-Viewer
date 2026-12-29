@@ -127,7 +127,7 @@ fn lamp_at(px: vec2<i32>) -> vec3<f32> {
 
 // How far a light of the mask is (m), from its blue (`fs_lens_light`).
 fn light_away(near: f32) -> f32 {
-    return 0.3 / max(near * near, 1e-6);
+    return 0.05 / max(near * near, 1e-6);
 }
 
 // Around the half pixel `at`: how bright it is, blurred (t_b), and how much of it
@@ -176,8 +176,9 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         }
         // The circle of a light is its own: that of the image is the one of what is
         // behind a lamp of glass, or of what is before a lamp seen past its edge.
+        // (A faint one gives no distance: it has the image's.)
         let lamp = lamp_at(px);
-        let marked = lamp.x + lamp.y > 0.0;
+        let marked = lamp.z > 0.0;
         let away = light_away(lamp.z);
         let own = select(s.a, lens_circle(away, bokeh.lens.x, bokeh.lens.y, bokeh.lens.z, bokeh.lens.w), marked);
         let circle = abs(own) / bokeh.look.w;

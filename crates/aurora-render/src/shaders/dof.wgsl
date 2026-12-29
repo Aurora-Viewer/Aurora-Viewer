@@ -276,7 +276,12 @@ fn fs_blur(in: Out) -> Fields {
         let a = f32(i) * GOLDEN_ANGLE + turn;
         // The disk drawn in to the lens's opening. A pixel gathers what a point
         // sends it: seen from the pixel, the opening is turned half around.
-        let dir = vec2<f32>(cos(a), sin(a)) * (out * iris_edge(dof.iris, a + 3.14159265));
+        let side = iris_edge(dof.iris, a + 3.14159265);
+        let dir = vec2<f32>(cos(a), sin(a)) * (out * side);
+        // drawn in toward its sides, the samples are closer together there: each
+        // counts for the surface it stands for, as much as one of the whole disk on
+        // average (1 through a round opening)
+        let even = side * side / dof.iris.w;
         // whole texels: a filtered sample would blend a sharp edge's circle
         // with the background's and carry its colour into the blur
         if (gather_far) {
@@ -284,7 +289,7 @@ fn fs_blur(in: Out) -> Fields {
             let s = textureLoad(t_a, q, 0);
             // a sample counts when its own disk reaches this pixel
             let sf = max(-s.a * 0.5, 0.0);
-            let wf = clamp(sf - out * own + 1.0, 0.0, 1.0) * iris_light(dof.band.w, min(out * own / max(sf, 0.5), 1.0));
+            let wf = even * clamp(sf - out * own + 1.0, 0.0, 1.0) * iris_light(dof.band.w, min(out * own / max(sf, 0.5), 1.0));
             mine += s.rgb * wf;
             mine_w += wf;
         }
@@ -298,17 +303,17 @@ fn fs_blur(in: Out) -> Fields {
             // between two surfaces was a dark crease.
             let front = in_front(sn, c0);
             let clear = 1.0 - smoothstep(0.1, 0.4, sn / c0);
-            let w = (1.0 - front - clear) * iris_light(dof.band.w, out);
+            let w = even * (1.0 - front - clear) * iris_light(dof.band.w, out);
             mine += s.rgb * w;
             mine_w += w;
             // the nearest counts the most, for the share seen of it all: what
             // is hidden right behind an edge looks like what is right past it
             let empty = cutout && s.a == EMPTY;
-            let wb = select(clear * (1.0 - out) * (1.0 - out), 0.0, empty);
+            let wb = select(even * clear * (1.0 - out) * (1.0 - out), 0.0, empty);
             back += s.rgb * wb;
             back_w += wb;
-            back_seen += clear;
-            back_empty += select(0.0, clear, empty);
+            back_seen += even * clear;
+            back_empty += select(0.0, even * clear, empty);
         }
         if (gather_near) {
             let q = clamp(vec2<i32>(floor(in.clip.xy + dir * reach)), vec2<i32>(0), last);
@@ -317,7 +322,8 @@ fn fs_blur(in: Out) -> Fields {
             let wn = clamp(sn - out * reach + 0.5, 0.0, 1.0);
             // its light spread over its disk: the share that falls here (only
             // what is really out of focus covers what is behind it)
-            var e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px) * iris_light(dof.band.w, min(out * reach / max(sn, 0.5), 1.0));
+            var e = even * wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px)
+                * iris_light(dof.band.w, min(out * reach / max(sn, 0.5), 1.0));
             if (c0 > 0.0) {
                 e *= in_front(sn, c0);
             }
@@ -336,8 +342,9 @@ fn fs_blur(in: Out) -> Fields {
     if (gather_own) {
         let rgb = select(center.rgb, mine / mine_w, mine_w > 0.0);
         let past = select(rgb, back / back_w, back_w > 0.0);
-        let seen = back_seen / f32(n);
-        let empty = back_empty / f32(n);
+        // (at most 1 of a round opening, about 1 of another)
+        let seen = min(back_seen / f32(n), 1.0);
+        let empty = min(back_empty / f32(n), seen);
         surface = vec4<f32>(rgb * (1.0 - seen) + past * (seen - empty), 1.0 - empty) * blurred;
         let hollow = back_empty / max(back_seen, 1e-4);
         o.far = vec4<f32>(past * (1.0 - hollow), -hollow);
