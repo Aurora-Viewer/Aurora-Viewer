@@ -386,6 +386,8 @@ pub struct FloaterState {
     /// The last request that sent it.
     pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
     color_materials: material_wait::LoadedMaterials,
+    /// What `take_back_preview` puts back.
+    before_preview: material_wait::BeforePreview,
     /// Faces given another picture, whose stored alpha mode is still to
     /// follow it, per (object, face).
     new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,

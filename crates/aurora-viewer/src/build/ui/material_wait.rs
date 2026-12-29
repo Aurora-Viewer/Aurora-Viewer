@@ -15,12 +15,13 @@ use super::texture::Sel;
 use crate::build::BuildTool;
 use crate::scene::{Scene, legacy_mat::LegacyMaterial};
 use crate::world::World;
+use aurora_net::{NetCommand, build::BuildCmd};
 use aurora_prim::te::TextureFace;
 use std::collections::HashMap;
 use uuid::Uuid;
 
 /// The last request that sent a face's material.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::build) struct SentMaterials {
     pub tag: u64,
     /// It failed: refused, or its answer was lost.
@@ -46,7 +47,16 @@ impl BuildTool {
         if *sent_for == material {
             return SentHere::Yes;
         }
-        match self.ui.legacy_requests.get(&key) {
+        let request = match self.ui.legacy_requests.get(&key) {
+            // a colour still being tried was not sent: the new material can
+            // only be the one sent before it
+            Some(request) if self.preview_queued(request.tag) => match self.ui.before_preview.get(&key) {
+                Some((Some(_), request)) => request.as_ref(),
+                _ => return SentHere::No,
+            },
+            request => request,
+        };
+        match request {
             Some(request) if request.failed => SentHere::No,
             _ => SentHere::Likely,
         }
@@ -127,6 +137,45 @@ impl BuildTool {
         }
     }
 
+    /// The request of a colour still being tried, not sent yet.
+    fn preview_queued(&self, tag: u64) -> bool {
+        self.color_preview
+            .iter()
+            .any(|command| matches!(command, NetCommand::Build(BuildCmd::Cap { tag: queued, .. }) if *queued == tag))
+    }
+
+    /// Before a specular colour is tried on a face: what counts as sent from
+    /// here now, for `take_back_preview`.
+    pub(super) fn note_before_preview(&mut self, object: Uuid, face: u8) {
+        let key = (object, face);
+        let request = self.ui.legacy_requests.get(&key);
+        if request.is_some_and(|request| self.preview_queued(request.tag)) {
+            return;
+        }
+        let before = (self.ui.legacy_pending.get(&key).cloned(), request.cloned());
+        self.ui.before_preview.insert(key, before);
+    }
+
+    /// The colour being tried is not sent any more, and the faces that show
+    /// it go back to what they had before it.
+    pub(super) fn take_back_preview(&mut self) {
+        let faces: Vec<_> = self
+            .ui
+            .legacy_requests
+            .iter()
+            .filter(|(_, request)| self.preview_queued(request.tag))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in faces {
+            let (sent, request) = self.ui.before_preview.remove(&key).unwrap_or_default();
+            self.ui.legacy_pending.remove(&key);
+            self.ui.legacy_requests.remove(&key);
+            self.ui.legacy_pending.extend(sent.map(|sent| (key, sent)));
+            self.ui.legacy_requests.extend(request.map(|request| (key, request)));
+        }
+        self.discard_color_edit();
+    }
+
     /// Ask the region for the materials the Texture tab waits for: the scene
     /// asks only for those it draws, not for the one under a PBR material.
     pub(super) fn ask_for_materials(&self, scene: &mut Scene, world: &World, sel: &[Sel]) -> bool {
@@ -148,3 +197,7 @@ impl BuildTool {
 /// ids: the last ones known. The inner `None` is a face without one, the
 /// outer one a face whose material has not been loaded since it was opened.
 pub(super) type LoadedMaterials = HashMap<(Uuid, u8), (Uuid, Option<Option<LegacyMaterial>>)>;
+
+/// The faces a specular colour is being tried on, with what `legacy_pending`
+/// and `legacy_requests` had for them before it.
+pub(super) type BeforePreview = HashMap<(Uuid, u8), (Option<(Uuid, Option<LegacyMaterial>)>, Option<SentMaterials>)>;

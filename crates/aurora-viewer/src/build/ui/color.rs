@@ -214,6 +214,7 @@ impl BuildTool {
             .filter(|session| session.target == ColorTarget::Specular);
         let Some(session) = session else {
             self.ui.color_materials.clear();
+            self.ui.before_preview.clear();
             return;
         };
         for saved in &session.saved {
@@ -232,6 +233,11 @@ impl BuildTool {
                 let material = scene.legacy_mats.peek(&te.material_id).map(|m| (*m).clone());
                 self.ui.color_materials.insert(key, (te.material_id, loaded.then_some(material)));
             }
+        }
+        // (the button can go up, or Cancel come, without another colour)
+        if !self.color_preview.is_empty() && self.session_loading(world, session) {
+            self.take_back_preview();
+            self.say_material_loading();
         }
     }
 
@@ -277,6 +283,7 @@ impl BuildTool {
     fn set_session_color(&mut self, world: &mut World, session: &Session, rgb: Option<Rgb>) -> bool {
         // a colour goes on all the faces or on none; Cancel puts back what it can
         if rgb.is_some() && self.session_loading(world, session) {
+            self.take_back_preview();
             self.say_material_loading();
             return false;
         }
@@ -382,6 +389,7 @@ impl BuildTool {
                     // (`legacy_put` notes it: one not sent must not count as
                     // the face's own once somebody else changes the face)
                     legacy_changed |= current != material;
+                    self.note_before_preview(saved.object, saved.face);
                     legacy.push((idx, saved.face, material));
                 }
                 Original::Light(original) => {
@@ -982,6 +990,158 @@ mod tests {
             tool.color_event(&mut world, Event::Accept([1.0, 0.0, 0.0]));
             assert_eq!(sent(&mut tool), [[255, 0, 0], [255, 0, 0]], "waiting: {waiting}");
         }
+    }
+
+    /// The two faces of the specular picker, with materials 750 and 751
+    /// loaded; told apart by their glossiness.
+    fn two_loaded_faces() -> (World, BuildTool, Vec<usize>, crate::scene::Scene) {
+        let (mut world, mut tool, prims) = fixture(ColorTarget::Specular);
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+        assert_eq!(prims.len(), 2);
+        for (n, &idx) in prims.iter().enumerate() {
+            let id = 750 + n as u128;
+            give(&mut world, idx, id);
+            scene.legacy_mats.insert(Uuid::from_u128(id), glossy(n as u8));
+            tool.ui.color_edit.as_mut().unwrap().saved[n].original = Original::Specular(Some(glossy(n as u8)));
+        }
+        frame(&mut tool, &mut world, &scene);
+        (world, tool, prims, scene)
+    }
+
+    fn glossy(exp: u8) -> LegacyMaterial {
+        LegacyMaterial {
+            specular_map: Uuid::from_u128(861),
+            specular_color: [40, 50, 60, 255],
+            specular_exp: exp,
+            ..Default::default()
+        }
+    }
+
+    fn give(world: &mut World, idx: usize, id: u128) {
+        let te = world.objects.get_mut(idx).unwrap().te.as_mut().unwrap();
+        Arc::make_mut(te).faces[0].material_id = Uuid::from_u128(id);
+    }
+
+    fn frame(tool: &mut BuildTool, world: &mut World, scene: &crate::scene::Scene) {
+        let settings = BuildSettings::default();
+        tool.update(world, &settings, Some(scene), (0.0, 0.0), false, crate::build::Mods::default());
+    }
+
+    /// The material the panel shows for face 0.
+    fn shown(tool: &mut BuildTool, world: &World, scene: &crate::scene::Scene, idx: usize) -> Option<LegacyMaterial> {
+        let te = *world.objects.get(idx).unwrap().te.as_ref().unwrap().face(0);
+        tool.stored_legacy(scene, world, idx, 0, &te)
+    }
+
+    /// The tags of the requests sent since the last call, and the glossiness
+    /// and colour of each face in them.
+    fn materials_put(tool: &mut BuildTool) -> (Vec<u64>, Vec<(u8, [u8; 3])>) {
+        let (mut tags, mut faces) = (Vec::new(), Vec::new());
+        for command in tool.out.drain(..) {
+            let NetCommand::Build(BuildCmd::Cap { cap, body, tag, .. }) = command else {
+                continue;
+            };
+            assert_eq!(cap, "RenderMaterials");
+            tags.push(tag);
+            let body = crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary()).unwrap();
+            for face in body.get("FullMaterialsPerFace").as_array() {
+                let m = LegacyMaterial::from_llsd(face.get("Material"));
+                faces.push((m.specular_exp, [m.specular_color[0], m.specular_color[1], m.specular_color[2]]));
+            }
+        }
+        (tags, faces)
+    }
+
+    /// A colour being tried is not sent once somebody else gives a face
+    /// another material, however the picker goes on, and no face shows it.
+    /// An edit sent before it still counts for its face.
+    #[test]
+    fn a_specular_colour_being_tried_is_taken_back_when_a_material_starts_loading() {
+        #[derive(Debug, Clone, Copy)]
+        enum Then {
+            Preview,
+            PreviewAtOnce,
+            Accept,
+            Cancel,
+            Release,
+        }
+        for then in [Then::Preview, Then::PreviewAtOnce, Then::Accept, Then::Cancel, Then::Release] {
+            for (waiting, sent_before) in [(0, false), (1, false), (0, true), (1, true)] {
+                let case = format!("{then:?}, waiting: {waiting}, sent before: {sent_before}");
+                let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                let other = 1 - waiting;
+                let mut own = glossy(other as u8);
+                let mut tags = Vec::new();
+                if sent_before {
+                    own.specular_exp = 90;
+                    tool.legacy_put(&world, vec![(prims[other], 0, Some(own.clone()))]);
+                    tags = materials_put(&mut tool).0;
+                    assert_eq!(tags.len(), 1);
+                }
+                // two steps of one drag
+                tool.color_event(&mut world, Event::Preview([0.0, 0.0, 1.0]));
+                tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+                assert_eq!(tool.color_preview.len(), 1, "{case}");
+                let red = shown(&mut tool, &world, &scene, prims[other]).unwrap();
+                assert_eq!(red.specular_color[..3], [255, 0, 0], "{case}");
+
+                tool.status.clear();
+                give(&mut world, prims[waiting], 760);
+                if !matches!(then, Then::PreviewAtOnce) {
+                    frame(&mut tool, &mut world, &scene);
+                }
+                match then {
+                    Then::Preview | Then::PreviewAtOnce => tool.color_event(&mut world, Event::Preview([0.0, 1.0, 0.0])),
+                    Then::Accept => tool.color_event(&mut world, Event::Accept([0.0, 1.0, 0.0])),
+                    Then::Cancel => tool.color_event(&mut world, Event::Cancel),
+                    Then::Release => {}
+                }
+                tool.commit_color_edit();
+                assert_eq!(materials_put(&mut tool).1, [], "{case}");
+                let said = match then {
+                    Then::Cancel => aurora_i18n::tr!("build-material-loading-left"),
+                    _ => aurora_i18n::tr!("build-material-loading-wait"),
+                };
+                assert_eq!(tool.status, said, "{case}");
+                assert_eq!(shown(&mut tool, &world, &scene, prims[other]), Some(own), "{case}");
+                assert_eq!(shown(&mut tool, &world, &scene, prims[waiting]), None, "{case}");
+
+                // the answer to the edit sent before still reaches its face
+                for tag in tags {
+                    tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+                    let stored = shown(&mut tool, &world, &scene, prims[other]);
+                    assert_eq!(stored, Some(glossy(other as u8)), "{case}");
+                }
+                if tool.ui.color_edit.is_some() {
+                    scene.legacy_mats.insert(Uuid::from_u128(760), glossy(70));
+                    frame(&mut tool, &mut world, &scene);
+                    tool.color_event(&mut world, Event::Preview([0.0, 1.0, 0.0]));
+                    tool.commit_color_edit();
+                    let mut faces = materials_put(&mut tool).1;
+                    faces.sort();
+                    assert_eq!(faces, [(other as u8, [0, 255, 0]), (70, [0, 255, 0])], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The new material of a colour sent just before is the user's own: the
+    /// next colour does not wait for it.
+    #[test]
+    fn a_specular_colour_does_not_wait_for_the_one_sent_before_it() {
+        let (mut world, mut tool, prims, scene) = two_loaded_faces();
+        tool.color_event(&mut world, Event::Preview([0.0, 0.0, 1.0]));
+        tool.commit_color_edit();
+        assert_eq!(materials_put(&mut tool).1.len(), 2);
+        tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+        give(&mut world, prims[0], 760);
+        give(&mut world, prims[1], 761);
+        frame(&mut tool, &mut world, &scene);
+        assert_eq!(tool.color_preview.len(), 1);
+        tool.color_event(&mut world, Event::Preview([0.0, 1.0, 0.0]));
+        tool.commit_color_edit();
+        assert_eq!(materials_put(&mut tool).1, [(0, [0, 255, 0]), (1, [0, 255, 0])]);
+        assert!(tool.status.is_empty());
     }
 
     /// OK after the colour was stored sends nothing, so it must not leave a
