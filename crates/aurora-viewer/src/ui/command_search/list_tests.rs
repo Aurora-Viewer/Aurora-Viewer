@@ -159,9 +159,13 @@ fn find(shapes: &[egui::Shape], text: &str) -> Option<Pos2> {
     })
 }
 
-/// The tests run in French too, where a part of a name is another one.
-fn french() -> bool {
-    aurora_i18n::language() == "fr"
+/// The tests run in every language, where a part of a name is another one.
+fn in_language<T>(english: T, french: T, japanese: T) -> T {
+    match aurora_i18n::language() {
+        "fr" => french,
+        "ja" => japanese,
+        _ => english,
+    }
 }
 
 #[test]
@@ -213,9 +217,7 @@ fn a_list_opens_and_is_chosen_from_with_the_keyboard() {
 fn a_word_that_brings_many_rows_draws_their_controls_over_a_few_frames() {
     let mut b = Bench::new();
     assert_eq!(b.search.list.drawn_controls(), 0);
-    b.frame(vec![Event::Text(
-        tr!("ui-options-shadow-quality").split(' ').next().unwrap().to_owned(),
-    )]);
+    b.frame(vec![Event::Text(in_language("shadow", "qualité", "影").to_owned())]);
     let mut drawn = vec![b.search.list.drawn_controls()];
     for _ in 0..12 {
         b.idle(1);
@@ -354,7 +356,7 @@ fn a_locked_setting_shows_and_does_not_move() {
 #[test]
 fn letters_in_order_find_a_setting() {
     let mut b = Bench::new();
-    b.type_in(if french() { "distaffi" } else { "drdist" });
+    b.type_in(in_language("drdist", "distaffi", "描画離"));
     assert_eq!(b.lit(), tr!("common-draw-distance"));
 }
 
@@ -794,11 +796,7 @@ fn choices_one_above_the_other_stay_in_their_row() {
 #[test]
 fn log_and_enter_does_not_log_out() {
     let out = tr!("ui-bars-log-out");
-    let part = if french() {
-        ["déco", "dé", "se dé"]
-    } else {
-        ["log", "lo", "log o"]
-    };
+    let part = in_language(["log", "lo", "log o"], ["déco", "dé", "se dé"], ["ログア", "ロ", "ログ"]);
     for typed in part {
         let mut b = Bench::new();
         // (not even one used often)
@@ -822,7 +820,8 @@ fn log_and_enter_does_not_log_out() {
 fn enter_never_runs_a_rendering_types_switch_the_arrows_did_not_light() {
     let menu = tr!("render-types-menu");
     let mut b = Bench::new();
-    b.type_in(menu);
+    // (with the menu it is in: in Japanese the keys for them are called so)
+    b.type_in(&format!("{menu} {}", tr!("common-advanced")));
     let listed = b.search.listed();
     assert!(!listed.is_empty(), "the switches are found");
     assert!(listed.iter().all(|(place, _)| place.iter().any(|part| part == menu)), "{listed:?}");
