@@ -110,7 +110,10 @@ pub fn grid_web_profile(grid: &crate::settings::GridChoice, login_url: &str) -> 
     match grid {
         crate::settings::GridChoice::SecondLife => Some("https://my.secondlife.com/".to_owned()),
         crate::settings::GridChoice::SecondLifeBeta => Some("https://my.secondlife-beta.com/".to_owned()),
-        crate::settings::GridChoice::Custom => Some(login_url.to_owned()).filter(|u| !u.trim().is_empty()),
+        crate::settings::GridChoice::Custom => {
+            // a grid names a web page, never a file
+            Some(login_url.to_owned()).filter(|u| crate::link_trust::refused_scheme(u).is_none())
+        }
     }
 }
 

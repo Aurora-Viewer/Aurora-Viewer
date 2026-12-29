@@ -35,6 +35,7 @@ mod rights;
 pub(super) mod rows;
 mod sidebar;
 mod smart_bar;
+pub(crate) use smart_bar::Draft as SmartDraft;
 pub(super) mod tabs;
 mod toolbar;
 
@@ -2048,6 +2049,54 @@ mod tests {
             h.st.search.clear();
             h.prefs.show_details = false;
             h.frames(2);
+        }
+    }
+
+    /// The tabs share the pane's scroll area, not their place in it.
+    #[test]
+    fn each_tab_s_list_comes_back_to_its_own_place() {
+        let mut h = Harness::new(WIDE_SIZE);
+        let (folder, small) = (Uuid::from_u128(8000), Uuid::from_u128(8001));
+        let like = h.inv.items[&Uuid::from_u128(8101)].clone();
+        for n in 0..200u128 {
+            let mut item = like.clone();
+            item.id = Uuid::from_u128(0x5c_0000 + n);
+            item.name = format!("Scrolled {n:03}");
+            item.parent = folder;
+            h.inv.folders.get_mut(&folder).expect("the folder").items.push(item.id);
+            h.inv.items.insert(item.id, item);
+        }
+        h.inv.generation += 1;
+        let offset = |h: &Harness| h.st.list_shown.expect("the list").offset;
+        for view in [view::ExplorerView::List, view::ExplorerView::Gallery] {
+            h.prefs.explorer.view = view;
+            for search in ["", "Scrolled"] {
+                h.st = InventoryUi::default();
+                h.frames(2);
+                h.st.browse = folder;
+                h.st.search = search.into();
+                h.frames(4);
+                h.st.tab_place = Some(700.0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}");
+
+                // the same folder, so as long a list: at its top
+                assert!(tabs::open(&mut h.st, &h.prefs, folder, true));
+                h.frames(3);
+                assert_eq!(offset(&h), 0.0, "{view:?} {search:?}: a new tab");
+                // and one too short to be scrolled there
+                assert!(tabs::open(&mut h.st, &h.prefs, small, true));
+                h.frames(3);
+
+                tabs::switch(&mut h.st, &h.prefs, 0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}: back");
+                // gone through before anything is drawn
+                tabs::switch(&mut h.st, &h.prefs, 1);
+                tabs::switch(&mut h.st, &h.prefs, 0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}: passed by");
+            }
         }
     }
 
