@@ -35,10 +35,10 @@
 //! each capture kept the lights the camera happened to face, and the light of
 //! a room with more lamps than the list jumped as one walked around in it.
 //!
-//! The photo mode's studio lights (`snapshot::placed_lights`, Aurora's own)
-//! come before them all and outside the user's maximum: the photographer
-//! put them there. Those with a beam take the first shadow maps. With "Only
-//! studio lights" on, they are the only ones (`LightView::world_lights`).
+//! The user's studio lights (`snapshot::placed_lights`, Aurora's own) come
+//! before them all and outside the user's maximum: the user put them there.
+//! Those with a beam take the first shadow maps. With "Only studio lights"
+//! on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
 use crate::snapshot::gobos;
@@ -87,8 +87,7 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
-    /// The studio's spots and softboxes cast shadows (the photo's shadows on,
-    /// whatever the projectors' setting).
+    /// The studio's spots and softboxes cast shadows (`App::placed_shadows`).
     pub placed_shadows: bool,
     /// The world's lights, prims' and worn, light the scene. False: the
     /// studio lights alone do ("Only studio lights", `App::placed_only`).
@@ -886,18 +885,22 @@ mod tests {
     /// The studio lights of a photographer at `view`'s camera, `spots` of
     /// them spots, as the app gives them to the frame.
     fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
-        use crate::snapshot::placed_lights::{Kind, PlacedLights, Space};
-        let eye = view.eye.as_dvec3().to_array();
-        let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
+        use crate::snapshot::placed_lights::{Kind, PlacedLights, Stage};
+        let stage = Stage {
+            origin: (0, 0),
+            avatar: (view.eye, glam::Quat::IDENTITY),
+            podium: None,
+            near: view.eye,
+            range: view.range,
+        };
         let mut lights = PlacedLights::default();
         for _ in 0..count {
-            lights.add(eye, subject).expect("room");
+            lights.add(&stage, view.eye, view.eye + view.forward * 3.0).expect("room");
         }
         for l in &mut lights.lights[..spots] {
             l.kind = Kind::Spot;
         }
-        let world = Space::World { origin: (0, 0) };
-        lights.lights.iter().filter_map(|l| l.frame_light(&world, 0, None)).collect()
+        lights.frame_lights(&stage, 0, false, &|_| None)
     }
 
     /// The studio lights are in the list whatever the user's maximum, before

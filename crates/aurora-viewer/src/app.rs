@@ -1841,6 +1841,20 @@ enum Bound {
     Toolbar,
 }
 
+/// `App::bound`: `palette` is an Alt+letter given to Command Search, else
+/// also typed into the chat bar; a shortcut only where the palette opens or
+/// closes now (`palette_here`), so elsewhere, on the login screen or under a
+/// dialog, a field still gets the letter.
+fn bound_to(toolbar: bool, triggered: bool, palette: bool, palette_here: bool) -> Bound {
+    if toolbar {
+        Bound::Toolbar
+    } else if alt_graph::bound_in(triggered, palette, palette_here) {
+        Bound::Preferences
+    } else {
+        Bound::Nothing
+    }
+}
+
 /// Whether the focused inventory list keeps a key it handles itself
 /// (`ui::inventory::list_keeps_chord`). Not one a toolbar shortcut has: the
 /// shortcut window said it takes the list's command over
@@ -2497,7 +2511,14 @@ impl App {
         }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
-        let mut scene = Scene::new(cache, lib.clone());
+        // the store of the grid chosen last, for the login screen's sounds; the
+        // login itself goes to the store of its own grid (`change_store`)
+        let store = if std::env::var_os("AURORA_DEMO").is_none() {
+            crate::cache::grid_store(&cache, &settings.grid, &settings.login_uri())
+        } else {
+            cache
+        };
+        let mut scene = Scene::new(store, lib.clone());
         scene.jobs.execute(|| {
             crate::movement::strokes::pack();
         });
@@ -4020,6 +4041,11 @@ impl App {
             }
             if let NetCommand::UpdateOutfit { request, change } = &cmd {
                 let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
+                if result.is_ok()
+                    && let Some(folder) = &change.create
+                {
+                    self.on_app_event(NetEvent::OutfitFolderCreated(folder.clone()));
+                }
                 self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
                 return;
             }
@@ -4458,6 +4484,17 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        // before anything of the grid can be asked for (never in the demo,
+        // which returned above)
+        let store = crate::cache::grid_store(&crate::settings::asset_cache_dir(), &self.settings.grid, &req.login_uri);
+        if self.scene.change_store(&store) {
+            // (the windows' own copies too: a held one is never asked again)
+            let images = self.ui_image_cache.take_all();
+            self.drop_ui_images(images);
+            self.forget_inventory_hover_images();
+            // (it can outlive the picture it was made from)
+            self.land_ui.band = None;
+        }
         if aurora_net::probe::enabled() {
             log::info!("inventory timing: login submitted");
         }
@@ -4790,6 +4827,26 @@ impl App {
             return;
         }
         if self.login_cancel_event(&ev) {
+            return;
+        }
+        // Folders created inside colored ones take their color, whoever made
+        // them: RLVa's replies and the other early handlers below return before
+        // the general InventoryEdited handler.
+        let created_folders = match &ev {
+            NetEvent::InventoryEdited { result: Ok(reply), .. } => reply.folders.as_slice(),
+            NetEvent::OutfitFolderCreated(folder) => std::slice::from_ref(folder),
+            _ => &[],
+        };
+        if !created_folders.is_empty() {
+            if self.demo && std::env::var("AURORA_DEMO_INVENTORY").as_deref() == Ok("aurora-folder-colors-inherit") {
+                self.settings.for_this_launch(|settings| {
+                    ui::inventory::folder_colors_inherit(&mut settings.inventory, created_folders);
+                });
+            } else if ui::inventory::folder_colors_inherit(&mut self.settings.inventory, created_folders) {
+                self.inventory_ui.preferences_dirty = true;
+            }
+        }
+        if matches!(&ev, NetEvent::OutfitFolderCreated(_)) {
             return;
         }
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
@@ -5645,6 +5702,16 @@ impl App {
                         crate::settings::account_dir(&l.agent_id).join(crate::world::parcel_env::file_name(&grid)),
                     )
                 };
+                // the studio lights kept on, on the grid of the login; the
+                // demo keeps them in memory
+                let kept_lights = if self.demo {
+                    crate::demo::light_texture::kept_file()
+                } else {
+                    let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, false);
+                    let name = crate::snapshot::kept_lights::file_name(&grid);
+                    Some(crate::settings::account_dir(&l.agent_id).join(name))
+                };
+                self.placed_begin_session(kept_lights);
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
@@ -6822,20 +6889,21 @@ impl App {
     /// What a key press is bound to, the toolbar's shortcut first.
     fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
         let input = Input::key(code);
-        if self.toolbar_shortcut(&input, mods).is_some() {
-            Bound::Toolbar
-        } else if self.settings.keybinds.triggered(&input, mods).is_some()
-            // the palette's Alt+letter, else also typed into the chat bar
-            || (mods.alt && !mods.ctrl && self.command_search_enabled() && self.settings.keybinds.command_search_key(input, mods))
-        {
-            Bound::Preferences
-        } else {
-            Bound::Nothing
-        }
+        bound_to(
+            self.toolbar_shortcut(&input, mods).is_some(),
+            self.settings.keybinds.triggered(&input, mods).is_some(),
+            mods.alt && !mods.ctrl && self.command_search_enabled() && self.settings.keybinds.command_search_key(input, mods),
+            self.command_search_here(),
+        )
     }
 
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
+        // the photo dock's right-click menu closes first: a path the Director
+        // takes, a playback or a light held go on under it
+        if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.dock_menu_escape() {
+            return;
+        }
         // a studio light's handle let go: it goes back where it was
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.placed_escape() {
             return;
@@ -9056,6 +9124,8 @@ impl App {
         self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the studio lights kept on, a slider still held included
+        self.placed_save();
         // the saved interfaces the disk refused, tried once more
         self.toolbar_ui.notecards.library.save_before_exit();
         // and the files handed to the save threads theirs (the settings, the
@@ -9074,6 +9144,7 @@ impl App {
         crate::world::derender::save_before_exit();
         crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
+        crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
@@ -12219,6 +12290,11 @@ impl App {
             self.ui_image_cache.used(&own.sl_image, now);
         }
         let gone = self.ui_image_cache.evict(self.scene.textures.stats.pressure > 0, now);
+        self.drop_ui_images(gone);
+    }
+
+    /// The images the cache let go: whatever shows one again asks for it.
+    fn drop_ui_images(&mut self, gone: Vec<uuid::Uuid>) {
         if gone.is_empty() {
             return;
         }
@@ -13590,7 +13666,7 @@ impl App {
                     crate::world::env_select::SettingsKind::Day,
                 ]
                 .iter()
-                .find_map(|k| self.env_ui.catalog().name_of(*k, id).map(str::to_owned))
+                .find_map(|k| self.env_ui.name_of(*k, id).map(str::to_owned))
                 .unwrap_or_else(|| id.to_string());
                 self.world.system_message(aurora_i18n::tr!(
                     "app-could-not-load-settings-from-the-database",
@@ -14088,14 +14164,9 @@ impl App {
         if let Some(step) = self
             .rt_switch_demo
             .as_mut()
-            .and_then(|d| d.tick(self.frame_count, Instant::now(), tracing))
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.frames_returned(), tracing))
         {
-            use crate::demo::rt_switch::Step;
-            let rt = &mut self.settings.ray_tracing;
-            match step {
-                Step::Shadows => rt.enabled = true,
-                Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
-            }
+            step.apply(&mut self.settings);
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         if !gfx.renderer.vr_engaged()
@@ -14878,6 +14949,7 @@ impl App {
                 let far = self.far_drawn.as_ref().filter(|_| self.far_terrain_shown(studio_view.is_some()));
                 self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
+                self.scene.lens_lights = self.lens_draws_discs();
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -15525,7 +15597,7 @@ impl App {
                 crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
                 gfx.renderer.max_texture_dimension(),
             ),
-            placed_shadows: self.photo_shadow_quality() > 0,
+            placed_shadows: self.placed_shadows(),
             // (the Avatar Studio shows none of the world: none of its lights)
             world_lights: studio_view.is_none() && !self.placed_only(),
             others_attached_lights: self.settings.others_attached_lights,
@@ -16269,7 +16341,15 @@ impl App {
             raw.events
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
-            ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            if let Some(action) = ui::inventory::folder_colors_demo_frame(
+                &ctx,
+                &self.world.inventory,
+                &mut self.inventory_ui,
+                &mut self.settings,
+                self.frame_count,
+            ) {
+                self.apply_inventory_action(action);
+            }
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -22954,12 +23034,9 @@ impl App {
                 }
                 if self.command_search.is_open() {
                     let environment_free = !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere");
-                    if environment_free {
-                        if !self.env_scan {
-                            self.env_scan = true;
-                            self.env_ui.scan_left = usize::MAX;
-                        }
-                        self.env_ui.refresh(&ctx, &self.world.inventory);
+                    if environment_free && !self.env_scan {
+                        self.env_scan = true;
+                        self.env_ui.scan_left = usize::MAX;
                     }
                     let places = if status.location_hidden {
                         Default::default()
@@ -22970,7 +23047,9 @@ impl App {
                         places: &places,
                         can_teleport: self.world.rlva_can_teleport_landmark(),
                         can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
-                        environments: environment_free.then(|| self.env_ui.catalog()),
+                        environments: environment_free.then(|| self.env_ui.by_name(&mut self.world.inventory)),
+                        generation: self.world.inventory.generation,
+                        menus: self.settings.command_search_menus,
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
                     if !self.command_search.is_open() {
@@ -25144,6 +25223,10 @@ impl App {
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);
+                // (over the Avatar Studio's stage, `studio_overlay` draws them)
+                if !self.avatar_studio.active {
+                    self.studio_lights(&ctx, projector);
+                }
                 self.portals_window(&ctx, &p);
                 self.report_abuse_ui(&ctx, &p);
                 self.particle_editor_window(&ctx, &p);
@@ -28505,6 +28588,8 @@ impl ApplicationHandler for App {
                         | "aurora-folder-colors"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
+                        | "aurora-folder-colors-subfolders"
+                        | "aurora-folder-colors-inherit"
                         | "aurora-explorer"
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
@@ -28530,7 +28615,15 @@ impl ApplicationHandler for App {
                             || view.starts_with("search-selection")
                             || view.contains("keyboard-click-"),
                     );
-                    self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    if view.contains("folder-colors") {
+                        self.settings.for_this_launch(|settings| {
+                            settings.inventory = ui::inventory::InventoryPreferences::default();
+                            ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut settings.inventory);
+                            settings.inventory.folder_colors_inherit = view == "aurora-folder-colors-inherit";
+                        });
+                    } else {
+                        self.settings.inventory = ui::inventory::InventoryPreferences::default();
+                    }
                     self.inventory_ui.show_original(&self.world.inventory, self.world.inventory.root);
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);
@@ -28538,9 +28631,6 @@ impl ApplicationHandler for App {
                         self.inventory_ui
                             .show_original(&self.world.inventory, crate::world::inventory::demo::LOST_FOLDER);
                         self.inventory_ui.expand_all = Some(true);
-                    }
-                    if view.contains("folder-colors") {
-                        ui::inventory::folder_colors_demo(&mut self.inventory_ui, &mut self.settings.inventory);
                     }
                     self.inventory_ui.filters_open = view == "filters";
                     self.inventory_ui.preferences_open = view == "preferences";
@@ -31889,6 +31979,29 @@ mod tests {
             assert!(refresh(Bound::Toolbar), "explorer {explorer}");
             assert!(folder(Bound::Toolbar), "explorer {explorer}");
         }
+    }
+
+    /// Alt+J given to Command Search: the chat bar gets no "j" as it opens
+    /// the palette, a field where it cannot open one does.
+    #[test]
+    fn the_palettes_alt_letter_is_typed_where_the_palette_cannot_open() {
+        use super::{Bound, bound_to, shortcut_claims_focus};
+        use winit::keyboard::{Key, KeyCode};
+        let ctx = egui::Context::default();
+        let alt = Mods {
+            alt: true,
+            ..Default::default()
+        };
+        let kept_from_the_field = |palette_here| {
+            let bound = bound_to(false, false, true, palette_here);
+            shortcut_claims_focus(&ctx, KeyCode::KeyJ, &Key::Character("j".into()), alt, false, true, bound)
+        };
+        assert!(kept_from_the_field(true));
+        assert!(!kept_from_the_field(false), "the login screen, a dialog, an open menu");
+        // another action's key runs there too, a toolbar shortcut before it
+        assert_eq!(bound_to(false, true, false, false), Bound::Preferences);
+        assert_eq!(bound_to(true, true, true, true), Bound::Toolbar);
+        assert_eq!(bound_to(false, false, false, true), Bound::Nothing);
     }
 
     /// Ctrl+P opens the preferences from the login screen, a login field

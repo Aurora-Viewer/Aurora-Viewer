@@ -163,6 +163,11 @@ pub struct PhototoolsUi {
 }
 
 impl PhototoolsUi {
+    /// Shows its Light tab the next time it is drawn.
+    pub fn show_light(&mut self) {
+        self.tab = TABS.iter().position(|t| *t == Tab::Light).unwrap_or_default();
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -511,5 +516,12 @@ mod tests {
         // tabs not built yet
         assert_eq!(Tab::parse("camera"), None);
         assert_eq!(Tab::parse("light:other"), None);
+    }
+
+    #[test]
+    fn the_light_settings_show_the_light_tab() {
+        let mut window = PhototoolsUi::default();
+        window.show_light();
+        assert!(TABS[window.tab] == Tab::Light);
     }
 }

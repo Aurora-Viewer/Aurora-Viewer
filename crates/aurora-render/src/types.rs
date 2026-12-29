@@ -890,6 +890,10 @@ pub struct DrawLists {
     /// each first dims the glow under it by its alpha, then adds its own,
     /// so stacked body / clothing layers do not add up.
     pub glow_alpha: Vec<DrawCmd>,
+    /// The faces that are lights (glowing, full bright, of a light prim), while
+    /// the lens draws discs (`DepthOfField::highlights`): drawn once more into
+    /// the mask it knows them by (bokeh.rs). Empty otherwise.
+    pub lens_lights: Vec<DrawCmd>,
     /// Debug "Show transparency" (LLDrawPoolAlpha::renderDebugAlpha):
     /// blended, alpha-masked and invisible faces in translucent red...
     pub debug_red: Vec<DrawCmd>,
@@ -1083,6 +1087,7 @@ impl DrawLists {
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
+        self.lens_lights.clone_from(&src.lens_lights);
         self.debug_red.clone_from(&src.debug_red);
         self.debug_blue.clone_from(&src.debug_blue);
         self.debug_green.clone_from(&src.debug_green);
@@ -1160,6 +1165,7 @@ impl DrawLists {
         self.blend_double_sided.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
+        self.lens_lights.clear();
         self.debug_red.clear();
         self.debug_blue.clear();
         self.debug_green.clear();
@@ -3064,6 +3070,15 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+    /// How strongly small bright points out of focus become discs of light
+    /// (bokeh.rs), 0 (none) to 1.
+    pub highlights: f32,
+    /// The sides of the lens's opening, which what is out of focus takes the
+    /// shape of: under 3, round.
+    pub blades: u32,
+    /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
+    /// ring.
+    pub rim: f32,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
@@ -3449,6 +3464,9 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// This draw submitted the traced mask. Unlike `gpu_traced` this
+    /// needs no timestamp and belongs to this frame.
+    pub traced: bool,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,

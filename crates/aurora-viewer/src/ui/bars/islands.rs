@@ -2006,6 +2006,30 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn command_search_lights_no_switch_when_only_rendering_types_are_found() {
+        let menu = aurora_i18n::tr!("render-types-menu");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        search.toggle(&ctx, false);
+        for events in [vec![], vec![], vec![egui::Event::Text(menu.to_owned())], vec![], vec![], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+        }
+        let listed = crate::ui::menu::listed();
+        assert!(!listed.is_empty(), "the switches are found");
+        assert_eq!(crate::ui::menu::lit(), None, "among {listed:?}");
+    }
+
     /// The palette opened, then these frames of input; what it ran.
     fn palette_frames(
         frames: Vec<Vec<egui::Event>>,
