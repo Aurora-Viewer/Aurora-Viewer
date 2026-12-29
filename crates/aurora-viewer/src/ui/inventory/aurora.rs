@@ -1312,6 +1312,10 @@ mod tests {
         let folder = Uuid::from_u128(8000);
         let mut h = Harness::new(WIDE_SIZE);
         h.icons = Icons::load(&h.ctx, None);
+        assert!(
+            h.icons.get(toolbar::FOLDER_CONTENTS_ICON).is_some(),
+            "the option's icon is embedded"
+        );
         crate::world::inventory::demo::seed_gallery(&mut h.inv);
         h.prefs.explorer.view = view::ExplorerView::Gallery;
         h.st.demo_reveal(folder);

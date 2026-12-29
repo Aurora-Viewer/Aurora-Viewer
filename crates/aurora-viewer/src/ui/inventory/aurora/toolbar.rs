@@ -23,6 +23,9 @@ use super::{Layout, rights, smart_bar};
 use crate::ui::{menu, sheet, widgets};
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 
+/// The View menu's "Show contents on folders".
+pub(super) const FOLDER_CONTENTS_ICON: &str = "box-multiple-filled";
+
 /// The height of the toolbars' buttons and fields.
 pub(super) const BAR: f32 = 30.0;
 /// The height of the line of messages, when there is one.
@@ -145,7 +148,7 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
         menu::toggle_tip(
             ui,
             p,
-            "box-multiple-filled",
+            FOLDER_CONTENTS_ICON,
             aurora_i18n::tr!("inventory-folder-contents"),
             &mut prefs.explorer.folder_contents,
             aurora_i18n::tr!("inventory-folder-contents-tip"),

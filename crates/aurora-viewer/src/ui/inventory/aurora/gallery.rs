@@ -1100,7 +1100,8 @@ fn paint_previews(
     wanted: &mut HashSet<Uuid>,
 ) {
     wanted.extend(previews.iter().copied());
-    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let radius = ui.visuals().window_corner_radius;
+    let frame = widgets::border_stroke(p, egui::Stroke::new(1.0, p.muted_dim));
     for (asset, cell) in previews.iter().zip(preview_boxes(picture, previews.len())) {
         let Some(texture) = images.get(asset) else {
             continue;
@@ -1115,8 +1116,7 @@ fn paint_previews(
             Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
             widgets::PICTURE_TINT,
         );
-        ui.painter()
-            .rect_stroke(cell, radius, egui::Stroke::new(1.0, p.muted_dim), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(cell, radius, frame, egui::StrokeKind::Inside);
     }
 }
 
