@@ -50,8 +50,8 @@ const SPRING: f32 = 0.7;
 const BUFFER: f32 = 2.0;
 /// MAX_STABLE_CAMERA_VELOCITY, in metres per second.
 const STILL_SPEED: f32 = 0.1;
-/// How far a tag's distance may change, in metres, before it counts in the
-/// order of the tags.
+/// How much nearer than another, in metres, someone gets before their tag
+/// passes in front of the other's.
 const HOLD: f32 = 0.25;
 
 /// A name tag on screen, where its avatar puts it.
@@ -123,8 +123,20 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
                     let d = Vec2::new(dir.x, dir.y * r.width() / r.height()).normalized();
                     Vec2::new(d.x * (w * share).min(h * SPRING), d.y * (h * share).min(w * SPRING))
                 };
-                off[i] = settle(a, off[i] + push(-dir, ra, share), screen, o);
-                off[j] = settle(b, off[j] + push(dir, rb, 1.0 - share), screen, o);
+                let away = push(-dir, ra, share);
+                let mut place = within_reach(a, off[i] + away, o);
+                if away.x.abs() > away.y.abs() && place != off[i] + away {
+                    // no room left beside the near one: over or under it
+                    let side = if dir.y < 0.0 { 1.0 } else { -1.0 };
+                    let step = (h * share * 0.5).min(w * SPRING);
+                    place = within_reach(a, place + Vec2::new(0.0, side * step), o);
+                }
+                off[i] = inside_screen(a, place, screen, o);
+                // the part the screen's edge does not let it go is left to
+                // the near one
+                let left = |place: f32, now: f32, away: f32| (place - now).clamp(away.min(0.0), away.max(0.0));
+                let rest = Vec2::new(left(place.x, off[i].x, away.x), left(place.y, off[i].y, away.y));
+                off[j] = settle(b, off[j] + push(dir, rb, 1.0 - share) - rest, screen, o);
             }
         }
     }
@@ -151,10 +163,14 @@ fn freedom(items: &[Item]) -> Vec<f32> {
 /// `offset` within the tag's reach, then its tag inside the screen
 /// (LLHUDNameTag::updateScreenPos).
 fn settle(it: &Item, offset: Vec2, screen: Rect, o: &Options) -> Vec2 {
+    inside_screen(it, within_reach(it, offset, o), screen, o)
+}
+
+/// `offset`, no longer than the tag's reach.
+fn within_reach(it: &Item, offset: Vec2, o: &Options) -> Vec2 {
     let limit = o.reach * it.height;
     let length = offset.length();
-    let offset = if length > limit { offset * (limit / length) } else { offset };
-    inside_screen(it, offset, screen, o)
+    if length > limit { offset * (limit / length) } else { offset }
 }
 
 /// `offset` moved so that its tag is inside the screen, when its avatar is
@@ -191,8 +207,8 @@ pub struct Declutter {
     offsets: HashMap<Uuid, Vec2>,
     /// The camera's position and the time, last frame.
     camera: Option<(Vec3, f64)>,
-    /// The distance each tag is sorted by (`far_first`).
-    distances: HashMap<Uuid, f32>,
+    /// Who was in front of whom last frame, far first (`far_first`).
+    order: Vec<Uuid>,
     /// What the places were last worked out from, and those places.
     solved: Option<Solved>,
 }
@@ -209,20 +225,35 @@ impl Declutter {
         *self = Self::default();
     }
 
-    /// Sorts the tags far first by a distance that follows the real one
-    /// `HOLD` behind: two people about as far away keep their order, whatever
-    /// their small moves, and with it who stays on the avatar.
+    /// Sorts the tags far first. Two people keep last frame's order until the
+    /// one behind is nearer by `HOLD`: about as far away, they do not take
+    /// turns at being the nearest, standing or walking together.
     pub fn far_first<T>(&mut self, tags: &mut Vec<T>, of: impl Fn(&T) -> (Uuid, f32)) {
-        let mut sorted: Vec<(f32, Uuid, T)> = tags
+        let rank: HashMap<Uuid, usize> = self.order.iter().enumerate().map(|(n, id)| (*id, n)).collect();
+        let far = |a: &(Uuid, f32, T), b: &(Uuid, f32, T)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+        let (mut sorted, mut new): (Vec<_>, Vec<_>) = tags
             .drain(..)
             .map(|tag| {
                 let (id, d) = of(&tag);
-                let held = self.distances.get(&id).map_or(d, |h| h.max(d - HOLD).min(d + HOLD));
-                (held, id, tag)
+                (id, d, tag)
             })
-            .collect();
-        sorted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.distances = sorted.iter().map(|(held, id, _)| (*id, *held)).collect();
+            .partition(|(id, ..)| rank.contains_key(id));
+        sorted.sort_by_key(|(id, ..)| rank[id]);
+        // each passes the ones it is clearly nearer than, one place at a time
+        for n in 1..sorted.len() {
+            let mut at = n;
+            while at > 0 && sorted[at].1 > sorted[at - 1].1 + HOLD {
+                sorted.swap(at, at - 1);
+                at -= 1;
+            }
+        }
+        // someone new has no place to keep
+        new.sort_by(far);
+        for tag in new {
+            let at = sorted.iter().position(|other| far(&tag, other).is_lt()).unwrap_or(sorted.len());
+            sorted.insert(at, tag);
+        }
+        self.order = sorted.iter().map(|(id, ..)| *id).collect();
         tags.extend(sorted.into_iter().map(|(.., tag)| tag));
     }
 
@@ -450,6 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_without_room_to_give_way_still_uncovers_the_other() {
+        // two people side by side, as high: 110 points to go sideways, two
+        // heights at most, so the far one goes over the near one
+        let beside = [tag(1, pos2(500.0, 400.0), NAME), tag(2, pos2(510.0, 400.0), NAME)];
+        let off = solve(&beside, SCREEN, &OPTIONS);
+        let r = placed(&beside, &off);
+        assert!(cover(r[0], r[1]) < 1.0, "{r:?}");
+        assert_eq!(off[1], Vec2::ZERO);
+        // at the top edge the far one cannot go up: the near one makes room
+        let at_the_top = [tag(1, pos2(500.0, 15.0), NAME), tag(2, pos2(500.0, 18.0), NAME)];
+        let off = solve(&at_the_top, SCREEN, &OPTIONS);
+        let r = placed(&at_the_top, &off);
+        assert!(cover(r[0], r[1]) < 1.0, "{r:?}");
+        assert!(r.iter().all(|r| SCREEN.contains_rect(*r)), "{r:?}");
+    }
+
+    #[test]
     fn a_tag_begins_to_give_way_without_a_jump() {
         // the nearest one comes down on a pair, half a point at a time: the
         // middle one stays, then moves
@@ -484,8 +532,13 @@ mod tests {
         let mut d = Declutter::default();
         assert_eq!(sorted(&mut d, 3.0, 3.01), [2, 1]);
         for frame in 0..20 {
-            let sway = if frame % 2 == 0 { 0.2 } else { -0.2 };
+            let sway = if frame % 2 == 0 { 0.1 } else { -0.1 };
             assert_eq!(sorted(&mut d, 3.0 + sway, 3.0 - sway), [2, 1], "frame {frame}");
+        }
+        // the two walk away together, a centimetre apart either way
+        for step in 0..40 {
+            let (d1, sway) = (3.0 + step as f32 * 0.1, if step % 2 == 0 { 0.01 } else { -0.01 });
+            assert_eq!(sorted(&mut d, d1 + sway, d1), [2, 1], "step {step}");
         }
         // one really walks past the other: they change once
         let mut orders: Vec<_> = (0..=20).map(|n| sorted(&mut d, 3.0 + n as f32 * 0.1, 3.0)).collect();
