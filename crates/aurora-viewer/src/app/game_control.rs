@@ -567,7 +567,7 @@ impl App {
             }
         };
         let yaw = sign(control::YAW_POS, control::YAW_NEG) * a.yaw.abs() * turn * FRAC_PI_2;
-        let pitch = sign(control::PITCH_POS, control::PITCH_NEG) * a.pitch.abs() * look * FRAC_PI_2;
+        let pitch = a.look_up_rate() * look * FRAC_PI_2;
         if yaw != 0.0 {
             i.joystick_yaw += yaw;
             i.joystick_mouselook_yaw = true;

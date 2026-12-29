@@ -16,6 +16,7 @@
 use super::engine::Engine;
 use super::mappings::Action;
 use super::{NUM_AXES, NUM_BUTTONS};
+use aurora_net::control;
 
 /// AvatarMiscAction: one-shot commands, on the press of their button.
 pub const TOGGLE_FLY: u32 = 1 << 0;
@@ -51,7 +52,7 @@ pub struct AgentActions {
     /// A stick, not a button, moves the avatar this frame: only then does
     /// `running` apply (LL lets a D-pad walk end a run; here it keeps it).
     pub analog_movement: bool,
-    /// -1..1, the turn and look rates.
+    /// -1..1, the turn and look rates (`look_up_rate` for the look).
     pub yaw: f32,
     pub pitch: f32,
     /// -1..1, the cursor mode's pointer.
@@ -61,6 +62,22 @@ pub struct AgentActions {
     /// closer).
     pub zoom: f32,
     pub scroll: f32,
+}
+
+impl AgentActions {
+    /// -1..1, how fast the view goes up. `pitch` is the stick's own value,
+    /// positive when pulled down, and LLAgent::propagate hands it to
+    /// LLAgent::pitch, where a positive angle turns the view down: a stick
+    /// pushed up looks up.
+    ///
+    /// (LL's Look up button gives a positive value too and so looks down:
+    /// here it looks up, `agent_actions` turns the two buttons round.)
+    pub fn look_up_rate(&self) -> f32 {
+        if self.control_flags & (control::PITCH_POS | control::PITCH_NEG) == 0 {
+            return 0.0;
+        }
+        -self.pitch
+    }
 }
 
 /// The flycam's channels (FlycamChannel order: truck, dolly, pan, tilt,
@@ -129,8 +146,8 @@ pub fn agent_actions(e: &Engine, run: &mut RunLatch) -> AgentActions {
             match action {
                 Action::TurnLeft => keep(&mut yaw, 32767),
                 Action::TurnRight => keep(&mut yaw, -32767),
-                Action::LookUp => keep(&mut pitch, 32767),
-                Action::LookDown => keep(&mut pitch, -32767),
+                Action::LookUp => keep(&mut pitch, -32767),
+                Action::LookDown => keep(&mut pitch, 32767),
                 _ => {}
             }
             continue;

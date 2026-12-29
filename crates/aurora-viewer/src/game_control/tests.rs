@@ -463,3 +463,42 @@ fn only_a_stick_updates_the_run() {
     e.compute(&s, &frame(Instant::now(), Mode::Avatar, 0));
     assert!(actions::agent_actions(&e, &mut run).analog_movement);
 }
+
+/// LLAgent::propagate gives the stick's value to LLAgent::pitch, where a
+/// positive angle turns the view down: the right stick pushed up looks up.
+#[test]
+fn the_right_stick_pushed_up_looks_up() {
+    let mut s = Settings::default();
+    let mut e = Engine::default();
+    let t = Instant::now();
+    let mut look = |s: &Settings, mode: Mode, y: i16| {
+        with_pad(&mut e, s, [0, 0, 0, y, 0, 0], 0);
+        e.compute(s, &frame(t, mode, 0));
+        actions::agent_actions(&e, &mut RunLatch::default()).look_up_rate()
+    };
+    for mode in [Mode::Avatar, Mode::Mouselook, Mode::Captive] {
+        assert!(look(&s, mode, -32768) > 0.99, "{mode:?}: up");
+        assert!(look(&s, mode, 32767) < -0.99, "{mode:?}: down");
+        let half = look(&s, mode, -16384);
+        assert!((0.4..0.6).contains(&half), "{mode:?}: half as fast, {half}");
+        assert_eq!(look(&s, mode, 0), 0.0, "{mode:?}: at rest");
+    }
+    // "Invert" next to Look up/down turns it round
+    s.set_axis_invert(Mode::Mouselook, "Look up/down", true);
+    assert!(look(&s, Mode::Mouselook, -32768) < -0.99, "inverted: up looks down");
+}
+
+#[test]
+fn the_look_buttons_look_where_they_say() {
+    use super::mappings::Action;
+    let s = Settings::default();
+    let t = Instant::now();
+    for (action, up) in [(Action::LookUp, true), (Action::LookDown, false)] {
+        let mut e = Engine::default();
+        with_pad(&mut e, &s, [0; 6], 1);
+        e.compute(&s, &frame(t, Mode::Mouselook, 0));
+        e.lookup.buttons[0] = Some(action);
+        let rate = actions::agent_actions(&e, &mut RunLatch::default()).look_up_rate();
+        assert_eq!(rate, if up { 1.0 } else { -1.0 }, "{action:?}");
+    }
+}
