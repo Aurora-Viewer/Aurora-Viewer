@@ -930,7 +930,10 @@ fn keyframe_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, actions: &
     row(ui, p, aurora_i18n::tr!("director-key-time"), |ui| {
         // the first keyframe is where the track starts: always 0
         let mut time = key.time;
+        // (typed, it counts once it is whole: its first digit alone may be
+        // before the keyframe before it, and would be put right at once)
         let field = egui::DragValue::new(&mut time)
+            .update_while_editing(false)
             .speed(0.05)
             .range(0.0..=track::MAX_TIME)
             .fixed_decimals(1)

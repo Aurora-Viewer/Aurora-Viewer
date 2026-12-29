@@ -300,6 +300,15 @@ fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 /// The page, and what it asks for.
 pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> Asked {
+    // (each set of lights has controls of its own: a slider held, or a number
+    // being typed, does not go on into the light in the same place of another
+    // one as the page changes from the one to the other)
+    let set = view.track.map(|track| track.change.map(|(index, _)| index));
+    ui.push_id(("studio_lights_of", set), |ui| page(ui, p, lights, view, textures))
+        .inner
+}
+
+fn page(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> Asked {
     let mut asked = Asked::default();
     ui.spacing_mut().item_spacing.y = 6.0;
     let track = view.track;
@@ -1576,6 +1585,38 @@ mod tests {
         assert_eq!(page.track, [TrackAsk::Unset(0, Side::Strength)]);
     }
 
+    /// A slider held as the page goes on to other lights (another light change,
+    /// the user's own) moves none of these: the hand was on the ones before.
+    #[test]
+    fn a_slider_held_lets_go_as_the_lights_change() {
+        let to = |change| on(OnTrack { change, ..CHANGE });
+        for next in [to(Some((3, 7.0))), WORLD] {
+            let mut page = three();
+            page.lights.selected = Some(0);
+            let first = to(CHANGE.change);
+            twice(&mut page, &first);
+            let row = page.text(|t| t == tr!("photo-placed-brightness"));
+            let at = egui::pos2(page.sight.left() + 190.0, row.center().y);
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            };
+            page.frame(&first, vec![egui::Event::PointerMoved(at)]);
+            page.frame(&first, vec![press]);
+            page.frame(&first, vec![egui::Event::PointerMoved(at + egui::vec2(10.0, 0.0))]);
+            let before = page.lights.clone();
+            page.frame(&first, vec![egui::Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+            assert_ne!(page.lights, before, "it is held");
+            let before = page.lights.clone();
+            for by in [30.0, 40.0] {
+                page.frame(&next, vec![egui::Event::PointerMoved(at + egui::vec2(by, 0.0))]);
+            }
+            assert_eq!(page.lights, before);
+        }
+    }
+
     /// At the Start everything is what the lights are: no mark.
     #[test]
     fn the_start_has_no_x() {
@@ -2091,9 +2132,10 @@ mod tests {
     /// does not move.
     #[test]
     fn a_light_is_kept_on_and_follows_the_avatar_by_a_click() {
-        for (view, own, back) in [
-            (WORLD, Stays::Place, tr!("studio-lights-stays-place")),
-            (STAGE, Stays::Studio, tr!("avatar-studio-title")),
+        let (anytime, studio) = (tr!("studio-lights-keep-anytime-hint"), tr!("studio-lights-keep-hint-studio"));
+        for (view, own, back, told) in [
+            (WORLD, Stays::Place, tr!("studio-lights-stays-place"), anytime),
+            (STAGE, Stays::Studio, tr!("avatar-studio-title"), studio),
         ] {
             let mut lights = PlacedLights::default();
             lights.show(own == Stays::Studio);
@@ -2117,7 +2159,8 @@ mod tests {
             press(&mut page, back);
             assert_eq!(page.lights.lights[0].stays, own);
             assert!(at(&page.lights).distance(place) < 1e-3);
-            let row = page.text(|t| t == tr!("studio-lights-keep"));
+            // (in the middle of its row, as tall as what it is told by)
+            let row = page.text(|t| t == tr!("studio-lights-keep")).union(page.text(|t| t == told));
             let switch = egui::pos2(page.at(head::head_id(0)).right() - 26.0, row.center().y);
             for keep in [true, false] {
                 page.press_in(&view, switch);

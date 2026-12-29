@@ -257,7 +257,8 @@ pub fn row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, lane: 
             (p.ink, DOT)
         };
         painter.circle_filled(center, half, played(color, time));
-        if !held {
+        // (its words are made for the one hovered alone)
+        if !held && response.hovered() {
             response.on_hover_text(tip(d, index));
         }
     }
@@ -358,7 +359,10 @@ fn time_rows(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize) {
         return;
     };
     widgets::form_row(ui, p, tr!("director-key-time"), |ui| {
+        // (typed, it counts once it is whole: the first digit of "12" is before
+        // the change before this one, and would be put right at once)
         let field = egui::DragValue::new(&mut time)
+            .update_while_editing(false)
             .speed(0.05)
             .range(0.0..=f64::from(track::MAX_TIME))
             .fixed_decimals(1)
@@ -799,6 +803,45 @@ mod tests {
         }
         assert_eq!(strip.actions, [Action::ShowLights]);
         assert_eq!((strip.times(), strip.d.track.len()), (vec![0.0, 5.0], 3));
+    }
+
+    /// Typed, a time counts once it is whole: its first digit alone would be out
+    /// of the way of the change before, and be changed under the next one.
+    #[test]
+    fn a_time_can_be_typed() {
+        let mut d = lit();
+        d.select_light(2);
+        let mut strip = Strip::new(d, 0);
+        section_frame(&mut strip, Vec::new());
+        section_frame(&mut strip, Vec::new());
+        let row = strip.text(tr!("director-key-time")).expect("the row").y;
+        let field = strip
+            .texts
+            .iter()
+            .find(|t| (t.rect.center().y - row).abs() < 6.0 && t.source != tr!("director-key-time"));
+        let at = field.expect("its field").rect.center();
+        for pressed in [true, false] {
+            section_frame(
+                &mut strip,
+                vec![Event::PointerMoved(at), Strip::button(at, pressed, Modifiers::NONE)],
+            );
+        }
+        section_frame(&mut strip, Vec::new());
+        for digit in ["1", "2"] {
+            section_frame(&mut strip, vec![Event::Text(digit.to_owned())]);
+            section_frame(&mut strip, Vec::new());
+            assert_eq!(strip.times(), [0.0, 3.0, 5.0], "not before it is whole: {digit}");
+        }
+        let enter = |pressed| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        section_frame(&mut strip, vec![enter(true)]);
+        section_frame(&mut strip, vec![enter(false)]);
+        assert_eq!((strip.times(), strip.d.time), (vec![0.0, 3.0, 12.0], 12.0));
     }
 
     #[test]

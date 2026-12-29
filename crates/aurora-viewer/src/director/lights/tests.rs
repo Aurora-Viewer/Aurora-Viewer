@@ -805,7 +805,7 @@ fn an_unknown_type_of_light_leaves_the_rest() {
         &[light(0), spot],
         &[
             change(1.0, 1.0, &[strength(0, true, 0.5), strength(1, true, 0.5)]),
-            change(2.0, 1.0, &[tint(0, BLUE)]),
+            change(2.0, 1.0, &[tint(1, BLUE), strength(0, false, 0.5)]),
         ],
     );
     let text = serde_json::to_string(&d.track.to_file(ORIGIN)).expect("json");
@@ -815,7 +815,12 @@ fn an_unknown_type_of_light_leaves_the_rest() {
     assert_eq!(newer.matches("Laser").count() + newer.matches("Hsv").count(), 2, "{newer}");
     let file: TrackFile = serde_json::from_str(&newer).expect("json");
     let lights = Track::from_file(&file, ORIGIN, NECK).expect("track").lights;
-    assert_eq!(lights, track(&[light(0)], &[change(1.0, 1.0, &[strength(0, true, 0.5)])]));
+    // (of a change, what is said of the lights it does know stays)
+    let known = [
+        change(1.0, 1.0, &[strength(0, true, 0.5)]),
+        change(2.0, 1.0, &[strength(0, false, 0.5)]),
+    ];
+    assert_eq!(lights, track(&[light(0)], &known));
 }
 
 #[test]

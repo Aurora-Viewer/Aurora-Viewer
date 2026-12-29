@@ -199,6 +199,7 @@ pub struct LightChange {
     pub time: f64,
     /// Seconds the lights take to become what it says.
     pub fade: f32,
+    #[serde(default, deserialize_with = "read_each")]
     pub sets: Vec<LightSet>,
 }
 
@@ -693,7 +694,7 @@ impl TrackLights {
 }
 
 /// A list read from a file one by one: what cannot be read (a newer viewer's
-/// type of light) is left out, the rest is there.
+/// type of light, or of colour) is left out, the rest is there.
 fn read_each<'de, D: Deserializer<'de>, T: DeserializeOwned>(file: D) -> Result<Vec<T>, D::Error> {
     let values = Vec::<serde_json::Value>::deserialize(file)?;
     Ok(values.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
