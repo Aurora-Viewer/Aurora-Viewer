@@ -2815,6 +2815,18 @@ fn paint_problem_line(
     }
 }
 
+/// How many rows the Problems tab lists for this editor: its compiler
+/// messages plus its live findings for the shown text.
+fn problems_count(e: &Editor) -> usize {
+    let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+    e.errors.len()
+        + if e.tools.live_diagnostics.matches(shown, e.lua(), e.tools.processed) {
+            e.tools.live_diagnostics.diagnostics.len()
+        } else {
+            0
+        }
+}
+
 fn live_problem_message(diagnostic: &super::live_diagnostics::Diagnostic) -> String {
     match &diagnostic.problem {
         super::live_diagnostics::Problem::Unexpected(delimiter) => {
@@ -3216,6 +3228,17 @@ fn console_panel(
                             if ui.add(egui::Button::new(text).frame(false)).clicked() {
                                 state.problems = problems;
                             }
+                        }
+                        // The Problems count, only when there is anything
+                        // to list: plain text in the severity's colour
+                        // (red once a compiler message is among them),
+                        // never a pill. Output carries no count: a
+                        // scrollback total changes meaning with the
+                        // filter and scope, and nobody acts on it.
+                        let count = problems_count(e);
+                        if count > 0 {
+                            let severity = if e.errors.is_empty() { p.warn } else { p.danger };
+                            ui.label(RichText::new(aurora_i18n::integer(count as i64)).size(title_size).color(severity));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if bare_icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true, false, 20.0) {
@@ -6378,6 +6401,58 @@ mod tests {
         let (_, color) = path_text(&output.shapes, "state_entry()", row).expect("the function on its own line shows");
         assert_eq!(color, p.violet_light, "it is the active step");
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn problems_title_shows_the_severity_count_only_when_there_are_problems() {
+        fn find_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Color32> {
+            fn find(shape: &egui::Shape, label: &str) -> Option<egui::Color32> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => Some(t.override_text_color.unwrap_or_else(|| {
+                        t.galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|section| section.format.color)
+                            .filter(|&c| c != egui::Color32::PLACEHOLDER)
+                            .unwrap_or(t.fallback_color)
+                    })),
+                    egui::Shape::Vec(inner) => inner.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|s| find(&s.shape, label))
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut e = path_editor(
+            "CountScript",
+            "default {\n    state_entry() {\n        llSay(0, \"hi\");\n    }\n}\n",
+            aurora_net::scripts::CompileTarget::Mono,
+        );
+        assert_eq!(problems_count(&e), 0);
+        e.errors = (0..42).map(|i| format!("(2, {i}) error {i}")).collect();
+        assert_eq!(problems_count(&e), 42);
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("problems_count");
+        let size = Vec2::new(800.0, 600.0);
+        let mut output = None;
+        for _ in 0..3 {
+            let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.expect("frames");
+        assert_eq!(
+            find_text(&output.shapes, "42"),
+            Some(p.danger),
+            "the count shows in the compiler severity colour"
+        );
     }
 
     #[test]
