@@ -302,6 +302,12 @@ impl History {
             }
             Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => {
                 let (scope, _, _) = self.marker_pending.take().expect("marker pending was checked");
+                // Surface it like any other failed write (the app shows
+                // the notice even when Revisions is closed), and keep
+                // the per-scope failure for when it next opens.
+                if self.scope.as_ref() == Some(&scope) {
+                    self.write_failed = true;
+                }
                 self.clear_failed_scope = Some(scope);
                 self.clear_after_marker = false;
             }
@@ -719,12 +725,17 @@ fn revision_row(ui: &mut Ui, p: &Palette, revision: &Revision, year: i32, select
         Outcome::CompileFailed => (tr!("script-history-compile-failed"), p.warn),
         Outcome::Saved => (tr!("script-history-not-compiled"), p.muted),
     };
-    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let radius = ui.visuals().window_corner_radius;
     if selected {
         // Outlined, not filled: the solid violet stays with the primary
         // action, and the status dot keeps its colour on this row.
-        ui.painter()
-            .rect(rect, radius, p.raised, egui::Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
+        ui.painter().rect(
+            rect,
+            radius,
+            p.raised,
+            widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet)),
+            egui::StrokeKind::Inside,
+        );
     } else if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, radius, p.raised);
     }
@@ -740,18 +751,13 @@ fn revision_row(ui: &mut Ui, p: &Palette, revision: &Revision, year: i32, select
         .unwrap_or_default();
     let y = inner.center().y;
     let title = FontId::new(13.5, fonts::semibold(ui.ctx()));
+    let status_font = FontId::proportional(11.5);
+    let half_gap = widgets::two_lines_gap(ui, &title, &status_font, 17.0) / 2.0;
     let text_x = inner.left() + 12.0;
     let text_width = (inner.right() - text_x).max(0.0);
-    ui.painter().circle_filled(egui::pos2(inner.left() + 3.0, y + 9.0), 3.0, mark);
-    widgets::paint_elided(ui, &date, egui::pos2(text_x, y - 8.0), text_width, title, ink);
-    widgets::paint_elided(
-        ui,
-        status,
-        egui::pos2(text_x, y + 9.0),
-        text_width,
-        FontId::proportional(11.5),
-        detail,
-    );
+    ui.painter().circle_filled(egui::pos2(inner.left() + 3.0, y + half_gap), 3.0, mark);
+    widgets::paint_elided(ui, &date, egui::pos2(text_x, y - half_gap), text_width, title, ink);
+    widgets::paint_elided(ui, status, egui::pos2(text_x, y + half_gap), text_width, status_font, detail);
     let description = format!("{date}\n{status}");
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &description));
     response.on_hover_text(description).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -974,6 +980,9 @@ impl Preview {
                     widest_text = widest_text.max(row.show(ui, p, settings, &font, line_height, &gutter, source));
                 }
                 let bottom = (clip.top() + visible as f32 * line_height).min(clip.bottom());
+                // Same stroke as the script editor's own gutter line
+                // (ui/scripts/view.rs), deliberately not the shared
+                // divider role, so the two gutters match.
                 ui.painter()
                     .vline(divider, egui::Rangef::new(clip.top(), bottom), egui::Stroke::new(1.0, p.muted_dim));
             });
