@@ -1194,9 +1194,11 @@ eight softboxes cost: their beams, 90° and not 40°, light more of the view.
 the subject at most, and with a reach that gets there (the log gives both).
 `new-3:panel`, `new-9:panel` and `new-40:panel` put the camera that far (in metres)
 from our avatar first: the handles are larger than those of a light beside the
-avatar (`bulb:panel`), and the avatar is as brightly lit by each. `:settings`
-opens the light settings as the cog of the page does: Preferences › Graphics ›
-Light on the nearby lights, or Phototools on its Light tab over the photo mode.
+avatar (`bulb:panel`), the reach is 10 m, about 16 m and 20 m, and the avatar is
+as brightly lit from 9 m as from 40 m. `:settings` opens the light settings as
+the cog of the page does: Preferences › Graphics › Light on the nearby lights, or
+Phototools on its Light tab over the photo mode. With `AURORA_DEMO_OPTIONS=chat`,
+Preferences is open already, and comes to the front on that tab.
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`

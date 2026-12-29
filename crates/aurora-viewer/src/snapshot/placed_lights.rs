@@ -67,7 +67,7 @@ pub const HEIGHT: RangeInclusive<f32> = -89.0..=89.0;
 /// there are none.
 const AT_CAMERA: f64 = 0.9;
 /// It stays this near the subject all the same (m), when the photo is taken
-/// from afar: the farthest where a new light still lights it as from near
+/// from afar: the farthest where a new light still lights it as from 5 m
 /// ([`reach_for`], within [`REACH`]).
 const FROM_SUBJECT: f64 = 10.0;
 /// The side of the face a spot leaves (m): a small one, its beam starts at
@@ -1076,9 +1076,9 @@ mod tests {
         assert!((o.distance - 0.3).abs() < 1e-4, "{o:?}");
     }
 
-    /// The subject is lit as brightly by a new light wherever the camera is,
-    /// up to the longest reach there is: past 5 m the reach grows with the
-    /// distance. Nearer it is a new light's own.
+    /// Past 5 m, a new light's reach grows with its distance from the subject,
+    /// which is as brightly lit wherever the camera is. Nearer, the reach is a
+    /// new light's own.
     #[test]
     fn a_new_light_reaches_the_subject_from_any_camera() {
         let from = |away: f64| {

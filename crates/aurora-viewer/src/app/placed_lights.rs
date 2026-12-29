@@ -305,14 +305,15 @@ impl App {
 
     /// The settings of the lights and of their shadows, asked for from the
     /// page: Preferences' own page. Over the photo mode, which shows no
-    /// Preferences, Phototools', whose Light tab has the same rows.
+    /// Preferences, Phototools', whose Light tab has the same rows. Open
+    /// already, behind another window, it comes to the front.
     pub(super) fn light_settings(&mut self) {
         if self.photo_full_frame() {
             self.phototools_ui.show_light();
-            crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::phototools::WINDOW, &mut self.panels.phototools);
+            crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::phototools::WINDOW, &mut self.panels.phototools);
         } else {
             self.options_ui.open_lights();
-            crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+            crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
         }
     }
 
@@ -476,7 +477,7 @@ impl App {
     /// from our avatar), or no
     /// light (`none`); `panel` opens
     /// their page of the light panel or their window, `settings` the light
-    /// settings from there, `folded` with
+    /// settings from there at 780, `folded` with
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
     /// too and has them stay with our avatar. With
@@ -504,9 +505,17 @@ impl App {
         };
         match self.frame_count {
             frame if frame == camera_at => {
-                let away = asked.strip_prefix("new-").and_then(|rest| rest.split(':').next()?.parse().ok());
-                if let Some(away) = away {
-                    self.camera.demo_orbit(0.6, 0.15, Some(away), &self.settings.camera);
+                let away = asked
+                    .strip_prefix("new-")
+                    .and_then(|rest| rest.split(':').next()?.parse::<f32>().ok());
+                let Some(away) = away.filter(|away| *away > 0.0) else {
+                    return;
+                };
+                self.camera.demo_orbit(0.6, 0.15, Some(away), &self.settings.camera);
+                // (the Avatar Studio has a camera of its own, moved by steps
+                // of its wheel: `AvatarStudio::zoom`)
+                if let Some(view) = self.studio_view(1.0) {
+                    self.avatar_studio.zoom((view.eye.distance(view.target) / away).ln() / 0.15);
                 }
                 return;
             }
@@ -518,6 +527,10 @@ impl App {
                     if let Some(space) = view.stage.space(l.stays) {
                         l.aim_at(space.store(view.subject));
                     }
+                }
+                // (the page has been on screen for a while, as at a click)
+                if asked.split(':').skip(1).any(|word| word == "settings") {
+                    self.light_settings();
                 }
             }
             _ => {}
@@ -541,8 +554,7 @@ impl App {
         let (picker, folded, only) = (said("picker"), said("folded"), said("only"));
         let follow = said("follow");
         let keep = follow || said("kept");
-        let settings = said("settings");
-        let panel = picker || folded || only || settings || said("panel");
+        let panel = picker || folded || only || said("settings") || said("panel");
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -716,9 +728,6 @@ impl App {
             if let Some(light) = ui.placed.lights.first() {
                 ui.placed_texture.demo_open(light, shown);
             }
-        }
-        if settings {
-            self.light_settings();
         }
     }
 
