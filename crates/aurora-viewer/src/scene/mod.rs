@@ -1494,6 +1494,13 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
+    /// Build is open with Select invisible objects on: every pick takes
+    /// every face, invisible ones and texture holes included (`picking.rs`,
+    /// `set_pick_transparent`).
+    build_transparent: bool,
+    /// Build is open with the Grab tool, whose own click always takes every
+    /// face (`set_pick_transparent`).
+    grab_transparent: bool,
     /// The lens draws discs this frame: the lights are listed for it
     /// (`DrawLists::lens_lights`, lens_lights.rs).
     pub lens_lights: bool,
@@ -2676,6 +2683,8 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
+            build_transparent: false,
+            grab_transparent: false,
             lens_lights: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
