@@ -48,6 +48,43 @@ struct RefusedLevel {
     stamp: u32,
     at: Instant,
     space: MeshSpace,
+    /// As it was when last looked at (`RANKED`).
+    turn: Turn,
+}
+
+/// A refused level is asked for again after this long...
+const RETRY_AFTER: Duration = Duration::from_secs(8);
+/// ... and sooner when it is urgent (`Turn`).
+const URGENT_AFTER: Duration = Duration::from_secs(2);
+/// Urgent levels that may be tried in one window.
+const URGENT_SLOTS: usize = 8;
+/// Levels that the room left can hold, tried in one window: they are not
+/// refused again, and hundreds of them came back at eight a second.
+const FITTING_SLOTS: usize = 16;
+/// Levels whose turn is told again in one window, besides the first ones:
+/// it takes a dozen lookups or so for each, and thousands can wait. It is told
+/// when the card refuses a level, and seldom changes afterwards.
+const RANKED: usize = 512;
+
+/// Who has the room of a full card first, the last one here before the
+/// others. In the order of the refusals, a crowd left behind by the camera
+/// kept its heavy levels, since the light ones it asked for waited with the
+/// rest, and our clothes waited behind all of them for the room it held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    Others,
+    /// Our avatar wears it: in front of the camera most of the time.
+    Ours,
+    /// It lets a heavier level of the same mesh go, that nothing asks for.
+    MakesRoom,
+    /// Our avatar wears it, and there is room for it now.
+    OursFits,
+}
+
+impl Turn {
+    fn urgent(self) -> bool {
+        self > Turn::Others
+    }
 }
 
 const UPLOAD_CHECKS: usize = super::GEOM_FREED_PER_FRAME / 8;
@@ -57,6 +94,8 @@ pub(super) struct IdleGeometry {
     /// What objects want, including pending levels and their substitutes.
     /// Separate from GeomEntry::refs, which counts bindings and pins.
     wanted: FastMap<GeomKey, usize>,
+    /// Of these, the substitutes: drawn until what is asked for comes.
+    standing: FastMap<GeomKey, usize>,
     superseded: VecDeque<GeomKey>,
     refused: VecDeque<RefusedLevel>,
     refusals: u64,
@@ -65,6 +104,12 @@ pub(super) struct IdleGeometry {
     retry_window: Option<Instant>,
     retry_slots: usize,
     retry_cursor: usize,
+    /// One window in two goes by `Turn`, when something is urgent. The others
+    /// go on in the order of the refusals, from where the last of them stopped.
+    retry_turn: bool,
+    retry_next: Option<usize>,
+    /// Where the next levels whose turn is told again start.
+    retry_ranked: usize,
     retry_checks: usize,
     retry_deferred: u64,
     retry_released: u64,
@@ -98,6 +143,18 @@ impl IdleGeometry {
 
     pub(super) fn wanted(&self, key: &GeomKey) -> bool {
         self.wanted.contains_key(key)
+    }
+
+    /// Something asks for this level itself, not only until another comes.
+    fn asked(&self, key: &GeomKey) -> bool {
+        self.wanted.get(key) > self.standing.get(key)
+    }
+
+    /// The card refused a level since the renderer started: it can be full
+    /// whatever its readings say, and what nothing uses any more may have to
+    /// leave sooner than usual.
+    pub(super) fn refused_before(&self) -> bool {
+        self.refusals > 0
     }
 
     pub(super) fn check_unwanted(&mut self, key: GeomKey) {
@@ -175,14 +232,17 @@ impl IdleGeometry {
     /// protected levels alone exceed the budget or an upload needs room.
     /// Leave this frame's uploads alone until the journal is submitted.
     pub(super) fn pop_due(&mut self, frame: u32, pressure: u8) -> Option<(GeomKey, u32)> {
+        let full = !self.refused.is_empty();
         let (budget, normal, long, grace) = match pressure {
+            // (a card that refuses is short of memory, whatever its readings
+            // say; not at once: a camera that turns back finds them)
+            0 if full && self.adaptive_reuse => (u64::MAX, 30, 120, 4),
             0 => (u64::MAX, GEOM_KEEP_FRAMES, GEOM_KEEP_FRAMES, GEOM_KEEP_FRAMES),
             1 => (32 << 20, 120, 240, 12),
             _ => (8 << 20, 30, 120, 4),
         };
-        let full = !self.refused.is_empty();
-        let (keep, compact, repeated) = if self.adaptive_reuse && pressure > 0 {
-            if full {
+        let (keep, compact, repeated) = if self.adaptive_reuse && (pressure > 0 || full) {
+            if full && pressure > 0 {
                 (0, 0, 0)
             } else {
                 let over = self.idle > budget;
@@ -248,9 +308,32 @@ impl IdleGeometry {
         None
     }
 
+    /// `ours`: whether our avatar wears the mesh of a level.
+    fn turn(&self, key: &GeomKey, geoms: &FastMap<GeomKey, super::GeomEntry>, ours: impl Fn(&GeomKey) -> bool) -> Turn {
+        // (the heavier level of ours is held: `Scene::keep_worn_level`)
+        if ours(key) {
+            return Turn::Ours;
+        }
+        let GeomKey::Mesh { id, lod, alt } = *key else {
+            return Turn::Others;
+        };
+        let above = (lod + 1..4).flat_map(|lod| (0..=super::HIGH_BANDS).map(move |alt| (lod, alt)));
+        let finer = (0..alt).filter(|_| lod == 3).map(|alt| (3, alt));
+        let leaves = |(lod, alt)| {
+            let key = GeomKey::Mesh { id, lod, alt };
+            let held = |e: &super::GeomEntry| e.refs > 0 && matches!(e.state, super::GeomState::Ready(_));
+            geoms.get(&key).is_some_and(held) && !self.asked(&key)
+        };
+        if above.chain(finer).any(leaves) {
+            Turn::MakesRoom
+        } else {
+            Turn::Others
+        }
+    }
+
     #[cfg(test)]
     fn retry(&mut self, now: Instant) -> Option<(GeomKey, u32)> {
-        self.retry_in_room(now, &mut None, 2, &FastMap::default())
+        self.retry_in_room(now, &mut None, 2, &FastMap::default(), |_| false)
     }
 
     pub(super) fn retry_in_room(
@@ -259,8 +342,9 @@ impl IdleGeometry {
         room: &mut Option<MeshSpace>,
         pressure: u8,
         geoms: &FastMap<GeomKey, super::GeomEntry>,
+        ours: impl Fn(&GeomKey) -> bool,
     ) -> Option<(GeomKey, u32)> {
-        let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= Duration::from_secs(8);
+        let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= RETRY_AFTER;
         if !due(self.refused.front()?) {
             return None;
         }
@@ -273,22 +357,60 @@ impl IdleGeometry {
             let freed = self.released.saturating_sub(self.retry_released);
             // (with memory again, and none short, they all come back)
             let open = pressure == 0 && room.is_none();
-            self.retry_slots = 2 + if open { 30 } else { (freed / (128 << 10)).min(30) as usize };
+            // What is due comes first. Do not visit the same old failure 32
+            // times while newer ones are too young.
+            let waited = self.refused.partition_point(due);
+            let mut refused = std::mem::take(&mut self.refused);
+            let ready = &mut refused.make_contiguous()[..waited];
+            self.retry_turn = !self.retry_turn;
+            let mut urgent = 0;
+            if self.retry_turn {
+                let from = if self.retry_ranked < waited { self.retry_ranked } else { 0 };
+                self.retry_ranked = from + RANKED;
+                for level in ready.iter_mut().skip(from).take(RANKED) {
+                    level.turn = self.turn(&level.key, geoms, &ours);
+                }
+                ready.sort_by_cached_key(|level| {
+                    std::cmp::Reverse(match level.turn {
+                        Turn::Ours if room.is_none_or(|mut room| room.admit(level.space)) => Turn::OursFits,
+                        turn => turn,
+                    })
+                });
+                // (the first ones may have been told long ago)
+                for level in ready.iter_mut().take(URGENT_SLOTS) {
+                    level.turn = self.turn(&level.key, geoms, &ours);
+                }
+                urgent = ready.iter().take(URGENT_SLOTS).take_while(|level| level.turn.urgent()).count();
+            }
+            let next = self.retry_next.take().unwrap_or(self.retry_cursor);
+            if urgent > 0 {
+                self.retry_next = Some(next);
+                self.retry_cursor = 0;
+            } else {
+                // (so that nothing waits for ever behind those)
+                ready.sort_by_key(|level| level.at);
+                self.retry_cursor = next;
+            }
+            let fits = room.map_or(0, |mut room| {
+                let fitting = refused.range(..waited).filter(|level| room.admit(level.space));
+                fitting.take(FITTING_SLOTS).count()
+            });
+            let more = if open { 30 } else { (freed / (128 << 10)).min(30) as usize };
+            self.retry_slots = (2 + more.max(urgent)).max(fits);
+            self.refused = refused;
             self.retry_released = self.released;
             self.retry_window = Some(now);
-            // Tickets are appended in time order. Do not visit the
-            // same old failure 32 times while newer ones are too young.
-            self.retry_checks = self.refused.partition_point(due).min(32);
+            self.retry_checks = waited.min(32);
         }
         if self.retry_slots == 0 {
             return None;
         }
 
-        // Fast path: growth is possible again. Resume in original order.
         if let Some(room) = room {
             // Bound the search even when every waiting level is too big.
             // Keep each deadline: a smaller level may already fit and the
             // oldest must not wait eight more seconds for the next opening.
+            // (Without one, growth is possible again: all of them may try.)
             loop {
                 self.retry_checks = self.retry_checks.checked_sub(1)?;
                 if !self.refused.get(self.retry_cursor).is_some_and(due) {
@@ -314,6 +436,8 @@ impl IdleGeometry {
             self.retry_cursor = 0;
         }
         let level = self.refused.remove(self.retry_cursor)?;
+        // (the next ones move up: none is passed over, a few are told twice)
+        self.retry_ranked = self.retry_ranked.saturating_sub(1);
         self.retry_slots -= 1;
         self.changed = true;
         Some((level.key, level.stamp))
@@ -381,6 +505,26 @@ impl super::Scene {
         }
     }
 
+    /// The same for the level an object draws until the one it asks for comes.
+    pub(super) fn stand_in_changed(&mut self, old: Option<GeomKey>, new: Option<GeomKey>) {
+        self.mesh_demand_changed(old, new);
+        if old == new {
+            return;
+        }
+        let standing = &mut self.idle_geometry.standing;
+        if let Some(key) = old
+            && let Some(users) = standing.get_mut(&key)
+        {
+            *users -= 1;
+            if *users == 0 {
+                standing.remove(&key);
+            }
+        }
+        if let Some(key @ GeomKey::Mesh { .. }) = new {
+            *standing.entry(key).or_default() += 1;
+        }
+    }
+
     /// Wait until all objects have synced. A mesh may change hands, or its
     /// requested level become the substitute for another one in this frame.
     /// A teleport can drop a whole region at once. Bound the work per
@@ -428,12 +572,25 @@ impl super::Scene {
             if self.idle_geometry.refused.is_empty() {
                 self.idle_geometry.retry_released = self.idle_geometry.released;
             }
-            self.idle_geometry.refused.push_back(RefusedLevel {
-                key,
-                stamp: e.zero_since,
-                at: Instant::now(),
-                space,
-            });
+            let now = Instant::now();
+            let turn = self.idle_geometry.turn(&key, &self.geoms, |key| self.meshes.ours(key));
+            let at = if turn.urgent() {
+                now.checked_sub(RETRY_AFTER - URGENT_AFTER).unwrap_or(now)
+            } else {
+                now
+            };
+            let refused = &mut self.idle_geometry.refused;
+            let place = refused.partition_point(|level| level.at <= at);
+            refused.insert(
+                place,
+                RefusedLevel {
+                    key,
+                    stamp: self.frame,
+                    at,
+                    space,
+                    turn,
+                },
+            );
             self.meshes.level_refused(key);
             self.idle_geometry.refusals += 1;
             self.idle_geometry.changed = true;
@@ -459,6 +616,7 @@ mod tests {
             stamp,
             at,
             space: MeshSpace::default(),
+            turn: Turn::Others,
         }
     }
 
@@ -855,6 +1013,352 @@ mod tests {
         assert_eq!(std::iter::from_fn(|| idle.retry(next)).count(), 2);
     }
 
+    /// In a crowd on a full card hundreds of levels wait: our clothes do not
+    /// wait behind those of everybody else, who keep their turn.
+    #[test]
+    fn our_clothes_do_not_wait_behind_a_crowd() {
+        let mut idle = IdleGeometry::default();
+        let start = Instant::now();
+        idle.refused.extend((0..400).map(|n| ticket(key(n), 0, start)));
+        let ours = |k: &GeomKey| [key(170), key(390)].contains(k);
+        let geoms = FastMap::default();
+        let mut back = |window: u32| {
+            let now = start + RETRY_AFTER + Duration::from_millis(250) * window;
+            std::iter::from_fn(|| idle.retry_in_room(now, &mut None, 2, &geoms, ours).map(|(k, _)| k)).collect::<Vec<_>>()
+        };
+        assert_eq!(back(0), [170, 390, 0, 1].map(key));
+        assert_eq!([1, 2, 3].map(&mut back), [[2, 3], [4, 5], [6, 7]].map(|w| w.map(key).to_vec()));
+    }
+
+    /// Nor does anything wait for ever: a small level is reached behind
+    /// hundreds that are too large for what is left, half of them ours.
+    #[test]
+    fn a_small_level_is_reached_behind_a_long_queue() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let start = Instant::now();
+        for n in 0..300 {
+            scene.geom_insert(key(n), GeomState::Refused);
+            scene.geom_ref(key(n));
+            let space = MeshSpace::from_faces([(if n == 299 { 10 } else { 5000 }, 3)]);
+            let mut level = ticket(key(n), scene.geoms[&key(n)].zero_since, start);
+            level.space = space;
+            scene.idle_geometry.refused.push_back(level);
+        }
+        let ours = |k: &GeomKey| (0..150).any(|n| *k == key(n));
+        let room = MeshSpace::from_faces([(100, 100)]);
+        let mut windows = 0..20;
+        let found = windows.find_map(|window| {
+            let now = start + RETRY_AFTER + Duration::from_millis(250) * window;
+            scene.idle_geometry.retry_in_room(now, &mut Some(room), 2, &scene.geoms, ours)
+        });
+        assert_eq!(found.map(|(k, _)| k), Some(key(299)));
+    }
+
+    /// The camera has left a crowd and the room that it held is there: the
+    /// hundreds of levels refused meanwhile are back in seconds, and no more
+    /// than what fits is tried.
+    #[test]
+    fn what_fits_in_the_room_left_comes_back_fast() {
+        for (fit, seconds) in [(400, 7), (25, 1)] {
+            let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+            let start = Instant::now();
+            for n in 0..400 {
+                scene.geom_insert(key(n), GeomState::Refused);
+                scene.geom_ref(key(n));
+                let mut level = ticket(key(n), scene.geoms[&key(n)].zero_since, start);
+                level.space = MeshSpace::from_faces([(10, 3)]);
+                scene.idle_geometry.refused.push_back(level);
+            }
+            let (mut left, mut back) = (fit, 0);
+            for window in 0..seconds * 4 {
+                let now = start + RETRY_AFTER + Duration::from_millis(250) * window;
+                let mut room = Some(MeshSpace::from_faces([(left * 10, 1 << 20)]));
+                let tried =
+                    std::iter::from_fn(|| scene.idle_geometry.retry_in_room(now, &mut room, 2, &scene.geoms, |_| false)).count() as u32;
+                (left, back) = (left - tried, back + tried);
+            }
+            assert_eq!(back, fit);
+        }
+    }
+
+    /// The camera comes back to our avatar on a full card: its clothes had no
+    /// room, and are asked for again before those of the others.
+    #[test]
+    fn what_our_avatar_wears_does_not_wait_with_the_others() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let (data, _) = crate::demo::lod_repair::asset(true).unwrap();
+        let header = aurora_assets::parse_mesh_header(&data).unwrap();
+        let data = Arc::new(data);
+        let level = |n: u128| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(n),
+            lod: 3,
+            alt: 0,
+        };
+        for (n, own) in [(1, false), (2, true), (3, false)] {
+            let id = uuid::Uuid::from_u128(n);
+            scene.meshes.insert_local(id, data.clone(), header.clone(), None);
+            scene.meshes.need(id, 900.0, own);
+            scene.geom_insert(level(n), GeomState::Pending);
+            scene.geom_ref(level(n));
+            scene.refuse_mesh(level(n), Vec::new(), MeshSpace::default(), |_| unreachable!());
+        }
+        let now = Instant::now();
+        let waiting = |scene: &Scene| [1, 2, 3].map(|n| matches!(scene.geoms[&level(n)].state, GeomState::Refused));
+        scene.collect_geometry(now + Duration::from_millis(1500), None, |_| unreachable!());
+        assert_eq!(waiting(&scene), [true; 3]);
+        scene.collect_geometry(now + Duration::from_millis(2100), None, |_| unreachable!());
+        assert_eq!(waiting(&scene), [true, false, true]);
+        scene.collect_geometry(now + Duration::from_millis(7500), None, |_| unreachable!());
+        assert_eq!(waiting(&scene), [true, false, true]);
+        scene.collect_geometry(now + Duration::from_millis(8100), None, |_| unreachable!());
+        assert_eq!(waiting(&scene), [false; 3]);
+    }
+
+    /// Our jacket seen by a camera that goes away and comes back: `leave`
+    /// and `back` bind the level it draws, as a sync does.
+    struct Jacket {
+        scene: Scene,
+        idx: usize,
+    }
+
+    impl Jacket {
+        const CLOSE: GeomKey = Self::level(3, 1);
+        const LIGHT: GeomKey = Self::level(3, 3);
+        const FAR: GeomKey = Self::level(2, 0);
+
+        const fn level(lod: u8, alt: u8) -> GeomKey {
+            GeomKey::Mesh {
+                id: uuid::Uuid::from_u128(77),
+                lod,
+                alt,
+            }
+        }
+
+        fn new() -> Self {
+            let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+            scene.geom_insert(Self::CLOSE, ready(12));
+            scene.geom_insert(Self::LIGHT, ready(6));
+            scene.geom_insert(Self::FAR, ready(3));
+            let idx = scene.gpu.len();
+            scene.gpu.push(Default::default());
+            let mut jacket = Self { scene, idx };
+            jacket.draw(true, Self::CLOSE);
+            jacket
+        }
+
+        fn draw(&mut self, own: bool, key: GeomKey) {
+            let old = self.scene.gpu[self.idx].geom.replace(key);
+            self.scene.geom_ref(key);
+            self.scene.keep_worn_level(self.idx, own, old);
+            if let Some(old) = old {
+                self.scene.geom_unref(old);
+            }
+        }
+
+        fn wait(&mut self, frames: u32) {
+            for _ in 0..frames {
+                self.scene.frame += 1;
+                self.scene.collect_geometry(Instant::now(), None, |_| {});
+            }
+        }
+
+        fn still_there(&self) -> bool {
+            self.scene.geom_drawn(&Self::CLOSE)
+        }
+    }
+
+    /// The camera visits other avatars for a minute, on a card with room or
+    /// not: what we wear is still there at its return, whichever version of
+    /// its high level is asked for then. That of the others left.
+    #[test]
+    fn our_outfit_is_still_there_when_the_camera_comes_back() {
+        for (own, pressure) in [(true, 0), (true, 2), (false, 0), (false, 2)] {
+            let mut jacket = Jacket::new();
+            jacket.scene.geometry_pressure = pressure;
+            // (through a lighter version of the same level first)
+            for key in [Jacket::LIGHT, Jacket::FAR, Jacket::FAR] {
+                jacket.draw(own, key);
+            }
+            jacket.wait(3600);
+            assert_eq!(jacket.still_there(), own, "ours: {own}, pressure {pressure}");
+            for wanted in [Jacket::level(3, 0), Jacket::level(3, 2)] {
+                for state in [GeomState::Pending, GeomState::Refused] {
+                    jacket.scene.geom_insert(wanted, state);
+                    let shown = jacket.scene.stand_in(wanted, Some(Jacket::FAR));
+                    assert_eq!(shown.filter(|k| *k == Jacket::CLOSE).is_some(), own);
+                }
+            }
+        }
+    }
+
+    /// Back by degrees, it takes the version it had rather than wait for the
+    /// one in between, and never one coarser than what it draws.
+    #[test]
+    fn the_version_kept_shows_as_soon_as_the_camera_is_nearer() {
+        let mut jacket = Jacket::new();
+        let wanted = Jacket::level(3, 2);
+        jacket.scene.geom_insert(wanted, GeomState::Refused);
+        let shown = |drawn| jacket.scene.stand_in(wanted, Some(drawn));
+        assert_eq!(shown(Jacket::FAR), Some(Jacket::CLOSE));
+        assert_eq!(shown(Jacket::LIGHT), Some(Jacket::CLOSE));
+        assert_eq!(shown(Jacket::CLOSE), Some(Jacket::CLOSE));
+        jacket.scene.geoms.remove(&Jacket::CLOSE);
+        let shown = |drawn| jacket.scene.stand_in(wanted, Some(drawn));
+        assert_eq!([Jacket::FAR, Jacket::LIGHT].map(shown), [Some(Jacket::LIGHT); 2]);
+    }
+
+    /// Kept while it is worn, and only while a coarser level is drawn.
+    #[test]
+    fn what_we_take_off_leaves_the_card() {
+        let mut jacket = Jacket::new();
+        jacket.draw(true, Jacket::FAR);
+        assert_eq!(jacket.scene.gpu[jacket.idx].kept_geom, Some(Jacket::CLOSE));
+        jacket.draw(true, Jacket::CLOSE);
+        assert_eq!(jacket.scene.gpu[jacket.idx].kept_geom, None);
+        assert_eq!(jacket.scene.geoms[&Jacket::CLOSE].refs, 1);
+        jacket.draw(true, Jacket::FAR);
+        jacket.scene.keep_worn_level(jacket.idx, false, None);
+        assert_eq!(jacket.scene.gpu[jacket.idx].kept_geom, None);
+        jacket.wait(GEOM_KEEP_FRAMES + 2);
+        assert!(!jacket.still_there());
+    }
+
+    /// Whatever the readings of the card say, a refusal means that it is
+    /// full: as long as a level waits for room, what nothing draws any more
+    /// leaves within a second or two, not ten.
+    #[test]
+    fn a_card_that_refuses_gets_the_unused_levels_back_soon() {
+        let hair = GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(78),
+            lod: 3,
+            alt: 0,
+        };
+        for (refused, waits, frames) in [(false, false, GEOM_KEEP_FRAMES), (true, false, GEOM_KEEP_FRAMES), (true, true, 75)] {
+            let mut jacket = Jacket::new();
+            jacket.scene.idle_geometry.adaptive_reuse = true;
+            if refused {
+                jacket.scene.geom_insert(hair, GeomState::Pending);
+                jacket.scene.geom_ref(hair);
+                jacket.scene.refuse_mesh(hair, Vec::new(), MeshSpace::default(), |_| unreachable!());
+            }
+            if !waits {
+                jacket.scene.idle_geometry.refused.clear();
+            }
+            jacket.draw(false, Jacket::FAR);
+            jacket.wait(frames);
+            assert!(jacket.still_there(), "refused: {refused}, waits: {waits}");
+            jacket.wait(1);
+            assert!(!jacket.still_there(), "refused: {refused}, waits: {waits}");
+        }
+    }
+
+    /// A camera back from a crowd, on a full card: the heavy jackets of the
+    /// crowd hold the room that ours needs. The light ones it asks for now
+    /// come first, for the heavy ones to go.
+    #[test]
+    fn what_lets_a_heavier_level_go_comes_first() {
+        let mut jacket = Jacket::new();
+        jacket.scene.geoms.get_mut(&Jacket::FAR).unwrap().state = GeomState::Refused;
+        let turn = |scene: &Scene, key, ours: bool| scene.idle_geometry.turn(&key, &scene.geoms, |_| ours);
+        assert!(Turn::OursFits > Turn::MakesRoom && Turn::MakesRoom > Turn::Ours && Turn::Ours > Turn::Others);
+        for wanted in [Jacket::FAR, Jacket::LIGHT] {
+            // before the heavy one is told to stand in for it, and after
+            for shown in [None, Some(Jacket::CLOSE)] {
+                jacket.scene.update_mesh_demand(jacket.idx, Some(wanted), shown);
+                assert_eq!(turn(&jacket.scene, wanted, false), Turn::MakesRoom);
+                assert_eq!(turn(&jacket.scene, wanted, true), Turn::Ours);
+            }
+        }
+        // somebody else still wants the heavy one: it stays
+        jacket.scene.gpu.push(Default::default());
+        jacket.scene.update_mesh_demand(jacket.idx + 1, Some(Jacket::CLOSE), None);
+        assert_eq!(turn(&jacket.scene, Jacket::FAR, false), Turn::Others);
+        // nor does the light one of a mesh that shows nothing yet
+        jacket.scene.update_mesh_demand(jacket.idx + 1, None, None);
+        assert_eq!(turn(&jacket.scene, Jacket::FAR, false), Turn::MakesRoom);
+        jacket.scene.geom_unref(Jacket::CLOSE);
+        assert_eq!(turn(&jacket.scene, Jacket::FAR, false), Turn::Others);
+    }
+
+    /// The camera is back from a crowd, on a card that has room for four more
+    /// heavy levels: 300 of them, that nobody asks for any more, hold it
+    /// until the light ones that replace them come, and 40 pieces of our
+    /// outfit wait. Tells how many still do after `seconds`.
+    fn ours_waiting_after(seconds: u32) -> usize {
+        const HEAVY: u32 = 3_000;
+        const LIGHT: u32 = 700;
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        scene.geometry_pressure = 2;
+        scene.idle_geometry.adaptive_reuse = true;
+        let (data, _) = crate::demo::lod_repair::asset(true).unwrap();
+        let header = aurora_assets::parse_mesh_header(&data).unwrap();
+        let data = Arc::new(data);
+        let level = |n: usize, heavy: bool| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(n as u128),
+            lod: if heavy { 3 } else { 2 },
+            alt: 0,
+        };
+        let ours = |n: usize| n % 8 == 7 && n < 320;
+        let first = scene.gpu.len();
+        for n in 0..340 {
+            let id = uuid::Uuid::from_u128(n as u128);
+            scene.meshes.insert_local(id, data.clone(), header.clone(), None);
+            scene.meshes.need(id, 40.0, ours(n));
+            let drawn = level(n, !ours(n));
+            scene.geom_insert(drawn, ready(if ours(n) { LIGHT } else { HEAVY }));
+            scene.geom_ref(drawn);
+            scene.gpu.push(super::super::ObjGpu {
+                geom: Some(drawn),
+                ..Default::default()
+            });
+            scene.update_mesh_demand(first + n, Some(level(n, ours(n))), None);
+        }
+        let (start, mut room) = (Instant::now(), 4 * HEAVY);
+        for frame in 0..seconds * 60 {
+            let now = start + Duration::from_millis(1000) * frame / 60;
+            scene.frame += 1;
+            for n in 0..340 {
+                let (wanted, drawn) = (level(n, ours(n)), scene.gpu[first + n].geom.unwrap());
+                if drawn == wanted || scene.geoms.contains_key(&wanted) {
+                    continue;
+                }
+                let need = if ours(n) { HEAVY } else { LIGHT };
+                scene.geom_insert(wanted, GeomState::Pending);
+                scene.update_mesh_demand(first + n, Some(wanted), None);
+                if need <= room {
+                    room -= need;
+                    scene.geom_pending -= 1;
+                    scene.geoms.get_mut(&wanted).unwrap().state = ready(need);
+                    scene.gpu[first + n].geom = Some(wanted);
+                    scene.geom_ref(wanted);
+                    scene.geom_unref(drawn);
+                    scene.update_mesh_demand(first + n, Some(wanted), None);
+                    continue;
+                }
+                let real = Instant::now();
+                scene.refuse_mesh(wanted, Vec::new(), MeshSpace::from_faces([(need, 3)]), |_| unreachable!());
+                scene.update_mesh_demand(first + n, Some(wanted), Some(drawn));
+                // (refused at the time of this test's clock)
+                let refused = &mut scene.idle_geometry.refused;
+                let place = refused.iter().position(|l| l.key == wanted).unwrap();
+                let mut level = refused.remove(place).unwrap();
+                level.at = now - real.saturating_duration_since(level.at);
+                let place = refused.partition_point(|l| l.at <= level.at);
+                refused.insert(place, level);
+            }
+            let free = MeshSpace::from_faces([(room, 1 << 20)]);
+            scene.collect_geometry(now, Some(free), |face| room += face.vertex_count);
+        }
+        (0..340)
+            .filter(|&n| ours(n) && scene.gpu[first + n].geom != Some(level(n, true)))
+            .count()
+    }
+
+    #[test]
+    fn a_crowd_left_behind_gives_its_room_to_our_outfit() {
+        assert_eq!(ours_waiting_after(6), 0);
+    }
+
     #[test]
     fn blocked_levels_keep_their_deadlines_while_a_smaller_mesh_can_retry() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
@@ -916,16 +1420,94 @@ mod tests {
         idle.refused.extend((2..40).map(|i| ticket(key(i), 0, due)));
         let mut full = Some(MeshSpace::default());
         for _ in 0..5 {
-            assert_eq!(idle.retry_in_room(due, &mut full, 2, &geoms), None);
+            assert_eq!(idle.retry_in_room(due, &mut full, 2, &geoms, |_| false), None);
         }
         assert_eq!(idle.retry_deferred, 1);
-        assert_eq!(idle.retry_in_room(due + Duration::from_millis(250), &mut full, 2, &geoms), None);
+        assert_eq!(
+            idle.retry_in_room(due + Duration::from_millis(250), &mut full, 2, &geoms, |_| false),
+            None
+        );
         assert_eq!(idle.retry_deferred, 2);
         let mut free = Some(MeshSpace::from_faces([(23, 4)]));
         assert_eq!(
-            idle.retry_in_room(due + Duration::from_millis(500), &mut free, 2, &geoms),
+            idle.retry_in_room(due + Duration::from_millis(500), &mut free, 2, &geoms, |_| false),
             Some((key(1), 0))
         );
+    }
+
+    /// `count` levels too big for the room left, in the order of their keys.
+    /// Nothing asks for the first `stale` ones any more: they leave the queue.
+    fn long_queue(count: usize, stale: u64, start: Instant) -> (IdleGeometry, FastMap<GeomKey, super::super::GeomEntry>) {
+        let mut idle = IdleGeometry::default();
+        let mut geoms = FastMap::default();
+        for n in 0..count as u64 {
+            idle.refused.push_back(RefusedLevel {
+                space: MeshSpace::from_faces([(900, 3)]),
+                ..ticket(key(n), 5, start + Duration::from_micros(n))
+            });
+            geoms.insert(
+                key(n),
+                super::super::GeomEntry {
+                    state: GeomState::Refused,
+                    refs: u32::from(n >= stale),
+                    zero_since: 5,
+                },
+            );
+        }
+        (idle, geoms)
+    }
+
+    /// Thousands of levels wait in a crowd: a window tells the turn of some of
+    /// them only, and comes to all of them in the next ones.
+    #[test]
+    fn a_long_queue_is_ranked_a_part_at_a_time() {
+        let start = Instant::now();
+        let count = 4 * RANKED;
+        let (mut idle, geoms) = long_queue(count, 0, start);
+        // (put on once refused, so that its turn is not known: the last one)
+        let ours = key(count as u64 - 1);
+        let mut found = None;
+        for window in 0..8u32 {
+            let looked = std::cell::Cell::new(0);
+            let is_ours = |key: &GeomKey| {
+                looked.set(looked.get() + 1);
+                *key == ours
+            };
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            idle.retry_in_room(now, &mut Some(MeshSpace::default()), 2, &geoms, is_ours);
+            assert!(looked.get() <= RANKED + URGENT_SLOTS, "window {window}: {}", looked.get());
+            if idle.refused[0].key == ours {
+                found = found.or(Some(window));
+            }
+        }
+        assert_eq!(found, Some(6), "the fourth window that ranks");
+        // taken off since: it does not hold its place
+        for window in 8..16u32 {
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            idle.retry_in_room(now, &mut Some(MeshSpace::default()), 2, &geoms, |_| false);
+        }
+        assert_eq!(idle.refused[0].key, key(0));
+        assert!(idle.refused.iter().all(|level| level.turn == Turn::Others));
+    }
+
+    /// The levels that leave the queue move the next ones up: the ranking
+    /// goes on from where it stopped, and passes none of them over.
+    #[test]
+    fn what_leaves_a_long_queue_hides_no_level_from_the_ranking() {
+        let start = Instant::now();
+        let (mut idle, geoms) = long_queue(3 * RANKED, 2, start);
+        // the first one that the first window does not come to
+        let ours = key(RANKED as u64);
+        let mut left = 0;
+        for window in 0..3u32 {
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            let mut full = Some(MeshSpace::default());
+            while idle.retry_in_room(now, &mut full, 2, &geoms, |key| *key == ours).is_some() {
+                left += 1;
+            }
+        }
+        assert_eq!(left, 2);
+        assert_eq!(idle.refused[0].key, ours, "found by the second window that ranks");
     }
 
     #[test]
@@ -940,6 +1522,7 @@ mod tests {
                 stamp: 5,
                 at: start,
                 space: MeshSpace::from_faces([(900, 3)]),
+                turn: Turn::Others,
             });
             geoms.insert(
                 key,
@@ -953,13 +1536,13 @@ mod tests {
         let mut full = Some(MeshSpace::default());
         let due = start + Duration::from_secs(8);
         for _ in 0..100 {
-            assert!(idle.retry_in_room(due, &mut full, 2, &geoms).is_none());
+            assert!(idle.retry_in_room(due, &mut full, 2, &geoms, |_| false).is_none());
         }
         assert_eq!(idle.retry_deferred, 32);
         let later = due + Duration::from_millis(250);
         // An outdated ticket, followed by a level with no more users.
         for n in [49, 50] {
-            assert_eq!(idle.retry_in_room(later, &mut full, 2, &geoms), Some((key(n), 5)));
+            assert_eq!(idle.retry_in_room(later, &mut full, 2, &geoms, |_| false), Some((key(n), 5)));
         }
         assert_eq!(idle.refused.len(), 68);
         assert_eq!(idle.retry(later + Duration::from_millis(250)), Some((key(0), 5)));
@@ -969,7 +1552,10 @@ mod tests {
     fn what_was_refused_while_nothing_is_short_soon_comes_back() {
         let mut idle = IdleGeometry::default();
         let start = Instant::now();
-        idle.refused.extend((0..70).map(|n| ticket(key(n), 0, start)));
+        idle.refused.extend((0..70).map(|n| RefusedLevel {
+            space: MeshSpace::from_faces([(3, 3)]),
+            ..ticket(key(n), 0, start)
+        }));
         let mut full = Some(MeshSpace::default());
         for (window, room, pressure, back) in [
             (0, &mut full, 0, 2),
@@ -978,7 +1564,7 @@ mod tests {
             (3, &mut None, 0, 32),
         ] {
             let now = start + Duration::from_secs(8) + Duration::from_millis(250) * window;
-            let come = (0..100).filter(|_| idle.retry_in_room(now, room, pressure, &FastMap::default()).is_some());
+            let come = (0..100).filter(|_| idle.retry_in_room(now, room, pressure, &FastMap::default(), |_| false).is_some());
             assert_eq!(come.count(), back, "in window {window}");
         }
         assert_eq!(idle.refused.len(), 2);

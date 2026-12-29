@@ -18533,6 +18533,11 @@ impl App {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             self.camera.snap();
         }
+        // away from our avatar and back: AURORA_DEMO_ARRIVAL=…,away=
+        if let Some((eye, target)) = self.arrival_demo.as_ref().and_then(|demo| demo.view(&self.world)) {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
         // the turn of AURORA_DEMO_NEON_ROOM=lamps
         if self.demo
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
