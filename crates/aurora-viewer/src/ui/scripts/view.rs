@@ -941,22 +941,38 @@ pub(super) fn body(
         e.tools.live_diagnostics.update(shown, lua, e.tools.processed, &ctx);
     }
     // The source frame paints after the tabs. Erase only its top stroke
-    // inside the visible selected tab, leaving both tab side strokes intact.
-    let seam_rect = if right_active {
+    // inside the visible selected tab, leaving both tab side strokes
+    // intact: each pane's own selected tab, when split wide (the other
+    // pane's source rect is None while it is not drawn, which skips it).
+    let left_rect = if right_active {
         other.as_ref().and_then(|o| o.tools.source_rect)
     } else {
         e.tools.source_rect
     };
-    if !tabs.is_empty()
-        && drag.is_none()
-        && let (Some(target), Some(view), Some(source)) = (selected, tabs_state.viewport, seam_rect)
-        && let Some(tab) = tabs_state.rects.get(target)
-    {
-        let left = (tab.left() + 1.0).max(view.left()).max(source.left() + 1.0);
-        let right = (tab.right() - 1.0).min(view.right()).min(source.right() - 1.0);
-        if right > left {
-            let seam = egui::Rect::from_min_max(egui::pos2(left, source.top() - 1.0), egui::pos2(right, source.top() + 1.0));
-            ui.painter().rect_filled(seam, 0.0, panel_fill);
+    let right_rect = if right_active {
+        e.tools.source_rect
+    } else {
+        other.as_ref().and_then(|o| o.tools.source_rect)
+    };
+    if !tabs.is_empty() && drag.is_none() {
+        let paint_seam = |view: egui::Rect, source: egui::Rect, tab: egui::Rect| {
+            let left = (tab.left() + 1.0).max(view.left()).max(source.left() + 1.0);
+            let right = (tab.right() - 1.0).min(view.right()).min(source.right() - 1.0);
+            if right > left {
+                let seam = egui::Rect::from_min_max(egui::pos2(left, source.top() - 1.0), egui::pos2(right, source.top() + 1.0));
+                ui.painter().rect_filled(seam, 0.0, panel_fill);
+            }
+        };
+        if let (Some(target), Some(view), Some(source)) = (selected, tabs_state.viewport, left_rect)
+            && let Some(tab) = tabs_state.rects.get(target)
+        {
+            paint_seam(view, source, *tab);
+        }
+        if let (Some(split), Some(source)) = (split.as_ref(), right_rect)
+            && let Some(view) = split.tabs_state.viewport
+            && let Some(tab) = split.tabs_state.rects.get(&split.right)
+        {
+            paint_seam(view, source, *tab);
         }
     }
     ui.spacing_mut().item_spacing.y = spacing_y;
@@ -1564,14 +1580,20 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         let (active_fill, active_color) = bar_control_colors(p, true, active, resp.hovered());
         let color = if active { active_color } else { color };
         // The active step's face reaches back to the centre of the
-        // chevron before it, so the selection reads as one tab joined
-        // to that chevron (the chevron is redrawn over the fill below).
+        // chevron before it and forward to the view switch, so the
+        // selection reads as one tab joined to that chevron with no
+        // blank stretch after it (the chevron is redrawn over the
+        // fill below).
         let mut face = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
         );
         if active && at > 0 {
             face.min.x -= PATH_SEP_W / 2.0;
+        }
+        if active {
+            let switch_left = row.right() - edge_pad - right_w;
+            face.max.x = face.max.x.max(switch_left);
         }
         painter.rect_filled(face, 0.0, active_fill.unwrap_or_else(|| p.raised.gamma_multiply(0.24)));
         if active && at > 0 {

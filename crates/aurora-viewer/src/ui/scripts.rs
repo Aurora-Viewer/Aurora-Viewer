@@ -1004,6 +1004,27 @@ impl Editors {
             self.windows[d.from_window].tabs_state.bar_rect
         };
         let torn_now = origin_bar.is_some_and(|r| pointer.y < r.top() - 4.0 || pointer.y > r.bottom() + 4.0);
+        // Over the other pane's own bar (both panes drawn, so both
+        // rects are this frame's): the tab takes that pane.
+        {
+            let (left_rect, right_rect) = self.pane_rects(d.from_window);
+            if left_rect.is_some() && right_rect.is_some() {
+                let over_right_bar = self.windows[d.from_window]
+                    .split
+                    .as_ref()
+                    .and_then(|s| s.tabs_state.bar_rect)
+                    .is_some_and(|r| r.contains(pointer));
+                let over_left_bar = self.windows[d.from_window].tabs_state.bar_rect.is_some_and(|r| r.contains(pointer));
+                if !d.from_right && over_right_bar {
+                    self.load_into_right_pane(d.from_window, d.target);
+                    return;
+                }
+                if d.from_right && over_left_bar {
+                    self.load_into_left_pane(d.from_window, d.target);
+                    return;
+                }
+            }
+        }
         if !torn_now {
             // Never left the bar vertically: a reorder in place,
             // wherever horizontally it was let go.
@@ -6392,6 +6413,42 @@ print(\"bye\")"
             editors.windows[0].split.as_ref().expect("split").right,
             gamma,
             "the right pane is untouched"
+        );
+    }
+
+    #[test]
+    fn dropping_a_tab_on_the_other_panes_bar_loads_it_there() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(211);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(212),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(213),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Carry Gamma from the left bar onto the right bar, over Gamma.
+        let drop = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&gamma].center();
+        drag_tab_to(&ctx, &mut editors, &mut settings, gamma, drop);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].tabs, [alpha, beta, gamma], "the drop loaded, not reordered");
+        // Pressing Gamma loaded it into the left pane first (as any tab
+        // press does), so the drop on the right bar swaps it with Beta.
+        assert_eq!(editors.windows[0].selected, Some(beta), "Beta took the left pane by the swap");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").right,
+            gamma,
+            "Gamma took the right pane"
         );
     }
 
