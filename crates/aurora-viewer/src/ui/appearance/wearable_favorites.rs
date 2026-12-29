@@ -30,7 +30,10 @@
 use super::{Action, AppearanceUi, items, selection};
 use crate::{
     theme::Palette,
-    ui::{icons, inventory, menu, widgets, widgets::reorder},
+    ui::{
+        icons, inventory, menu,
+        widgets::{self, ChoiceList as _, reorder},
+    },
     world::{World, inventory::Inventory, wearable_favorites as model},
 };
 use aurora_net::inventory::{InvItem, operations::Mutation};
@@ -293,12 +296,12 @@ fn folder_bar(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Appearan
             egui::ComboBox::from_id_salt("wearable_favorites_folder")
                 .width(width)
                 .selected_text(current)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(fav.shown.is_none(), all).clicked() {
+                .show_choices(ui, |ui| {
+                    if widgets::choice_label(ui, fav.shown.is_none(), all).clicked() {
                         fav.shown = None;
                     }
                     for (id, name) in folders {
-                        if ui.selectable_label(fav.shown == Some(*id), name).clicked() {
+                        if widgets::choice_label(ui, fav.shown == Some(*id), name).clicked() {
                             fav.shown = Some(*id);
                         }
                     }

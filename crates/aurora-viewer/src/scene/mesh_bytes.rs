@@ -24,10 +24,12 @@
 //! parts, then each part as its start, its length and its bytes (little
 //! endian). Firestorm writes the blocks at their offsets in a sparse file
 //! with flags for those present; one file of parts does the same without
-//! holes.
+//! holes. That was before the pack of meshes, which keeps each part as it comes
+//! (`mesh_pack.rs`): such files are still read, and written for what the pack
+//! does not take, or when there is none.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use aurora_assets::{AssetError, MeshFace};
 
@@ -44,6 +46,36 @@ pub struct MeshBytes {
     whole: bool,
 }
 
+/// Some bytes of an asset, from `start` on, in the reply that brought them.
+#[derive(Clone)]
+pub(super) struct Piece {
+    pub start: usize,
+    part: Arc<Vec<u8>>,
+    range: std::ops::Range<usize>,
+}
+
+impl AsRef<[u8]> for Piece {
+    fn as_ref(&self) -> &[u8] {
+        &self.part[self.range.clone()]
+    }
+}
+
+impl Piece {
+    /// The bytes of all of them, one after the other: those of a single one stay
+    /// where they are.
+    pub(super) fn together(pieces: &[Piece]) -> Piece {
+        if let [piece] = pieces {
+            return piece.clone();
+        }
+        let bytes = pieces.iter().map(AsRef::as_ref).collect::<Vec<_>>().concat();
+        Piece {
+            start: 0,
+            range: 0..bytes.len(),
+            part: Arc::new(bytes),
+        }
+    }
+}
+
 /// A block and the reply that holds it. Keeping the reply identifiable
 /// lets the LOD reader reuse bytes when a second job needs the same block.
 pub(super) struct MeshBlock<'a> {
@@ -56,8 +88,9 @@ impl MeshBlock<'_> {
         self.range.len() <= 64 * 1024
     }
 
-    pub(super) fn decode_each(&self, each: &mut dyn FnMut(&MeshFace)) -> Result<Option<Vec<MeshFace>>, AssetError> {
-        aurora_assets::mesh::decode_mesh_lod_each(self.part, self.range.clone(), 128 * 1024, each)
+    /// `most`: a level of more bytes, once inflated, comes back whole.
+    pub(super) fn decode_each(&self, most: usize, each: &mut dyn FnMut(&MeshFace)) -> Result<Option<Vec<MeshFace>>, AssetError> {
+        aurora_assets::mesh::decode_mesh_lod_each(self.part, self.range.clone(), most, each)
     }
 
     pub(super) fn decode_lod(&self) -> Result<Vec<MeshFace>, AssetError> {
@@ -84,6 +117,62 @@ impl MeshBytes {
     /// Bytes held, overlaps counted twice.
     pub fn held(&self) -> usize {
         self.parts.iter().map(|(_, p)| p.len()).sum()
+    }
+
+    /// Each part, with its start in the asset.
+    pub(super) fn parts(&self) -> impl Iterator<Item = (usize, &[u8])> {
+        self.parts.iter().map(|(start, part)| (*start, part.as_slice()))
+    }
+
+    /// What is held beside the ranges `(start, length)` of the asset that are
+    /// `known`: each byte once, in as many pieces as it takes.
+    pub(super) fn beyond(&self, known: impl IntoIterator<Item = (usize, usize)>) -> Vec<Piece> {
+        let ends = |(start, len): (usize, usize)| (start, start.saturating_add(len));
+        let mut known: Vec<_> = known.into_iter().map(ends).collect();
+        let mut pieces = Vec::new();
+        for (start, part) in &self.parts {
+            let (mut at, end) = (*start, start + part.len());
+            known.sort_unstable();
+            // (a last one, of nothing, for what follows them all)
+            for &(from, to) in known.iter().chain([&(end, end)]) {
+                let upto = from.min(end);
+                if at < upto {
+                    pieces.push(Piece {
+                        start: at,
+                        part: part.clone(),
+                        range: at - start..upto - start,
+                    });
+                }
+                at = at.max(to);
+            }
+            known.push((*start, end));
+        }
+        pieces
+    }
+
+    /// What these pieces of an asset are together, each of them `(start,
+    /// bytes)`. Those that touch or overlap make one part: a block is read from
+    /// one part alone, and may have come in two pieces.
+    pub(super) fn joined(mut pieces: Vec<(usize, &[u8])>) -> Self {
+        pieces.retain(|(_, piece)| !piece.is_empty());
+        pieces.sort_unstable_by_key(|(start, _)| *start);
+        let mut bytes = Self::default();
+        let mut rest = &pieces[..];
+        while let Some(&(start, _)) = rest.first() {
+            let (mut end, mut count) = (start, 0);
+            while let Some((from, piece)) = rest.get(count).filter(|(from, _)| *from <= end) {
+                (end, count) = (end.max(from + piece.len()), count + 1);
+            }
+            let (touching, after) = rest.split_at(count);
+            let mut part = Vec::with_capacity(end - start);
+            for (from, piece) in touching {
+                // (an asset never changes: what two of them have is the same)
+                part.extend_from_slice(piece.get(start + part.len() - from..).unwrap_or_default());
+            }
+            bytes.parts.push((start, Arc::new(part)));
+            rest = after;
+        }
+        bytes
     }
 
     /// A queued snapshot keeps the underlying allocations alive, even
@@ -196,15 +285,7 @@ impl MeshBytes {
     /// write by those of an earlier one finishing after it, the writes being
     /// jobs). Nothing is written when the file already holds it all.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        // Guard the entire read/merge/publish for one asset. A fixed
-        // number of locks lets unrelated files progress without keeping
-        // a lock table that grows with the cache.
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        static WRITING: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
-        let mut hash = DefaultHasher::new();
-        path.file_name().hash(&mut hash);
-        let lock = &WRITING[hash.finish() as usize % WRITING.len()];
-        let _one = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one = one_writer(path);
         let Some(mut held) = crate::cache::read(path).ok().and_then(MeshBytes::decode) else {
             return self.write(path);
         };
@@ -282,6 +363,18 @@ impl MeshBytes {
         }
         (at == file.len() && !bytes.is_empty()).then_some(bytes)
     }
+}
+
+/// Guards the entire read/merge/publish for one asset, whose file is `path`. A
+/// fixed number of locks lets unrelated assets progress without keeping a lock
+/// table that grows with the cache.
+pub(super) fn one_writer(path: &Path) -> MutexGuard<'static, ()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static WRITING: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+    let mut hash = DefaultHasher::new();
+    path.file_name().hash(&mut hash);
+    let lock = &WRITING[hash.finish() as usize % WRITING.len()];
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Byte ranges to download for `blocks` (start, length) that are not held,
@@ -371,6 +464,66 @@ mod tests {
         b.add(0, part(0, 1000));
         assert_eq!(b.parts.len(), 1);
         assert_eq!(b.held(), 1000);
+    }
+
+    /// Whatever is held and whatever is known, on a small asset: the pieces are
+    /// what is held and not known, each byte once, and together they are as one
+    /// had come after the other.
+    #[test]
+    fn what_is_not_known_comes_in_pieces_that_join_again() {
+        const SIDE: usize = 24;
+        let asset = part(5, SIDE);
+        let mut random = 7u64;
+        let mut range = || {
+            let mut below = |n: usize| {
+                random = random.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                (random >> 33) as usize % n
+            };
+            let start = below(SIDE);
+            (start, below(SIDE - start) + 1)
+        };
+        let marked = |ranges: &[(usize, usize)]| {
+            let mut marks = [false; SIDE];
+            for &(start, len) in ranges {
+                marks[start..start + len].fill(true);
+            }
+            marks
+        };
+        for turn in 0..2000 {
+            let (held, known): (Vec<_>, Vec<_>) = ((0..turn % 5).map(|_| range()).collect(), (0..turn % 4).map(|_| range()).collect());
+            let mut bytes = MeshBytes::default();
+            for &(start, len) in &held {
+                bytes.add(start, Arc::new(asset[start..start + len].to_vec()));
+            }
+            let pieces = bytes.beyond(known.iter().copied());
+            let mut seen = [false; SIDE];
+            for piece in &pieces {
+                assert!(!piece.as_ref().is_empty());
+                assert_eq!(piece.as_ref(), &asset[piece.start..][..piece.as_ref().len()]);
+                for mark in &mut seen[piece.start..][..piece.as_ref().len()] {
+                    assert!(!std::mem::replace(mark, true), "twice the same byte");
+                }
+            }
+            let (all, before) = (marked(&held), marked(&known));
+            let new: Vec<_> = all.iter().zip(before).map(|(&held, known)| held && !known).collect();
+            assert_eq!(seen[..], new[..], "{held:?}, {known:?}");
+            // with what was known, in one part wherever there is no hole
+            let slices = pieces.iter().map(|piece| (piece.start, piece.as_ref()));
+            let joined = MeshBytes::joined(
+                slices
+                    .chain(known.iter().map(|&(start, len)| (start, &asset[start..start + len])))
+                    .collect(),
+            );
+            for start in 0..SIDE {
+                for end in start + 1..=SIDE {
+                    let there = (start..end).all(|at| all[at] || before[at]);
+                    let block = joined.section((start, end - start));
+                    assert_eq!(block, there.then(|| &asset[start..end]), "{held:?}, {known:?}");
+                }
+            }
+        }
+        let whole = MeshBytes::whole(asset.clone()).beyond([]);
+        assert!(whole.len() == 1 && Arc::ptr_eq(&whole[0].part, &asset));
     }
 
     #[test]

@@ -68,6 +68,22 @@ pub fn measure_rows_per_frame(n: Option<usize>) {
     ROWS_PER_FRAME.with(|r| r.set(n));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The moment it is, in place of the clock: a day that begins.
+    static NOW: std::cell::Cell<Option<std::time::SystemTime>> = const { std::cell::Cell::new(None) };
+}
+
+/// The day it is on the grid: a conversation that begins with it shows no
+/// date at its top.
+fn today() -> Slt {
+    #[cfg(test)]
+    if let Some(now) = NOW.get() {
+        return Slt::of(now);
+    }
+    Slt::of(std::time::SystemTime::now())
+}
+
 /// The frame measured enough rows out of sight: `rows` since `started`.
 fn budget_spent(started: Instant, rows: usize) -> bool {
     #[cfg(test)]
@@ -93,20 +109,26 @@ pub struct Look {
 }
 
 /// How the rows of a conversation are drawn, for their grouping and their
-/// heights: the window of tabs (bubbles, Firestorm's lines), or Aurora's
+/// heights: the window of tabs (bubbles, Firestorm's lines with their
+/// header strips, or its plain text lines, `ui/chat/plain.rs`), or Aurora's
 /// workspace with its messages grouped by author (`ui/chat/thread.rs`),
 /// roomy or compact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     #[default]
     Classic,
+    /// With or without the times, which change where the lines wrap (and
+    /// so the heights kept).
+    Plain {
+        times: bool,
+    },
     Aurora,
     Compact,
 }
 
 impl Layout {
     pub fn workspace(self) -> bool {
-        self != Layout::Classic
+        matches!(self, Layout::Aurora | Layout::Compact)
     }
 }
 
@@ -374,8 +396,15 @@ impl<'a> Grouping<'a> {
             self.prev = None;
             return look;
         }
+        if matches!(self.layout, Layout::Plain { .. }) {
+            // every plain text line names its sender: none opens a group
+            // (FSChatHistory::appendMessage writes the name on each line
+            // with PlainTextChatHistory)
+            self.prev = Some(line);
+            return look;
+        }
         let (gap, emotes_alone) = match self.layout {
-            Layout::Classic => (GROUP_SECONDS, false),
+            Layout::Classic | Layout::Plain { .. } => (GROUP_SECONDS, false),
             // Compact names the sender on every row, so an emote there already
             // reads as part of the run: grouping it would only drop a 2 px gap.
             Layout::Aurora => (WORKSPACE_GROUP_SECONDS, !self.group_emotes),
@@ -569,7 +598,7 @@ impl View {
     /// Bring the rows up to date with the conversation. True when the set
     /// of rows matching the find text may have changed.
     pub fn sync(&mut self, s: &Source, width: f32) -> bool {
-        let today = Slt::of(std::time::SystemTime::now());
+        let today = today();
         let today_key = (today.year, today.month, today.day);
         // heights hold for a width and for the texts that change the looks
         // (the filter) or split the labels (the find highlight)
@@ -663,8 +692,14 @@ impl View {
             let line = &s.lines[i];
             let seq = first + i as u64;
             let (h, measured) = match self.heights.get(&seq) {
-                Some(&(h, l)) if l == height_look(look) => (h, true),
-                _ => (
+                // A row whose look changed (a date over it as the day ends,
+                // no longer the last of its group) keeps the height it stood
+                // with until it is measured again, which then moves the
+                // offset by the difference (`shift_above`). The guess used
+                // when `estimates` had none moved what is read under it for
+                // good.
+                Some(&(h, l)) => (h, l == height_look(look)),
+                None => (
                     self.estimates.get(&seq).copied().unwrap_or_else(|| estimate(line, look, width)),
                     false,
                 ),
@@ -1199,6 +1234,26 @@ mod tests {
         assert_eq!(classic, [true, true, false, false, true]);
     }
 
+    /// The plain text lines (PlainTextChatHistory) name their sender on
+    /// each line: none opens a header, yet the day still changes.
+    #[test]
+    fn plain_text_lines_open_no_header() {
+        let lines = [
+            line("Jane", "one", 0),
+            line("Bob", "two", 10),
+            line("Bob", "/me waves", 20),
+            line("Bob", "much later", 20 + 3 * 86_400),
+        ];
+        let today = Slt::of(lines[3].time);
+        let mut g = Grouping::with(today, Layout::Plain { times: true });
+        let looks: Vec<Look> = lines.iter().map(|l| g.look(l)).collect();
+        assert!(looks.iter().all(|l| !l.header), "{looks:?}");
+        assert!(looks[0].marker.is_some() && looks[1].marker.is_none());
+        assert!(looks[3].marker.is_some(), "another day: its day line");
+        assert!(!Layout::Plain { times: false }.workspace() && !Layout::Classic.workspace());
+        assert!(Layout::Aurora.workspace() && Layout::Compact.workspace());
+    }
+
     /// With emotes grouped (Preferences > Chat), an emote joins its
     /// sender's group in the Aurora layout and the next line goes on in it;
     /// another sender's emote and the time gap still open a group. Compact
@@ -1557,6 +1612,71 @@ mod tests {
         let settled = tops[59];
         assert!(settled.is_some(), "{tops:?}");
         assert!(tops[59..].iter().all(|t| *t == settled), "{tops:?}");
+    }
+
+    /// The day ends on the grid while an earlier message is read: a date
+    /// comes over the first one, far above, and the messages in sight stay
+    /// where they are, as far from the end.
+    #[test]
+    fn a_day_that_ends_leaves_the_reader_in_place() {
+        // (a panic too gives this thread its clock and its time budget back)
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                NOW.set(None);
+                measure_rows_per_frame(None);
+            }
+        }
+        let _restore = Restore;
+        measure_rows_per_frame(Some(8));
+        let lines: VecDeque<ChatLine> = (0..80).map(|i| line("Jane", &format!("line {i}"), i)).collect();
+        let clock = LineClock::default();
+        for layout in [Layout::Classic, Layout::Aurora, Layout::Compact] {
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            let mut view = View::default();
+            view.scroll_to(40);
+            let mut seen = Vec::new();
+            for frame in 0..30 {
+                let days = if frame < 20 { 0 } else { 1 };
+                assert!(frame < 19 || view.unmeasured == 0, "{layout:?}, frame {frame}: all measured");
+                NOW.set(Some(lines[0].time + Duration::from_secs(days * 86400)));
+                let mut watched = None;
+                frames.run(Vec::new(), |ui| {
+                    ui.set_max_width(400.0);
+                    crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "midnight")
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .auto_shrink([false, false])
+                        .max_height(300.0)
+                        .min_scrolled_height(300.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            let source = Source {
+                                lines: &lines,
+                                clock,
+                                filter: "",
+                                find: "",
+                                layout,
+                                first_unread: None,
+                                blocked: Blocked::default(),
+                            };
+                            view.sync(&source, 400.0);
+                            view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                                // far from the rough estimate
+                                let h = if row.look.marker.is_some() { 47.0 } else { 20.0 };
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
+                                if painted && row.line == 40 {
+                                    watched = Some(rect.top());
+                                }
+                            });
+                        });
+                });
+                seen.push((watched, view.below()));
+                assert_eq!(view.rows[0].look.marker.is_some(), days == 1, "{layout:?}, frame {frame}");
+            }
+            let settled = seen[19];
+            assert!(settled.0.is_some() && settled.1 > 300.0, "{layout:?}: {seen:?}");
+            assert!(seen[19..].iter().all(|s| *s == settled), "{layout:?}: {seen:?}");
+        }
     }
 
     /// Away from the end, the view says how far it is and counts the lines

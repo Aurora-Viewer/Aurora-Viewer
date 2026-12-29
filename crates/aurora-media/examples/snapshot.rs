@@ -1,8 +1,9 @@
 //! Render a URL with the media plugins of a folder (the one that holds
 //! `llplugin\`) and save one frame:
-//! `cargo run -p aurora-media --example snapshot -- <url> <out.png> [seconds] <plugins folder>`
+//! `cargo run -p aurora-media --example snapshot -- <url> <out.png> [seconds] <plugins folder> [MIME type]`
+//! (`video/mp4` for a film: an address does not say what it leads to)
 
-use aurora_media::{BrowserSettings, MediaEvent, MediaPlugin, PluginPaths, mime_from_scheme, plugin_for_mime};
+use aurora_media::{BrowserSettings, MediaEvent, MediaPlugin, PluginPaths, host_for_mime, mime_from_scheme};
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -14,14 +15,18 @@ fn main() {
     let folder = args.get(4).map(std::path::Path::new);
     let paths = PluginPaths::discover(folder, None).expect("no SLPlugin / llplugin found");
     println!("plugins: {paths:?}");
-    let mime = mime_from_scheme(&url).unwrap_or_else(|| "text/html".into());
-    let plugin = plugin_for_mime(&mime);
+    let mime = args
+        .get(5)
+        .cloned()
+        .or_else(|| mime_from_scheme(&url))
+        .unwrap_or_else(|| "text/html".into());
+    let host = host_for_mime(&mime);
     let cache = std::env::temp_dir().join("aurora_media_test_cache");
     let browser = BrowserSettings {
         cache_path: format!("{}{}", cache.display(), std::path::MAIN_SEPARATOR),
         ..Default::default()
     };
-    let mut m = MediaPlugin::launch(&paths, plugin, 0, 0, &browser, "").expect("launch");
+    let mut m = MediaPlugin::launch(&paths, host, 0, 0, &browser, "").expect("launch");
     let start = Instant::now();
     let mut loaded = false;
     let mut updates = 0;

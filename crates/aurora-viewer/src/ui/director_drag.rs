@@ -157,6 +157,15 @@ fn held_id() -> Id {
     Id::unique("director_key_drag")
 }
 
+/// The drag of a keyframe's camera ends where it is: the places it started
+/// from are no longer those of the track (`DirectorState::follow_region`).
+pub fn end_drag(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<Held>(held_id());
+        data.remove::<HandlesStart>(handles_start_id());
+    });
+}
+
 /// A keyframe's camera in the world, `response` its click target: lit and
 /// a hand under the pointer, grabbed and moved by a drag (the keyframe is
 /// selected), put back by Escape.

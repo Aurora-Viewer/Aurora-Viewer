@@ -621,15 +621,14 @@ impl ApplicationHandler<CrashEvent> for Recovery {
                 Some(title) => format!("{} — {title}", aurora_i18n::tr!("crash-title")),
                 None => aurora_i18n::tr!("crash-title").to_owned(),
             };
-            let window = Arc::new(
-                event_loop.create_window(
-                    crate::cli::with_desktop_id(Window::default_attributes())
-                        .with_title(title)
-                        .with_visible(false)
-                        .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
-                        .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
-                )?,
-            );
+            let window = Arc::new(crate::window_show::create(
+                event_loop,
+                crate::cli::with_desktop_id(Window::default_attributes())
+                    .with_title(title)
+                    .with_visible(false)
+                    .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
+            )?);
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut input = egui_winit::State::new(
@@ -640,9 +639,17 @@ impl ApplicationHandler<CrashEvent> for Recovery {
                 None,
                 None,
             );
+            // window_show::create shows a window of a launch that stays behind;
+            // hide it again until AccessKit is attached, which panics on a
+            // visible window.
+            window.set_visible(false);
             // still hidden here: AccessKit's adapter panics on a visible window
             input.init_accesskit(event_loop, &window, self.proxy.clone());
-            window.set_visible(true);
+            if crate::window_show::stays_behind() {
+                crate::window_show::show_behind(&window);
+            } else {
+                window.set_visible(true);
+            }
             Ok((window, surface, input))
         };
         match setup() {
