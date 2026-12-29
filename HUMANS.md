@@ -299,8 +299,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   each report's type (Bug, Feature, Task or Epic) and area labels, then
   reply directly on GitHub. A Bug is the report, `fix` the PR. An issue
   stays open if information or a validation is missing; it is closed after a
-  verified resolution and merge, or with an explanation for a duplicate / an
-  out-of-scope request. The rules are detailed in
+  verified resolution and merge, or with an explanation for a duplicate, an
+  out-of-scope request, or a report too old to tell (last seen two releases
+  or more before the current one): the agent shows you the list of those
+  first, and a reply reopens them. The rules are detailed in
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
@@ -372,7 +374,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     workflow (Crash triage), the comments of anyone but the reporter, and
     the issues of the team. It never reads the comment: a mere "thank you"
     reopens the issue too.
-  - It does not move the issue on the project board.
+  - The project board then puts the issue back in `Triage` by itself (its
+    "Item reopened" workflow), for the QA to sort again.
   - `./scripts/issue-reopen.ps1 -Issue <number>` says what a reply would do
     to an issue, without writing anything.
 - **The project board** (GitHub project Aurora Team Planning): the project
@@ -391,7 +394,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `gh auth refresh -s project`. Every new issue lands on the board in the
   `Triage` Status (the board's "Auto-add to project" and "Item added to
   project" workflows): the QA sorts it (type, areas, Priority) and moves it
-  to `Todo`. The agents never take an issue out of `Triage` on their own.
+  to `Todo`. The agents never take an issue out of `Triage` on their own,
+  except one they have just reopened themselves.
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
