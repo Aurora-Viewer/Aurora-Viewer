@@ -64,6 +64,8 @@ pub const NAME_TAGS: f32 = 0.5;
 pub const MINIMAP: f32 = 0.66;
 /// PieMenuOpacity's default.
 pub const PIE: f32 = 0.85;
+/// Command Search's own opacity, once overridden: the pie menu's.
+pub const COMMAND_SEARCH: f32 = PIE;
 
 /// The sliders, each 0 (only the text and pictures) to 1 (the skin's).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +82,8 @@ pub struct Opacity {
     pub minimap: f32,
     /// The pie menu's own opacity (None: the skin's).
     pub pie: Option<f32>,
+    /// Command Search's own opacity (None: the menus').
+    pub command_search: Option<f32>,
 }
 
 impl Opacity {
@@ -94,6 +98,7 @@ impl Opacity {
         name_tags: NAME_TAGS,
         minimap: MINIMAP,
         pie: None,
+        command_search: None,
     };
 }
 
@@ -115,6 +120,10 @@ fn parse(raw: &str, mut out: Opacity) -> Opacity {
     for part in raw.split(',') {
         let Some((name, value)) = part.split_once(':') else { continue };
         let Ok(value) = value.trim().parse::<f32>() else { continue };
+        if name.trim() == "command_search" {
+            out.command_search = value.is_finite().then(|| value.clamp(0.0, 1.0));
+            continue;
+        }
         let slot = match name.trim() {
             "active" => &mut out.active,
             "inactive" => &mut out.inactive,
@@ -163,6 +172,11 @@ pub fn minimap() -> f32 {
 
 pub fn pie() -> Option<f32> {
     current().pie
+}
+
+/// Command Search's own opacity, if it has one (else the menus').
+pub fn command_search() -> Option<f32> {
+    current().command_search
 }
 
 /// A surface whose slider has `base` for its usual look, at `opacity`: what
@@ -395,6 +409,10 @@ mod tests {
         let out = parse("inactive:0.3, bars:7,active:x,other:0.1,nothing", FULL);
         assert_eq!(out, Opacity { inactive: 0.3, ..FULL });
         assert_eq!(parse("active:nan", FULL), FULL);
+        // Command Search's own opacity: set by its name only, in range
+        assert_eq!(parse("command_search:0.4", FULL).command_search, Some(0.4));
+        assert_eq!(parse("command_search:3", FULL).command_search, Some(1.0));
+        assert_eq!(parse("command_search:nan", FULL), FULL);
     }
 
     /// FSFloaterIMContainer::getCurrentTransparency, Conversations on its

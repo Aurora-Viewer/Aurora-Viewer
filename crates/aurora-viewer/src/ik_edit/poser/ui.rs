@@ -69,8 +69,8 @@ impl Editor {
             // away while posing, as the Legacy Viewer's toggleVisualManipulators
             // button (FSFloaterPoser::onToggleVisualManipulators,
             // indra/newview/fsfloaterposer.cpp); the eye says what is on screen.
-            // The compact window has its own markers button in its last row.
-            let (markers_icon, markers_tip) = if self.poser.markers {
+            // The compact window has the same eye in its last row.
+            let (markers_icon, markers_tip) = if self.poser.armature_shown() {
                 ("eye-filled", aurora_i18n::text("poser-markers-hide"))
             } else {
                 ("eye-off", aurora_i18n::text("poser-markers"))
@@ -106,7 +106,7 @@ impl Editor {
             self.poser.options_open = false;
         }
         if markers {
-            self.poser.markers = !self.poser.markers;
+            self.poser.toggle_armature();
         }
         if let Some(history) = self.history_key(ctx) {
             undo |= history == EditHistory::Undo;
@@ -115,10 +115,12 @@ impl Editor {
         if undo || redo {
             self.step_history(rig, redo);
         }
-        if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
+        if let Some((save, files)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
-                ui.heading(aurora_i18n::tr!("poser-overwrite"));
-                ui.label(&document.name);
+                ui.heading(aurora_i18n::tr!("poser-replace-ask"));
+                for file in &files {
+                    ui.label(file.display().to_string());
+                }
                 ui.horizontal(|ui| {
                     if ui.button(aurora_i18n::tr!("common-cancel")).clicked() {
                         self.poser.storage.overwrite = None;
@@ -127,21 +129,14 @@ impl Editor {
                         ui,
                         p,
                         "device-floppy-filled",
-                        aurora_i18n::text("poser-save-library"),
+                        aurora_i18n::text("poser-replace"),
                         widgets::ActionKind::Primary,
                         egui::vec2(0.0, 28.0),
                     )
                     .clicked()
                     {
                         self.poser.storage.overwrite = None;
-                        self.poser.storage.job = Some(storage::Job::Save(storage::Save {
-                            document,
-                            pose,
-                            bvh,
-                            unlock,
-                            confirm: false,
-                            pick: false,
-                        }));
+                        self.poser.storage.job = Some(storage::Job::Save(save));
                     }
                 });
             });
@@ -564,6 +559,8 @@ impl Editor {
             unlock: self.poser.unlock_pelvis,
             confirm: self.poser.confirm_overwrite,
             pick,
+            to: None,
+            agreed: Vec::new(),
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {
@@ -687,8 +684,11 @@ impl Editor {
         widgets::switch_labeled(ui, p, &mut self.poser.dof, aurora_i18n::tr!("poser-dof"));
         ui.add_space(6.0);
         bones::caption(ui, p, aurora_i18n::text("poser-settings-handling"));
-        widgets::switch_labeled(ui, p, &mut self.poser.markers, aurora_i18n::tr!("poser-markers"));
-        ui.add_enabled_ui(self.poser.markers, |ui| {
+        let mut shown = self.poser.armature_shown();
+        if widgets::switch_labeled(ui, p, &mut shown, aurora_i18n::tr!("poser-markers")).changed() {
+            self.poser.toggle_armature();
+        }
+        ui.add_enabled_ui(shown, |ui| {
             widgets::switch_labeled(ui, p, &mut self.poser.markers_hover, aurora_i18n::tr!("poser-markers-hover"));
             widgets::switch_labeled(ui, p, &mut self.poser.part_hints, aurora_i18n::tr!("poser-part-hints"));
             widgets::switch_labeled(ui, p, &mut self.poser.avatar_hints, aurora_i18n::tr!("poser-avatar-hints"));
