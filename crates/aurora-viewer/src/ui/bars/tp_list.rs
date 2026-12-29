@@ -83,6 +83,7 @@ pub(super) fn arrow(
         ctx.data_mut(|d| d.remove::<Press>(id));
     }
     let mut action = None;
+    let p = &p.window();
     menu::dropdown_held(resp, p, open, place, |ui| action = body(ui, p, st, released_held));
     (resp.clicked() && !released_held, action)
 }
@@ -96,7 +97,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, released_held: bool) ->
     let mut action = None;
     menu::heading(ui, p, aurora_i18n::tr!("ui-bars-tp-list-heading"));
     let release = released_held && ui.input(|i| i.pointer.any_released());
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("bars_tp_list")
         .max_height(LIST_MAX_H)
         .show(ui, |ui| {

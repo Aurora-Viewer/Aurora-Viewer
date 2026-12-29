@@ -10,6 +10,7 @@
 //   llinventory/llsettingswater.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, manual environment transition time)
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -268,6 +269,74 @@ struct Outside {
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 
+/// The local environments whose write was refused: tried again without
+/// another change of them, and at exit.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-environment-retry", "local environment");
+
+/// A local environment asked to be kept (`None`: its file goes) and not
+/// written yet, numbered: the save that ends takes its own away only.
+struct Asked {
+    path: std::path::PathBuf,
+    number: u64,
+    bytes: Option<Arc<Vec<u8>>>,
+}
+
+/// The latest one asked of each file, until its save has run: a login that
+/// comes first reads it here, without a wait.
+static ASKED: parking_lot::Mutex<Vec<Asked>> = parking_lot::Mutex::new(Vec::new());
+
+/// The local environment kept for the next session, whole or not at all;
+/// `None`: there is nothing to keep, its file goes. Written on the file's
+/// save thread (`saves`): a slider of the personal lighting asks for it at
+/// each step.
+pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
+    static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let bytes = data.map(|data| Arc::new(aurora_llsd::to_binary(data)));
+    let path = path.to_owned();
+    {
+        let mut asked = ASKED.lock();
+        asked.retain(|a| a.path != path);
+        asked.push(Asked {
+            path: path.clone(),
+            number,
+            bytes: bytes.clone(),
+        });
+    }
+    crate::saves::replace(path.clone(), move || {
+        let written = match bytes {
+            Some(bytes) => OWED.write(&path, bytes.to_vec()),
+            None => OWED.remove(&path),
+        };
+        // (written, or owed from here on)
+        ASKED.lock().retain(|a| a.number != number);
+        if let Err(e) = written {
+            log::warn!("local environment not saved ({e}): {}", path.display());
+        }
+    });
+}
+
+/// What `write_session` kept, written yet or not.
+pub fn read_session(path: &std::path::Path) -> Option<Vec<u8>> {
+    let asked = ASKED.lock().iter().find(|a| a.path == path).map(|a| a.bytes.clone());
+    if let Some(bytes) = asked {
+        return bytes.map(|bytes| bytes.to_vec());
+    }
+    if OWED.removal_owed(path) {
+        return None;
+    }
+    OWED.owed(path).or_else(|| std::fs::read(path).ok())
+}
+
+/// The viewer closing: a refused one is tried once more, waited for 3 s at
+/// most like the settings' (settings.rs): a disk that does not answer never
+/// keeps the viewer open.
+pub fn save_before_exit() {
+    if !OWED.finish_within(std::time::Duration::from_secs(3)) {
+        log::warn!("local environment: the last try of a refused write still runs, the viewer closes without it");
+    }
+}
+
 /// A day cycle in one of the environment slots (LLEnvironment::DayInstance).
 #[derive(Debug, Clone)]
 struct Slot {
@@ -358,6 +427,9 @@ pub enum AnswerOutcome {
 #[derive(Debug, Clone, Copy)]
 struct Shown {
     source: Source,
+    /// Where its sky comes from: `source`, or the environment beneath a
+    /// layer that keeps its sky (a water-only push or photo choice).
+    sky_source: Source,
     /// The source of `target_sky` and `target_water` (beneath the photo's
     /// layer).
     target_source: Source,
@@ -382,6 +454,10 @@ struct Fade {
     water: WaterFrame,
     start: f64,
     duration: f32,
+    /// A crossfade to another environment (`resets_probes`), or one that
+    /// took over from it: the local reflection probes wait it out
+    /// (`crossfading`).
+    to_another: bool,
 }
 
 /// The environment slots and the transition state.
@@ -401,6 +477,9 @@ pub struct EnvSelector {
     failed_local: Vec<Uuid>,
     /// The local environment changed since the last save.
     local_dirty: bool,
+    /// EnvironmentPersistAcrossLogin was off at the last look
+    /// ([`Self::take_to_save`]).
+    not_kept: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -423,6 +502,8 @@ pub struct EnvSelector {
     next_fade: f32,
     shown: Option<Shown>,
     fade: Option<Fade>,
+    /// Another environment took over since the last `take_sky_change`.
+    sky_change: bool,
     /// ENV_EDIT (setEnvironment(ENV_EDIT, sky or water)): the edited half,
     /// the other one frozen at what was shown when the editor opened.
     edit: Option<(SkyFrame, WaterFrame)>,
@@ -1087,6 +1168,22 @@ impl EnvSelector {
         std::mem::take(&mut self.local_dirty)
     }
 
+    /// The file of the next session is to be written, or to go: the local
+    /// environment changed, or whether it is kept (`persist`,
+    /// EnvironmentPersistAcrossLogin). LLEnvironment::saveToSettings looks at
+    /// the option as the session ends, changed environment or not.
+    pub fn take_to_save(&mut self, persist: bool) -> bool {
+        if self.not_kept == persist {
+            self.not_kept = !persist;
+            self.local_dirty = true;
+        }
+        if !persist {
+            // (nothing of it is written: no load to wait for)
+            return std::mem::take(&mut self.local_dirty);
+        }
+        self.take_local_dirty()
+    }
+
     /// A choice changed the local environment: to save.
     fn note_local_choice(&mut self) {
         self.local_dirty = true;
@@ -1382,12 +1479,24 @@ impl EnvSelector {
     /// Restore the last session's local environment (loadFromSettings): the
     /// day first, then the fixed sky and water.
     pub fn restore_local(&mut self, data: &Llsd) {
+        let timing = Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64));
         if data.has("day_id") && !data["day_id"].as_uuid().is_nil() {
             self.pending.push_back(Pending {
                 asset: data["day_id"].as_uuid(),
                 kind: SettingsKind::Day,
                 state: PendingState::Waiting,
-                timing: Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64)),
+                timing,
+                preset: 0,
+            });
+        } else if data.has("day_llsd")
+            && let Some(Settings::Day(day)) = Settings::from_llsd(&data["day_llsd"])
+            && day.is_valid()
+        {
+            self.pending.push_back(Pending {
+                asset: Uuid::nil(),
+                kind: SettingsKind::Day,
+                state: PendingState::Ready(Arc::new(Settings::Day(day)), None),
+                timing,
                 preset: 0,
             });
         }
@@ -1449,14 +1558,31 @@ impl EnvSelector {
         self.shown.map(|s| s.source)
     }
 
+    /// Another environment took over since the last call (`resets_probes`):
+    /// the reflection probes hold the sky it replaced.
+    pub fn take_sky_change(&mut self) -> bool {
+        std::mem::take(&mut self.sky_change)
+    }
+
+    /// A crossfade to another environment is going: the local reflection
+    /// probes wait it out, lest they keep a sky half way
+    /// (LLReflectionMapManager::pause, which DayTransition::animate calls
+    /// for the transition's length). Asked of the crossfade itself, every
+    /// frame: one cut short by another environment, or over while the
+    /// probes were not drawn, holds them no longer.
+    pub fn crossfading(&self) -> bool {
+        self.fade.is_some_and(|f| f.to_another)
+    }
+
     /// Sky and water for this frame, crossfading when the source or the
     /// sky track changes.
     pub fn frame(&mut self, input: &FrameInput) -> (SkyFrame, WaterFrame) {
-        let (source, track, sky, water) = if let Some((sky, water)) = self.edit {
-            (Source::Edit, 0, sky, water)
+        let (source, sky_source, track, sky, water) = if let Some((sky, water)) = self.edit {
+            (Source::Edit, Source::Edit, 0, sky, water)
         } else if let Some(l) = &self.local {
             let (track, sky, water) = l.frames(&self.altitudes, input);
-            (Source::Local(l.generation), track, sky, water)
+            let source = Source::Local(l.generation);
+            (source, source, track, sky, water)
         } else {
             let (source, slot) = self.selected(input);
             let pushed_day = self.push.day();
@@ -1472,21 +1598,23 @@ impl EnvSelector {
             };
             if self.push.is_active() {
                 let (sky, water) = self.push.apply(sky, water);
-                (Source::Push(self.push.generation()), track, sky, water)
+                let pushed = Source::Push(self.push.generation());
+                (pushed, if self.push.hides_sky() { pushed } else { source }, track, sky, water)
             } else {
-                (source, track, sky, water)
+                (source, source, track, sky, water)
             }
         };
         // the photo's layer, under an open editor only (`eep_photo`); the
         // targets stay those beneath it, for what a local change inherits
         let (target_sky, target_water, target_source) = (sky, water, source);
-        let (source, track, mut sky, water) = if source == Source::Edit || self.photo.choice.is_empty() {
-            (source, track, sky, water)
+        let (source, sky_source, track, mut sky, water) = if source == Source::Edit || self.photo.choice.is_empty() {
+            (source, sky_source, track, sky, water)
         } else {
             let r = self.photo.resolve();
             let (t, s, w) = r.compose(&self.altitudes, input, (track, sky, water));
-            let source = if r.any() { Source::Photo(self.photo.generation) } else { source };
-            (source, t, s, w)
+            let photo = Source::Photo(self.photo.generation);
+            let source = if r.any() { photo } else { source };
+            (source, if r.hides_sky() { photo } else { sky_source }, t, s, w)
         };
         // then the photo's sun, over any sky
         let unturned_sun = sky.sun_rotation;
@@ -1537,12 +1665,31 @@ impl EnvSelector {
                 prev.source,
                 prev.track
             );
+            // (a sky that changed beneath a layer that keeps it with the
+            // track: another environment too)
+            let instance_changed = closing || prev.source != source || prev.sky_source != sky_source;
+            let to_another = resets_probes(instance_changed, duration, &prev.sky, &sky);
+            self.sky_change |= to_another;
             self.fade = (duration > 0.0).then_some(Fade {
                 sky: prev.sky,
                 water: prev.water,
                 start: input.now,
                 duration,
+                // (from a sky still half way to another environment)
+                to_another: to_another || self.fade.is_some_and(|f| f.to_another),
             });
+        } else if let Some(prev) = self.shown
+            && prev.sky_source != sky_source
+            && resets_probes(true, 0.0, &prev.photo_sky, &sky)
+        {
+            // another environment beneath a layer that keeps its sky (a
+            // water-only push or photo choice): its sky shows at once, the
+            // probes follow it. The Second Life viewer fades it in
+            // (DayInjection::onEnvironmentChanged, InjectedTransition over
+            // TRANSITION_DEFAULT) and leaves the probes as they are
+            // (InjectedTransition::animate neither pauses nor resets them).
+            log::info!("environment: the sky beneath {source:?} changed, {sky_source:?} shown at once");
+            self.sky_change = true;
         }
         let photo_sky = sky;
         let (sky, water) = match self.fade {
@@ -1559,6 +1706,7 @@ impl EnvSelector {
         };
         self.shown = Some(Shown {
             source,
+            sky_source,
             target_source,
             track,
             sky,
@@ -1570,6 +1718,24 @@ impl EnvSelector {
         });
         (sky, water)
     }
+}
+
+/// Whether an environment change sends the reflection probes back to the
+/// sky's (`take_sky_change`), as the Second Life viewer and Firestorm do
+/// (LLReflectionMapManager::reset, from indra/newview/llenvironment.cpp):
+/// - another environment taking over with a crossfade, always
+///   (DayTransition::animate, which also pauses the local probes' updates
+///   for its length: `EnvSelector::crossfading`;
+///   DayInjection::animateSkyChange for an experience's);
+/// - one taking over at once, when its sky differs from the one shown
+///   (setEnvironment of a fixed sky: DayInstance::setSky compares the
+///   skies' hashes). The Second Life viewer leaves the probes as they are
+///   when a day cycle takes over at once, holding the old sky until each
+///   is drawn again; Aurora sends them back for any sky that differs;
+/// - never for a change of altitude track within one day (the day's blender
+///   switches tracks without them), nor for the day going by.
+fn resets_probes(instance_changed: bool, crossfade: f32, from: &SkyFrame, to: &SkyFrame) -> bool {
+    instance_changed && (crossfade > 0.0 || from != to)
 }
 
 /// The local environment a fixed half goes into (`EnvSelector::local_mut`
@@ -1612,8 +1778,14 @@ fn local_rights(l: &LocalEnv, kind: SettingsKind) -> SourceRights {
 /// The saved form of a local environment (`EnvSelector::saved_local`).
 fn saved_of(l: &LocalEnv) -> Option<Llsd> {
     let mut m = aurora_llsd::Map::new();
-    if let Some((id, _)) = &l.day {
-        m.insert("day_id".into(), Llsd::from(*id));
+    if let Some((id, day)) = &l.day {
+        // a day without an asset (the editor's "Apply only to myself") is kept
+        // whole (LLEnvironment::saveToSettings, "day_llsd")
+        if id.is_nil() {
+            m.insert("day_llsd".into(), day.settings_llsd());
+        } else {
+            m.insert("day_id".into(), Llsd::from(*id));
+        }
         m.insert("day_length".into(), Llsd::from(l.length as i32));
         m.insert("day_offset".into(), Llsd::from(l.offset as i32));
     }
@@ -1961,6 +2133,165 @@ pub(super) mod tests {
         assert!(matches!(sel.shown_source(), Some(Source::Local(_))));
         let (sky, _) = sel.frame(&input(7.1));
         assert!(sky.sun_direction().z < 0.0, "midnight preset");
+    }
+
+    #[test]
+    fn only_another_environment_sends_the_reflection_probes_back() {
+        let day = SkyFrame::with_sun(Vec3::new(0.3, 0.0, 0.95));
+        let night = SkyFrame::with_sun(Vec3::new(0.3, 0.0, -0.95));
+        // with a crossfade, always (DayTransition), even to the same sky
+        assert!(resets_probes(true, TRANSITION_DEFAULT, &day, &day));
+        // at once, only to another sky (setSky's hash)
+        assert!(resets_probes(true, 0.0, &day, &night));
+        assert!(!resets_probes(true, 0.0, &day, &day));
+        // an altitude track, the day going by: never
+        assert!(!resets_probes(false, TRANSITION_ALTITUDE, &day, &night));
+        assert!(!resets_probes(false, 0.0, &day, &night));
+    }
+
+    #[test]
+    fn a_sky_switched_at_once_is_reported_once_and_the_day_going_by_never() {
+        let mut sel = EnvSelector::default();
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        // the first environment shown replaces none
+        gamma(&mut sel, 0.0);
+        assert!(!sel.take_sky_change());
+        for (now, unix_secs) in [(1.0, 4600.0), (2.0, 9000.0)] {
+            sel.frame(&FrameInput { unix_secs, ..input(now) });
+        }
+        assert!(!sel.take_sky_change(), "the day going by");
+        // night picked at once (no manual transition by default)
+        let night = SkyFrame {
+            gamma: 2.0,
+            ..SkyFrame::with_sun(Vec3::new(0.3, 0.0, -0.95))
+        };
+        sel.apply_local_sky(night, SourceRights::Flags(0));
+        gamma(&mut sel, 3.0);
+        assert!(sel.take_sky_change() && !sel.crossfading());
+        assert!(!sel.take_sky_change(), "once");
+        // the same sky applied again: the probes hold it already
+        sel.apply_local_sky(night, SourceRights::Flags(0));
+        gamma(&mut sel, 4.0);
+        assert!(matches!(sel.shown_source(), Some(Source::Local(_))));
+        assert!(!sel.take_sky_change());
+        // back to the shared environment: the local probes wait out its
+        // crossfade
+        sel.clear_local();
+        gamma(&mut sel, 5.0);
+        assert!(matches!(sel.shown_source(), Some(Source::Region(_))));
+        assert!(sel.take_sky_change() && sel.crossfading());
+        gamma(&mut sel, 5.0 + f64::from(TRANSITION_DEFAULT) - 0.1);
+        assert!(sel.crossfading());
+        gamma(&mut sel, 5.0 + f64::from(TRANSITION_DEFAULT) + 0.1);
+        assert!(!sel.crossfading());
+    }
+
+    #[test]
+    fn a_new_day_beneath_a_water_only_push_on_another_track_is_reported_and_the_altitude_alone_not() {
+        let mut sel = EnvSelector::default();
+        let high = |now| FrameInput {
+            altitude: 1500.0,
+            ..input(now)
+        };
+        // a day with its ground track only: the high altitude takes it too
+        sel.on_answer(REGION, -1, answer(-1, Some(1.0)), ctx(None));
+        sel.frame(&high(0.0));
+        sel.push_experience(
+            Uuid::from_u128(9),
+            &llsd_map! {
+                "action" => "PushPartialEnvironment",
+                "action_data" => llsd_map! {
+                    "transition_time" => 0.0,
+                    "settings" => llsd_map! { "water" => llsd_map! { "water_fog_density" => 4.0 } },
+                },
+            },
+        );
+        sel.frame(&high(1.0));
+        assert!(!sel.take_sky_change(), "the same sky");
+        // a new region day whose high track the altitude selects: another
+        // environment beneath the pushed water, on another track
+        let mut b = answer(-1, Some(1.0));
+        if let Some(d) = b.day.as_mut() {
+            let high_sky = SkyFrame {
+                gamma: 2.0,
+                ..Default::default()
+            };
+            d.sky_tracks[1] = vec![(0.0, high_sky)];
+        }
+        sel.on_answer(REGION, -1, b, ctx(None));
+        sel.frame(&high(2.0));
+        assert!(sel.take_sky_change() && sel.crossfading());
+        assert!((sel.frame(&high(8.0)).0.gamma - 2.0).abs() < 1e-6);
+        assert!(!sel.crossfading());
+        // down to the same day's ground track: an altitude switch alone
+        sel.frame(&input(9.0));
+        assert!(!sel.take_sky_change() && !sel.crossfading());
+    }
+
+    #[test]
+    fn a_crossfade_cut_short_by_another_environment_holds_the_probes_no_longer() {
+        let mut sel = EnvSelector::default();
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        let region_sky = sel.frame(&input(0.0)).0;
+        // an experience's water over 5 s: a crossfade to another
+        // environment, which the local probes wait out
+        let experience = Uuid::from_u128(9);
+        sel.push_experience(
+            experience,
+            &llsd_map! {
+                "action" => "PushPartialEnvironment",
+                "action_data" => llsd_map! {
+                    "transition_time" => 5.0,
+                    "settings" => llsd_map! { "water" => llsd_map! { "water_fog_density" => 4.0 } },
+                },
+            },
+        );
+        gamma(&mut sel, 1.0);
+        assert!(sel.take_sky_change() && sel.crossfading());
+        gamma(&mut sel, 3.0);
+        assert!(sel.crossfading());
+        // the same sky picked at once: that crossfade is over
+        sel.apply_local_sky(region_sky, SourceRights::Flags(0));
+        gamma(&mut sel, 3.5);
+        assert!(!sel.crossfading());
+    }
+
+    #[test]
+    fn a_new_sky_beneath_a_water_only_push_is_reported_and_beneath_a_pushed_sky_not() {
+        let push = |part: &str, transition: f64| {
+            let settings = match part {
+                "water" => llsd_map! { "water" => llsd_map! { "water_fog_density" => 4.0 } },
+                _ => llsd_map! { "sky" => llsd_map! { "gamma" => 3.0 } },
+            };
+            llsd_map! {
+                "action" => "PushPartialEnvironment",
+                "action_data" => llsd_map! { "transition_time" => transition, "settings" => settings },
+            }
+        };
+        let mut sel = EnvSelector::default();
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        gamma(&mut sel, 0.0);
+        let experience = Uuid::from_u128(9);
+        sel.push_experience(experience, &push("water", 0.0));
+        gamma(&mut sel, 1.0);
+        assert!(matches!(sel.shown_source(), Some(Source::Push(_))));
+        assert!(!sel.take_sky_change(), "the same sky");
+        // the region's sky changes beneath the pushed water: shown at once
+        sel.on_answer(REGION, -1, answer(-1, Some(1.2)), ctx(None));
+        assert!((gamma(&mut sel, 2.0) - 1.2).abs() < 1e-6);
+        assert!(sel.take_sky_change());
+        for (now, unix_secs) in [(3.0, 4600.0), (4.0, 9000.0)] {
+            sel.frame(&FrameInput { unix_secs, ..input(now) });
+        }
+        assert!(!sel.take_sky_change(), "the day going by");
+        // the pushed gamma over the region's sky: a region sky that differs
+        // in its gamma alone leaves the sky shown as it is
+        sel.push_experience(experience, &push("sky", 0.0));
+        gamma(&mut sel, 5.0);
+        assert!(sel.take_sky_change());
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        assert_eq!(gamma(&mut sel, 6.0), 3.0);
+        assert!(!sel.take_sky_change());
     }
 
     /// The library sky of a time of day preset arrives (here the built-in
@@ -2385,6 +2716,87 @@ pub(super) mod tests {
         assert!(sel.capture_parcel().is_none(), "a failed pick is not saved");
     }
 
+    /// A write refused once is made later without another change, a relog
+    /// meanwhile reads it, and a removal forgets it.
+    #[test]
+    fn a_refused_write_of_the_local_environment_stays_owed() {
+        let dir = std::env::temp_dir().join(format!("aurora-local-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("account").join(LOCAL_ENV_FILE);
+        let data = aurora_llsd::llsd_map! { "day_id" => DAY };
+        let bytes = aurora_llsd::to_binary(&data);
+        let write = |data| {
+            write_session(&path, data);
+            assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        };
+        // a file stands where the account's folder goes
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write(Some(&data));
+        assert!(std::fs::read(&path).is_err());
+        assert_eq!(read_session(&path).as_ref(), Some(&bytes));
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(OWED.owed(&path).is_none());
+        write(None);
+        assert!(!path.exists() && read_session(&path).is_none());
+        // gone while its write is still owed: no later try makes it
+        std::fs::remove_dir(dir.join("account")).unwrap();
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write(Some(&data));
+        assert!(OWED.owed(&path).is_some());
+        write(None);
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert!(!path.exists() && read_session(&path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A login that comes before the last save has run reads what was asked,
+    /// a removal too, not the file as it still is, and waits for nothing.
+    #[test]
+    fn a_local_environment_not_written_yet_is_read_as_asked() {
+        let dir = std::env::temp_dir().join(format!("aurora-local-env-asked-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOCAL_ENV_FILE);
+        std::fs::write(&path, b"older").unwrap();
+        // the file's save thread is held
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = held.recv();
+        });
+        let data = aurora_llsd::llsd_map! { "day_id" => DAY };
+        write_session(&path, Some(&data));
+        assert_eq!(read_session(&path), Some(aurora_llsd::to_binary(&data)));
+        write_session(&path, None);
+        assert!(read_session(&path).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"older", "nothing written yet");
+        release.send(()).unwrap();
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        assert!(!path.exists() && read_session(&path).is_none());
+        assert!(!ASKED.lock().iter().any(|a| a.path == path), "nothing is kept of it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The option alone changes what is kept: off, the file goes; on again,
+    /// the environment of now is written.
+    #[test]
+    fn turning_the_option_off_or_on_is_to_save() {
+        let mut sel = region_selector();
+        assert!(!sel.take_to_save(true));
+        assert!(sel.take_to_save(false) && !sel.take_to_save(false));
+        assert!(sel.take_to_save(true) && !sel.take_to_save(true));
+        // off since before the login: a file left from earlier goes
+        assert!(region_selector().take_to_save(false));
+        // a parcel's own is on over one that still loads: its file stands,
+        // but not once the option is off
+        let mut sel = region_selector();
+        sel.request_local(DAY, SettingsKind::Day);
+        sel.hold_parcel(None, 0);
+        assert!(!sel.take_to_save(true));
+        assert!(sel.take_to_save(false) && !sel.take_to_save(false));
+    }
+
     #[test]
     fn local_environment_is_saved_and_restored_like_firestorm() {
         let mut sel = region_selector();
@@ -2428,6 +2840,51 @@ pub(super) mod tests {
         assert_eq!(next.local_view().sky, ListShown::Personal);
         // shared: nothing to keep
         next.clear_local();
+        assert!(next.saved_local().is_none());
+    }
+
+    /// A day the editor applied "only to myself" has no asset: it is kept
+    /// whole, all its tracks, for a parcel, a camera preset or the next login.
+    #[test]
+    fn a_local_day_without_an_asset_is_kept_whole() {
+        let sky = |gamma| SkyFrame {
+            gamma,
+            ..SkyFrame::default()
+        };
+        let water = |fog_density| WaterFrame {
+            fog_density,
+            ..WaterFrame::default()
+        };
+        let mut day = DayCycle::fixed(sky(1.5), water(4.0));
+        day.sky_tracks[0].push((0.5, sky(2.5)));
+        day.sky_tracks[2].push((0.25, sky(3.5)));
+        day.water.push((0.75, water(9.0)));
+        let mut sel = region_selector();
+        sel.apply_local_day(day.clone());
+        let saved = sel.saved_local().expect("something to keep");
+        assert!(!saved.has("day_id"));
+        // through the file it is written in
+        let saved = aurora_llsd::from_notation(aurora_llsd::to_notation(&saved).as_bytes()).expect("notation");
+        let mut next = region_selector();
+        next.restore_local(&saved);
+        assert!(next.wanted_settings().is_empty() && !next.take_local_dirty());
+        let kept = next.local.as_ref().and_then(|l| l.day.as_ref()).expect("the day is back");
+        assert!(kept.0.is_nil());
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        for (was, is) in day.sky_tracks.iter().zip(&kept.1.sky_tracks) {
+            assert_eq!(was.len(), is.len());
+            assert!(was.iter().zip(is).all(|(a, b)| near(a.0, b.0) && near(a.1.gamma, b.1.gamma)));
+        }
+        assert_eq!(day.water.len(), kept.1.water.len());
+        assert!(
+            day.water
+                .iter()
+                .zip(&kept.1.water)
+                .all(|(a, b)| near(a.0, b.0) && near(a.1.fog_density, b.1.fog_density))
+        );
+        // an unusable day restores nothing
+        let mut next = region_selector();
+        next.restore_local(&llsd_map! {"day_llsd" => llsd_map! {"type" => "daycycle"}});
         assert!(next.saved_local().is_none());
     }
 

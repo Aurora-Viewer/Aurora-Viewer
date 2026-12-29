@@ -99,61 +99,63 @@ impl BumpsUi {
         );
         floater.min_size = Vec2::new(300.0, 140.0);
         floater.show(ctx, p, open, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                if rows.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(aurora_i18n::tr!("bumps-none")).size(12.5).color(p.muted));
-                }
-                let radius = ui.visuals().window_corner_radius;
-                for c in &rows {
-                    let key = (c.perp, c.kind);
-                    world.social.avatar_names.want(&c.perp);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                    if !ui.is_rect_visible(rect) {
-                        continue;
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if rows.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(aurora_i18n::tr!("bumps-none")).size(12.5).color(p.muted));
                     }
-                    let selected = self.selected.contains(&key);
-                    if selected {
-                        ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
-                    }
-                    let font = egui::FontId::proportional(12.5);
-                    let time = egui::pos2(rect.left() + 8.0, rect.center().y);
-                    widgets::paint_elided(ui, &time_text(c.time), time, TIME_W - 8.0, font.clone(), p.muted);
-                    let text = c.kind.sentence(&c.name(world));
-                    let left = rect.left() + 8.0 + TIME_W;
-                    let room = rect.right() - left - 8.0;
-                    let cut = widgets::paint_elided(ui, &text, egui::pos2(left, rect.center().y), room, font, p.ink);
-                    if resp.clicked() {
-                        let modifiers = ui.input(|i| i.modifiers);
-                        self.click(key, &order, modifiers);
-                    }
-                    // menu_fs_bump_list.xml acts on the selection: the row
-                    // right-clicked joins it
-                    if resp.secondary_clicked() && !selected {
-                        self.selected = vec![key];
-                        self.anchor = Some(key);
-                    }
-                    menu::context_menu(&resp, p, |ui| {
-                        if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("bumps-copy")) {
-                            let text: Vec<String> = rows
-                                .iter()
-                                .filter(|r| self.selected.contains(&(r.perp, r.kind)))
-                                .map(|r| line(world, r))
-                                .collect();
-                            ui.ctx().copy_text(text.join("\n"));
-                            ui.close();
+                    let radius = ui.visuals().window_corner_radius;
+                    for c in &rows {
+                        let key = (c.perp, c.kind);
+                        world.social.avatar_names.want(&c.perp);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
                         }
-                        menu::separator(ui, p);
-                        context::avatar_list_menu(ui, p, world, c.perp, AvatarList::Name);
-                    });
-                    if cut && resp.hover_pos().is_some_and(|at| at.x >= left) {
-                        resp.on_hover_text(text);
+                        let selected = self.selected.contains(&key);
+                        if selected {
+                            ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
+                        }
+                        let font = egui::FontId::proportional(12.5);
+                        let time = egui::pos2(rect.left() + 8.0, rect.center().y);
+                        widgets::paint_elided(ui, &time_text(c.time), time, TIME_W - 8.0, font.clone(), p.muted);
+                        let text = c.kind.sentence(&c.name(world));
+                        let left = rect.left() + 8.0 + TIME_W;
+                        let room = rect.right() - left - 8.0;
+                        let cut = widgets::paint_elided(ui, &text, egui::pos2(left, rect.center().y), room, font, p.ink);
+                        if resp.clicked() {
+                            let modifiers = ui.input(|i| i.modifiers);
+                            self.click(key, &order, modifiers);
+                        }
+                        // menu_fs_bump_list.xml acts on the selection: the row
+                        // right-clicked joins it
+                        if resp.secondary_clicked() && !selected {
+                            self.selected = vec![key];
+                            self.anchor = Some(key);
+                        }
+                        menu::context_menu(&resp, p, |ui| {
+                            if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("bumps-copy")) {
+                                let text: Vec<String> = rows
+                                    .iter()
+                                    .filter(|r| self.selected.contains(&(r.perp, r.kind)))
+                                    .map(|r| line(world, r))
+                                    .collect();
+                                ui.ctx().copy_text(text.join("\n"));
+                                ui.close();
+                            }
+                            menu::separator(ui, p);
+                            context::avatar_list_menu(ui, p, world, c.perp, AvatarList::Name);
+                        });
+                        if cut && resp.hover_pos().is_some_and(|at| at.x >= left) {
+                            resp.on_hover_text(text);
+                        }
                     }
-                }
-            });
+                });
         });
     }
 }

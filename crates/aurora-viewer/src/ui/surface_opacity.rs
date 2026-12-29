@@ -7,6 +7,8 @@
 //   llui/llmenugl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Hecklezz (FS:TJ, Conversations opacity) and Ansariel
+//     Hiller (FS:Ansariel, mini-map opacity)
 //   newview/piemenu.cpp, newview/piemenu.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life
@@ -62,6 +64,8 @@ pub const NAME_TAGS: f32 = 0.5;
 pub const MINIMAP: f32 = 0.66;
 /// PieMenuOpacity's default.
 pub const PIE: f32 = 0.85;
+/// Command Search's own opacity, once overridden: the pie menu's.
+pub const COMMAND_SEARCH: f32 = PIE;
 
 /// The sliders, each 0 (only the text and pictures) to 1 (the skin's).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +82,8 @@ pub struct Opacity {
     pub minimap: f32,
     /// The pie menu's own opacity (None: the skin's).
     pub pie: Option<f32>,
+    /// Command Search's own opacity (None: the menus').
+    pub command_search: Option<f32>,
 }
 
 impl Opacity {
@@ -92,6 +98,7 @@ impl Opacity {
         name_tags: NAME_TAGS,
         minimap: MINIMAP,
         pie: None,
+        command_search: None,
     };
 }
 
@@ -113,6 +120,10 @@ fn parse(raw: &str, mut out: Opacity) -> Opacity {
     for part in raw.split(',') {
         let Some((name, value)) = part.split_once(':') else { continue };
         let Ok(value) = value.trim().parse::<f32>() else { continue };
+        if name.trim() == "command_search" {
+            out.command_search = value.is_finite().then(|| value.clamp(0.0, 1.0));
+            continue;
+        }
         let slot = match name.trim() {
             "active" => &mut out.active,
             "inactive" => &mut out.inactive,
@@ -161,6 +172,11 @@ pub fn minimap() -> f32 {
 
 pub fn pie() -> Option<f32> {
     current().pie
+}
+
+/// Command Search's own opacity, if it has one (else the menus').
+pub fn command_search() -> Option<f32> {
+    current().command_search
 }
 
 /// A surface whose slider has `base` for its usual look, at `opacity`: what
@@ -230,6 +246,40 @@ fn next_holder(holder: Option<egui::Id>, window: egui::Id, events: FocusEvents) 
     }
 }
 
+/// The layer a press at `pos` makes active. egui's hit test, except where a
+/// window's resize grip holds the point and that window is in front of what
+/// egui found there: the grips reach outside their window (`CORNER_OUT`,
+/// `SIDE_OUT`), where egui finds nothing, the world's background layer, or a
+/// window behind, and the press resizes the grip's window, which stays
+/// active (#5211). A press on a window's body over the grip of one behind it
+/// goes to the front window, as before.
+pub(crate) fn press_target(ctx: &egui::Context, pos: egui::Pos2) -> Option<egui::LayerId> {
+    let hit = ctx.layer_id_at(pos);
+    let Some(grip) = super::widgets::floater_edge_owner_at(ctx, pos) else {
+        return hit;
+    };
+    match hit {
+        Some(layer) if layer.order > egui::Order::Background && !in_front(ctx, grip, layer) => Some(layer),
+        _ => Some(grip),
+    }
+}
+
+/// `a` is drawn above `b`: a higher order, or later in the same order
+/// (egui keeps the layers back to front).
+fn in_front(ctx: &egui::Context, a: egui::LayerId, b: egui::LayerId) -> bool {
+    if a == b {
+        return false;
+    }
+    if a.order != b.order {
+        return a.order > b.order;
+    }
+    ctx.memory(|memory| {
+        let order: Vec<egui::LayerId> = memory.layer_ids().collect();
+        let at = |layer| order.iter().position(|l| *l == layer);
+        matches!((at(a), at(b)), (Some(x), Some(y)) if x > y)
+    })
+}
+
 /// The opacity of the window `id` this frame. Call once per shown window:
 /// it follows the focus (`next_holder`).
 pub fn window(ctx: &egui::Context, id: &str, chat: bool) -> f32 {
@@ -248,7 +298,7 @@ pub fn window(ctx: &egui::Context, id: &str, chat: bool) -> f32 {
     });
     let pressed = ctx
         .input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
-        .map(|pos| ctx.layer_id_at(pos))
+        .map(|pos| press_target(ctx, pos))
         // a menu or a dialog over a window leaves it active
         .filter(|layer| layer.is_none_or(|l| l.order <= egui::Order::Middle))
         .map(|layer| layer.map(|l| l.id));
@@ -359,6 +409,10 @@ mod tests {
         let out = parse("inactive:0.3, bars:7,active:x,other:0.1,nothing", FULL);
         assert_eq!(out, Opacity { inactive: 0.3, ..FULL });
         assert_eq!(parse("active:nan", FULL), FULL);
+        // Command Search's own opacity: set by its name only, in range
+        assert_eq!(parse("command_search:0.4", FULL).command_search, Some(0.4));
+        assert_eq!(parse("command_search:3", FULL).command_search, Some(1.0));
+        assert_eq!(parse("command_search:nan", FULL), FULL);
     }
 
     /// FSFloaterIMContainer::getCurrentTransparency, Conversations on its

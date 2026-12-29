@@ -54,6 +54,8 @@ pub fn mode() -> Mode {
 #[derive(Default)]
 pub struct ListIndex {
     bits: Vec<u8>,
+    /// Reused copy for the current frame's usage and selection marks.
+    visit_flags: Vec<u8>,
     /// `Mode::Check`: differences already logged (the first few only).
     reported: u32,
 }
@@ -112,6 +114,53 @@ impl ListIndex {
             .map(|(i, b)| (i, *b))
     }
 
+    /// Visit the objects the CPU needs for the GPU lists in slot order.
+    /// Merge the sparse, frame-local marks into a copy of the slot bytes
+    /// so the scan needs no per-object lookups in the selection sets.
+    pub fn visits(
+        &mut self,
+        phase: usize,
+        fresh: impl Iterator<Item = usize>,
+        marked: impl Iterator<Item = usize>,
+        debug: bool,
+        inspect_avatar: Option<impl Fn(usize) -> bool>,
+        visit: &mut Vec<(usize, bool)>,
+    ) {
+        const USAGE: u8 = 32;
+        let flags = &mut self.visit_flags;
+        flags.clone_from(&self.bits);
+        for i in (phase..flags.len()).step_by(30) {
+            flags[i] |= USAGE;
+        }
+        // Marks can outlive a slot or the whole scene. DRAWN below
+        // still filters out objects gone, without faces, and on HUDs.
+        for i in fresh {
+            if let Some(b) = flags.get_mut(i) {
+                *b |= USAGE;
+            }
+        }
+        for i in marked {
+            if let Some(b) = flags.get_mut(i) {
+                *b |= SPECIAL;
+            }
+        }
+        let wanted = if debug { DRAWN } else { SPECIAL | USAGE };
+        if let Some(inspect) = inspect_avatar {
+            for (i, &b) in flags.iter().enumerate() {
+                if b & DRAWN != 0 && (b & wanted != 0 || (b & AVATAR_PART != 0 && inspect(i))) {
+                    visit.push((i, b & USAGE != 0));
+                }
+            }
+        } else {
+            for (i, &b) in flags.iter().enumerate() {
+                // Both tests use the same byte. Keep one branch per slot.
+                if (b & DRAWN != 0) & (b & wanted != 0) {
+                    visit.push((i, b & USAGE != 0));
+                }
+            }
+        }
+    }
+
     /// `Mode::Check`: every slot must hold what its object says.
     pub fn verify(&mut self, gpu: &[ObjGpu]) {
         for (idx, g) in gpu.iter().enumerate() {
@@ -146,6 +195,53 @@ mod tests {
     use super::*;
     use crate::scene::Pass;
     use crate::scene::tests::test_face;
+
+    #[test]
+    fn visits_keep_slot_order_and_only_this_frames_marks() {
+        let mut index = ListIndex {
+            bits: vec![
+                DRAWN,
+                DRAWN | AVATAR_PART,
+                HUD,
+                DRAWN | SPECIAL,
+                0,
+                DRAWN,
+                DRAWN | AVATAR_PART,
+                DRAWN,
+            ],
+            ..Default::default()
+        };
+        let mut visits = Vec::new();
+        index.visits(
+            0,
+            [5, 5, 2, 8].into_iter(),
+            [7, 5, 4, 2, 10].into_iter(),
+            false,
+            Some(|i| i == 6),
+            &mut visits,
+        );
+        assert_eq!(visits, [(0, true), (3, false), (5, true), (6, false), (7, false)]);
+        visits.clear();
+        index.visits(
+            1,
+            std::iter::empty(),
+            std::iter::empty(),
+            false,
+            None::<fn(usize) -> bool>,
+            &mut visits,
+        );
+        assert_eq!(visits, [(1, true), (3, false)]);
+        visits.clear();
+        index.visits(
+            2,
+            std::iter::empty(),
+            std::iter::empty(),
+            true,
+            None::<fn(usize) -> bool>,
+            &mut visits,
+        );
+        assert_eq!(visits, [(0, false), (1, false), (3, false), (5, false), (6, false), (7, false)]);
+    }
 
     #[test]
     fn the_byte_follows_what_the_lists_read_of_an_object() {

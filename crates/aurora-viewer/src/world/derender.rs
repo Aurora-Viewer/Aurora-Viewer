@@ -7,11 +7,14 @@
 //   llmessage/llxorcipher.cpp, llmessage/llxorcipher.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, Show Friends Only)
 //   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
 //   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
 //     Copyright (C) 2012, Wolfspirit Magic
 //     Copyright (C) 2016, Ansariel Hiller
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, blacklist obfuscation) and Xenhat
+//     Liamano (patch, temporary blocks listed)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -45,7 +48,7 @@
 //! back at once instead of at the next teleport, unless a real derender
 //! entry also hides them.
 
-use super::objects::ObjKey;
+use super::objects::{ObjKey, StillFrame, is_still_frame, same_still_frame};
 use aurora_llsd::Llsd;
 use aurora_net::RegionHandle;
 use aurora_net::objects::ObjectUpdate;
@@ -118,6 +121,31 @@ impl RowId {
 struct Hidden {
     by: Uuid,
     update: Option<ObjectUpdate>,
+    /// Its texture animation at rate 0, taken out of `update` when the
+    /// texture entry there is the one to show as it is.
+    still: Option<StillFrame>,
+}
+
+impl Hidden {
+    /// The next full update of an object already hidden (`before`): one that
+    /// changes the texture over the same still frame is its script's.
+    fn next(by: Uuid, mut update: ObjectUpdate, before: Option<&Hidden>) -> Hidden {
+        let replaced = update.texture_anim.filter(|anim| {
+            before.is_some_and(|h| match (&h.still, &h.update) {
+                (Some(s), _) => same_still_frame(&s.anim, anim) && (s.over.is_none() || s.over != update.texture_entry),
+                (None, Some(u)) => u.texture_anim.is_some_and(|a| same_still_frame(&a, anim)) && u.texture_entry != update.texture_entry,
+                (None, None) => false,
+            })
+        });
+        if replaced.is_some() {
+            update.texture_anim = None;
+        }
+        Hidden {
+            by,
+            update: Some(update),
+            still: replaced.map(StillFrame::replaced),
+        }
+    }
 }
 
 /// An object update dropped: the key it hides, the entry that hides it,
@@ -135,6 +163,7 @@ pub struct Dropped {
 #[derive(Default, Debug)]
 pub struct Restore {
     pub updates: Vec<(RegionHandle, ObjectUpdate)>,
+    pub stills: Vec<(ObjKey, StillFrame)>,
     pub requests: HashMap<RegionHandle, Vec<u32>>,
 }
 
@@ -278,15 +307,12 @@ impl Derender {
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         // a list whose last write was refused is read from memory
-        let bytes = match OWED.owed(&path).map_or_else(|| std::fs::read(&path), Ok) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("asset blacklist not read: {e}");
-                }
-                return list;
-            }
-        };
+        let bytes = OWED.owed(&path).or_else(|| {
+            let file = crate::tolerant::read_list(path.clone());
+            list.path = file.save_to;
+            file.bytes
+        });
+        let Some(bytes) = bytes else { return list };
         match FileEntries::from_xml(&bytes) {
             Ok(file) => {
                 list.entries = file.entries.into_iter().collect();
@@ -294,6 +320,7 @@ impl Derender {
             }
             Err(e) => {
                 log::warn!("asset blacklist unreadable: {e}");
+                crate::tolerant::backup_bytes(&path, bytes);
                 return list;
             }
         }
@@ -435,6 +462,21 @@ impl Derender {
         }
     }
 
+    /// The name kept with an owner's sound categories.
+    pub fn owner_sound_name(&self, owner: &Uuid) -> Option<&str> {
+        self.entries
+            .get(owner)
+            .filter(|e| matches!(e.kind, Kind::Sound(_)) && !e.name.is_empty())
+            .map(|e| e.name.as_str())
+    }
+
+    /// An owner's sound categories can be kept: the list holds one entry
+    /// for an id, and no other kind of entry (a derendered resident) has
+    /// this one.
+    pub fn can_hold_sounds(&self, owner: &Uuid) -> bool {
+        !owner.is_nil() && self.entries.get(owner).is_none_or(|e| matches!(e.kind, Kind::Sound(_)))
+    }
+
     /// Set one category without changing the other two, using the same saved
     /// mask as Sound Explorer. OFF removes only that category's row.
     pub fn set_sound_category(&mut self, owner: Uuid, flag: u8, blocked: bool, mut entry: Entry) {
@@ -560,18 +602,19 @@ impl Derender {
         if u.is_avatar() && by == u.full_id {
             self.kept.insert(by);
         }
-        let update = Some(u.clone());
-        let newly = self.hidden.insert(key, Hidden { by, update }).is_none();
+        let hidden = Hidden::next(by, u.clone(), self.hidden.get(&key));
+        let newly = self.hidden.insert(key, hidden).is_none();
         Some(Dropped { key, by, newly })
     }
 
     /// Objects taken out of the world by `by`, with what they looked like.
-    pub fn hide(&mut self, by: Uuid, objects: Vec<(ObjKey, ObjectUpdate)>) {
-        for (key, update) in objects {
+    pub fn hide(&mut self, by: Uuid, objects: Vec<(ObjKey, ObjectUpdate, Option<StillFrame>)>) {
+        for (key, update, still) in objects {
             if update.is_avatar() && update.full_id == by {
                 self.kept.insert(by);
             }
-            self.hidden.insert(key, Hidden { by, update: Some(update) });
+            let update = Some(update);
+            self.hidden.insert(key, Hidden { by, update, still });
         }
     }
 
@@ -614,7 +657,10 @@ impl Derender {
     /// A terse update of an object kept out of the world: its snapshot
     /// follows, so it comes back where it is now.
     pub fn apply_terse(&mut self, key: &ObjKey, t: &aurora_net::objects::TerseUpdate) {
-        let Some(Hidden { update: Some(u), .. }) = self.hidden.get_mut(key) else {
+        let Some(Hidden {
+            update: Some(u), still, ..
+        }) = self.hidden.get_mut(key)
+        else {
             return;
         };
         u.state = t.state;
@@ -628,6 +674,12 @@ impl Derender {
         }
         if t.texture_entry.is_some() {
             u.texture_entry = t.texture_entry.clone();
+            // it replaces a still frame, as in the world
+            if let Some(anim) = u.texture_anim.take_if(|a| is_still_frame(a)) {
+                *still = Some(StillFrame::replaced(anim));
+            } else if let Some(still) = still {
+                still.over = None;
+            }
         }
     }
 
@@ -793,6 +845,7 @@ impl Derender {
             if let Some(u) = h.update {
                 restore.updates.push((key.region, u));
             }
+            restore.stills.extend(h.still.map(|still| (key, still)));
             restore.requests.entry(key.region).or_default().push(key.local_id);
         }
         for (region, ids) in &mut restore.requests {
@@ -800,6 +853,11 @@ impl Derender {
             self.requests.push((*region, ids.clone()));
         }
         restore
+    }
+
+    /// The region is asked for these objects with the next requests.
+    pub fn ask_again(&mut self, handle: RegionHandle, local_ids: Vec<u32>) {
+        self.requests.push((handle, local_ids));
     }
 
     /// RequestMultipleObjects for what came back, taken by the app.
@@ -896,7 +954,11 @@ impl super::World {
         for &i in &tree {
             if let Some(o) = self.objects.get(i) {
                 self.scripted_camera.clear(o.full_id);
-                kept.push((o.key, crate::build::replace::demo_update(o)));
+                let mut u = crate::build::replace::demo_update(o);
+                // (its still frame, if any, is in the texture entry kept, or
+                // its script has replaced it: not to be written again)
+                u.texture_anim = o.copied_tex_anim();
+                kept.push((o.key, u, o.still_frame()));
             }
         }
         log::info!("derender {by}: {} objects out of the world", kept.len());
@@ -917,6 +979,9 @@ impl super::World {
             if self.regions.contains_key(&handle) {
                 let _ = self.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
             }
+        }
+        for (key, still) in restore.stills {
+            self.objects.restore_still_frame(&key, still);
         }
     }
 }
@@ -1334,6 +1399,126 @@ mod tests {
         assert_eq!(requests[0].1.len(), 3);
     }
 
+    /// A texture animation at rate 0 (`Object::bake_still_frame`): what an
+    /// object showed when it was hidden is what comes back, and the region's
+    /// answer, then the cache's confirmation, keep a still frame.
+    #[test]
+    fn a_still_frame_comes_back_from_a_derender_and_from_the_cache() {
+        use aurora_net::NetEvent;
+        use aurora_net::objects::TextureAnim;
+        let (mut world, handle) = demo_world();
+        let key = ObjKey {
+            region: handle,
+            local_id: 101,
+        };
+        let offset = |w: &super::super::World| {
+            let o = w.objects.get(w.objects.index_of(&key).expect("prim")).expect("prim");
+            let f = o.te.as_ref().expect("texture entry").face(0);
+            [f.offset_s, f.offset_t]
+        };
+        let mut sent = crate::build::replace::demo_update(world.objects.get(world.objects.index_of(&key).expect("prim")).expect("prim"));
+        let id = sent.full_id;
+        // frame 5 of a 4 x 4 sheet
+        sent.texture_anim = Some(TextureAnim {
+            mode: TextureAnim::ON,
+            face: -1,
+            size_x: 4,
+            size_y: 4,
+            start: 5.0,
+            length: 1.0,
+            rate: 0.0,
+        });
+        let send = |w: &mut super::super::World, u: &ObjectUpdate| {
+            let _ = w.apply(NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![u.clone()],
+            });
+        };
+        send(&mut world, &sent);
+        let frame = [-0.125, 0.125];
+        assert_eq!(offset(&world), frame);
+        let answer = |w: &mut super::super::World, u: &ObjectUpdate| {
+            for (region, ids) in w.derender.take_requests() {
+                w.objects.asked_again(region, &ids);
+            }
+            send(w, u);
+        };
+        world.derender(id, entry(Kind::Object, false));
+        world.underender(&[id]);
+        assert_eq!(offset(&world), frame);
+        answer(&mut world, &sent);
+        assert_eq!(offset(&world), frame, "after the region's answer");
+
+        // a script has moved the texture since: its place comes back
+        let mut te = (**sent.texture_entry.as_ref().expect("texture entry")).clone();
+        for f in &mut te.faces {
+            (f.offset_s, f.offset_t) = (0.375, -0.375);
+        }
+        let mut moved = sent.clone();
+        moved.texture_entry = Some(std::sync::Arc::new(te));
+        send(&mut world, &moved);
+        assert_eq!(offset(&world), [0.375, -0.375]);
+        world.derender(id, entry(Kind::Object, false));
+        world.underender(&[id]);
+        assert_eq!(offset(&world), [0.375, -0.375]);
+        answer(&mut world, &moved);
+        assert_eq!(offset(&world), [0.375, -0.375], "after the region's answer");
+
+        // moved while it is hidden, by a terse update or by a full one
+        for terse in [true, false] {
+            world.objects.remove_idx(world.objects.index_of(&key).expect("prim"));
+            send(&mut world, &sent);
+            world.derender(id, entry(Kind::Object, false));
+            send(&mut world, &sent);
+            if terse {
+                let t = aurora_net::objects::TerseUpdate {
+                    local_id: key.local_id,
+                    state: sent.state,
+                    is_avatar: false,
+                    foot_plane: None,
+                    position: sent.position,
+                    velocity: sent.velocity,
+                    acceleration: sent.acceleration,
+                    rotation: sent.rotation,
+                    angular_velocity: sent.angular_velocity,
+                    texture_entry: moved.texture_entry.clone(),
+                };
+                let _ = world.apply(NetEvent::TerseUpdates { handle, updates: vec![t] });
+            } else {
+                send(&mut world, &moved);
+            }
+            world.underender(&[id]);
+            assert_eq!(offset(&world), [0.375, -0.375], "terse {terse}");
+            answer(&mut world, &moved);
+            assert_eq!(offset(&world), [0.375, -0.375], "terse {terse}, answered");
+        }
+
+        // from the object cache, then confirmed by the region
+        world.objects.remove_idx(world.objects.index_of(&key).expect("prim"));
+        world.apply(NetEvent::SavedObjects {
+            handle,
+            objects: vec![sent.clone()],
+        });
+        assert_eq!(offset(&world), frame);
+        send(&mut world, &sent);
+        assert_eq!(offset(&world), frame, "confirmed");
+        // named again by the region, as it was: read from the cache
+        let at = std::time::Instant::now();
+        let local_ids = vec![key.local_id];
+        world.apply_received(NetEvent::ObjectsUnchanged { handle, local_ids }, at);
+        let objects = vec![sent.clone()];
+        world.apply_received(NetEvent::ObjectUpdates { handle, objects }, at);
+        assert_eq!(offset(&world), frame, "named again");
+        // a client-side copy shows it too, with nothing to draw over it
+        let o = world.objects.get(world.objects.index_of(&key).expect("prim")).expect("prim");
+        for copy in [
+            super::super::mirror::copy_of(o, Uuid::from_u128(77), 7, 0),
+            super::super::avatar_cache::capture::drawing_update(o),
+        ] {
+            assert_eq!((copy.texture_anim, copy.texture_entry), (None, o.te.clone()));
+        }
+    }
+
     #[test]
     fn a_worn_object_alone_can_be_derendered_and_a_relog_keeps_it_out() {
         use aurora_net::NetEvent;
@@ -1434,8 +1619,8 @@ mod tests {
         let (temporary, permanent) = (Uuid::from_u128(5), Uuid::from_u128(6));
         list.add(temporary, entry(Kind::Object, false));
         list.add(permanent, entry(Kind::Object, true));
-        list.hide(temporary, vec![(ObjKey { region: 1, local_id: 50 }, update(50, 5, 0))]);
-        list.hide(permanent, vec![(ObjKey { region: 1, local_id: 60 }, update(60, 6, 0))]);
+        list.hide(temporary, vec![(ObjKey { region: 1, local_id: 50 }, update(50, 5, 0), None)]);
+        list.hide(permanent, vec![(ObjKey { region: 1, local_id: 60 }, update(60, 6, 0), None)]);
         let restore = list.clear_temporary();
         assert_eq!(restore.requests.get(&1), Some(&vec![50]));
         assert!(!list.contains(&temporary));

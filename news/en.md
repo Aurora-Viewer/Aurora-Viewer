@@ -26,6 +26,20 @@ An empty line starts a new paragraph.
 
 # Aurora Viewer news
 
+## 2026-12-20 — Aurora 0.9.15: a living sea, fresh snow and the far horizon
+More than 500 changes since 0.9.14, most of them to make Aurora steadier and faster: over 360 fixes, with fewer crashes and graphics card losses. With Enhanced water on, the sea follows the wind. Snow settles like fresh powder and keeps your footprints, the northern lights are redrawn, and the new Far terrain option takes the land to the horizon. Objects fade in instead of popping, and the world map is a globe. Your settings are kept.
+[Read more](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.15)
+
+## 2026-12-20 — Faster, and steadier on AMD, Intel and Mac
+Grass and foliage cost the graphics card up to 75 % less, transparent faces up to a third less, and textures decode about 2.5 times faster with pnj2k, the codec Rye wrote for the Alchemy viewer. The first start takes 9 to 16 seconds on a fast PC, instead of up to 48. Integrated graphics gain about 20 % more frames per second, and Macs get Apple MetalFX upscaling. Frame generation with FSR or MetalFX is a new experimental option. If a setting leaves the window black, start Aurora with --safe.
+
+## 2026-12-20 — A new mini-map, About Land and Import window
+The mini-map draws buildings as the ground they cover, friends in gold, and arrows for who is above or below you. About Land has three pages, one Import window takes meshes, textures, materials, sounds and animations, and vehicles get instruments for sailing, flying and driving. Objects can speak in chat bubbles, and a sound behind a wall comes through the open door. On Windows, the DLSS Compiler/Updater builds your own viewer with NVIDIA DLSS.
+[DLSS guide](https://github.com/Aurora-Viewer/Aurora-Viewer/blob/main/docs/DLSS.md)
+
+## 2026-12-20 — Thank you
+Thanks to anakima, baddawge, Bruica, circuskid, ClifHofmann, dash-sl, Diviniity, DJQuadRocks, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, kiss-spicoli, KuraiKitsune, LunarSerenade, Marakiinfinity, Memekiller, MilkIsPrettyGood, novamcdowell, Nowalski, nybyl, Odessa-Draekavik, p1u3o, pingledingle-tech, portghost-dev, PumpkinSpicePanda, RheaMercury, SmurfCat1234, taylb, trisskelia-sl, Varelion. And to Rye (Alchemy viewer) for pnj2k, and Veyrn Ashrynthal for the map's sectors.
+
 ## 2026-11-29 — Aurora 0.9.14: your own interface, a new inventory explorer and a new Inspect
 Arrange the interface your way: buttons on four bars, blocks, drawers and saved interfaces, with undo. The wide inventory now works like a file manager, with tabs, a split view and undo. Inspect and Area Search are redesigned, with a 3D view. Versions before 0.9.14 must update, within 48 hours. The cache is cleared once at the first start and fills again by itself; your settings are kept.
 [Read more](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.14)

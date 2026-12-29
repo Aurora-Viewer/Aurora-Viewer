@@ -44,6 +44,9 @@ struct Metrics {
     /// is raised by. The dock says so (`raise_chat`), for the side bars
     /// (`side_room`).
     chat_raised: Option<(egui::Rangef, f32)>,
+    /// The place island's natural width (`place::natural_width`), 0 while
+    /// the address is hidden.
+    place_natural: f32,
 }
 
 #[derive(Clone)]
@@ -122,6 +125,11 @@ fn system_item(command: &str) -> Option<islands::Item> {
 pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSettings, editing: bool) {
     let shown = ToolbarUi::layout_configuration(ui.ctx());
     let settings = shown.as_deref().unwrap_or(settings);
+    let place_natural = if settings.address_visible.unwrap_or(true) {
+        super::place::natural_width(ui, st)
+    } else {
+        0.0
+    };
     // Side toolbars follow LLToolBarEnums::getOrientation (indra/llui/lltoolbar.cpp).
     // Extending that orientation to conversation icons is a human-requested improvement.
     let mut widths = [
@@ -193,11 +201,18 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
                 chat_field: false,
                 chat_lift: None,
                 chat_raised: None,
+                place_natural,
             },
         );
         data.insert_temp(slots_id(), Vec::<Slot>::new());
         data.remove_temp::<f32>(Id::unique("bars_favorites_row_bottom"));
     });
+}
+
+/// The place island's natural width, for the navigation block (#5338).
+pub fn place_natural(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| data.get_temp::<Metrics>(metrics_id()))
+        .map_or(0.0, |metrics| metrics.place_natural)
 }
 
 pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
@@ -268,6 +283,15 @@ pub fn register(ui: &mut egui::Ui, button: &ToolButton, row: &super::Row, size: 
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     register_at(ui, button, row, rect);
     Some(rect)
+}
+
+fn top_layer_id() -> Id {
+    Id::unique("toolbar_chrome_top_layer")
+}
+
+/// The layer the customised top bar is drawn on, for the blocks it holds.
+pub(super) fn set_top_layer(ui: &egui::Ui) {
+    ui.ctx().data_mut(|data| data.insert_temp(top_layer_id(), ui.layer_id()));
 }
 
 pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, rect: Rect) {
@@ -565,7 +589,15 @@ pub fn show(
     let tip_id = Id::unique("toolbar_system_tip_control");
     let previous_tip = ui.ctx().data(|data| data.get_temp::<String>(tip_id)).unwrap_or_default();
     let mut tip = None;
+    let usual = p;
+    let tinted = usual.top_bar();
+    let top_layer = ui.ctx().data(|data| data.get_temp::<egui::LayerId>(top_layer_id()));
     for slot in slots {
+        // green in god mode, with the top bar it stands in; the favourites'
+        // row under it left as it is (a drawer's or a floating row lies as
+        // the top bar does, on a layer of its own)
+        let top = slot.bar == Bar::Top && top_layer == Some(slot.layer);
+        let p = if top { &tinted } else { usual };
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("toolbar_chrome", &slot.button.command))
@@ -639,7 +671,7 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (favorites, next) = super::favorites::row(child.ctx(), p, icons, st.favorites, rect);
+                    let (favorites, next) = super::favorites::row(child.ctx(), usual, icons, st.favorites, rect);
                     if slot.bar == Bar::Top {
                         super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
                     }
@@ -728,6 +760,7 @@ pub fn show(
                 slot.layer,
                 slot.clip,
                 slot.bar.vertical(),
+                top,
             ),
             "aurora_menu" => {
                 let response = super::top::native_styled(
@@ -747,7 +780,7 @@ pub fn show(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::BOTTOM_START, 10.0)),
                     |ui| {
-                        crate::ui::menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                        crate::ui::menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                     },
                 );
             }

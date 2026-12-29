@@ -198,6 +198,10 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
     if root.name != "gridinfo" {
         return Err(Error::Metadata);
     }
+    // Firestorm keeps these pages as they come. One that is no web address
+    // ("mailto:…", no scheme) only leaves its own button unavailable: it does
+    // not refuse the grid.
+    let page = |value: String| if web_url(&value).is_some() { value } else { String::new() };
     for node in root.elements() {
         let value = node.text().trim().to_owned();
         match node.name.as_str() {
@@ -205,13 +209,13 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
             "gridnick" => grid.nickname = value,
             "login" if !value.is_empty() => grid.login = value,
             "gatekeeper" => grid.gatekeeper = value,
-            "welcome" => grid.welcome = value,
-            "register" => grid.register = value,
-            "password" => grid.password = value,
-            "help" => grid.help = value,
-            "about" => grid.about = value,
-            "search" => grid.search = value,
-            "web_profile_url" | "profileuri" => grid.profile = value,
+            "welcome" => grid.welcome = page(value),
+            "register" => grid.register = page(value),
+            "password" => grid.password = page(value),
+            "help" => grid.help = page(value),
+            "about" => grid.about = page(value),
+            "search" => grid.search = page(value),
+            "web_profile_url" | "profileuri" => grid.profile = page(value),
             // gridInfoResponderCB: "sic! economy and helperuri is 2 names
             // for the same". A malformed one only leaves Buy L$ unavailable.
             "helperuri" | "economy" if web_url(&value).is_some() => grid.helper = value,
@@ -284,14 +288,29 @@ pub fn known<'a>(settings: &'a Settings, address: &str) -> Option<&'a Grid> {
 }
 
 /// The login grid as a Hypergrid address (`host[:port]`): its gatekeeper,
-/// else its login address. None on Second Life.
+/// else its login address. None on Second Life, a Linden Lab address typed by
+/// hand included (`login_accounts::second_life`): what follows the grid (the
+/// height and link limits, the SLURLs) stays Second Life's there.
 pub fn home(settings: &Settings) -> Option<String> {
-    if settings.grid != GridChoice::Custom {
+    if crate::login_accounts::second_life(&settings.grid, &settings.custom_login_uri) {
         return None;
     }
     active(settings)
         .and_then(|grid| authority(&grid.gatekeeper))
         .or_else(|| authority(&settings.custom_login_uri))
+}
+
+/// The Second Life grid a Linden address typed by hand logs in to, "agni" or
+/// "aditi"; None for the built-in choices and for any other grid.
+pub fn typed_second_life(settings: &Settings) -> Option<&'static str> {
+    let typed = settings.grid == GridChoice::Custom && aurora_net::login::is_linden_login(&settings.custom_login_uri);
+    typed.then(|| {
+        // the host as the login reads it: `authority` refuses what a service
+        // address cannot have (a query, a fragment), and the login takes
+        let beta = aurora_net::login::login_authority(&settings.custom_login_uri)
+            .is_some_and(|host| host.split('.').any(|label| label == "aditi"));
+        if beta { "aditi" } else { "agni" }
+    })
 }
 
 /// The grid a region is on, from its GridURL, else the login grid (`home`).
@@ -534,13 +553,21 @@ mod tests {
             b"<gridinfo>",
             b"<gridinfo><login>file:///tmp/grid</login></gridinfo>",
             b"<gridinfo><login>https://login.aditi.lindenlab.com/cgi-bin/login.cgi</login></gridinfo>",
-            b"<gridinfo><welcome>javascript:alert(1)</welcome></gridinfo>",
         ] {
             assert!(parse_info("grid.example", body).is_err());
         }
         let grid = parse_info("grid.example", b"<gridinfo><economy>javascript:alert(1)</economy></gridinfo>")
             .expect("a bad helper is dropped, not the grid");
         assert!(grid.helper_page().is_none());
+        // the other pages too
+        let grid = parse_info(
+            "grid.example",
+            b"<gridinfo><welcome>javascript:alert(1)</welcome><help>mailto:help@grid.example</help>\
+              <about>www.grid.example</about><search>https://grid.example/search</search></gridinfo>",
+        )
+        .expect("bad pages are dropped, not the grid");
+        assert!(grid.welcome.is_empty() && grid.help.is_empty() && grid.about.is_empty());
+        assert_eq!(grid.search, "https://grid.example/search");
     }
 
     #[test]
@@ -742,6 +769,31 @@ mod tests {
         assert!(!same_grid(&settings, "other.example:8002", "gate.example:8003"));
         assert!(!same_grid(&settings, "unknown.example", "other.example:8002"));
         assert!(same_grid(&settings, "unknown.example:80", "unknown.example"));
+    }
+
+    /// A Linden Lab address typed by hand is Custom to the settings, and
+    /// Second Life all the same.
+    #[test]
+    fn a_typed_second_life_address_has_no_home_grid() {
+        let mut settings = Settings {
+            grid: GridChoice::Custom,
+            custom_login_uri: "https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi".into(),
+            ..Default::default()
+        };
+        assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("agni")));
+        settings.custom_login_uri = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi/".into();
+        assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("aditi")));
+        for typed in [
+            "https://LOGIN.ADITI.LINDENLAB.COM/cgi-bin/login.cgi#local",
+            "https://login.aditi.lindenlab.com:443/cgi-bin/login.cgi?x=1",
+            "https://aditi.lindenlab.com/cgi-bin/login.cgi",
+        ] {
+            settings.custom_login_uri = typed.into();
+            assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("aditi")), "{typed}");
+        }
+        settings.custom_login_uri = "http://grid.example:8002/".into();
+        assert_eq!(home(&settings).as_deref(), Some("grid.example:8002"));
+        assert_eq!(typed_second_life(&settings), None);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 // See NOTICE.md.
 
 use super::*;
+use crate::ui::widgets::ChoiceList as _;
 use aurora_assets::gesture::{ANIM_STOP, MAX_STEPS, Step, WAIT_ANIMATIONS, WAIT_RELEASE, WAIT_TIME};
 
 pub(super) fn step_label(step: &Step) -> String {
@@ -72,20 +73,20 @@ fn asset_choice(ui: &mut egui::Ui, inv: &Inventory, assets: &Assets, kind: i32, 
             name.as_str()
         })
         .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            if ui.selectable_value(asset, Uuid::nil(), aurora_i18n::tr!("common-none-2")).changed() {
+        .show_choices(ui, |ui| {
+            if crate::ui::widgets::choice_value(ui, asset, Uuid::nil(), aurora_i18n::tr!("common-none-2")).changed() {
                 name.clear();
             }
             if kind == 20 {
                 for (key, id) in crate::gestures::builtins::ANIMATIONS {
                     let label = aurora_i18n::text(key);
-                    if ui.selectable_value(asset, *id, label).changed() {
+                    if crate::ui::widgets::choice_value(ui, asset, *id, label).changed() {
                         *name = label.to_owned();
                     }
                 }
             }
             for (_, id, label) in choices {
-                if ui.selectable_value(asset, *id, label).changed() {
+                if crate::ui::widgets::choice_value(ui, asset, *id, label).changed() {
                     *name = label.clone();
                 }
             }
@@ -211,10 +212,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, manager: &
                                 });
                             egui::ComboBox::from_id_salt("key")
                                 .selected_text(keys::label(g.key))
-                                .height(300.0)
-                                .show_ui(ui, |ui| {
+                                .show_choices_within(ui, 300.0, |ui| {
                                     for key in keys::choices() {
-                                        ui.selectable_value(&mut g.key, key, keys::label(key));
+                                        crate::ui::widgets::choice_value(ui, &mut g.key, key, keys::label(key));
                                     }
                                 });
                         })
@@ -273,7 +273,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, manager: &
                 });
                 widgets::section_header(ui, p, "list", aurora_i18n::tr!("gesture-steps"));
                 let (mut list, foot) = widgets::above_footer(ui);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .max_height(list.available_height())
                     .auto_shrink([false, false])
                     .show(&mut list, |ui| {

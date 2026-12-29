@@ -28,7 +28,11 @@
 struct Upscale { sharpness: f32 };
 @group(0) @binding(1) var<uniform> upscale: Upscale;
 override spatial_upscale: bool = false;
-override encoded_input: bool = false;
+// The reduced world holds sRGB values. Where the texture is read through an
+// sRGB view the GPU has decoded them already (decode_input off) and only the
+// result is encoded here; into an sRGB target the GPU encodes it too.
+override decode_input: bool = false;
+override encode_output: bool = false;
 struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vs_main(@builtin(vertex_index) index: u32) -> Vertex {
     let p = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
@@ -38,11 +42,11 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
     return v;
 }
 fn decode(c: vec3<f32>) -> vec3<f32> {
-    if (!encoded_input) { return c; }
+    if (!decode_input) { return c; }
     return select(pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 fn encode(c: vec3<f32>) -> vec3<f32> {
-    if (!encoded_input) { return c; }
+    if (!encode_output) { return c; }
     return select(1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 fn load(p: vec2<i32>) -> vec4<f32> {
@@ -60,6 +64,15 @@ fn cubic_weights(t: f32) -> vec4<f32> {
 struct Cross { center: vec3<f32>, neighbors: vec3<f32>, lo: vec3<f32>, hi: vec3<f32> };
 fn cross(n: vec3<f32>, w: vec3<f32>, c: vec3<f32>, e: vec3<f32>, s: vec3<f32>) -> Cross {
     return Cross(c, n + w + e + s, min(min(min(n, w), min(e, s)), c), max(max(max(n, w), max(e, s)), c));
+}
+// A kernel's share of the pixel: its sharpened colour and its weight, both
+// times its share of the blend.
+struct Weighed { sum: vec3<f32>, weight: vec3<f32> };
+fn weigh(c: Cross, blend: f32, peak: f32) -> Weighed {
+    let amplitude = sqrt(clamp(min(c.lo, vec3<f32>(1.0) - c.hi) / max(c.hi, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
+    let w = amplitude * peak;
+    let b = blend / (1.0 / 32.0 + c.hi.g - c.lo.g);
+    return Weighed((c.center + c.neighbors * w) * b, (vec3<f32>(1.0) + 4.0 * w) * b);
 }
 @fragment fn fs_main(v: Vertex) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(scene));
@@ -80,36 +93,46 @@ fn cross(n: vec3<f32>, w: vec3<f32>, c: vec3<f32>, e: vec3<f32>, s: vec3<f32>) -
         // Viewer's gammaCorrect): Catmull-Rom keeps the reduced world as
         // crisp as before CAS moved here, where bilinear would blur it.
         // Clamped to the four nearest texels: no halo, flat edges stay flat.
+        // The sixteen texels written out, in the order a loop over the
+        // rows would add them: a loop indexing the weights by its counters
+        // leaves the registers for memory on Apple GPUs (this pass took
+        // more of a Mac's frame than the world it upscales).
         let wx = cubic_weights(phase.x);
         let wy = cubic_weights(phase.y);
-        var color = vec3<f32>(0.0);
-        for (var y = 0; y < 4; y++) {
-            for (var x = 0; x < 4; x++) {
-                color += load(p + vec2<i32>(x - 1, y - 1)).rgb * wx[x] * wy[y];
-            }
-        }
+        var color = load(p + vec2<i32>(-1, -1)).rgb * wx.x * wy.x;
+        color += load(p + vec2<i32>(0, -1)).rgb * wx.y * wy.x;
+        color += load(p + vec2<i32>(1, -1)).rgb * wx.z * wy.x;
+        color += load(p + vec2<i32>(2, -1)).rgb * wx.w * wy.x;
+        color += load(p + vec2<i32>(-1, 0)).rgb * wx.x * wy.y;
+        color += f.rgb * wx.y * wy.y;
+        color += g.rgb * wx.z * wy.y;
+        color += load(p + vec2<i32>(2, 0)).rgb * wx.w * wy.y;
+        color += load(p + vec2<i32>(-1, 1)).rgb * wx.x * wy.z;
+        color += j.rgb * wx.y * wy.z;
+        color += k.rgb * wx.z * wy.z;
+        color += load(p + vec2<i32>(2, 1)).rgb * wx.w * wy.z;
+        color += load(p + vec2<i32>(-1, 2)).rgb * wx.x * wy.w;
+        color += load(p + vec2<i32>(0, 2)).rgb * wx.y * wy.w;
+        color += load(p + vec2<i32>(1, 2)).rgb * wx.z * wy.w;
+        color += load(p + vec2<i32>(2, 2)).rgb * wx.w * wy.w;
         let lo = min(min(f.rgb, g.rgb), min(j.rgb, k.rgb));
         let hi = max(max(f.rgb, g.rgb), max(j.rgb, k.rgb));
         return vec4<f32>(encode(clamp(color, lo, hi)), bilinear.a);
     }
     // Four overlapping five-tap CAS kernels share twelve source texels.
     // Adaptive interpolation keeps thin edges; sharpening happens only here.
-    let kernels = array<Cross, 4>(
-        cross(load(p + vec2<i32>(0, -1)).rgb, load(p + vec2<i32>(-1, 0)).rgb, f.rgb, g.rgb, j.rgb),
-        cross(load(p + vec2<i32>(1, -1)).rgb, f.rgb, g.rgb, load(p + vec2<i32>(2, 0)).rgb, k.rgb),
-        cross(f.rgb, load(p + vec2<i32>(-1, 1)).rgb, j.rgb, k.rgb, load(p + vec2<i32>(0, 2)).rgb),
-        cross(g.rgb, j.rgb, k.rgb, load(p + vec2<i32>(2, 1)).rgb, load(p + vec2<i32>(1, 2)).rgb));
-    let blend = vec4<f32>((1.0 - phase.x) * (1.0 - phase.y), phase.x * (1.0 - phase.y), (1.0 - phase.x) * phase.y, phase.x * phase.y);
+    // (each kernel written out, as the texels above: no array of them
+    // indexed in a loop)
     let peak = -1.0 / mix(8.0, 5.0, clamp(upscale.sharpness, 0.0, 1.0));
-    var sum = vec3<f32>(0.0);
-    var weight = vec3<f32>(0.0);
-    for (var i = 0u; i < 4u; i++) {
-        let c = kernels[i];
-        let amplitude = sqrt(clamp(min(c.lo, vec3<f32>(1.0) - c.hi) / max(c.hi, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
-        let w = amplitude * peak;
-        let b = blend[i] / (1.0 / 32.0 + c.hi.g - c.lo.g);
-        sum += (c.center + c.neighbors * w) * b;
-        weight += (vec3<f32>(1.0) + 4.0 * w) * b;
-    }
+    let a = weigh(cross(load(p + vec2<i32>(0, -1)).rgb, load(p + vec2<i32>(-1, 0)).rgb, f.rgb, g.rgb, j.rgb),
+                  (1.0 - phase.x) * (1.0 - phase.y), peak);
+    let b = weigh(cross(load(p + vec2<i32>(1, -1)).rgb, f.rgb, g.rgb, load(p + vec2<i32>(2, 0)).rgb, k.rgb),
+                  phase.x * (1.0 - phase.y), peak);
+    let c = weigh(cross(f.rgb, load(p + vec2<i32>(-1, 1)).rgb, j.rgb, k.rgb, load(p + vec2<i32>(0, 2)).rgb),
+                  (1.0 - phase.x) * phase.y, peak);
+    let d = weigh(cross(g.rgb, j.rgb, k.rgb, load(p + vec2<i32>(2, 1)).rgb, load(p + vec2<i32>(1, 2)).rgb),
+                  phase.x * phase.y, peak);
+    let sum = a.sum + b.sum + c.sum + d.sum;
+    let weight = a.weight + b.weight + c.weight + d.weight;
     return vec4<f32>(encode(clamp(sum / max(weight, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0))), bilinear.a);
 }

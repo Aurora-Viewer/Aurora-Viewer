@@ -261,6 +261,9 @@ pub fn read_stitched(
         if scan.state == ArchiveState::Valid {
             oldest_epoch = scan.oldest.map(|k| k.ticks.saturating_sub(UUID_EPOCH) as f64 / 10_000_000.0);
             archive_rows = scan.display_rows;
+            // RLVa's busy replies an archive kept before #5246 (masks.rs);
+            // the preview never holds one
+            archive_rows.retain(|row| !super::masks::rlva_reply(row, agent));
         }
     }
     let legacy = match family {

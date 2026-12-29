@@ -85,8 +85,8 @@ behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
 > **Status:** early development (0.x). Usable for exploring, chatting and
-> testing. Some implemented features still await live-grid validation — see
-> [TASKS.md](TASKS.md).
+> testing. Some implemented features still await live-grid validation — they sit
+> in the Grid check column of the team's plan (the AV project on It's a Plan).
 
 ## Why Aurora
 
@@ -111,36 +111,40 @@ while rethinking the user interface.
   </tr>
 </table>
 
-### New in 0.9.14 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
+### New in 0.9.15 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Your own interface</h3>
-      Put any button or menu command on four bars, group them into blocks,
-      drawers or floating blocks, save your interfaces and switch in one
-      click, with undo and redo in the editor.
+      <h3>Steadier and faster</h3>
+      More than 360 fixes, with fewer crashes and graphics card losses, and
+      more than 50 changes made only for speed: cheaper foliage and
+      transparent faces, textures decoded about 2.5 times faster with
+      <a href="https://github.com/AlchemyViewer/pnj2k">pnj2k</a>, and a much
+      shorter first start.
     </td>
     <td width="50%" valign="top">
-      <h3>An inventory like a file manager</h3>
-      The wide inventory gets Back and Forward, a breadcrumb, columns,
-      filters, a preview pane, tabs, a split view and undo. Inspect and
-      Area Search are redesigned, with a 3D view.
+      <h3>A living sea, snow and far terrain</h3>
+      The sea of Enhanced water (experimental) follows the wind, snow
+      settles as fresh powder and keeps footprints, and Far terrain
+      (experimental) takes the land to the horizon. Objects fade in and out
+      instead of popping.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>LiveMesh for Maya, a new AO</h3>
-      LiveMesh works with Maya 2022 and later, and its Fit lab shows a
-      garment on several bodies at once. The AO window is rebuilt with a 3D
-      preview of your avatar. Voice carries across region borders.
+      <h3>New maps and windows</h3>
+      A mini-map that draws buildings as the ground they cover, a globe for
+      the world map, About Land in three pages, one Import window for
+      meshes, textures, materials, sounds and animations, vehicle
+      instruments and a new login screen.
     </td>
     <td valign="top">
-      <h3>Light, weather and credits</h3>
-      Sun and moon rays (experimental), adjustable motion blur and fog for
-      Aurora Weather. Ported files carry their authors' copyright notices,
-      listed on the <a href="https://aurora-viewer.org/attributions/">Attributions page</a>.
-      <a href="docs/DLSS.md">NVIDIA DLSS</a> is optional, for a viewer you build yourself.
+      <h3>For every graphics card</h3>
+      FSR Frame Generation on Windows and Linux (experimental), Apple MetalFX
+      on Macs, lighter shaders on integrated graphics. On Windows, the
+      <a href="docs/DLSS.md#the-dlss-compilerupdater-windows">DLSS Compiler/Updater</a>
+      builds your own viewer with NVIDIA DLSS.
     </td>
   </tr>
 </table>
@@ -157,9 +161,9 @@ are planned or in progress: they are not in the viewer yet.
 - **The picture keeps moving when you arrive.** Textures and meshes are
   decoded on background threads and written straight into GPU memory, so
   landing in a busy region doesn't freeze the view.
-- **Places you know come back at once.** Textures are cached on disk ready
-  for the graphics card: back in a place already visited, nothing is decoded
-  again.
+- **Places you know come back at once.** Each texture is kept on disk in a
+  form that is read several times faster than the file it came from, and a
+  place already visited loads its textures during the teleport.
 - **About half the video memory for textures**, with nothing lost to the
   eye: each texture is checked before it is kept compressed.
 - **Instant teleports within a region.** The other teleports show your last
@@ -318,14 +322,15 @@ are planned or in progress: they are not in the viewer yet.
   green with a double beep.
 - **Lens rings**: focal length, aperture and exposure on rings you drag, or
   on the mouse wheel; Enter is a two-stage shutter.
-- **Real depth of field**, on by default, with focus peaking in manual focus
-  to see exactly what is sharp.
+- **Real depth of field**, on by default, from f/0.5 to f/128 by thirds of a
+  stop, with its largest blur and quality to set, and focus peaking in manual
+  focus to see exactly what is sharp.
 - **Light under control**: a live luminance histogram, exposure lock (AE-L),
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
   on-screen camera pad, and a 2 s or 10 s self-timer to get into your pose.
-- **Up to 8K**: 4K by default, in PNG, JPEG or BMP, to disk, inventory or the
-  profile feed ([how to use it](#photos)).
+- **Up to 8K, or 16K with a custom size**: 4K by default, in PNG, JPEG or BMP,
+  to disk, inventory or the profile feed ([how to use it](#photos)).
 - **A photo roll**: the session's last 10 photos pile up in a small stack in
   the viewfinder; look through them, then upload, e-mail or delete one
   without taking another.
@@ -530,8 +535,8 @@ are planned or in progress: they are not in the viewer yet.
 - **Windows that get out of the way**: double-click a window's title to
   collapse it into a movable bar, then restore it with its size and content.
   Hold Alt while dragging to attach windows together; Alt+Shift+U hides or
-  restores the interface, Alt+Shift+H the HUDs, and the bars hide
-  automatically in mouselook.
+  restores the interface, Alt+Shift+H or Alt+Shift+C the HUDs, and the bars
+  hide automatically in mouselook.
 - **Ready for your keyboard**: movement keys adapt to the keyboard layout on
   first launch (WASD or ZQSD), and letter shortcuts use the key that carries
   their letter (M is M on AZERTY too). The Legacy Viewer's menu shortcuts
@@ -540,6 +545,12 @@ are planned or in progress: they are not in the viewer yet.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
+- **Find commands from the keyboard**: Ctrl+Shift+P opens Command Search,
+  enabled by default. Search menu commands, toolbar actions, Favorites and
+  Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
+  its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
+  it an opacity of its own in Preferences › Appearance › Skin. Without a
+  keyboard (a touch screen), put its button on a toolbar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator
@@ -638,7 +649,7 @@ not their sum: while one frame is drawn, the next is already being prepared.
 | Main thread | The world and the interface: prepares the next frame |
 | Render thread | Draws the current frame, with two helpers that finish the GPU commands in parallel |
 | Frame helpers | Share the big loops of a frame: object placement, draw lists, poses, flexible prims |
-| Background tasks | Decode textures and build meshes at low priority, written straight into GPU memory |
+| Background tasks | Decode textures and build meshes, always behind the frame's threads, written straight into GPU memory |
 | Network | Downloads on its own runtime, from 24 up to 192 at once while your connection keeps up, what you look at first |
 | Graphics card | Decides what is visible and draws thousands of objects in a handful of calls (bindless textures, multi-draw-indirect, compute culling) |
 
@@ -696,7 +707,7 @@ frame on your own PC.
   grids without AIS.
 - **Photos and camera** — a full-screen viewfinder with face autofocus, lens
   rings, focus peaking, a live histogram, exposure lock and a self-timer;
-  group focus, HUDs and the poser in the viewfinder; snapshots up to 8K to
+  group focus, HUDs and the poser in the viewfinder; snapshots up to 16K to
   disk, inventory or the profile feed; isolation of your avatar or chosen subjects on a
   transparent background; 66 stackable filters and effects with their own
   sliders, and your `.cube` LUTs; camera presets, a frozen world, quiet
@@ -749,8 +760,8 @@ frame on your own PC.
 
 Voice calls, photo uploads, environment saving and several group / region
 operations are implemented and tested in the offline demo, but still need
-end-to-end validation on the main grid. [TASKS.md](TASKS.md) distinguishes
-completed work from features awaiting that validation.
+end-to-end validation on the main grid. The team's plan (the AV project on It's a Plan)
+distinguishes completed work from features awaiting that validation.
 
 
 ## Roadmap
@@ -767,13 +778,14 @@ Voice is WebRTC only; Vivox is not supported.
 - Frame Generation out of its experimental stage (Preferences › Graphics ›
   Image, Vulkan).
 - Compression for the textures that fast BC7 encoding would harm (they
-  stay uncompressed and are decoded at each visit).
+  stay uncompressed).
 - The water effects out of their experimental stage.
 - Immersive sound out of its experimental stage.
 - VR beyond viewing: controllers, menus and moving around in the headset.
 
-The detailed list of what is done, in progress and to do is in
-[TASKS.md](TASKS.md).
+The detailed list of what is done, in progress and to do is the team's plan,
+the AV project on It's a Plan; tasks archived at releases before it are in
+[docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md).
 
 ## Using Aurora
 
@@ -899,7 +911,9 @@ Open **Appearance**, click the gear menu and choose **Export my appearance XML�
 Choose where to save `appearance.xml`. The option becomes available when your
 own appearance has loaded. The file uses the Legacy Viewer’s appearance XML
 format, including the shape parameters its wearable editor can import. It
-contains no texture or mesh files and does not change what you are wearing.
+holds the settings of everything you wear, items you may not modify included,
+as in the Second Life viewer. It contains no texture or mesh files and does
+not change what you are wearing.
 
 ### Hover height
 
@@ -924,7 +938,7 @@ aperture and Alt + Ctrl + wheel the exposure; Alt + click and the camera's
 drags work as everywhere. **N** switches AF-S, AF-C and MF, **V** the
 avatar or point area, **Tab** opens the quick menu, **H** the help, and
 the dock on the right holds the same for the mouse, with every setting of
-the photo panel in a drawer. Without the keyboard: the value chosen in the
+the photo panel in a drawer of three tabs. Without the keyboard: the value chosen in the
 bottom bar becomes a lens ring to drag (or − and +), the focus mode and
 area are choices at the start of the bar, and the dock's joystick button
 shows a camera pad (turn, slide, a spring-loaded zoom rocker, the tilt, and
@@ -934,13 +948,15 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
-resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default).
+resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
 **Photo quality** temporarily raises graphics settings and uses 8× MSAA
-for the capture. The window also offers depth of field, exposure, time of
-day, cloud pause and worn-light controls. Closing it restores your ordinary
+for the capture. The window also offers depth of field (aperture, largest
+blur, quality, focus), exposure, time of day, cloud pause and worn-light
+controls. Closing it restores your ordinary
 graphics and lighting settings.
 
 **Filters and effects**: the dock's three-circle button (or the **Filters**
@@ -1188,9 +1204,12 @@ what Aurora registered outside its own folders: the `secondlife://`,
 `hop://` and `x-grid-location-info://` link handler when it opens this
 Aurora (another viewer's stays), the Windows notification identity, the
 cache key and saved logins of the system's credential store, and Aurora's
-Blender add-on. It then lists the folders that remain (settings, cache,
-logs, media plugins, and the cache or history folders you chose), each with
-an "Open folder" button: quit Aurora, then delete them and the viewer.
+Blender add-on. It then lists Aurora's own folders that remain (settings,
+cache, logs, media plugins…), each with an "Open folder" button: quit
+Aurora, then delete them and the viewer. Folders of yours that Aurora saves
+files in (one you chose for the chat history, your photos and films) are
+named apart: they may hold other files, or be another viewer's folder, so
+never delete them without looking inside.
 
 ## Under the hood
 
@@ -1219,8 +1238,10 @@ an "Open folder" button: quit Aurora, then delete them and the viewer.
   picture.
 - Textures are kept BC7-compressed in video memory when that leaves them
   visually intact (each one is checked), about half the texture memory
-  overall, and cached that way on disk: back in a place already visited,
-  they go to the GPU without being decoded again.
+  overall.
+- The JPEG 2000 decoder and the BC7 encoder are Aurora's own, in Rust. The
+  disk keeps what the decoder read of each texture, which it takes up again
+  several times faster than the file.
 - Same look as the Legacy Viewer: PBR and legacy materials, EEP sky, shadows,
   reflection probes, mirrors, water, glow and particles, checked side by
   side on the main grid.
@@ -1274,8 +1295,9 @@ cargo build --release -p aurora-viewer
 Run the same checks as the CI with `./scripts/check.ps1` (rustfmt, clippy
 with warnings as errors, tests). Day-to-day development uses the default
 profile (`cargo run -p aurora-viewer`): it behaves like the release build
-without its slow link-time optimization. `./scripts/build-release.ps1`
-builds GitHub's latest `main` with `--release` into `..\RELEASE\`.
+without its slower full optimization of Aurora's own crates.
+`./scripts/build-release.ps1` builds GitHub's latest `main` with `--release`
+into `..\RELEASE\`.
 
 Every build carries the emoji font (Noto Color Emoji, 10.7 MB) inside the
 exe, so the exe works from any folder.
@@ -1329,11 +1351,21 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `-h`, `--help` | Shows the help |
 | `-V`, `--version` | Prints the built version then exits, with no window, log or network |
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
+| `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
-- `--title`: the build profile ends the title (Dev, Release, Debug); the log
-  file is `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+- `--title`: adds a custom title and names the log file
+  `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+  After login, the main window shows the build profile next to the version,
+  then the custom title and the authenticated account. Returning to the login
+  screen removes the account name.
 - `--fps-limit`: applies an extra limit to this process, including captures
   and online sessions; a lower user preference remains effective.
+- `--safe`: for graphics that leave the window black or close the viewer at
+  every start, which reinstalling does not reset (the settings stay in the
+  profile folder). On Windows, open the Start menu's Run (Win+R) and type the
+  path of `aurora-viewer.exe` followed by ` --safe`. The Second Life viewer,
+  Firestorm and Alchemy list a `--safe` argument too, which no longer does
+  anything there.
 - `--vr`: what the VR button's "Restart in VR" passes when the headset was
   connected after the viewer started (VR is set up at startup).
 - `--language`: also accepts `--language=fr`. An unavailable language falls
@@ -1357,8 +1389,8 @@ exe before publishing; the local build also writes it to `version.txt`.
 - `--uninstall`: what Preferences › Language and updates › "Remove Aurora
   from this computer" does, without its confirmation (see
   [Removing Aurora](#removing-aurora)); it prints each part with its result,
-  then the folders to delete, and exits with code 1 when a part could not be
-  removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
+  then the folders to delete and those of yours it saves files in, and exits
+  with code 1 when a part could not be removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
   the terminal waits for its text. With `AURORA_DEMO=1` it is a dry run that
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single
@@ -1416,8 +1448,9 @@ its own task in its own git worktree:
 - [AGENTS.md](AGENTS.md) — rules for AI agents (testing, safety, PRs, reviews)
 - [HUMANS.md](HUMANS.md) — how the repository works for humans
 - [ARCHITECTURE.md](ARCHITECTURE.md) — scope, crates and file layout
-- [TASKS.md](TASKS.md) — what is in progress and to do; finished work is in
-  [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md)
+- [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) — tasks archived at
+  releases before 2026-12-18; everything else, open or finished, is in the
+  AV plan (AGENTS.md section 6)
 - [docs/BRANDING.md](docs/BRANDING.md) — palette, logos, icons and UI rules
 - [docs/TESTING.md](docs/TESTING.md) — test switches (demo scenarios,
   captures, diagnostics) and profiling
@@ -1428,7 +1461,11 @@ whose How to test section gives the testers their steps. A check lists what
 a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
-complete. Each outside contributor has up to 10 pull requests in review at
+complete. The description also says that a person tried the change in a
+viewer, on what date and how, or why it needs no test; without it, the pull
+request waits, and an outside contributor's is closed after 7 days and can be
+reopened once it was tried.
+Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 

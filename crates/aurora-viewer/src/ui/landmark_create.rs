@@ -8,6 +8,8 @@
 //   newview/llpanellandmarkinfo.h
 //     Copyright (C) 2010-2021, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, Landmarks folder by default) and
+//     Kitty Barnett (RLVa:KB, @showloc landmark refusal)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -34,7 +36,7 @@
 //! Aurora's star adds a quick menu (Favorites / Landmarks / more options) and
 //! opens a found landmark in this window, in its edit form.
 
-use super::widgets::{self, Floater, flat_button};
+use super::widgets::{self, ChoiceList as _, Floater, flat_button};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::inventory::Inventory;
@@ -432,9 +434,9 @@ impl CreateLandmarkUi {
             egui::ComboBox::from_id_salt("create_landmark_folder")
                 .selected_text(selected)
                 .width(ui.available_width())
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (id, name) in &list {
-                        ui.selectable_value(&mut self.folder, *id, name);
+                        widgets::choice_value(ui, &mut self.folder, *id, name);
                     }
                 });
             let link = ui.add(
