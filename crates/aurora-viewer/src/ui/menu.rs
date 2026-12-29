@@ -43,7 +43,7 @@ use egui::{Color32, FontId, Id, LayerId, Popup, PopupAnchor, PopupCloseBehavior,
 /// Row height and paddings (LLMenuItemGL: 20 px rows with a check column;
 /// a bit taller here for the icons).
 const ROW_H: f32 = 22.0;
-const PAD: f32 = 8.0;
+pub(crate) const PAD: f32 = 8.0;
 const ICON: f32 = 15.0;
 const RIGHT: f32 = 22.0;
 const MIN_W: f32 = 180.0;

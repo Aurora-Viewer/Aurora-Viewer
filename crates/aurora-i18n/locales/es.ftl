@@ -14672,7 +14672,6 @@ inventory-favorites-show-parent-folders = Mostrar las carpetas superiores en Fav
 inventory-favorites-show-parent-folders-help = Muestra los favoritos en su árbol de carpetas original. Desactivado de forma predeterminada: los favoritos aparecen directamente en la lista; una carpeta favorita conserva su contenido.
 inventory-folder-colors = Colores de carpeta
 inventory-folder-colors-help = Añade «Color de carpeta…» al menú de una carpeta, para dar a su icono el color que elija. Los colores solo se guardan en este visor: nadie más los ve.
-inventory-folder-color = Color de carpeta…
 inventory-folder-color-title = Color de carpeta
 inventory-folder-color-custom = Color personalizado
 inventory-folder-color-restore = Restaurar color predeterminado

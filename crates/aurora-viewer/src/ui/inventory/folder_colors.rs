@@ -1,12 +1,17 @@
 //! Folder icon colors: a color the user gives the icon of an inventory
-//! folder, to find it at a glance. Kept in this viewer's inventory
+//! folder, to find it at a glance, from the sub-menu of its right-click menu
+//! or the palette window its "Custom color…" opens. Kept in this viewer's inventory
 //! preferences by folder id, never sent to the grid: nobody else sees it.
 //! An Aurora addition (the Legacy Viewer has no equivalent), on by default:
 //! nothing changes until a folder is given a color. The inventory
 //! preferences can turn it off (menu entry and tints hidden, colors kept).
 
+use super::context_catalog::Command;
 use super::*;
-use crate::ui::widgets::{Floater, color::Rgba, color_button};
+use crate::ui::{
+    menu,
+    widgets::{Floater, color::Rgba, color_button},
+};
 use egui::{Color32, Sense, Stroke};
 
 /// The palette's colors, readable on the dark and the light theme alike.
@@ -26,6 +31,10 @@ pub const PRESETS: [[u8; 3]; 12] = [
 ];
 const SWATCH: f32 = 22.0;
 const PER_ROW: usize = 6;
+const GAP: f32 = 6.0;
+
+/// The colors given, by folder (`InventoryPreferences::folder_colors`).
+type Colors = std::collections::BTreeMap<Uuid, [u8; 3]>;
 
 /// The tint of a folder's icon, when the user colored it (and the colors are
 /// turned on).
@@ -74,8 +83,12 @@ pub fn inherit(prefs: &mut InventoryPreferences, created: &[aurora_net::inventor
 
 /// The color all of `ids` share, if they share one.
 fn shared(prefs: &InventoryPreferences, ids: &[Uuid]) -> Option<[u8; 3]> {
-    let first = *prefs.folder_colors.get(ids.first()?)?;
-    ids.iter().all(|id| prefs.folder_colors.get(id) == Some(&first)).then_some(first)
+    shared_in(&prefs.folder_colors, ids)
+}
+
+fn shared_in(colors: &Colors, ids: &[Uuid]) -> Option<[u8; 3]> {
+    let first = *colors.get(ids.first()?)?;
+    ids.iter().all(|id| colors.get(id) == Some(&first)).then_some(first)
 }
 
 /// The palette window. It colors the folders selected in its inventory
@@ -99,7 +112,11 @@ pub(super) struct Picker {
 
 impl Picker {
     pub(super) fn new(prefs: &InventoryPreferences, ids: Vec<Uuid>) -> Self {
-        let [r, g, b] = shared(prefs, &ids).unwrap_or(PRESETS[7]);
+        Self::of(&prefs.folder_colors, ids)
+    }
+
+    fn of(colors: &Colors, ids: Vec<Uuid>) -> Self {
+        let [r, g, b] = shared_in(colors, &ids).unwrap_or(PRESETS[7]);
         Self {
             ids,
             custom: [r, g, b, 255],
@@ -127,6 +144,12 @@ impl Picker {
             ids.extend_from_slice(self.below(inv));
         }
         ids
+    }
+
+    /// Whether "Restore default" has a color to take away.
+    fn restorable(&mut self, inv: &Inventory, colors: &Colors) -> bool {
+        let has_color = |id: &Uuid| colors.contains_key(id);
+        self.ids.iter().any(has_color) || (self.subfolders && self.below(inv).iter().any(has_color))
     }
 
     /// Follows the selection: new folders also bring their color to the
@@ -195,19 +218,14 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut I
     .auto_height()
     .show(ctx, p, &mut open, |ui| {
         let current = shared(prefs, &picker.ids);
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         // what a click colors, so a selection changed since is never a surprise
         match &target {
             Some(name) => ui.label(RichText::new(name).strong().color(p.ink)),
             None => ui.label(RichText::new(aurora_i18n::tr!("inventory-folder-color-none")).color(p.muted)),
         };
         ui.add_enabled_ui(target.is_some(), |ui| {
-            // off by default; greyed when the folders have no subfolder
-            let count = picker.below(inv).len();
-            ui.add_enabled_ui(count > 0, |ui| {
-                let label = aurora_i18n::tr!("inventory-folder-color-subfolders", count = count);
-                crate::ui::widgets::switch_labeled_wrapped(ui, p, &mut picker.subfolders, RichText::new(label).color(p.ink));
-            });
+            subfolders_switch(ui, p, inv, picker);
             palette(ui, p, ui_id, inv, picker, prefs, current);
         });
         ui.label(
@@ -235,16 +253,10 @@ fn palette(
     prefs: &mut InventoryPreferences,
     current: Option<[u8; 3]>,
 ) {
-    for row in PRESETS.chunks(PER_ROW) {
-        ui.horizontal(|ui| {
-            for &color in row {
-                if swatch(ui, p, color, current == Some(color)).clicked() {
-                    set(prefs, &picker.colored_by_a_click(inv), Some(color));
-                    let [r, g, b] = color;
-                    picker.custom = [r, g, b, 255];
-                }
-            }
-        });
+    if let Some(color) = swatches(ui, p, current) {
+        set(prefs, &picker.colored_by_a_click(inv), Some(color));
+        let [r, g, b] = color;
+        picker.custom = [r, g, b, 255];
     }
     ui.add_space(2.0);
     ui.horizontal(|ui| {
@@ -254,14 +266,110 @@ fn palette(
         }
         ui.label(RichText::new(aurora_i18n::tr!("inventory-folder-color-custom")).color(p.ink));
     });
-    let has_color = |id: &Uuid| prefs.folder_colors.contains_key(id);
-    let colored = picker.ids.iter().any(has_color) || (picker.subfolders && picker.below(inv).iter().any(has_color));
     if ui
-        .add_enabled(colored, egui::Button::new(aurora_i18n::tr!("inventory-folder-color-restore")))
+        .add_enabled(
+            picker.restorable(inv, &prefs.folder_colors),
+            egui::Button::new(aurora_i18n::tr!("inventory-folder-color-restore")),
+        )
         .clicked()
     {
         set(prefs, &picker.colored_by_a_click(inv), None);
     }
+}
+
+/// "Also color subfolders", off by default; greyed when the folders have no
+/// subfolder.
+fn subfolders_switch(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, picker: &mut Picker) -> egui::Response {
+    let count = picker.below(inv).len();
+    ui.add_enabled_ui(count > 0, |ui| {
+        let label = aurora_i18n::tr!("inventory-folder-color-subfolders", count = count);
+        crate::ui::widgets::switch_labeled_wrapped(ui, p, &mut picker.subfolders, RichText::new(label).color(p.ink))
+    })
+    .inner
+}
+
+/// The rows of preset colors, the `current` one outlined; the one clicked.
+fn swatches(ui: &mut egui::Ui, p: &Palette, current: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    let mut clicked = None;
+    for row in PRESETS.chunks(PER_ROW) {
+        ui.horizontal(|ui| {
+            for &color in row {
+                if swatch(ui, p, color, current == Some(color)).clicked() {
+                    clicked = Some(color);
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// The state of the folder color sub-menu while it is open.
+#[derive(Default)]
+pub(super) struct Submenu {
+    picker: Option<Picker>,
+    /// The frame it was last drawn in: a gap is a new opening.
+    frame: u64,
+    /// Where the colors (their inset included) and the switch were drawn.
+    #[cfg(test)]
+    swatches: Option<egui::Rect>,
+    #[cfg(test)]
+    switch: Option<egui::Rect>,
+}
+
+impl Submenu {
+    /// The picker of this opening, made afresh (its switch off) when the
+    /// sub-menu was closed a frame ago or its menu is on other folders.
+    fn opened(&mut self, frame: u64, colors: &Colors, ids: &[Uuid]) -> &mut Picker {
+        let closed = frame > self.frame + 1;
+        self.frame = frame;
+        if closed || self.picker.as_ref().is_some_and(|picker| picker.ids != ids) {
+            self.picker = None;
+        }
+        self.picker.get_or_insert_with(|| Picker::of(colors, ids.to_vec()))
+    }
+}
+
+/// The content of the menu's "Folder color" for the folders `ids`: the preset
+/// colors, "Also color subfolders", "Restore default", and "Custom color…"
+/// for the palette window. The command chosen, which closes the menu as every
+/// other of its commands does; the switch leaves it open.
+pub(super) fn submenu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    ids: &[Uuid],
+    colors: &Colors,
+    state: &mut Submenu,
+) -> Option<Command> {
+    let p = &p.window();
+    let picker = state.opened(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT), colors, ids);
+    let mut command = None;
+    let inset = egui::Margin::symmetric(menu::PAD as i8, GAP as i8);
+    let color = egui::Frame::NONE.inner_margin(inset).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        swatches(ui, p, shared_in(colors, ids))
+    });
+    if let Some(color) = color.inner {
+        command = Some(Command::ColorFolders(picker.colored_by_a_click(inv), Some(color)));
+    }
+    let _switch = egui::Frame::NONE.inner_margin(inset).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        subfolders_switch(ui, p, inv, picker)
+    });
+    menu::separator(ui, p);
+    let restorable = picker.restorable(inv, colors);
+    if menu::item_if(ui, p, "restore", aurora_i18n::tr!("inventory-folder-color-restore"), restorable) {
+        command = Some(Command::ColorFolders(picker.colored_by_a_click(inv), None));
+    }
+    if menu::item(ui, p, "palette-filled", aurora_i18n::tr!("ui-minimap-custom-marker")) {
+        command = Some(Command::FolderColor(ids.to_vec()));
+    }
+    #[cfg(test)]
+    {
+        state.swatches = Some(color.response.rect);
+        state.switch = Some(_switch.inner.rect);
+    }
+    command
 }
 
 /// One color of the palette, outlined when the folders have it.
@@ -300,11 +408,14 @@ pub fn demo(st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
 /// - every mode: "A — Personal folder" selected at frame 600, before the
 ///   first capture (620);
 /// - `aurora-folder-colors-behind`: the inventory widened (640) and brought
-///   over the palette (700, a click on it), then "Folder color…" again on
+///   over the palette (700, a click on it), then "Custom color…" again on
 ///   "Right-click tests" (760). Capture 750 (palette covered), 820 (in front);
 /// - `aurora-folder-colors-follow`: "Clothing" selected (700), then an item
 ///   (780). Capture 750 (the palette names Clothing, its pink outlined) and 830
 ///   (no folder: "Select a folder", the palette greyed);
+/// - `folder-colors-menu`, `aurora-folder-colors-menu`: the folder's
+///   right-click menu in place of the window, its "Folder color" sub-menu open
+///   (600), then "Also color subfolders" on (700). Capture 660 and 760;
 /// - `aurora-folder-colors-subfolders`: the tree open, "Also color
 ///   subfolders" on (700), purple picked (720). Capture 690 (off, its
 ///   count 3) and 780 (A — Personal folder and its 3 subfolders purple);
@@ -331,6 +442,17 @@ pub fn demo_frame(
         st.selected = Some(Uuid::from_u128(id));
     };
     match (mode.as_str(), frame) {
+        ("folder-colors-menu" | "aurora-folder-colors-menu", 600) => {
+            select(st, 8200);
+            st.folder_color = None;
+            st.menu_editor.demo_open = Some("folder-color");
+            st.demo_menu = Some(Uuid::from_u128(8200));
+        }
+        ("folder-colors-menu" | "aurora-folder-colors-menu", 700) => {
+            if let Some(picker) = &mut st.folder_color_menu.picker {
+                picker.subfolders = true;
+            }
+        }
         (_, 600) => select(st, 8200),
         ("aurora-folder-colors-behind", 640) => super::aurora::widen(ctx, "inventory"),
         ("aurora-folder-colors-behind", 700) => crate::ui::widgets::bring_floater_front(ctx, "inventory"),
@@ -366,6 +488,19 @@ pub fn demo_frame(
     }
     None
 }
+
+#[cfg(test)]
+impl Submenu {
+    /// The middle of preset `n` in the open sub-menu.
+    pub(super) fn swatch(&self, n: usize) -> Option<egui::Pos2> {
+        let (row, column) = ((n / PER_ROW) as f32, (n % PER_ROW) as f32);
+        let first = self.swatches?.min + Vec2::new(menu::PAD, GAP) + Vec2::splat(SWATCH / 2.0);
+        Some(first + Vec2::new(column, row) * (SWATCH + GAP))
+    }
+}
+
+#[cfg(test)]
+mod menu_tests;
 
 #[cfg(test)]
 mod tests {

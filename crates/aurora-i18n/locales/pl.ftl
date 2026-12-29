@@ -14940,7 +14940,6 @@ inventory-favorites-show-parent-folders = Pokazuj foldery nadrzędne w Ulubionyc
 inventory-favorites-show-parent-folders-help = Pokazuje ulubione w ich oryginalnym drzewie folderów. Domyślnie wyłączone: ulubione są wyświetlane bezpośrednio na liście; ulubiony folder zachowuje swoją zawartość.
 inventory-folder-colors = Kolory folderów
 inventory-folder-colors-help = Dodaje „Kolor folderu…” do menu folderu, aby nadać jego ikonie wybrany kolor. Kolory są przechowywane tylko w tej przeglądarce: nikt inny ich nie widzi.
-inventory-folder-color = Kolor folderu…
 inventory-folder-color-title = Kolor folderu
 inventory-folder-color-custom = Kolor własny
 inventory-folder-color-restore = Przywróć domyślny

@@ -14752,7 +14752,6 @@ inventory-favorites-show-parent-folders = Übergeordnete Ordner in den Favoriten
 inventory-favorites-show-parent-folders-help = Favoriten in ihrem ursprünglichen Ordnerbaum anzeigen. Standardmäßig deaktiviert: Favoriten werden direkt in der Liste angezeigt; ein favorisierter Ordner behält seinen Inhalt.
 inventory-folder-colors = Ordnerfarben
 inventory-folder-colors-help = Fügen Sie „Ordnerfarbe…“ zum Menü eines Ordners hinzu, um seinem Symbol eine Farbe Ihrer Wahl zu geben. Die Farben werden nur in diesem Viewer gespeichert, niemand sonst sieht sie.
-inventory-folder-color = Ordnerfarbe…
 inventory-folder-color-title = Ordnerfarbe
 inventory-folder-color-custom = Benutzerdefinierte Farbe
 inventory-folder-color-restore = Standard wiederherstellen

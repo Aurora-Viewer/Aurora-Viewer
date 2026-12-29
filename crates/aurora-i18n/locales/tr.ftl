@@ -14613,7 +14613,6 @@ inventory-favorites-show-parent-folders = Sık Kullanılanlar'da üst klasörler
 inventory-favorites-show-parent-folders-help = Sık kullanılanları özgün klasör ağaçlarında gösterir. Varsayılan olarak kapalı: sık kullanılanlar doğrudan listede görünür; sık kullanılan bir klasör içeriğini korur.
 inventory-folder-colors = Klasör renkleri
 inventory-folder-colors-help = Simgesine seçtiğiniz bir rengi vermek için klasör menüsüne “Klasör rengi…” ekler. Renkler yalnızca bu görüntüleyicide saklanır: başka kimse görmez.
-inventory-folder-color = Klasör rengi…
 inventory-folder-color-title = Klasör rengi
 inventory-folder-color-custom = Özel renk
 inventory-folder-color-restore = Varsayılana döndür

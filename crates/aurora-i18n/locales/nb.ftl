@@ -14598,7 +14598,6 @@ inventory-favorites-show-parent-folders = Vis overordnede mapper i Favoritter
 inventory-favorites-show-parent-folders-help = Vis favorittene i den opprinnelige mappestrukturen. Av som standard: favorittene vises rett i listen; en favorittmappe beholder innholdet sitt.
 inventory-folder-colors = Mappefarger
 inventory-folder-colors-help = Legg til «Mappefarge…» i menyen til en mappe, slik at du kan gi ikonet en farge du velger selv. Fargene lagres bare i denne vieweren: ingen andre ser dem.
-inventory-folder-color = Mappefarge…
 inventory-folder-color-title = Mappefarge
 inventory-folder-color-custom = Egendefinert farge
 inventory-folder-color-restore = Gjenopprett standard

@@ -10545,10 +10545,18 @@ Viewer's upload window.
   custom swatch's picker and Restore default.
   `aurora-folder-colors-behind` keeps the palette open, widens the inventory at
   frame 640, brings it over the palette at 700 (a click on it) and chooses
-  Folder color… again at 760: capture 750 (palette covered) and 820 (palette
+  Folder color > Custom color… again at 760: capture 750 (palette covered) and 820 (palette
   in front). `aurora-folder-colors-follow`: the palette follows the selection;
   Clothing selected at 700, an item at 780: capture 750 (Clothing named, its
   pink outlined) and 830 ("Select a folder to color it.", palette greyed).
+  `folder-colors-menu|aurora-folder-colors-menu`: the right-click menu of
+  A — Personal folder in place of the palette window, its Folder color sub-menu
+  open at 600 over the Legacy or Aurora inventory, "Also color subfolders"
+  turned on at 700: capture 660 (green outlined, the switch off with its
+  count 3) and 760 (the switch on).
+  In a running demo, check with the pointer: a color or Restore default closes
+  the menu, the switch leaves it open and is off again at the next opening, and
+  "Custom color…" opens the palette window.
   `aurora-folder-colors-subfolders`: the tree open, "Also color subfolders"
   on at 700 and purple picked at 720: capture 690 (off, its count 3)
   and 780 (A — Personal folder and its three subfolders purple).

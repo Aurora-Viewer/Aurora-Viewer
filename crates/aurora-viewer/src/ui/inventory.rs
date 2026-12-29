@@ -1216,6 +1216,8 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    /// The folder color sub-menu of the right-click menu.
+    folder_color_menu: folder_colors::Submenu,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,

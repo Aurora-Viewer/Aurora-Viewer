@@ -14597,7 +14597,6 @@ inventory-favorites-show-parent-folders = Mostra le cartelle genitore nei Prefer
 inventory-favorites-show-parent-folders-help = Mostra i preferiti nel loro albero di cartelle originale. Disattivato per impostazione predefinita: i preferiti compaiono direttamente nell'elenco; una cartella preferita mantiene il suo contenuto.
 inventory-folder-colors = Colori delle cartelle
 inventory-folder-colors-help = Aggiunge “Colore della cartella…” al menu di una cartella, per dare alla sua icona un colore a scelta. I colori sono conservati solo in questo viewer: nessun altro li vede.
-inventory-folder-color = Colore della cartella…
 inventory-folder-color-title = Colore della cartella
 inventory-folder-color-custom = Colore personalizzato
 inventory-folder-color-restore = Ripristina il predefinito

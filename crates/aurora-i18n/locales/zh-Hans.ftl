@@ -14563,7 +14563,6 @@ inventory-favorites-show-parent-folders = 在收藏中显示父文件夹
 inventory-favorites-show-parent-folders-help = 在原始文件夹结构中显示收藏。默认关闭：收藏直接显示在列表中；收藏的文件夹保留其内容。
 inventory-folder-colors = 文件夹颜色
 inventory-folder-colors-help = 在文件夹菜单中添加“文件夹颜色…”，可为其图标指定颜色。颜色只保存在此查看器中，其他人看不到。
-inventory-folder-color = 文件夹颜色…
 inventory-folder-color-title = 文件夹颜色
 inventory-folder-color-custom = 自定义颜色
 inventory-folder-color-restore = 恢复默认

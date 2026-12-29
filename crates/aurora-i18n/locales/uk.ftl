@@ -14913,7 +14913,6 @@ inventory-favorites-show-parent-folders = Показувати батьківс�
 inventory-favorites-show-parent-folders-help = Показувати обране в його початковому дереві папок. За замовчуванням вимкнено: обране відображається безпосередньо в списку; обрана папка зберігає свій вміст.
 inventory-folder-colors = Кольори папок
 inventory-folder-colors-help = Додає «Колір папки…» в меню папки, щоб надати її значку колір на ваш вибір. Кольори зберігаються лише в цьому переглядачі: ніхто інший їх не бачить.
-inventory-folder-color = Колір папки…
 inventory-folder-color-title = Колір папки
 inventory-folder-color-custom = Власний колір
 inventory-folder-color-restore = Відновити стандартний

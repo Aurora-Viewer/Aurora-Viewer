@@ -825,13 +825,11 @@ inventory-favorites-show-parent-folders-help = Show favourites in their original
 
 inventory-folder-colors = Folder colours
 
-inventory-folder-colors-help = Add “Folder colour…” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
+inventory-folder-colors-help = Add “Folder colour” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
 
 inventory-folder-colors-inherit = New folders take their parent's colour
 
 inventory-folder-colors-inherit-help = A folder you create inside a coloured folder gets the same colour.
-
-inventory-folder-color = Folder colour…
 
 inventory-folder-color-title = Folder colour
 
