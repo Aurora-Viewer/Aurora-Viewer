@@ -85,6 +85,12 @@ fn history_block(uv: vec2<f32>, size: vec2<i32>) -> vec2<i32> {
     return pixel / 2;
 }
 
+// Only reuse a static surface. Out-of-range motion cannot establish a match.
+fn motion_matches_camera(motion: vec2<f32>, camera_motion: vec2<f32>, size: vec2<f32>) -> bool {
+    let delta_px = (motion - camera_motion) * size;
+    return all(abs(motion) < vec2<f32>(2.0)) && dot(delta_px, delta_px) <= 0.75 * 0.75;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_reproject_sharp_half(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(params.screen.xy);
@@ -118,14 +124,8 @@ fn cs_reproject_sharp_half(@builtin(global_invocation_id) id: vec3<u32>) {
         let prev_ndc = prev_clip.xyz / prev_clip.w;
         let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
         let expected_d = prev_ndc.z;
-        var static_surface = true;
-        if (all(abs(nm.zw) < vec2<f32>(2.0))) {
-            let cur_uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw;
-            let delta_px = (nm.zw - (cur_uv - prev_uv)) * params.screen.xy;
-            if (dot(delta_px, delta_px) > 0.75 * 0.75) {
-                static_surface = false;
-            }
-        }
+        let cur_uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw;
+        let static_surface = motion_matches_camera(nm.zw, cur_uv - prev_uv, params.screen.xy);
         if (static_surface && expected_d > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv < vec2<f32>(1.0))) {
             let prev_hp = history_block(prev_uv, size);
             let pm = textureLoad(prev_meta_tex, prev_hp, 0);
