@@ -135,7 +135,9 @@ pub enum Action {
     },
     /// A new material variant: a copy of `item`, saved with `material`
     /// when given, then linked to `root`, its original (#1372).
+    /// Asked for in the window of `from`, which opens it.
     SaveMaterialVariant {
+        from: Uuid,
         item: Uuid,
         root: Uuid,
         name: String,

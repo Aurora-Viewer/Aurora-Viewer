@@ -37,6 +37,30 @@ impl Drop for Storage {
     }
 }
 
+/// The original at the end of `id`'s links. A file with a loop stops on
+/// one of its items.
+fn original_of(links: &Links, id: Uuid) -> Uuid {
+    let mut at = id;
+    for _ in 0..links.len() {
+        match links.get(&at) {
+            Some(next) if *next != at => at = *next,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// Ties every variant to its original itself, never to another variant: a
+/// family is found in one step.
+fn to_originals(links: &mut Links) {
+    let chained: Vec<(Uuid, Uuid)> = links
+        .iter()
+        .filter(|(_, original)| links.contains_key(original))
+        .map(|(variant, original)| (*variant, original_of(links, *original)))
+        .collect();
+    links.extend(chained);
+}
+
 #[derive(Default)]
 pub struct MaterialVariants {
     links: Links,
@@ -65,13 +89,21 @@ impl MaterialVariants {
                     Links::new()
                 })
             });
+            // a variant made before the file was read is saved with the
+            // file's links, even if the account logs out before `poll`
+            let in_file = links.clone();
             let _ = loaded_tx.send(links);
             crate::save_retry::write_latest("material variants", &writes, |links| {
                 let Some(path) = &file.save_to else { return Ok(()) };
+                let mut links = links.clone();
+                for (variant, original) in &in_file {
+                    links.entry(*variant).or_insert(*original);
+                }
+                to_originals(&mut links);
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                let bytes = serde_json::to_vec(links).map_err(std::io::Error::other)?;
+                let bytes = serde_json::to_vec(&links).map_err(std::io::Error::other)?;
                 crate::atomic_file::write(path, &bytes)
             });
         });
@@ -91,20 +123,17 @@ impl MaterialVariants {
         }
     }
 
-    /// Takes the file once it is read. A variant made meanwhile was saved
-    /// without the file's links: both are saved again together.
+    /// Takes the file once it is read, with the variants made meanwhile (the
+    /// worker saves both together).
     pub fn poll(&mut self) {
         let Some(saved) = self.storage.as_ref().and_then(|s| s.loaded.try_recv().ok()) else {
             return;
         };
-        let made_meanwhile = !self.links.is_empty();
         for (variant, original) in saved {
             self.links.entry(variant).or_insert(original);
         }
+        to_originals(&mut self.links);
         self.revision += 1;
-        if made_meanwhile {
-            self.save();
-        }
     }
 
     pub fn links(&self) -> &Links {
@@ -115,8 +144,10 @@ impl MaterialVariants {
         self.revision
     }
 
-    /// `variant` was made from `original`'s family.
+    /// `variant` was made from `original`'s family; `original` may itself be
+    /// a variant when the copy was asked for before the file was read.
     pub fn link(&mut self, variant: Uuid, original: Uuid) {
+        let original = original_of(&self.links, original);
         if self.links.insert(variant, original) != Some(original) {
             self.revision += 1;
             self.save();
@@ -180,6 +211,40 @@ mod tests {
         }
         assert_eq!(loaded(path).links().len(), 2, "the file has both");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_logout_before_the_file_is_taken_loses_no_link() {
+        let dir = folder();
+        let path = dir.join(FILE);
+        loaded(path.clone()).link(id(2), id(1));
+        // never polled: the store closes with the early link only
+        MaterialVariants::load(path.clone()).link(id(3), id(1));
+        assert_eq!(loaded(path).links(), &Links::from([(id(2), id(1)), (id(3), id(1))]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_variant_of_a_variant_joins_the_original_s_family() {
+        let dir = folder();
+        let path = dir.join(FILE);
+        loaded(path.clone()).link(id(2), id(1));
+        // made from 2 before the file said 2 is a variant of 1
+        let mut early = MaterialVariants::load(path.clone());
+        early.link(id(3), id(2));
+        wait(&early);
+        early.poll();
+        assert_eq!(early.links()[&id(3)], id(1), "once the file is read");
+        early.link(id(4), id(2));
+        assert_eq!(early.links()[&id(4)], id(1), "asked for before, answered after");
+        drop(early);
+        let expected = Links::from([(id(2), id(1)), (id(3), id(1)), (id(4), id(1))]);
+        assert_eq!(loaded(path).links(), &expected, "and in the file");
+        let _ = std::fs::remove_dir_all(dir);
+        // a loop in a damaged file ends too
+        let mut loop_ = Links::from([(id(1), id(2)), (id(2), id(1))]);
+        to_originals(&mut loop_);
+        assert_eq!(loop_.len(), 2);
     }
 
     #[test]

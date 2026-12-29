@@ -84,6 +84,11 @@ impl Editor {
             }
         }
     }
+    /// Whether the window may move to a variant just made: not over edits it
+    /// does not hold (`copied`, the draft it was made from).
+    pub fn may_leave(&self, copied: Option<&PbrMaterial>) -> bool {
+        self.saving.is_none() && (!self.dirty() || copied == Some(&*self.draft))
+    }
     pub fn dirty(&self) -> bool {
         self.original != self.draft
     }
@@ -265,6 +270,7 @@ impl Editor {
         // After the maps, so a value typed just before Duplicate is included.
         if let Some(name) = self.variants.duplicate.take() {
             actions.push(Action::SaveMaterialVariant {
+                from: item.id,
                 item: item.id,
                 root: family.root,
                 name,

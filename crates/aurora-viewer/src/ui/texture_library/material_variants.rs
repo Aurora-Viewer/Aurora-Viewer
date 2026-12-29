@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmaterialeditor.cpp
-//     Copyright (C) 2010, Linden Research, Inc.
+//   newview/llinventorybridge.cpp, newview/llmaterialeditor.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -267,8 +267,8 @@ pub(crate) fn card(panel: &mut Panel, ui: &mut egui::Ui, p: &Palette, card: Card
     // New: a copy of the original as saved; the copy already carries its
     // asset, so nothing more is saved. Alone, a material shows only this
     // in its header; the selector and the other actions come with its
-    // first variant.
-    let alone = family.members.len() <= 1;
+    // first variant. A variant whose original is gone keeps them.
+    let alone = is_root && family.members.len() <= 1;
     let can_new = here && family.has_original() && variable(root) && !running;
     let new = aurora_i18n::tr!("material-variants-add");
     let mut add = false;
@@ -349,6 +349,7 @@ pub(crate) fn card(panel: &mut Panel, ui: &mut egui::Ui, p: &Palette, card: Card
     }
     if add && let Some(original) = family.members.first() {
         actions.push(Action::SaveMaterialVariant {
+            from: item.id,
             item: root,
             root,
             name: family.free_name(&original.name, aurora_i18n::tr!("material-variants-new")),
@@ -432,6 +433,10 @@ pub(crate) enum Outcome {
 /// The variant being created, one at a time. It lives in the library, not in
 /// the editor, so closing the editor does not stop it.
 pub(crate) struct Creation {
+    /// The window that asked for it, by its key, and the item open in it: the
+    /// only one to open the new variant.
+    pub window: Option<Uuid>,
+    pub from: Uuid,
     /// The item copied: the original for New, the open variant for Duplicate.
     pub source: Uuid,
     /// The original the copy is linked to.
@@ -439,17 +444,22 @@ pub(crate) struct Creation {
     pub request: Uuid,
     pub name: String,
     /// The asset to save into the copy, or none when the copy is already it.
-    material: Option<PbrMaterial>,
+    pub material: Option<PbrMaterial>,
+    /// The copy, once in the inventory, while its asset is being saved.
+    copy: Option<Uuid>,
     pub outcome: Outcome,
 }
 impl Creation {
     pub fn new(source: Uuid, root: Uuid, name: String, material: Option<PbrMaterial>) -> Self {
         Self {
+            window: None,
+            from: source,
             source,
             root,
             request: Uuid::new_v4(),
             name,
             material,
+            copy: None,
             outcome: Outcome::Pending,
         }
     }
@@ -463,20 +473,27 @@ impl Creation {
     pub fn material(&self, request: Uuid) -> Option<Option<&PbrMaterial>> {
         self.pending(request).then_some(self.material.as_ref())
     }
-    /// Ends the creation; returns the original the new variant is linked
-    /// to.
-    pub fn answer(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<Uuid> {
+    /// The copy is in the inventory.
+    pub fn copied(&mut self, request: Uuid, copy: Uuid) {
+        if self.pending(request) {
+            self.copy = Some(copy);
+        }
+    }
+    /// Ends the creation; returns the new variant and the original to link
+    /// it to. A copy whose asset could not be saved is a real item too, with
+    /// its source's look: it joins the family, to be edited or deleted there.
+    pub fn answer(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<(Uuid, Uuid)> {
         if !self.pending(request) {
             return None;
         }
         match result {
             Ok(item) => {
                 self.outcome = Outcome::Created(item);
-                Some(self.root)
+                Some((item, self.root))
             }
             Err(reason) => {
                 self.outcome = Outcome::Failed(reason);
-                None
+                self.copy.map(|copy| (copy, self.root))
             }
         }
     }
@@ -630,7 +647,7 @@ mod tests {
         assert!(edited.answer(Uuid::from_u128(99), Ok(Uuid::from_u128(5))).is_none());
         assert_eq!(
             edited.answer(request, Ok(Uuid::from_u128(5))),
-            Some(Uuid::from_u128(1)),
+            Some((Uuid::from_u128(5), Uuid::from_u128(1))),
             "linked to the original"
         );
         assert_eq!(edited.outcome, Outcome::Created(Uuid::from_u128(5)));
@@ -638,7 +655,17 @@ mod tests {
         assert!(edited.answer(request, Err("late".into())).is_none(), "answered once");
         let mut refused = Creation::new(Uuid::from_u128(1), Uuid::from_u128(1), "Coat Copy".into(), None);
         let request = refused.request;
-        refused.answer(request, Err("Refused".into()));
+        assert!(refused.answer(request, Err("Refused".into())).is_none(), "no copy to link");
         assert_eq!(refused.outcome, Outcome::Failed("Refused".into()));
+        let mut unsaved = Creation::new(Uuid::from_u128(2), Uuid::from_u128(1), "Coat Copy".into(), Some(red));
+        let request = unsaved.request;
+        unsaved.copied(request, Uuid::from_u128(6));
+        let link = unsaved.answer(request, Err("Upload refused".into()));
+        assert_eq!(
+            link,
+            Some((Uuid::from_u128(6), Uuid::from_u128(1))),
+            "the copy made stays in the family"
+        );
+        assert_eq!(unsaved.outcome, Outcome::Failed("Upload refused".into()));
     }
 }
