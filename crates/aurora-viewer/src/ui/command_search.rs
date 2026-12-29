@@ -200,7 +200,7 @@ impl CommandSearch {
     }
 
     /// Closes it and gives the keyboard back to where it was opened from:
-    /// Escape, its key again, or the viewer's window losing the focus.
+    /// Escape, or its key again.
     pub(crate) fn dismiss(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
@@ -237,6 +237,14 @@ impl CommandSearch {
     pub(crate) fn escape(&mut self, ctx: &egui::Context) {
         if !(self.open && self.list.step_back(ctx)) {
             self.dismiss(ctx);
+        }
+    }
+
+    /// The viewer's window lost the focus: the palette stays open, with its
+    /// text and its lit row, and takes the keys again when the focus is back.
+    pub(crate) fn window_left(&mut self, ctx: &egui::Context) {
+        if self.open {
+            self.list.window_left(ctx);
         }
     }
 

@@ -21,6 +21,8 @@ struct Bench {
     places: Vec<crate::world::landmarks::SavedPlace>,
     environments: crate::world::env_select::SettingsCatalog,
     time: f64,
+    /// The viewer's window has the focus.
+    focused: bool,
     action: Option<Action>,
     /// What an entry of the menus did at once.
     bar: Option<BarAction>,
@@ -48,6 +50,7 @@ impl Bench {
             places: Vec::new(),
             environments: Default::default(),
             time: 0.0,
+            focused: true,
             action: None,
             bar: None,
             shapes: Vec::new(),
@@ -61,6 +64,7 @@ impl Bench {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
+            focused: self.focused,
             events,
             ..Default::default()
         };
@@ -1539,6 +1543,91 @@ fn the_escape_the_app_hears_takes_one_step_at_a_time() {
     assert!(b.search.is_open() && !b.search.steps_back(), "in the field again");
     b.search.escape(&ctx);
     assert!(!b.search.is_open());
+}
+
+impl Bench {
+    /// The viewer's window loses the focus, as the app tells the palette,
+    /// and is drawn on without it.
+    fn window_left(&mut self) {
+        self.search.window_left(&self.ctx.clone());
+        self.focused = false;
+        self.frame(vec![Event::WindowFocused(false)]);
+        self.wait();
+    }
+
+    fn window_back(&mut self) {
+        self.focused = true;
+        self.frame(vec![Event::WindowFocused(true)]);
+        self.idle(4);
+    }
+}
+
+#[test]
+fn it_stays_as_it_is_while_another_window_has_the_focus() {
+    let mut b = Bench::new();
+    b.type_in(in_language("shadow", "qualité", "影"));
+    let first = b.lit();
+    // (two rows may have one name)
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowDown);
+    let (text, lit) = (b.search.list.query().to_owned(), b.lit());
+    assert_ne!(lit, first);
+    b.window_left();
+    assert!(b.search.is_open());
+    assert_eq!((b.search.list.query(), b.lit()), (text.as_str(), lit.clone()));
+    b.window_back();
+    assert_eq!((b.search.list.query(), b.lit()), (text.as_str(), lit));
+    b.type_in("x");
+    assert_eq!(b.search.list.query(), format!("{text}x"), "typed after what was there");
+    b.search.escape(&b.ctx.clone());
+    assert!(!b.search.is_open(), "Escape");
+
+    let mut b = Bench::new();
+    b.type_in(tr!("common-draw-distance"));
+    b.window_left();
+    b.window_back();
+    b.click(pos2(20.0, 860.0));
+    assert!(!b.search.is_open(), "a click in the world");
+}
+
+#[test]
+fn a_question_ends_when_another_window_takes_the_focus() {
+    let (mut b, question) = asking();
+    b.window_left();
+    assert!(b.text_at(question).is_none());
+    b.window_back();
+    assert_eq!(b.lit(), tr!("ui-options-all-colors"));
+    b.press(Key::Enter);
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new(), "asked again");
+    assert!(b.text_at(question).is_some());
+}
+
+#[test]
+fn the_field_has_the_keyboard_when_the_focus_comes_back() {
+    let mut b = Bench::new();
+    b.type_in(tr!("common-draw-distance"));
+    b.press(Key::Enter);
+    assert!(b.search.steps_back(), "the keyboard is on the slider");
+    let distance = b.settings.draw_distance;
+    b.window_left();
+    let nothing = b.ctx.memory(|m| m.focused());
+    assert_eq!(nothing, None, "a window of the viewer outside may read the keys");
+    b.window_back();
+    b.press(Key::ArrowRight);
+    assert_eq!(b.settings.draw_distance, distance);
+    b.type_in("x");
+    assert!(b.search.list.query().ends_with('x'));
+
+    // the field's own keyboard taken by such a window (`outside_window_event`)
+    let mut b = Bench::new();
+    b.window_left();
+    let field = b.ctx.memory(|m| m.focused()).expect("the field keeps it");
+    b.ctx.memory_mut(|m| m.surrender_focus(field));
+    b.wait();
+    assert_eq!(b.ctx.memory(|m| m.focused()), None);
+    b.window_back();
+    b.type_in("x");
+    assert_eq!(b.search.list.query(), "x");
 }
 
 /// Neither Enter held down nor a double one is the second.

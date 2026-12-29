@@ -30318,12 +30318,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                // back where it was opened from, as Escape leaves it: egui
-                // keeps the focus while the window is away; left open with
-                // the interface hidden (`command_search_input`), no focus to
-                // give back until it shows again
+                // the palette stays as it is; one left open with the
+                // interface hidden (`command_search_input`) does not come
+                // back with it
                 if self.windows_drawn() {
-                    self.command_search.dismiss(&self.egui_ctx);
+                    self.command_search.window_left(&self.egui_ctx);
                 } else {
                     self.command_search.close();
                 }
@@ -30395,11 +30394,14 @@ impl ApplicationHandler for App {
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
                     // The palette, drawn over them all, closes first: it
-                    // gives the focus back (`command_search_input` below).
+                    // gives the focus back (`command_search_input` below). Open
+                    // while the keys come from a window outside, it leaves
+                    // them alone.
+                    let palette_hears = self.command_search.is_open() && !from_outside;
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
-                        && !self.command_search.is_open()
+                        && !palette_hears
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
@@ -30413,9 +30415,7 @@ impl ApplicationHandler for App {
                     }
                     // Escape ends the spinning cat's show, and nothing else;
                     // the palette over it closes first, giving the focus back.
-                    if pressed
-                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
-                    {
+                    if pressed && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), palette_hears) {
                         self.oiia.stop();
                         return;
                     }
@@ -30470,7 +30470,7 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
+                    if palette_hears && self.command_search_input(code, ke, mods) {
                         // the palette's Escape, whether it closed it or only
                         // took a step back in it, is not also the window's
                         // below it on the next frame (the shape editor would

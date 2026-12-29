@@ -386,16 +386,38 @@ impl List {
         }
         let inside = self.inside;
         if inside {
-            egui::Popup::close_all(ctx);
-            for part in &self.parts {
-                widgets::close_color_picker(ctx, *part);
-            }
-            self.inside = false;
+            self.close_controls(ctx);
             if let Some(field) = self.field {
                 ctx.memory_mut(|m| m.request_focus(field));
             }
         }
         inside
+    }
+
+    /// The viewer's window lost the focus: an Enter after it came back must
+    /// not answer a question asked before, nor press a button, and the keys
+    /// are the field's then (`keep_focus`). A field that has the keyboard
+    /// keeps it, with its caret.
+    pub(super) fn window_left(&mut self, ctx: &egui::Context) {
+        self.asked = None;
+        self.pressed = None;
+        if self.inside {
+            self.close_controls(ctx);
+        }
+        ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused().filter(|id| Some(*id) != self.field) {
+                m.surrender_focus(focused);
+            }
+        });
+    }
+
+    /// Closes what a control of a row opened: its choices, a colour.
+    fn close_controls(&mut self, ctx: &egui::Context) {
+        egui::Popup::close_all(ctx);
+        for part in &self.parts {
+            widgets::close_color_picker(ctx, *part);
+        }
+        self.inside = false;
     }
 
     /// `browse` draws the menus shown while nothing is typed, under what is
@@ -1061,12 +1083,14 @@ impl List {
     }
 
     /// The keyboard stays in the palette: a click on a row takes it from the
-    /// field, and egui drops it when a list closes.
+    /// field, and egui drops it when a list closes. Not while another window
+    /// has the focus: one of the viewer's own outside it reads the keys then.
     fn keep_focus(&mut self, ui: &egui::Ui, child: bool) {
         let child = child || self.child_open(ui.ctx());
         let focused = ui.memory(|m| m.focused());
         if focused.is_none()
             && !child
+            && ui.input(|i| i.focused)
             && let Some(field) = self.field
         {
             ui.memory_mut(|m| m.request_focus(field));
