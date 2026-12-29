@@ -382,9 +382,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
-  workflow copies the README, this guide, `ARCHITECTURE.md`, `NOTICE.md` and
-  the files of `docs/` to the Wiki tab, with a sidebar by audience (testers,
-  contributors, technical). Never edit a page in the wiki: it is replaced at
+  workflow copies this guide, `ARCHITECTURE.md`, `NOTICE.md` and the files of
+  `docs/` to the Wiki tab, with a sidebar by use (start, use, create, get
+  help, take part); its home is `docs/WIKI_HOME.md`. A guide too long for
+  GitHub, which cuts a wiki page near 500 KB, becomes several pages. Never edit a page in the wiki: it is replaced at
   the next run; edit the Markdown file in the repository. Two settings are
   needed once, by hand, on GitHub: create a first page in the Wiki tab (its
   content does not matter, the wiki does not exist before that), and tick

@@ -2476,7 +2476,7 @@ The interface, for its part, is Aurora's own (see
 result, not for the implementation: the rendering must be the same or
 better, but the engine is designed for Vulkan and the modern GPU, without
 taking over the techniques inherited from OpenGL (see
-[AGENTS.md](AGENTS.md#2-reference-behaviour-firestorm)).
+[AGENTS.md](AGENTS.md#2-reference-viewers-the-second-life-viewer-firestorm-and-alchemy)).
 
 Grid management and Hypergrid navigation are implemented in `grids.rs` and
 `ui/grids.rs` (#659). The saved catalogue contains discovery/login services,
@@ -2527,7 +2527,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ rust-toolchain.toml          the Rust version, the same on every PC and in the CI (rustup installs it; Dependabot proposes the next stable release)
 ├─ rustfmt.toml                 formatting (140-character lines)
 ├─ .coderabbit.yaml             CodeRabbit's review of each PR: the AGENTS.md rules the tests cannot see, no approval of its own, no commit
-├─ README.md                    overview, differences from Firestorm, build
+├─ README.md                    one short page: banner, badges, links; its texts are the guides of docs/
 ├─ AGENTS.md                    rules for AI agents (Claude, Codex…)
 ├─ CLAUDE.md                    points to AGENTS.md
 ├─ HUMANS.md                    guide for humans: PRs, merge, build
@@ -2546,7 +2546,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 │  ├─ tabler-icons/             full Tabler library (SVG: outline, filled)
 │  └─ emoji/                    Noto Color Emoji font and its licence (built into the exe)
 ├─ crates/                      the code (see below)
-├─ docs/                        BRANDING.md, TESTING.md (`AURORA_*` test options, profiling), README screenshots (`screenshots/`), README buttons and "Soon" pill (`readme/`)
+├─ docs/                        BRANDING.md, TESTING.md (`AURORA_*` test options, profiling), the user guides (FIRST_STEPS.md, FEATURES.md, INTERFACE.md…; WIKI_HOME.md, the home of the wiki, lists them), their screenshots (`screenshots/`), the README's pictures, badge and buttons (`readme/`)
 ├─ fuzz/                        fuzzing of the readers of untrusted data (its own workspace, outside the build): targets (`src/lib.rs`), stable runner `fuzz-local` (`src/main.rs`), libFuzzer binaries (`fuzz_targets/`), run nightly by `.github/workflows/fuzz.yml`
 ├─ news/                        news of the login screen, written by hand: fr.md, en.md (read on `main` by the viewer, and compiled into it)
 ├─ packaging/licenses/         cargo-about configuration and template of THIRD-PARTY-LICENSES.md
