@@ -196,6 +196,20 @@ impl Making {
         }
     }
 
+    /// A rejected draw built none of the levels recorded for it.
+    /// Avoid rebuilding the whole scene on every frame while the queue
+    /// keeps refusing it. A prior allocation refusal already set a delay.
+    pub(crate) fn draw_rejected(&mut self, now: Instant) {
+        self.wait.failed_try(now);
+        // Consume and report a matching validation error here. The caller
+        // resets immediately, so the next frame must not do so again.
+        if !self.reset_due()
+            && let Some(line) = self.log.note("ray tracing: draw rejected, retrying the scene after a wait", now)
+        {
+            log::warn!("{line}");
+        }
+    }
+
     /// The end of a frame: one with no refusal ends the wait.
     pub(crate) fn settle(&mut self) {
         self.wait.settle();
@@ -295,6 +309,24 @@ mod tests {
         m.settle();
         assert_eq!(m.make("level", t2, refuse), None);
         assert_eq!(m.make("level", t2 + s(2), || Ok::<_, String>(3)), Some(3));
+    }
+
+    #[test]
+    fn rejected_builds_back_off_until_a_retry_succeeds() {
+        let mut m = Making::new();
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        m.draw_rejected(now);
+        m.draw_rejected(at(1));
+        assert!(m.waiting(at(1)));
+        assert_eq!(m.make("test", at(2), || Ok(1)), Some(1));
+        m.draw_rejected(at(2));
+        m.settle();
+        assert!(m.waiting(at(5)));
+        assert_eq!(m.make("test", at(6), || Ok(2)), Some(2));
+        m.settle();
+        m.draw_rejected(at(7));
+        assert!(!m.waiting(at(9)));
     }
 
     #[test]

@@ -23,7 +23,7 @@
 //! maps still shade those passes the mask does not cover (blended faces,
 //! reflections).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
@@ -2839,15 +2839,6 @@ const MERGED: u32 = 1 << 23;
 const KEEP_FRAMES: u64 = 600;
 /// Frames between two sweeps of the bottom levels no face uses.
 const SWEEP_EVERY: u64 = 64;
-/// Frames a bottom level nothing uses any more is held before its release:
-/// the top levels and the frames still drawn let go of it first, so that
-/// it ends when the frame has the time ([`RELEASE_TIME`]) and not all at
-/// once inside a build or a submit.
-const RETIRE_FRAMES: u64 = 8;
-/// The time a frame gives to releasing retired bottom levels: one costs
-/// the render thread 1 to 4 microseconds, and a region left behind has
-/// thousands (their sweep took a frame 3 ms).
-const RELEASE_TIME: std::time::Duration = std::time::Duration::from_micros(250);
 /// Frames between two builds of the scene's top level while bottom levels
 /// of its faces still wait for the frames' budget: it is built once more
 /// when the last one is, and now and then on the way so that a region
@@ -2995,10 +2986,19 @@ struct Level {
     used: u64,
 }
 
+impl Level {
+    fn retire(self, removed: &mut Vec<wgpu::Blas>) {
+        removed.extend(self.parts.into_iter().map(|part| part.blas));
+    }
+}
+
 /// One of a skeleton's bottom levels: a geometry per face, so a hit's
 /// geometry index is its face (`records`).
 struct Part {
     blas: wgpu::Blas,
+    /// Exact geometry and record order. Equal triangle counts do not
+    /// imply the same mesh or the same opacity flags.
+    faces: Box<[Posed]>,
     /// [`SOLID`] or [`STRANDS`].
     mask: u32,
     records: Vec<u32>,
@@ -3026,6 +3026,8 @@ impl Key {
 
 struct Bottom {
     blas: wgpu::Blas,
+    /// First possible scene build that could have placed it.
+    made: u64,
     /// The last frame a moving face used it.
     used: u64,
     /// A face of the still set uses it.
@@ -3060,6 +3062,8 @@ struct Slowest {
 /// A merged cell's bottom level, in world space ([`cell_geometries`]).
 struct Merged {
     blas: wgpu::Blas,
+    /// First possible scene build that could have placed it.
+    made: u64,
     /// The version of the cell it was made for (`Cell::version`).
     version: u64,
     /// Its faces by their triangles ([`cell_table`]).
@@ -3121,6 +3125,10 @@ pub(crate) struct ReflectTargets {
     /// history takes its light from it.
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
+    /// What the view shows beside each mirror hit, at half resolution
+    /// (rt_reflect.wgsl `beside_packed`): its search and its smoothing write
+    /// them in turn, the second last.
+    beside: [wgpu::TextureView; 2],
 }
 
 /// The traced point lights' share (two: one read while the other is
@@ -4473,6 +4481,11 @@ struct Reflect {
     layout: wgpu::BindGroupLayout,
     gloss_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
+    smooth_layout: wgpu::BindGroupLayout,
+    /// What the view shows beside the mirror hits, then its smoothing, the
+    /// widest pass first (rt_reflect.wgsl `cs_beside`).
+    beside: wgpu::ComputePipeline,
+    smooth: [wgpu::ComputePipeline; 3],
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
     /// `pipeline` and `gloss` with the lying snow, once it shows.
@@ -4546,9 +4559,7 @@ pub(crate) struct RtShadows {
     /// The making of the levels, which a full video memory refuses
     /// (rt_levels.rs).
     making: crate::rt_levels::Making,
-    /// The bottom levels nothing uses any more, with the frame each was
-    /// retired on, the oldest first ([`RETIRE_FRAMES`]).
-    retired: VecDeque<(u64, wgpu::Blas)>,
+    removed: crate::rt_retirement::Removed<wgpu::Blas>,
     /// The arena buffers the bottom levels were built from: a new one
     /// (the arena grew) builds them all again.
     arena: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -5103,7 +5114,7 @@ impl RtShadows {
             buffer,
             bottoms: HashMap::new(),
             making: crate::rt_levels::Making::new(),
-            retired: VecDeque::new(),
+            removed: Default::default(),
             arena: None,
             tlas: None,
             still: Arc::default(),
@@ -5163,6 +5174,49 @@ impl RtShadows {
 fn posed_parts(run: &[Posed]) -> impl Iterator<Item = (&[Posed], u32)> {
     let (solid, strands) = run.split_at(run.partition_point(|f| !f.strands));
     [(solid, SOLID), (strands, STRANDS)].into_iter().filter(|(run, _)| !run.is_empty())
+}
+
+/// Changing the strands need not allocate the body again, or vice
+/// versa. Both are still posed and built in vertex order this frame.
+fn posed_levels(
+    device: &wgpu::Device,
+    making: &mut crate::rt_levels::Making,
+    old: Option<Level>,
+    run: &[Posed],
+    removed: &mut Vec<wgpu::Blas>,
+) -> Option<Vec<Part>> {
+    let mut previous = old.map_or_else(Vec::new, |l| l.parts);
+    let mut parts = Vec::with_capacity(2);
+    for (faces, mask) in posed_parts(run) {
+        if let Some(i) = previous.iter().position(|p| p.mask == mask && p.faces.as_ref() == faces) {
+            parts.push(previous.swap_remove(i));
+            continue;
+        }
+        let sizes: Vec<_> = faces.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
+        let Some(blas) = making.blas(
+            device,
+            "rt shadows skeleton",
+            posed_build_flags(),
+            posed_update(),
+            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: sizes.clone(),
+            },
+        ) else {
+            // A partially assembled level can already own a part from
+            // the previous pose. Neither list can be dropped early.
+            removed.extend(previous.into_iter().chain(parts).map(|p| p.blas));
+            return None;
+        };
+        parts.push(Part {
+            blas,
+            mask,
+            faces: faces.into(),
+            records: faces.iter().map(|f| f.record).collect(),
+            sizes,
+        });
+    }
+    removed.extend(previous.into_iter().map(|p| p.blas));
+    Some(parts)
 }
 
 impl Poser {
@@ -5357,6 +5411,7 @@ impl Poser {
         faces: &Faces,
         movers: &[Mover<'_>],
         making: &mut crate::rt_levels::Making,
+        removed: &mut Vec<wgpu::Blas>,
     ) -> (usize, usize) {
         let frame = self.frame;
         // a level made for each skeleton built with faces its level was
@@ -5370,31 +5425,8 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
-            let parts: Option<Vec<Part>> = posed_parts(run)
-                .map(|(run, mask)| {
-                    let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-                    let blas = making.blas(
-                        device,
-                        "rt shadows skeleton",
-                        posed_build_flags(),
-                        posed_update(),
-                        wgpu::BlasGeometrySizeDescriptors::Triangles {
-                            descriptors: sizes.clone(),
-                        },
-                    )?;
-                    Some(Part {
-                        blas,
-                        mask,
-                        records: run.iter().map(|f| f.record).collect(),
-                        sizes,
-                    })
-                })
-                .collect();
-            let Some(parts) = parts else {
-                // refused (rt_levels.rs): the skeleton is not traced, nor
-                // its level of other faces built from these, and it is
-                // posed again for a later try
-                self.levels.remove(&group.key);
+            let old = self.levels.remove(&group.key);
+            let Some(parts) = posed_levels(device, making, old, run, removed) else {
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
@@ -5412,7 +5444,9 @@ impl Poser {
                 level.used = frame;
             }
         }
-        self.levels.retain(|_, l| l.used == frame);
+        for (_, old) in self.levels.extract_if(|_, l| l.used != frame) {
+            old.retire(removed);
+        }
         let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
         let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
         // the faces' records, each skeleton's where its instance says, then
@@ -5450,7 +5484,9 @@ impl Poser {
                 // not built, are made again with the skeletons posed again
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
-                    self.levels.remove(&key);
+                    if let Some(old) = self.levels.remove(&key) {
+                        old.retire(removed);
+                    }
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
@@ -5542,13 +5578,14 @@ impl Poser {
     }
 
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
-    fn start_afresh(&mut self) {
-        self.levels.clear();
+    fn drain_levels(&mut self, removed: &mut Vec<wgpu::Blas>) {
+        for (_, old) in self.levels.drain() {
+            old.retire(removed);
+        }
         self.tlas = None;
         self.placed.clear();
         self.movers = 0;
         self.filled = 0;
-        crate::rt_levels::lose_skeletons();
     }
 }
 
@@ -5776,6 +5813,7 @@ impl Targets {
                 cover: pair("rt reflections cover", REFLECT_COVER_FORMAT),
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
+                beside: pair("rt reflections beside", MID_FORMAT),
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
@@ -6049,7 +6087,34 @@ struct HeldScreen {
     size: (u32, u32),
 }
 
+fn scene_slots(faces: usize, cells: usize) -> usize {
+    (faces + cells).max(1).next_power_of_two().max(1024)
+}
+
 impl RtShadows {
+    /// Decide before writing the uniforms that select the traced mask.
+    /// Without a scene the frame must use the shadow maps, including on
+    /// the very first refusal. An existing scene still works while its
+    /// replacement waits for memory.
+    pub(crate) fn prepare_scene(
+        &mut self,
+        device: &wgpu::Device,
+        faces: &Faces,
+        queue: &wgpu::Queue,
+        retired: &mut crate::rt_retirement::Retired<wgpu::Blas>,
+    ) -> bool {
+        self.making.settle();
+        if self.making.reset_due() {
+            self.start_afresh();
+            retired.submit(queue, std::mem::take(&mut self.removed.out));
+        }
+        if self.tlas.is_none() && !self.making.waiting(std::time::Instant::now()) {
+            let slots = scene_slots(faces.still.len(), faces.cells.len());
+            self.tlas = self.making.tlas(device, "rt shadows scene", slots as u32);
+        }
+        self.tlas.is_some()
+    }
+
     /// The constants of this frame's pass: the projection the depth prepass
     /// was drawn with, the eye, the light (w: whether it is up), and whether
     /// the contact mask is read.
@@ -6238,13 +6303,6 @@ impl RtShadows {
                 g.probes.rebase();
             }
         }
-        // the last frame's refusals, and a frame wgpu rejected for a level
-        // never built, which every frame after it would be too
-        // (rt_levels.rs)
-        self.making.settle();
-        if self.making.reset_due() {
-            self.start_afresh();
-        }
         let new_set = self.set != Some(faces.set);
         if new_set {
             self.still = faces.still.clone();
@@ -6288,14 +6346,6 @@ impl RtShadows {
                 }
             }
         }
-        // no top level, and a refusal being waited out (rt_levels.rs): no
-        // level can be made this frame, so nothing is posed for one; the
-        // cells stay queued and the skeletons are handed back, as when the
-        // top level is refused below
-        if self.tlas.is_none() && self.making.waiting(started) {
-            faces.hand_back();
-            return;
-        }
         // the cells whose levels this frame makes, nearest first
         let cells = self.cells.clone();
         let mut bake: Vec<usize> = Vec::new();
@@ -6332,7 +6382,9 @@ impl RtShadows {
         part(0);
         let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
         if !same_arena {
-            self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+            for (_, b) in self.bottoms.drain() {
+                self.removed.object(b.blas, b.made, self.built_at);
+            }
             self.arena = Some((vertices.clone(), indices.clone()));
         }
         let arena_vertices = vertices.size() / VERTEX_BYTES;
@@ -6463,7 +6515,7 @@ impl RtShadows {
         let mut rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
         if rebuild {
             // grown in powers of two
-            let wanted = (self.still.len() + cells.len()).max(1).next_power_of_two().max(1024);
+            let wanted = scene_slots(self.still.len(), cells.len());
             if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
                 match self.making.tlas(device, "rt shadows scene", wanted as u32) {
                     Some(tlas) => self.tlas = Some(tlas),
@@ -6599,29 +6651,43 @@ impl RtShadows {
                 cell.key,
                 Merged {
                     blas,
+                    made: frame,
                     version: cell.version,
                     table: cell_table(&cell.faces),
                     held: true,
                     used: frame,
                 },
             );
-            self.retired.extend(before.map(|m| (frame, m.blas)));
+            if let Some(m) = before {
+                self.removed.object(m.blas, m.made, self.built_at);
+            }
         }
         let built = created.len();
         for ((key, _, held), blas) in new.into_iter().zip(created) {
-            self.bottoms.insert(key, Bottom { blas, used: frame, held });
+            self.bottoms.insert(
+                key,
+                Bottom {
+                    blas,
+                    made: frame,
+                    used: frame,
+                    held,
+                },
+            );
         }
-        // the levels no face used for a while are retired, and those
-        // retired a while ago released, within the frame's time for it
         if frame.is_multiple_of(SWEEP_EVERY) {
-            let old = self.bottoms.extract_if(|_, b| !b.held && frame - b.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, b)| (frame, b.blas)));
-            let old = self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, m)| (frame, m.blas)));
+            for (_, b) in self.bottoms.extract_if(|_, b| !b.held && frame - b.used > KEEP_FRAMES) {
+                self.removed.object(b.blas, b.made, self.built_at);
+            }
+            for (_, m) in self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES) {
+                self.removed.object(m.blas, m.made, self.built_at);
+            }
         }
-        let releasing = std::time::Instant::now();
-        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) && releasing.elapsed() < RELEASE_TIME {
-            self.retired.pop_front();
+        // A refused resize leaves the old scene in use, even if its
+        // objects no longer belong to the requested set. Wait for a real
+        // replacement before fencing those. The moving set is rebuilt
+        // below whenever it had or has a moving face.
+        if rebuild || !self.stale {
+            self.removed.scene_replaced();
         }
         part(2);
         // the moving faces, placed with the skeletons: after the bottom
@@ -6641,7 +6707,9 @@ impl RtShadows {
                 })
             })
             .collect();
-        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
+        let (skeletons_built, skeletons) =
+            self.poser
+                .build(device, queue, encoder, faces, &movers, &mut self.making, &mut self.removed.out);
         // those the posed top level holds: none when the memory refused it,
         // and the passes then read the scene's in its place (`Poser::traced`)
         let moving = self.poser.movers;
@@ -6696,16 +6764,39 @@ impl RtShadows {
     /// budgets allow, as for a region that comes: a submit was rejected
     /// for one never built, which the top levels would go on placing.
     fn start_afresh(&mut self) {
-        let frame = self.frame;
-        self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
-        self.retired.extend(self.merged.drain().map(|(_, m)| (frame, m.blas)));
+        self.drain_levels();
+        crate::rt_levels::lose_skeletons();
         self.tlas = None;
         // (a new set for the frame: the cells and the faces queued again)
         self.set = None;
         self.queue.clear();
         self.cell_queue.clear();
         self.stale = true;
-        self.poser.start_afresh();
+    }
+
+    fn drain_levels(&mut self) {
+        self.removed.scene_replaced();
+        self.removed.out.extend(self.bottoms.drain().map(|(_, b)| b.blas));
+        self.removed.out.extend(self.merged.drain().map(|(_, m)| m.blas));
+        self.poser.drain_levels(&mut self.removed.out);
+    }
+
+    /// On a rejected draw the recorded top-level changes never took
+    /// effect. Do not trace them on a later frame or release the old
+    /// members on the assumption that the replacement ran.
+    pub(crate) fn submitted(&mut self, accepted: bool) -> Vec<wgpu::Blas> {
+        if !accepted {
+            self.making.draw_rejected(std::time::Instant::now());
+            self.start_afresh();
+        }
+        std::mem::take(&mut self.removed.out)
+    }
+
+    /// No future frame can trace this renderer's levels. Keep only the
+    /// bottom levels for the queue, not the pipelines or timer's queue.
+    pub(crate) fn stop(&mut self) -> Vec<wgpu::Blas> {
+        self.drain_levels();
+        std::mem::take(&mut self.removed.out)
     }
 
     /// The trace of the mask through the top level as it stands.
@@ -6841,6 +6932,10 @@ impl Reflect {
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
                 texture_entry(26, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6866,6 +6961,20 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
+            ],
+        });
+        let smooth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt reflections beside smoothing"),
+            entries: &[
+                uniform_entry::<ReflectU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(8, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6899,6 +7008,13 @@ impl Reflect {
         // (group 3: the traced probes' sight of the sky at the hits, or
         // `empty_gi` without them)
         let gi_layout = crate::gi::sample_layout(device);
+        let beside = pipeline(
+            "rt reflections beside",
+            &[Some(&layout), Some(scene_layout), Some(textures)],
+            "cs_beside",
+        );
+        let smooth = ["cs_beside_far", "cs_beside_mid", "cs_beside_near"]
+            .map(|entry| pipeline("rt reflections beside smoothing", &[Some(&smooth_layout)], entry));
         let trace = pipeline(
             "rt reflections",
             &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
@@ -6940,6 +7056,9 @@ impl Reflect {
             layout,
             gloss_layout,
             filter_layout,
+            smooth_layout,
+            beside,
+            smooth,
             pipeline: trace,
             gloss,
             snow,
@@ -9380,6 +9499,7 @@ impl RtShadows {
         normals: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene_copy: &wgpu::TextureView,
+        ao: Option<&wgpu::TextureView>,
         scene: &crate::packet::SceneGpu,
         probes: &crate::probes::Probes,
         still: bool,
@@ -9428,6 +9548,9 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        // (the targets can come before the pass that fills them, built in the
+        // background: nothing to read until then, as for the view's own pixels)
+        let shown_light = self.gi.as_ref().and(t.gi.as_ref()).map(|g| &g.result);
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
@@ -9483,7 +9606,12 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, if light.larger_bounce { 1.0 } else { 0.0 }, 0.0, 0.0],
+            indirect: [
+                light.indirect_strength,
+                if light.larger_bounce { 1.0 } else { 0.0 },
+                if ao.is_some() { 1.0 } else { 0.0 },
+                if shown_light.is_some() { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -9539,6 +9667,10 @@ impl RtShadows {
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
                 view(26, &rt.sharp[read]),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(29, &rt.beside[0]),
+                view(30, &rt.beside[1]),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9565,16 +9697,54 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(30, &rt.beside[1]),
             ],
         });
         let timer = r.timer.as_ref();
         let snowing = crate::rt_hit_light::snowing(&light.snow);
+        let searched = ao.is_some() || shown_light.is_some();
+        if searched {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt reflections beside"),
+                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                    query_set: &timer.queries,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+            });
+            let (across, down) = (rt.half.0.div_ceil(8), rt.half.1.div_ceil(8));
+            pass.set_pipeline(&r.beside);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(across, down, 1);
+            for (step, pipeline) in r.smooth.iter().enumerate() {
+                let (from, to) = (step % 2, 1 - step % 2);
+                let smooth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt reflections beside smoothing"),
+                    layout: &r.smooth_layout,
+                    entries: &[
+                        params.clone(),
+                        view(1, depth),
+                        view(2, gbuf),
+                        view(8, motion),
+                        view(29, &rt.beside[to]),
+                        view(30, &rt.beside[from]),
+                    ],
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &smooth_group, &[]);
+                pass.dispatch_workgroups(across, down, 1);
+            }
+        }
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt reflections"),
-                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                timestamp_writes: timer.filter(|_| !searched).map(|timer| wgpu::ComputePassTimestampWrites {
                     query_set: &timer.queries,
                     beginning_of_pass_write_index: Some(0),
                     end_of_pass_write_index: None,
@@ -10001,6 +10171,72 @@ mod tests {
         )
     }
 
+    #[test]
+    fn posed_levels_keep_the_unchanged_part_and_retire_both_on_partial_refusal() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = tracing_device() else { return };
+        let mut making = crate::rt_levels::Making::new();
+        let mut removed = Vec::new();
+        let body = Posed {
+            record: 1,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 3,
+            opaque: true,
+            strands: false,
+        };
+        let hair = Posed {
+            record: 2,
+            strands: true,
+            opaque: false,
+            ..body
+        };
+        let level = |parts| Some(Level { parts, faces: 0, used: 0 });
+        let first = posed_levels(&device, &mut making, None, &[body, hair], &mut removed).unwrap();
+        let keep = first[0].blas.clone();
+        let replace = first[1].blas.clone();
+        let changed = Posed { first_index: 3, ..hair };
+        let next = posed_levels(&device, &mut making, level(first), &[body, changed], &mut removed).unwrap();
+        assert_eq!(next[0].blas, keep);
+        assert_ne!(next[1].blas, replace);
+        assert_eq!(removed, [replace]);
+        removed.clear();
+        let other = next[1].blas.clone();
+
+        // Put the allocator in backoff, so the first part moves and
+        // the second allocation fails.
+        let invalid = wgpu::BlasTriangleGeometrySizeDescriptor {
+            index_count: Some(3),
+            ..posed_size(3, true)
+        };
+        let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![invalid],
+        };
+        assert!(making.blas(&device, "refused", posed_build_flags(), false, sizes).is_none());
+        assert!(posed_levels(&device, &mut making, level(next), &[body, hair], &mut removed).is_none());
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&keep) && removed.contains(&other));
+
+        // No poll yet on this private device. Even an empty submission
+        // must go through the queue callback before collection.
+        drop((keep, other));
+        let mut retired = crate::rt_retirement::Retired::default();
+        queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+        retired.submit(&queue, removed);
+        retired.collect();
+        assert_eq!(retired.pending(), 2);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("queue completion");
+        // The budget may release only one level each time.
+        retired.collect();
+        retired.collect();
+        assert_eq!(retired.pending(), 0);
+    }
+
     /// Faces move, but the memory refused their top level: the scene's
     /// stands in for it, whose hits are no posed records', so no round may
     /// trace it as the posed one.
@@ -10045,12 +10281,21 @@ mod tests {
             ..posed_size(TRIANGLE, true)
         };
         assert!(level(invalid).is_none());
-        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut making);
+        let mut removed = Vec::new();
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut making, &mut removed);
         assert!(poser.traced().is_none());
         assert!(!sun.trace_posed(skeletons, poser.movers));
 
         // made on a later frame, it is traced
-        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut Making::new());
+        let (_, skeletons) = poser.build(
+            &device,
+            &queue,
+            &mut encoder,
+            &Faces::default(),
+            &movers,
+            &mut Making::new(),
+            &mut removed,
+        );
         assert!(poser.traced().is_some());
         assert!(sun.trace_posed(skeletons, poser.movers));
     }
@@ -11306,7 +11551,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // (as its callers give it, for the three models: a reflection weighs
         // it against the probes' with its share taken, as the view does)
         assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
-        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("(occlusion * params.indirect.x * bounced_share(params.lit));"));
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("bounce * (occlusion * bounced_share(params.lit));"));
         // the indirect light's hits and the probes': the sky's ambient that
         // arrives
         let hit = norm(include_str!("shaders/gi_hit.wgsl"));
@@ -11351,7 +11596,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         );
         // a reflection's hit: as the view shows the face
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
-        assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
+        assert!(reflect.contains("var sky = gi_sky_share(r);"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
         assert!(reflect.contains("ambient.rgb * open, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
@@ -11557,7 +11803,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
         // the composite's cover is the hit, not the distance kept with it
         let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
-        assert!(ssr.contains("let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);"));
+        assert!(ssr.contains("let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);"));
         let rust = include_str!("rt_shadows.rs");
         for line in [
             "texture_entry(26, unfiltered),",
@@ -11571,6 +11817,51 @@ fn rule(v: vec4<f32>) -> f32 {{
         let renderer = include_str!("renderer.rs");
         assert!(renderer.contains("traced.map_or(black, |t| &t.sharp[which]),"));
         assert!(renderer.contains("self.rt.as_ref().map_or(0, |rt| rt.mirror_written())"));
+    }
+
+    /// A hit the view does not show takes the light and the occlusion the
+    /// view gives the same face beside it: shaded by the volume alone, it
+    /// drew the outline of what hides it on the wall a mirror shows. Both
+    /// passes of the reflections are given the two images.
+    #[test]
+    fn a_hidden_hit_is_lit_as_the_same_face_in_view_beside_it() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "@group(0) @binding(27) var shown_light: texture_2d<f32>;",
+            "@group(0) @binding(28) var shown_ao: texture_2d<f32>;",
+            "shown_there = beside_at(pixel, hit, s.normal);",
+            "shown_there = beside(hit, s.normal, noise, BESIDE_GLOSS_TAPS);",
+            "bounce = mix(bounce, shown.light.rgb, lit_there);",
+            "sky = mix(sky, shown.light.a, lit_there);",
+            "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",
+            // on a round face too: by how far a hit is off its neighbour's
+            // plane, not by the two planes' distances from the eye
+            "abs(dot(from_eye, b.normal) - b.plane) < 0.02 + 0.004 * abs(b.plane)",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        let rust = include_str!("rt_shadows.rs");
+        let rust = &rust[..rust.find("mod tests {").expect("the tests")];
+        for line in ["view(27, shown_light.unwrap_or(black)),", "view(28, ao.unwrap_or(black)),"] {
+            assert_eq!(rust.matches(line).count(), 2, "{line}");
+        }
+        // a mirror seen in a mirror is as whole as the first one
+        assert!(shader.contains("let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);"));
+    }
+
+    /// A mirror takes a hit's colour from the screen only where the view
+    /// shows that side of the face: the other side of a leg, a few
+    /// centimetres behind, gave skin where the stocking is.
+    #[test]
+    fn a_mirror_takes_no_colour_from_the_other_side_of_a_limb() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "let facing = -dot(n, to_p / dist);\n    if (facing <= 0.0) {\n        return vec4<f32>(0.0);",
+            "let near = 0.01 + 0.002 * dist + 3.0 * slope;",
+            "let aside = abs(dot(shown - p, n));",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
     }
 
     // The traced shaders read a draw record as plain vec4s, each part by its

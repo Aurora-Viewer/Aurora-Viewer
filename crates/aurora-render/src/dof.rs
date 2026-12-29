@@ -1,13 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/cofF.glsl,
 //   newview/app_settings/shaders/class1/deferred/dofCombineF.glsl,
 //   newview/pipeline.cpp,
 //   newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
 //     Copyright (C) 2007-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Alchemy] newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Zanibar (shaped aperture, spherical aberration)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -16,10 +21,13 @@
 //! shaders cofF.glsl / postDeferredF.glsl / dofCombineF.glsl, originally
 //! LGPL 2.1): the circle of confusion of Firestorm's thin lens, the blur
 //! Aurora's (`shaders/dof.wgsl`): half-resolution far and near fields, the
-//! near one spread from a dilated tile map, laid over the sharp image.
+//! near one spread from a dilated tile map, laid over the sharp image. The
+//! lens's opening gives the blur its shape and its rim, and small bright
+//! points become discs of light (bokeh.rs) when it asks for them.
 //! Its targets exist only while the effect is on: off, it costs nothing.
 
 use crate::DepthOfField;
+use crate::bokeh::{self, Bokeh};
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -42,9 +50,16 @@ fn tiles_around(max_coc: f32) -> u32 {
 /// blur of the tiles around its own and around the next one, half a tile
 /// away at most (the dilated map, smoothed), always farther than its disk,
 /// with the taps of the setup and the composite. A photo drawn in tiles
-/// draws this much around each one.
-pub fn tile_reach(max_coc: f32) -> u32 {
-    (tiles_around(max_coc) + 1) * 2 * TILE + TILE + 6
+/// draws this much around each one. `highlights`: with the lens's discs,
+/// which read farther (`DepthOfField::highlights` over 0), in an image of
+/// `pixel` pixels for each of the window's.
+pub fn tile_reach(max_coc: f32, pixel: f32, highlights: bool) -> u32 {
+    let blur = (tiles_around(max_coc) + 1) * 2 * TILE + TILE + 6;
+    if highlights {
+        blur.max(bokeh::reach(max_coc, pixel) + 6)
+    } else {
+        blur
+    }
 }
 
 #[repr(C)]
@@ -57,8 +72,20 @@ struct DofU {
     /// Focus peaking: colour, 1 when on.
     peak: [f32; 4],
     /// The far end of the sharp zone (m), the image's pixels for each of
-    /// the window's (`DepthOfField::pixel`), `tiles_around`, then padding.
+    /// the window's (`DepthOfField::pixel`), `tiles_around`, the lens's rim.
     band: [f32; 4],
+    /// The lens's opening (`bokeh::iris`).
+    iris: [f32; 4],
+}
+
+/// The module's source.
+pub(crate) fn source() -> String {
+    format!("{}\n{}", include_str!("shaders/iris.wgsl"), include_str!("shaders/dof.wgsl"))
+}
+
+/// The tiles of the discs `lens` draws (`bokeh::tile`), None when it draws none.
+fn disc_tile(lens: &DepthOfField, cutout: bool) -> Option<u32> {
+    bokeh::drawn(lens, cutout).then(|| bokeh::tile(lens.pixel))
 }
 
 struct Targets {
@@ -68,6 +95,8 @@ struct Targets {
     dilated: wgpu::TextureView,
     far: wgpu::TextureView,
     near: wgpu::TextureView,
+    /// The lens's discs, while it draws some.
+    discs: Option<bokeh::Targets>,
     out: wgpu::TextureView,
     /// The post pass's bind group reading `out`.
     post_bg: wgpu::BindGroup,
@@ -82,6 +111,8 @@ pub(crate) struct Dof {
     dilate: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
+    /// Made with the first lens that draws discs.
+    bokeh: Option<Bokeh>,
     targets: Option<Targets>,
 }
 
@@ -148,7 +179,7 @@ impl Dof {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dof"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dof.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("dof"),
@@ -197,6 +228,7 @@ impl Dof {
             layout,
             buffer,
             sampler,
+            bokeh: None,
             targets: None,
         }
     }
@@ -206,15 +238,41 @@ impl Dof {
         self.targets = None;
     }
 
-    /// Whether the targets for `size` are made (`ensure_targets` would
-    /// make nothing).
-    pub(crate) fn has_targets(&self, size: (u32, u32)) -> bool {
-        self.targets.as_ref().is_some_and(|t| t.size == size)
+    /// What `ensure_targets` made could not be: all of it is made again at the next
+    /// try.
+    pub(crate) fn refused(&mut self) {
+        self.release();
+        self.bokeh = None;
     }
 
-    /// The targets for `size`, made if needed (the renderer makes them
-    /// first, checked: renderer.rs `first_use`).
-    pub(crate) fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), hdr: wgpu::TextureFormat, post: &PostInputs) {
+    /// Whether the targets of an image of `size` through `lens` are made
+    /// (`ensure_targets` would make nothing).
+    pub(crate) fn has_targets(&self, size: (u32, u32), scene: (u32, u32), lens: &DepthOfField, cutout: bool) -> bool {
+        let made = disc_tile(lens, cutout).map(|tile| (tile, scene));
+        self.targets
+            .as_ref()
+            .is_some_and(|t| t.size == size && t.discs.as_ref().map(bokeh::Targets::made_for) == made)
+    }
+
+    /// The mask of the scene's lights, while the lens draws discs: the renderer
+    /// draws them into it before `encode`.
+    pub(crate) fn lights(&self) -> Option<&wgpu::TextureView> {
+        Some(&self.targets.as_ref()?.discs.as_ref()?.lights)
+    }
+
+    /// The targets of an image of `size` through `lens`, made if needed (the
+    /// renderer makes them first, checked: renderer.rs `first_use`). `scene`: the
+    /// size the scene is drawn at, smaller with an upscaler.
+    pub(crate) fn ensure_targets(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        scene: (u32, u32),
+        lens: &DepthOfField,
+        cutout: bool,
+        hdr: wgpu::TextureFormat,
+        post: &PostInputs,
+    ) {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = |label: &str, w: u32, h: u32, f: wgpu::TextureFormat| crate::renderer::make_view(device, label, w, h, f, 1, usage).1;
@@ -250,9 +308,19 @@ impl Dof {
                 dilated: view("dof tiles dilated", tw, th, TILE_FORMAT),
                 far: view("dof far", hw, hh, HALF_FORMAT),
                 near: view("dof near", hw, hh, HALF_FORMAT),
+                discs: None,
                 out,
                 post_bg,
             });
+        }
+        let made = disc_tile(lens, cutout).map(|tile| (tile, scene));
+        let t = self.targets.as_mut().expect("targets made above");
+        if t.discs.as_ref().map(bokeh::Targets::made_for) != made {
+            let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+            t.discs = made.map(|(tile, scene)| bokeh::Targets::new(device, half, tile, scene));
+        }
+        if made.is_some() && self.bokeh.is_none() {
+            self.bokeh = Some(Bokeh::new(device));
         }
     }
 
@@ -260,6 +328,7 @@ impl Dof {
     /// frame; returns the post pass's bind group reading the result, and the
     /// result itself for the pass that follows (the motion blur, which read
     /// `input` again and so drew the image without this effect, #5762).
+    /// `lights`: a mask of the lights in place of `Dof::lights`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -274,6 +343,7 @@ impl Dof {
         hdr: wgpu::TextureFormat,
         post: &PostInputs,
         cutout: bool,
+        lights: Option<&wgpu::TextureView>,
     ) -> (&wgpu::BindGroup, &wgpu::TextureView) {
         let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
         let max_coc = params.max_coc.max(0.5);
@@ -295,11 +365,18 @@ impl Dof {
                 params.focus_far.max(params.focus),
                 params.pixel.max(1.0),
                 tiles_around(max_coc) as f32,
-                0.0,
+                params.rim.clamp(-1.0, 1.0),
             ],
+            iris: bokeh::iris(params.blades),
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
-        self.ensure_targets(device, size, hdr, post);
+        // (the renderer's are made already, its mask of the scene's own size)
+        let scene = self
+            .targets
+            .as_ref()
+            .and_then(|t| Some(t.discs.as_ref()?.made_for().1))
+            .unwrap_or(size);
+        self.ensure_targets(device, size, scene, params, cutout, hdr, post);
         let (layout, sampler, buffer) = (&self.layout, &self.sampler, &self.buffer);
         let (setup, tiles_pipe, dilate, blur, composite) = (&self.setup, &self.tiles, &self.dilate, &self.blur, &self.composite);
         let t = self.targets.as_ref().expect("targets made above");
@@ -370,7 +447,19 @@ impl Dof {
         run(encoder, "dof tiles", &[&t.tiles], tiles_pipe, &bg(&t.half, &t.half, &t.half));
         run(encoder, "dof dilate", &[&t.dilated], dilate, &bg(&t.tiles, &t.half, &t.half));
         run(encoder, "dof blur", &[&t.far, &t.near], blur, &bg(&t.half, &t.dilated, &t.tiles));
-        run(encoder, "dof composite", &[&t.out], composite, &bg(input, &t.far, &t.near));
+        let (mut far, mut near) = (&t.far, &t.near);
+        if let (Some(bokeh), Some(discs)) = (&self.bokeh, &t.discs) {
+            let blurred = bokeh::Blurred {
+                image: input,
+                half: &t.half,
+                far,
+                near,
+                lights: lights.unwrap_or(&discs.lights),
+            };
+            bokeh.encode(device, queue, encoder, &blurred, discs, params);
+            (far, near) = (&discs.far, &discs.near);
+        }
+        run(encoder, "dof composite", &[&t.out], composite, &bg(input, far, near));
 
         (&t.post_bg, &t.out)
     }
@@ -587,6 +676,9 @@ fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
                 samples: 61,
                 debug: false,
                 peaking: None,
+                highlights: 0.0,
+                blades: 0,
+                rim: 0.0,
             },
             HDR,
             &PostInputs {
@@ -596,6 +688,7 @@ fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
                 glow: &input_view,
             },
             scene.cutout,
+            None,
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -1075,7 +1168,9 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         for largest in [1.0, 10.0, 16.0, 17.0, 48.0, 192.0, 768.0] {
             let map = (tiles_around(largest) + 1) * 2 * TILE + TILE;
             let read = map.max(largest as u32);
-            assert!(tile_reach(largest) >= read, "{largest}: {} of {read}", tile_reach(largest));
+            let reach = |highlights| tile_reach(largest, 3.0, highlights);
+            assert!(reach(false) >= read, "{largest}: {} of {read}", reach(false));
+            assert!(reach(true) >= read);
         }
     }
 }
