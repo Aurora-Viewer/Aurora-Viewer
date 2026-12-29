@@ -180,6 +180,10 @@ pub struct InventoryOffers {
     /// ShowInInventory, from the preferences.
     pub show_accepted: bool,
     reveal: Option<(Reveal, Instant)>,
+    /// The residents our gifts and teleport offers went to (`false`) or who
+    /// accepted one (`true`),
+    /// for the light between us (`ui::gift_moment`), drawn here only.
+    pub given: Vec<(Uuid, bool)>,
 }
 
 impl Default for InventoryOffers {
@@ -192,6 +196,7 @@ impl Default for InventoryOffers {
             auto_accept_notify: true,
             show_accepted: false,
             reveal: None,
+            given: Vec::new(),
         }
     }
 }
@@ -619,6 +624,7 @@ impl World {
     /// `context`: the Chat Service boundary taken before the offer left
     /// ([`World::inventory_offer_context`]), for its capture.
     pub fn inventory_offer_sent(&mut self, to: Uuid, name: &str, folder: bool, in_session: bool, context: Option<LiveContext>) {
+        self.note_given(to, false);
         if !in_session
             && self.rlva.enabled()
             && !self.rlva_can_name(to)
@@ -640,6 +646,22 @@ impl World {
         // (#4891)
         self.note_with(to, text);
         self.direct_offer_sent(to, context, name);
+    }
+
+    /// Our offer of friendship leaves for `to`.
+    pub fn friendship_offer_sent(&mut self, to: Uuid) {
+        self.note_given(to, false);
+    }
+
+    /// A gift, a teleport offer or an offer of friendship of ours left for
+    /// `with`, or they accepted it. Nothing points at someone whose name RLVa
+    /// hides.
+    pub(super) fn note_given(&mut self, with: Uuid, kept: bool) {
+        // (one light for several gifts at once, and none pile up unseen)
+        let given = &self.inventory_offers.given;
+        if self.rlva_can_name(with) && !given.contains(&(with, kept)) && given.len() < 8 {
+            self.inventory_offers.given.push((with, kept));
+        }
     }
 
     /// The Chat Service boundary of an inventory offer to `to`, taken
@@ -1678,6 +1700,53 @@ mod tests {
             bulk: false,
             folders: Vec::new(),
             items: vec![item(gift, folder), item(old, folder)],
+        });
+        assert_eq!(w.take_inventory_reveal(Instant::now()), Some(gift));
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn stale_descendents_listing_does_not_claim_pending_reveal() {
+        let root = temp();
+        let mut w = world(&root);
+        w.inventory_offers.show_accepted = true;
+        let folder = Uuid::from_u128(0x50);
+        w.inventory.created_folders(vec![InvFolder {
+            id: folder,
+            parent: w.inventory.root,
+            type_default: -1,
+            name: "Inbox".into(),
+            version: 5,
+            ..Default::default()
+        }]);
+        if let Some(f) = w.inventory.folders.get_mut(&folder) {
+            f.info.version = 5;
+            f.state = crate::world::inventory::FetchState::Fetched;
+        }
+        w.on_im(offer(im::TASK_INVENTORY_OFFERED, "Free gift"));
+        let n = w.notifications.list[0].id;
+        w.respond_notification(n, Response::Accept);
+        assert_eq!(w.take_inventory_reveal(Instant::now()), None);
+
+        let stale = Uuid::from_u128(0x99);
+        w.apply(aurora_net::NetEvent::InventoryDescendents {
+            folder_id: folder,
+            version: 4,
+            folders: Vec::new(),
+            items: vec![item(stale, folder)],
+        });
+        assert!(!w.inventory.items.contains_key(&stale), "stale listing must not apply records");
+        assert_eq!(
+            w.take_inventory_reveal(Instant::now()),
+            None,
+            "pending Added reveal must not become Known for a stale item"
+        );
+
+        let gift = Uuid::from_u128(0x32);
+        w.apply(aurora_net::NetEvent::InventoryUpdated {
+            bulk: false,
+            folders: Vec::new(),
+            items: vec![item(gift, folder)],
         });
         assert_eq!(w.take_inventory_reveal(Instant::now()), Some(gift));
         clean(&w, &root);

@@ -11,7 +11,7 @@
 //! region alive and takes no part in the picking.
 
 mod build;
-mod heights;
+pub(crate) mod heights;
 pub mod objects;
 pub mod saved;
 pub mod survey;
@@ -666,7 +666,21 @@ impl FarTerrain {
         self.epoch += 1;
     }
 
-    /// Once a frame while on. None: nothing to draw yet.
+    /// The heights kept of the regions within `reach` of `at` (m, on the grid),
+    /// as they are read, for the sea around (scene/water_land.rs). None
+    /// while they are another grid's: `update`, which changes the grid, runs
+    /// later in the frame, and not at all while the terrain is hidden.
+    pub fn heights_around(&mut self, grid: &str, at: (f64, f64), reach: u32) -> Vec<(Cell, Arc<heights::RegionHeights>)> {
+        if !self.store.on_grid(grid) {
+            return Vec::new();
+        }
+        let (x, y) = ((at.0.max(0.0) / 256.0) as u32, (at.1.max(0.0) / 256.0) as u32);
+        (y.saturating_sub(reach)..=y + reach)
+            .flat_map(|y| (x.saturating_sub(reach)..=x + reach).map(move |x| (x, y)))
+            .filter_map(|cell| Some((cell, self.store.get(cell)??)))
+            .collect()
+    }
+
     /// A region forgotten (Saved regions › Forget): its files are being
     /// deleted, and what was read of them goes too.
     pub fn forget(&mut self, cell: Cell) {
@@ -678,6 +692,7 @@ impl FarTerrain {
         self.seen.remove(&cell);
     }
 
+    /// Once a frame while on. None: nothing to draw yet.
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
         let origin = world.main_origin()?;
         let now = Instant::now();
@@ -721,9 +736,11 @@ impl FarTerrain {
             self.water = water;
             self.store.generation += 1;
         }
-        world
-            .map
-            .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);
+        // (this runs on the loading screen too: nothing is asked of a region
+        // the agent has not arrived in)
+        if world.movement_complete {
+            world.map.want_around(here, reach / 256.0, now);
+        }
         self.follow_map(world);
         self.survey(input, global, water, now);
         self.follow_objects(input, origin, global, now);
@@ -1451,6 +1468,43 @@ mod tests {
         let frame = far.update(&mut world, &input).expect("a frame");
         assert!(frame.draws.is_empty());
         assert_eq!(frame.land.len(), 1);
+    }
+
+    #[test]
+    fn the_map_is_asked_once_arrived_the_nearest_block_first() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.main_region = Some(aurora_net::origin_to_handle(ORIGIN.0, ORIGIN.1));
+        let mut far = far_with(std::iter::empty());
+        let input = Input {
+            eye: Vec3::new(128.0, 128.0, 60.0),
+            distance: 8000.0,
+            draw_distance: 64.0,
+            radius: None,
+            grid: None,
+            keep: false,
+            objects: false,
+            limits: objects::Limits::HIGH,
+            dt: 0.016,
+            objects_lead: 0.0,
+            survey: false,
+            quiet: true,
+        };
+        let asked = |world: &mut World| -> Vec<(u16, u16)> {
+            let commands = world.map.take_commands();
+            commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    aurora_net::NetCommand::MapBlockRequest { min_x, min_y, .. } => Some((min_x, min_y)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(!world.movement_complete);
+        assert!(far.update(&mut world, &input).is_some(), "the rest goes on");
+        assert!(asked(&mut world).is_empty());
+        world.movement_complete = true;
+        far.update(&mut world, &input);
+        assert_eq!(asked(&mut world), [(992, 992), (992, 996), (992, 1000), (992, 1004)]);
     }
 
     #[test]

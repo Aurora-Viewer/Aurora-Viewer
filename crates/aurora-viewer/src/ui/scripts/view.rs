@@ -1098,6 +1098,19 @@ fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Ac
         if save.inner.clicked() && saveable {
             actions.extend(e.save());
         }
+        let recompilable = e.can_compile();
+        if bare_icon_button(
+            ui,
+            p,
+            "hammer",
+            aurora_i18n::tr!("script-recompile"),
+            recompilable,
+            false,
+            TOOLBAR_BUTTON,
+        ) && recompilable
+        {
+            actions.extend(e.recompile());
+        }
         if e.target.object.is_nil() {
             return;
         }
@@ -2910,7 +2923,8 @@ fn status_bar(
                         }
                         // Whether a running state (or its Retry) is drawn:
                         // its spacing against the toggles and the picker.
-                        let has_state = e.running.is_some() || (!e.target.object.is_nil() && e.loaded && e.can_read);
+                        let has_state =
+                            e.running.is_some() || e.requested_running.is_some() || (!e.target.object.is_nil() && e.loaded && e.can_read);
                         if bare_icon_button(
                             ui,
                             p,
@@ -2941,10 +2955,16 @@ fn status_bar(
                         // Whether it runs, right of the runtime picker:
                         // placed before it here (right to left), with a
                         // space between them when either is drawn.
-                        let state = match e.running {
-                            Some(true) => Some((p.success, aurora_i18n::tr!("script-state-running"))),
-                            Some(false) => Some((p.muted, aurora_i18n::tr!("script-state-stopped"))),
-                            None => None,
+                        // An unconfirmed run or stop request reads as
+                        // requested (amber), not as the state it replaces.
+                        let state = match e.requested_running {
+                            Some(true) => Some((p.warn, aurora_i18n::tr!("script-running-requested"))),
+                            Some(false) => Some((p.warn, aurora_i18n::tr!("script-stopped-requested"))),
+                            None => match e.running {
+                                Some(true) => Some((p.success, aurora_i18n::tr!("script-state-running"))),
+                                Some(false) => Some((p.muted, aurora_i18n::tr!("script-state-stopped"))),
+                                None => None,
+                            },
                         };
                         if let Some((color, state)) = state {
                             // Dot and word from one centre: a small label
@@ -2983,6 +3003,14 @@ fn status_bar(
                         }
                         if has_state {
                             bar_group_gap(ui);
+                        }
+                        if e.compile_failed && e.can_edit && e.saving.is_none() {
+                            let mut resume_running = e.resume_running;
+                            if crate::ui::widgets::checkbox(ui, p, &mut resume_running, aurora_i18n::tr!("script-run-after-compile"))
+                                .changed()
+                            {
+                                e.set_resume_running(resume_running);
+                            }
                         }
                         ui.add_enabled_ui(
                             e.can_edit && e.loaded && e.saving.is_none() && (e.target.object.is_nil() || e.running.is_some()),
@@ -5547,6 +5575,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_running_checkbox_marks_unconfirmed_requests_as_requested() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(91),
+        };
+        let mut editors = super::super::Editors::default();
+        editors.open(target, "Script".into(), true, true, 0);
+        editors.documents[0].running = Some(false);
+
+        let labels = |editor: &mut super::super::Editor| {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut settings = ScriptSettings::default();
+                    let mut actions = Vec::new();
+                    let mut console_open = false;
+                    footer(
+                        ui,
+                        &theme.palette(),
+                        editor,
+                        Id::unique("running_test"),
+                        &mut settings,
+                        &mut actions,
+                        &mut console_open,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let editor = &mut editors.documents[0];
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-state-stopped")));
+
+        editor.request_running(true);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-running-requested")));
+
+        editor.request_running(false);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
+
+        editor.request_running(true);
+        editor.running = Some(true);
+        editor.requested_running = None;
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-state-running")));
+
+        editor.compile_failed = true;
+        editor.set_resume_running(false);
+        let recovery = labels(editor);
+        assert!(recovery.iter().any(|label| label == aurora_i18n::tr!("script-state-running")));
+        assert!(!recovery.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
+    }
+
+    #[test]
     fn script_reset_click_does_not_require_source_permissions_or_running_info() {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
@@ -5579,6 +5680,8 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    recovery: false,
+                    run_intent_revision: e.run_intent_revision,
                 });
             }
             assert!(e.running.is_none());
@@ -5652,6 +5755,8 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    recovery: false,
+                    run_intent_revision: 0,
                 });
             }
             for _ in 0..3 {

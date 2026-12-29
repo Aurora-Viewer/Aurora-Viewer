@@ -266,7 +266,7 @@ pub(super) fn row(
             }
             if response.clicked() && child.is_enabled() {
                 if let Some(block) = detached {
-                    super::detach::toggle(tool, s, block);
+                    super::detach::press(ui.ctx(), tool, s, block);
                 } else if let Some(tab) = section(item) {
                     if tool.tool != Tool::Edit {
                         tool.set_tool(Tool::Edit);
@@ -282,7 +282,7 @@ pub(super) fn row(
                     } else {
                         // a window of its own, opened or closed
                         let can_build = world.rlva_can_build();
-                        tool.bar_click(Some(mode), true, can_build, world, s);
+                        super::tool_floaters::user_step(ui.ctx(), tool, |tool| tool.bar_click(Some(mode), true, can_build, world, s));
                     }
                 }
             }
@@ -1269,7 +1269,7 @@ pub(super) fn settings(
         ),
     };
     let area = egui::Area::new(egui::Id::unique("construction-settings"))
-        .order(egui::Order::Middle)
+        .order(widgets::window_order(ctx))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(x, bottom))
         .movable(false);

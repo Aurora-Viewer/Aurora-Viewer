@@ -183,6 +183,7 @@ mod tests {
                 compact_notices: false,
                 usernames: true,
                 menu: None,
+                plain: None,
                 bubbles: Some(false),
                 previews: None,
                 moderators: None,

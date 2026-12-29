@@ -4,7 +4,7 @@ use super::{OptionsResult, OptionsUi};
 use crate::graphics_presets::saved::{self, Saved, valid_name};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::tr;
 use egui::{RichText, Vec2};
 
@@ -25,7 +25,7 @@ impl Editor {
     fn request_save_as(&mut self, s: &Settings) {
         self.name.clear();
         self.focus_name = true;
-        self.pending = Some(Pending::Save(Box::new(Saved::capture(s))));
+        self.pending = Some(Pending::Save(Box::new(Saved::capture_own(s))));
     }
 }
 
@@ -40,10 +40,15 @@ fn profile_row(ui: &mut egui::Ui, p: &Palette, name: &str, active: bool) -> egui
                     Vec2::new(width, 20.0),
                     egui::Button::selectable(active, ()).left_text(name).truncate(),
                 )
-                .on_hover_text(name)
-                .clicked();
+                .on_hover_text(name);
+            widgets::reveal_choice(ui, &load, active);
+            let bin = ui.next_auto_id();
             let delete = widgets::icon_button(ui, p, "trash-filled", tr!("common-delete"), true);
-            (load, delete)
+            // (the arrows reach it as they do a name)
+            if let Some(bin) = ui.ctx().read_response(bin) {
+                widgets::reveal_choice(ui, &bin, false);
+            }
+            (load.clicked(), delete)
         })
     })
     .inner
@@ -55,7 +60,7 @@ pub(super) fn controls(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mu
     let current = saved::choices(s);
     let selected = saved::selected(s).map(str::to_owned);
     let label = match selected.as_deref() {
-        Some(name) if s.graphics_saved[name] != Saved::capture(s) => tr!("graphics-saved-modified", name = name.to_owned()),
+        Some(name) if saved::modified(s) => tr!("graphics-saved-modified", name = name.to_owned()),
         Some(name) => name.to_owned(),
         None => tr!("ui-options-preset-custom").to_owned(),
     };
@@ -93,7 +98,7 @@ pub(super) fn controls(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mu
             .width(list_width)
             .truncate()
             .selected_text(label)
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (name, active) in &current {
                     let (load, delete) = profile_row(ui, p, name, *active).inner;
                     if load {
@@ -189,10 +194,11 @@ pub(super) fn confirm(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &m
                 s.graphics_saved.insert(name.clone(), *values);
                 s.graphics_saved_active = Some(name);
             }
-            Some(Pending::Replace(name, values)) => {
-                s.graphics_saved.insert(name.clone(), *values);
-                s.graphics_saved_active = Some(name);
-            }
+            // (chosen: also the profile the demo had selected)
+            Some(Pending::Replace(name, values)) => s.choose(|s| {
+                s.graphics_saved.insert(name.clone(), (*values).clone());
+                s.graphics_saved_active = Some(name.clone());
+            }),
             Some(Pending::Delete(name)) => {
                 s.graphics_saved.remove(&name);
                 if s.graphics_saved_active.as_ref() == Some(&name) {
@@ -313,6 +319,65 @@ mod tests {
         assert_eq!(s.graphics_saved["Night"].quality.draw_distance, 224.0);
     }
 
+    /// A launch with `AURORA_SHADOWS=0`: the mark says whether Save would
+    /// change the profile, not whether the variable changed what is drawn.
+    #[test]
+    fn graphics_saved_modified_follows_the_users_own_values_under_a_test_variable() {
+        let modified = |frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, name: &str| {
+            let mark = tr!("graphics-saved-modified", name = name.to_owned());
+            let texts = frame(frames, s, st, vec![]);
+            let marked = texts.iter().any(|t| t.source == mark);
+            assert!(marked || texts.iter().any(|t| t.source == name), "{name} is the profile shown");
+            marked
+        };
+        let mut frames = Frames::new();
+        let mut st = OptionsUi::default();
+        let mut s = Settings {
+            shadows: true,
+            shadow_quality: 2,
+            ..Settings::default()
+        };
+        s.graphics_saved.insert("Night".into(), Saved::capture(&s));
+        s.graphics_saved_active = Some("Night".into());
+        s.hold_over(|s| (s.shadows, s.shadow_quality) = (false, 0));
+        assert!(!modified(&mut frames, &mut s, &mut st, "Night"), "the user changed nothing");
+        s.draw_distance = 192.0;
+        assert!(modified(&mut frames, &mut s, &mut st, "Night"), "changed by hand");
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert_eq!(s.graphics_saved["Night"].quality.draw_distance, 192.0);
+        assert!(!modified(&mut frames, &mut s, &mut st, "Night"), "Save clears it");
+        button(&mut frames, &mut s, &mut st, tr!("graphics-saved-save-as"));
+        frame(&mut frames, &mut s, &mut st, vec![egui::Event::Text("Dusk".into())]);
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(!modified(&mut frames, &mut s, &mut st, "Dusk"), "nor right after Save as");
+        // the variable's value is the profile's, the user's is not
+        s.graphics_saved.get_mut("Dusk").unwrap().quality.shadow_quality = 0;
+        s.graphics_saved.get_mut("Dusk").unwrap().shadows = false;
+        assert!(modified(&mut frames, &mut s, &mut st, "Dusk"), "Save would change it");
+    }
+
+    #[test]
+    fn graphics_saved_replacing_the_demos_selected_profile_makes_it_the_users() {
+        let mut frames = Frames::new();
+        let mut st = OptionsUi::default();
+        let mut s = Settings::default();
+        let own = Saved::capture(&s);
+        s.hold_over(saved::demo);
+        let name = "My photo profile";
+        assert_eq!(saved::selected(&s), Some(name));
+        button(&mut frames, &mut s, &mut st, tr!("graphics-saved-save-as"));
+        frame(&mut frames, &mut s, &mut st, vec![egui::Event::Text(name.into())]);
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(matches!(st.saved_graphics.pending, Some(Pending::Replace(..))));
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(st.saved_graphics.pending.is_none(), "replaced");
+        assert!(s.graphics_saved[name] == own, "the user's own values");
+        assert!(!saved::modified(&s), "no mark right after it");
+        let file = s.to_saved();
+        assert_eq!(saved::selected(&file), Some(name));
+        assert!(file.graphics_saved[name] == own);
+    }
+
     #[test]
     fn graphics_saved_bins_share_the_right_edge_and_do_not_select_their_rows() {
         let mut frames = Frames::new();
@@ -342,6 +407,39 @@ mod tests {
         frames.run(vec![click(pos, true)], &mut body);
         frames.run(vec![click(pos, false)], &mut body);
         assert_eq!(actions, [(false, false), (false, true)], "the bin click never selects a profile");
+    }
+
+    #[test]
+    fn graphics_saved_the_arrows_keep_names_and_bins_in_view() {
+        let mut frames = Frames::new();
+        let mut s = Settings::default();
+        let preset = Saved::capture(&s);
+        for i in 0..20 {
+            s.graphics_saved.insert(format!("Preset {i:02}"), preset.clone());
+        }
+        let mut st = OptionsUi::default();
+        button(&mut frames, &mut s, &mut st, tr!("ui-options-preset-custom"));
+        let (mut names, mut bins) = (0, 0);
+        for key in [egui::Key::ArrowDown; 30].into_iter().chain([egui::Key::ArrowUp; 25]) {
+            for pressed in [true, false] {
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                frame(&mut frames, &mut s, &mut st, vec![press]);
+            }
+            for _ in 0..3 {
+                frame(&mut frames, &mut s, &mut st, vec![]);
+            }
+            let reached = frames.ctx.memory(|m| m.focused()).and_then(|id| frames.ctx.read_response(id));
+            let reached = reached.expect("the arrows reach an entry");
+            assert_eq!(reached.interact_rect, reached.rect, "{key:?}, after {names} names and {bins} bins");
+            *(if reached.rect.width() > 21.0 { &mut names } else { &mut bins }) += 1;
+        }
+        assert!(names > 5 && bins > 5, "{names} names, {bins} bins");
     }
 
     fn bin(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, name: &str) {

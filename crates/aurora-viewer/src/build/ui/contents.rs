@@ -72,7 +72,7 @@ impl Projection {
                 let item = &inv.items[i];
                 !item.is_folder
                     && filters.matches(item)
-                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter))
+                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter, false))
             })
             .collect();
         // The key function runs once per item, not once per comparison.
@@ -190,7 +190,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             aurora_i18n::tr!("build-ui-contents-filters"),
             lit,
         ) {
-            tool.ui.contents_filters_open = !tool.ui.contents_filters_open;
+            widgets::flip_floater(ui.ctx(), "build_contents_filters", &mut tool.ui.contents_filters_open);
         }
     });
     ui.horizontal(|ui| {
@@ -210,7 +210,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .on_hover_text(aurora_i18n::tr!("build-ui-contents-change-content-permissions"))
             .clicked()
         {
-            tool.ui.bulk_perms_open = !tool.ui.bulk_perms_open;
+            widgets::flip_floater(ui.ctx(), "bulk_perms", &mut tool.ui.bulk_perms_open);
         }
         let response = permissions::rights_button(ui, p, &mut tool.ui.contents_rights, 26.0);
         #[cfg(test)]
@@ -575,7 +575,7 @@ fn item_row(
             }
             if item.asset_type == AT_LSL_TEXT {
                 menu::separator(ui, p);
-                let on = running.map(|r| r.0).unwrap_or(true);
+                let on = tool.script_running_for_menu(object_id, item.item_id);
                 let (icon, label) = if on {
                     ("player-stop-filled", aurora_i18n::tr!("common-stop"))
                 } else {

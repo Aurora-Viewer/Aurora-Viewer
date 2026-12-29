@@ -76,7 +76,7 @@ pub enum Answer {
 fn could_be_large(entry: &Entry) -> bool {
     let large = |w: u32, h: u32| w.max(h) > 1024;
     match &entry.source {
-        Some(Source::Texture(image)) => large(image.width, image.height),
+        Some(Source::Texture(image) | Source::Stored(image, _)) => large(image.width, image.height),
         Some(Source::Material { images, .. }) => images
             .iter()
             .flatten()
@@ -222,6 +222,19 @@ impl Imports {
     ) {
         let Some(quick) = &self.quick else { return };
         if quick.ask.is_some() {
+            // a file its preview could not read again: the window says why
+            let failed: HashSet<Uuid> = self
+                .entries
+                .iter()
+                .filter(|entry| {
+                    let unread = entry.preview_error.is_some() && entry.source.as_ref().is_some_and(Source::lets_go);
+                    unread || matches!(entry.status, Status::Error(_))
+                })
+                .map(|entry| entry.id)
+                .collect();
+            if quick.ids.iter().flatten().any(|id| failed.contains(id)) {
+                self.quick_to_window(ctx);
+            }
             return;
         }
         let (choice, sent) = (quick.choice, quick.sent);
