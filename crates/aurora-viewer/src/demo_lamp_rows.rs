@@ -1,4 +1,4 @@
-//! AURORA_DEMO_LAMP_ROWS=1: many lamps over a floor they mostly cannot
+//! AURORA_DEMO_LAMP_ROWS=1 or walk: many lamps over a floor they mostly cannot
 //! see, for the traced lamps' shadows where many lights reach a pixel and
 //! one ray a frame goes to one of them (aurora-render rt_lights.wgsl
 //! `cs_lights`).
@@ -19,12 +19,16 @@
 //! From the start position, or AURORA_DEMO_POS="x,y". An automated
 //! capture looks at the plate from above the avatar (`view`), held until the
 //! capture as AURORA_DEMO_NIGHT_SKY's; AURORA_DEMO_CAM replaces it.
+//! `walk`: that view goes round in a circle, so that other lamps are the
+//! nearest: with fewer lamps casting shadows than there are
+//! (`AURORA_RT_LAMPS=low`), theirs come and go (aurora-render
+//! lamp_casters.rs).
 
 use super::{HANDLE, height, prim, shape, te};
 use aurora_net::NetEvent;
 use aurora_prim::params::{LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE_HALF, LL_PCODE_PROFILE_SQUARE};
 use aurora_prim::{ExtraParams, LightParams};
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 const FIRST_ID: u32 = 85_000;
 /// The lamps' grid: this many on a side, this far apart (m), this high
@@ -37,10 +41,28 @@ const WALLS: u32 = 7;
 const WALL_STEP: f32 = 1.0;
 const WALL_HEIGHT: f32 = 1.2;
 const WALL_LENGTH: f32 = 10.0;
+/// `walk`: the circle's radius (m), and the frames the view takes round it.
+const WALK: f32 = 3.0;
+const WALK_FRAMES: u64 = 1200;
 
 /// Whether the scenario is asked for.
 pub fn enabled() -> bool {
-    std::env::var("AURORA_DEMO_LAMP_ROWS").is_ok_and(|v| v.trim() == "1")
+    std::env::var("AURORA_DEMO_LAMP_ROWS").is_ok_and(|v| matches!(v.trim(), "1" | "walk"))
+}
+
+/// Whether the view goes round.
+pub fn walks() -> bool {
+    static WALKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WALKS.get_or_init(|| std::env::var("AURORA_DEMO_LAMP_ROWS").is_ok_and(|v| v.trim() == "walk"))
+}
+
+/// `walk`: how far along the view and across it the view is at `frame` (m).
+fn walked(frame: u64) -> Vec2 {
+    if walks() {
+        WALK * Vec2::from_angle((frame % WALK_FRAMES) as f32 / WALK_FRAMES as f32 * std::f32::consts::TAU)
+    } else {
+        Vec2::ZERO
+    }
 }
 
 /// Where the scene stands: the start view's direction, the plate's centre
@@ -61,12 +83,14 @@ fn layout() -> (Vec3, Vec3, f32) {
 /// before its centre, down the walls at the floor between them. The start
 /// view's own camera is the avatar's, which a demo start puts back behind
 /// the avatar at arrival; this one does not depend on the profile's camera.
-pub fn view() -> Option<(Vec3, Vec3)> {
+pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
     if !enabled() {
         return None;
     }
     let (look, centre, level) = layout();
-    let target = Vec3::new(centre.x, centre.y, level);
+    let across = Vec3::new(-look.y, look.x, 0.0);
+    let walked = walked(frame);
+    let target = Vec3::new(centre.x, centre.y, level) + look * walked.x + across * walked.y;
     Some((target - look * 13.0 + Vec3::Z * 6.0, target))
 }
 

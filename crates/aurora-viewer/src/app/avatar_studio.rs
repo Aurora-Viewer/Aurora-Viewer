@@ -98,6 +98,7 @@ impl App {
                 }
                 self.scene.studio_stage.clear(renderer);
             }
+            self.placed_stage();
             renderer.cut_motion_history();
             log::info!("avatar studio: {}", if active { "entered" } else { "left" });
         }
@@ -303,30 +304,31 @@ impl App {
 
     pub(super) fn studio_render(&mut self, renderer: &mut Renderer, fp: &mut FrameParams, view: View) {
         let studio_lighting = self.avatar_studio.lighting == Lighting::Studio;
-        if studio_lighting {
+        if studio_lighting && !self.placed_only() {
             let rotation = Quat::from_rotation_z(self.avatar_studio.yaw);
             let lights = [
                 (Vec3::new(2.8, -2.5, 3.5), Vec3::splat(2.8)),
                 (Vec3::new(1.5, 3.0, 2.8), Vec3::new(1.2, 1.3, 1.5)),
                 (Vec3::new(-2.0, 0.5, 3.5), Vec3::splat(1.8)),
             ];
-            fp.lights = lights
-                .into_iter()
-                .map(|(position, color)| PointLight {
-                    position: view.floor + rotation * position,
-                    color,
-                    radius: 12.0,
-                    falloff: 0.5,
-                    projector: None,
-                    source_radius: 0.0,
-                    source_id: 0,
-                })
-                .collect();
+            // (after the user's own studio lights, which the shadow maps
+            // name by their place in the list)
+            fp.lights.extend(lights.into_iter().map(|(position, color)| PointLight {
+                position: view.floor + rotation * position,
+                color,
+                radius: 12.0,
+                falloff: 0.5,
+                projector: None,
+                source_radius: 0.0,
+                source_id: 0,
+            }));
         }
-        fp.spot_shadows.fill(None);
         fp.probes = Default::default();
         fp.mirror = None;
-        fp.shadows = false;
+        // the stage's own lighting casts no shadow: the user's spots and
+        // softboxes alone do (`placed_lights`)
+        fp.projector_shadows_only = true;
+        fp.shadows &= fp.spot_shadows.iter().any(Option::is_some);
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
         if studio_lighting {
@@ -383,14 +385,20 @@ impl App {
         }
     }
 
-    pub(super) fn studio_overlay(&mut self, ctx: &egui::Context) {
+    pub(super) fn studio_overlay(&mut self, ctx: &egui::Context, projector: &crate::ui::hud::Projector) {
         // nothing of it while the UI is not drawn (Ctrl+Alt+F1)
         if !self.avatar_studio.active || self.viewfinder_on() || self.interface.ui_off {
             return;
         }
         let mut reset = false;
         let mut reset_animation = false;
-        egui::Area::new(egui::Id::unique("avatar_studio_controls"))
+        // the bar without its mouse hints, as wide as it was last drawn: where
+        // it leaves no room for their names, they are icons and tooltips
+        let rest_id = egui::Id::unique("avatar_studio_bar_rest");
+        let rest = ctx.data(|d| d.get_temp::<f32>(rest_id)).unwrap_or(0.0);
+        let room = ctx.content_rect().width() - rest;
+        let mut hints = 0.0;
+        let bar = egui::Area::new(egui::Id::unique("avatar_studio_controls"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 52.0))
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
@@ -425,8 +433,9 @@ impl App {
                             .x
                     };
                     let gap = ui.spacing().item_spacing.x;
-                    let legend_width =
-                        controls.iter().map(|(_, label, _)| 45.0 + gap + width(label)).sum::<f32>() + 3.0 * (6.0 + 2.0 * gap);
+                    let widths = controls.map(|(_, label, _)| width(label));
+                    let (legend_width, named) = studio_hints_width(widths, gap, room);
+                    hints = legend_width;
                     let title = aurora_i18n::tr!("avatar-studio-title");
                     let reset_label = aurora_i18n::tr!("common-reset");
                     let exit_label = aurora_i18n::tr!("avatar-studio-exit");
@@ -452,7 +461,8 @@ impl App {
                                     }
                                     let (rect, response) = ui.allocate_exact_size(egui::vec2(45.0, 24.0), egui::Sense::hover());
                                     studio_mouse_hint(ui.painter(), rect, i, icon, &self.palette);
-                                    response.union(ui.label(label)).on_hover_text(tip);
+                                    let response = if named { response.union(ui.label(label)) } else { response };
+                                    response.on_hover_text(tip);
                                 }
                             },
                         );
@@ -483,6 +493,25 @@ impl App {
                             &mut self.avatar_studio.lighting,
                             demo_menu.as_deref() == Some("lighting-menu") && self.frame_count == 800,
                         );
+                        let kind = if self.panels.studio_lights {
+                            crate::ui::widgets::ActionKind::SoftAccent
+                        } else {
+                            crate::ui::widgets::ActionKind::Flat
+                        };
+                        if crate::ui::widgets::action_button(
+                            ui,
+                            &self.palette,
+                            "bulb-filled",
+                            aurora_i18n::tr!("photo-placed-title"),
+                            kind,
+                            egui::vec2(0.0, crate::ui::bars::islands::SLOT),
+                        )
+                        .on_hover_text(aurora_i18n::tr!("avatar-studio-lights-tip"))
+                        .clicked()
+                        {
+                            let window = crate::ui::viewfinder::placed_lights::WINDOW;
+                            crate::ui::widgets::toggle_floater(ctx, window, &mut self.panels.studio_lights);
+                        }
                         let animation_label = if self.avatar_studio.animation_editor {
                             aurora_i18n::tr!("avatar-studio-animation-editor-close-short")
                         } else {
@@ -535,6 +564,8 @@ impl App {
                     });
                 });
             });
+        ctx.data_mut(|d| d.insert_temp(rest_id, bar.response.rect.width() - hints));
+        self.studio_lights(ctx, projector);
         if self.avatar_studio.animation_editor {
             self.ik_editor.studio_animation_timeline(ctx, &self.palette, &self.world);
         }
@@ -612,6 +643,21 @@ impl App {
             self.avatar_studio.partner_hover_height = partner_hover;
             self.avatar_studio.hover_partner = hover_partner;
         }
+    }
+}
+
+/// How wide the bar's mouse hints are, their names `widths` wide, and whether
+/// the names show: not where they do not fit in `room`, with a margin at the
+/// screen's edges.
+fn studio_hints_width(widths: [f32; 4], gap: f32, room: f32) -> (f32, bool) {
+    const EDGES: f32 = 16.0;
+    // (an icon each, and a divider between them)
+    let icons = 4.0 * 45.0 + 3.0 * (6.0 + 2.0 * gap);
+    let names = widths.iter().map(|w| gap + w).sum::<f32>();
+    if icons + names + EDGES <= room {
+        (icons + names, true)
+    } else {
+        (icons, false)
     }
 }
 
@@ -852,6 +898,21 @@ fn studio_lighting_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, lighting: 
 #[cfg(test)]
 mod hover_menu_tests {
     use super::*;
+
+    /// On a screen too narrow for the whole bar the hints lose their names, so
+    /// that "Exit studio" stays on it; what is left does not depend on whether
+    /// they show, or the names would come and go at every frame.
+    #[test]
+    fn the_hints_lose_their_names_where_the_bar_has_no_room() {
+        let (widths, gap) = ([60.0, 55.0, 70.0, 45.0], 8.0);
+        let (full, named) = studio_hints_width(widths, gap, 2000.0);
+        assert!(named);
+        let (icons, named) = studio_hints_width(widths, gap, full);
+        assert!(!named, "the margin at the edges counts");
+        assert_eq!(full - icons, 230.0 + 4.0 * gap);
+        assert_eq!(studio_hints_width(widths, gap, full + 16.0), (full, true));
+        assert_eq!(studio_hints_width(widths, gap, -50.0), (icons, false));
+    }
 
     #[test]
     fn hover_reset_row_stays_one_control_high_in_a_tall_popup() {

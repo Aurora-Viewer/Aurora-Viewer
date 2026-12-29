@@ -147,7 +147,9 @@ struct FsrU {
     motion_on: f32,
     reactive_on: f32,
     composition_on: f32,
-    pad: [f32; 2],
+    /// The pixels between RCAS's taps (`FrameInputs::sharpen_step`).
+    rcas_step: f32,
+    pad: f32,
 }
 
 /// What the frame gives FSR.
@@ -161,6 +163,9 @@ pub(crate) struct FrameInputs {
     pub motion_on: bool,
     /// RCAS's strength (0..1), none without RCAS.
     pub sharpness: Option<f32>,
+    /// The pixels between RCAS's taps: 1, or as many as a photo is drawn
+    /// times its size before it is reduced (`FrameParams::photo_reduced`).
+    pub sharpen_step: u32,
     /// The renderer filled [`Fsr::before_blend`] this frame: the generated
     /// reactive mask compares it, in the scene copy's place.
     pub before_blend: bool,
@@ -910,7 +915,8 @@ impl Fsr {
             motion_on: if f.motion_on { 1.0 } else { 0.0 },
             reactive_on: if reactive_on() { 1.0 } else { 0.0 },
             composition_on: if composition_on() { 1.0 } else { 0.0 },
-            pad: [0.0; 2],
+            rcas_step: f.sharpen_step.max(1) as f32,
+            pad: 0.0,
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         // nothing pushed yet: 0 is the farthest in reverse-Z
@@ -1338,6 +1344,50 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         // a frame without reflections: the scene copy is the scene before
         // the blended faces, as it was
         assert_eq!(halves(false), (true, true));
+    }
+
+    /// A photo drawn at twice its size and then reduced is as sharp as an
+    /// image drawn once: RCAS works on the pixels the reduced photo keeps.
+    /// On neighbouring pixels, the reduction averaged it away.
+    #[test]
+    fn a_photo_reduced_once_drawn_keeps_what_rcas_sharpened() {
+        const SIDE: u32 = 32;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let source = concat!(
+            include_str!("shaders/fsr/common.wgsl"),
+            "\n",
+            include_str!("shaders/fsr/accumulate.wgsl"),
+            r#"
+@group(0) @binding(9) var<storage, read_write> sharpened: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3<u32>) {
+    sharpened[id.y * textureDimensions(t5).x + id.x] = vec4<f32>(rcas(vec2<i32>(id.xy)), 1.0);
+}"#
+        );
+        let draw = |scale: u32, step: u32, strength: f32| {
+            let side = SIDE * scale;
+            let params = FsrU {
+                upscale_size: [side as i32; 2],
+                exposure: 1.0,
+                rcas: strength,
+                rcas_step: step as f32,
+                ..bytemuck::Zeroable::zeroed()
+            };
+            let texture = crate::test_gpu::mottled(&device, &queue, SIDE, scale);
+            crate::test_gpu::sharpened(&device, &queue, source, bytemuck::bytes_of(&params), side, |group| match group {
+                0 => vec![entry_tex(5, &texture)],
+                _ => Vec::new(),
+            })
+        };
+        let plain = draw(1, 1, 0.0);
+        let view = draw(1, 1, rcas_scale(0.8));
+        let photo = crate::test_gpu::reduced(&draw(2, 2, rcas_scale(0.8)), 2);
+        let (gain, lost) = (crate::test_gpu::apart(&view, &plain), crate::test_gpu::apart(&view, &photo));
+        assert!(gain > 0.02, "RCAS changes the pattern: {gain}");
+        assert!(lost < gain * 0.02, "sharpened by {gain}, {lost} away once reduced");
     }
 
     #[test]

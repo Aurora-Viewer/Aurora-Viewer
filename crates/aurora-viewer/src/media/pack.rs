@@ -1,7 +1,7 @@
-//! Aurora's own media plugins (SLPlugin, CEF, LibVLC): a pack downloaded once
-//! into the user's data folder when no plugins are found, then used by every
-//! session. The state is owned by the UI thread; HTTP, hashing and extraction
-//! run on workers (`aurora_updater::media_pack`).
+//! Aurora's own media plugins (SLPlugin, CEF, the video plugin): a pack
+//! downloaded once into the user's data folder when no plugins are found, then
+//! used by every session. The state is owned by the UI thread; HTTP, hashing
+//! and extraction run on workers (`aurora_updater::media_pack`).
 //!
 //! Nothing is downloaded before the user agrees: the first time the pack is
 //! needed, a card asks (`ui/media_pack.rs`), and the answer is kept in the
