@@ -729,6 +729,7 @@ pub struct PlacedLights {
 impl PlacedLights {
     /// Lights of the world to be shown or edited apart from the user's own (a
     /// Director's track, `director::lights`), the one of slot `selected` open.
+    #[allow(dead_code)]
     pub fn of(lights: Vec<PlacedLight>, selected: Option<u8>) -> Self {
         Self {
             lights,

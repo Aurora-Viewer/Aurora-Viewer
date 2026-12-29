@@ -26,6 +26,7 @@
 //! also a cubic Bézier curve (`Track::handles`), which is what the world
 //! overlay draws.
 
+use crate::director::lights::TrackLights;
 use crate::director::shots::{Ease, KeyShot};
 use crate::director::{Aim, Joint, KeyAim, Target};
 use crate::director_keys::{ExtraFile, KeyExtra};
@@ -312,6 +313,9 @@ pub struct Track {
     /// The camera leaves the first keyframe from rest and comes to rest on
     /// the last, instead of starting and stopping at full speed.
     pub ease_ends: bool,
+    /// Its studio lights and how they change, on a row of their own: they
+    /// follow what moves the rest of the track, not one keyframe.
+    pub lights: TrackLights,
 }
 
 impl Default for Track {
@@ -320,6 +324,7 @@ impl Default for Track {
             keys: Vec::new(),
             curve: Curve::Smooth,
             ease_ends: true,
+            lights: TrackLights::default(),
         }
     }
 }
@@ -354,7 +359,14 @@ impl Track {
         self.keys.last().map_or(0.0, |k| k.time)
     }
 
+    /// Nothing left, neither keyframes nor lights.
     pub fn clear(&mut self) {
+        self.clear_path();
+        self.lights.clear();
+    }
+
+    /// No keyframe left, for another path in its place: the lights stay.
+    pub fn clear_path(&mut self) {
         self.keys.clear();
     }
 
@@ -455,6 +467,7 @@ impl Track {
             keys,
             curve: if file.linear { Curve::Linear } else { Curve::Smooth },
             ease_ends: file.ease_ends,
+            lights: TrackLights::default(),
         };
         track.tidy();
         for i in 1..track.keys.len() {
@@ -514,6 +527,10 @@ impl Track {
 
     pub fn remove(&mut self, index: usize) {
         if index < self.keys.len() {
+            // (the times start again from the next keyframe)
+            if let Some(next) = self.keys.get(1).filter(|_| index == 0) {
+                self.lights.begins_at(next.time);
+            }
             self.keys.remove(index);
             self.tidy();
         }
@@ -800,7 +817,8 @@ impl Track {
 
     /// The camera takes `seconds` to reach keyframe `index` from the one
     /// before: the keyframe and all those after it move together, so every
-    /// other span keeps its own time. The time it takes now.
+    /// other span keeps its own time, and the lights move along. The time it
+    /// takes now.
     pub fn set_span(&mut self, index: usize, seconds: f32) -> Option<f32> {
         let now = self.span_time(index)?;
         if !seconds.is_finite() {
@@ -809,9 +827,11 @@ impl Track {
         // the last keyframe goes no later than the track may last
         let room = (MAX_TIME - self.duration()).max(0.0);
         let wanted = seconds.max(MIN_GAP).min(now + room);
+        let (from, before) = (self.keys[index - 1].time, self.keys[index].time);
         for key in &mut self.keys[index..] {
             key.time += wanted - now;
         }
+        self.lights.span_changed(from, before, self.keys[index].time);
         Some(wanted)
     }
 
@@ -837,7 +857,7 @@ impl Track {
     }
 
     /// The whole track lasts `seconds`: every span stretched alike, the
-    /// camera faster or slower everywhere.
+    /// camera faster or slower everywhere, and the lights with it.
     pub fn set_duration(&mut self, seconds: f32) {
         let (n, now) = (self.keys.len(), self.duration());
         if n < 2 || now <= 0.0 || !seconds.is_finite() {
@@ -850,6 +870,7 @@ impl Track {
         for i in 1..n {
             self.keys[i].time = self.keys[i].time.max(self.keys[i - 1].time + MIN_GAP);
         }
+        self.lights.stretched(f64::from(self.duration()) / f64::from(now));
     }
 
     /// Metres the camera travels in the span after keyframe `i`.
