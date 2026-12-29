@@ -65,14 +65,18 @@ const ANIMS_EACH: u32 = 2;
 /// what the avatars wear.
 const MESHES: usize = 400;
 const RIGGED: usize = 300;
-/// Local ids of the objects, of the avatars and of what they wear.
+/// The most objects that `n=` gives.
+const MOST_OBJECTS: u32 = 20_000;
+/// Local ids of the objects, of the avatars and of what they wear: each
+/// range starts after the end of the one before.
 const FIRST_LOCAL_ID: u32 = 120_000;
-const FIRST_AVATAR_ID: u32 = 125_000;
+const FIRST_AVATAR_ID: u32 = 200_000;
+const FIRST_WORN_ID: u32 = 210_000;
+const _: () = assert!(FIRST_LOCAL_ID + MOST_OBJECTS <= FIRST_AVATAR_ID);
 /// `away=`: how far the others stand from our avatar, in metres.
 const AWAY: f32 = 60.0;
 /// ... and how long the camera takes to go there, and to come back.
 const FLIGHT: f32 = 1.5;
-const FIRST_WORN_ID: u32 = 130_000;
 /// Half the angle of what counts as in front after the turn.
 const FRONT_COS: f32 = 0.707;
 /// Shares the log tells, in tenths.
@@ -321,7 +325,7 @@ impl ArrivalDemo {
     pub fn from_env() -> Option<Self> {
         let value = std::env::var("AURORA_DEMO_ARRIVAL").ok()?;
         let folder = PathBuf::from(value.split(',').next()?.trim());
-        let n = option::<u32>(&value, "n").unwrap_or(1200).clamp(10, 20_000);
+        let n = option::<u32>(&value, "n").unwrap_or(1200).clamp(10, MOST_OBJECTS);
         let nanos = std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.subsec_nanos());
         RUN.store(option::<u32>(&value, "run").unwrap_or(nanos).max(1), Ordering::Relaxed);
         // (the files are looked over off the main thread, during the login fade)
