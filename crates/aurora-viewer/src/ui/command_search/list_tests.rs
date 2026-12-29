@@ -1061,6 +1061,11 @@ fn a_long_list_opens_on_its_current_choice() {
     assert_eq!(b.settings.time_of_day, 0);
 }
 
+/// Rows whose control acts on this computer and not on the settings: links
+/// registered with the desktop, GitHub's authorization in the credential
+/// store, a folder opened. No test presses them.
+const OUTSIDE: [&str; 3] = ["system.slurl_links", "privacy.crash_github", "network.session_log"];
+
 /// Every list of choices the palette draws on this computer.
 #[test]
 fn every_list_is_used_with_the_keyboard() {
@@ -1070,7 +1075,16 @@ fn every_list_is_used_with_the_keyboard() {
     let before = saved(&b);
     let mut lists = 0;
     let mut wrong = Vec::new();
-    for row in index.iter().map(|r| &r.row).filter(|row| row.inline) {
+    let outside = |key: &str| OUTSIDE.iter().any(|path| key.ends_with(path));
+    let rows: Vec<_> = index.iter().map(|r| &r.row).filter(|row| row.inline).collect();
+    let left = rows.iter().filter(|row| outside(&row.key)).count();
+    // (macOS registers no links)
+    assert_eq!(
+        left,
+        OUTSIDE.len() - usize::from(!crate::url_scheme::supported()),
+        "a row of OUTSIDE has another name"
+    );
+    for row in rows.into_iter().filter(|row| !outside(&row.key)) {
         b.clear();
         b.type_in(&row.label);
         if !b.search.list.light(&row.key) {
