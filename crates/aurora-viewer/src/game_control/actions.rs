@@ -17,6 +17,7 @@ use super::engine::Engine;
 use super::mappings::Action;
 use super::{NUM_AXES, NUM_BUTTONS};
 use aurora_net::control;
+use std::f32::consts::FRAC_PI_2;
 
 /// AvatarMiscAction: one-shot commands, on the press of their button.
 pub const TOGGLE_FLY: u32 = 1 << 0;
@@ -52,7 +53,7 @@ pub struct AgentActions {
     /// A stick, not a button, moves the avatar this frame: only then does
     /// `running` apply (LL lets a D-pad walk end a run; here it keeps it).
     pub analog_movement: bool,
-    /// -1..1, the turn and look rates (`look_up_rate` for the look).
+    /// -1..1, the turn and look rates (`turn_view`).
     pub yaw: f32,
     pub pitch: f32,
     /// -1..1, the cursor mode's pointer.
@@ -68,15 +69,33 @@ impl AgentActions {
     /// -1..1, how fast the view goes up. `pitch` is the stick's own value,
     /// positive when pulled down, and LLAgent::propagate hands it to
     /// LLAgent::pitch, where a positive angle turns the view down: a stick
-    /// pushed up looks up.
+    /// pushed up looks up. Up and down at once cancel out.
     ///
-    /// (LL's Look up button gives a positive value too and so looks down:
-    /// here it looks up, `agent_actions` turns the two buttons round.)
-    pub fn look_up_rate(&self) -> f32 {
-        if self.control_flags & (control::PITCH_POS | control::PITCH_NEG) == 0 {
-            return 0.0;
+    /// (The Second Life viewer gives its Look up button a positive value too,
+    /// which looks down: here it looks up, `agent_actions` turns the two
+    /// buttons round.)
+    fn look_up_rate(&self) -> f32 {
+        let up = self.control_flags & control::PITCH_NEG != 0;
+        let down = self.control_flags & control::PITCH_POS != 0;
+        if up == down { 0.0 } else { -self.pitch }
+    }
+
+    /// Turns the avatar's view, as LLAgent::propagate: 90°/s a unit of
+    /// yawKey / pitchKey. `turn` and `look` are the mode's speed factors.
+    pub fn turn_view(&self, i: &mut crate::agent::MoveInput, turn: f32, look: f32) {
+        let f = self.control_flags;
+        let yaw = if f & control::YAW_POS != 0 {
+            self.yaw.abs()
+        } else if f & control::YAW_NEG != 0 {
+            -self.yaw.abs()
+        } else {
+            0.0
+        };
+        if yaw != 0.0 {
+            i.joystick_yaw += yaw * turn * FRAC_PI_2;
+            i.joystick_mouselook_yaw = true;
         }
-        -self.pitch
+        i.joystick_pitch += self.look_up_rate() * look * FRAC_PI_2;
     }
 }
 
@@ -142,7 +161,12 @@ pub fn agent_actions(e: &Engine, run: &mut RunLatch) -> AgentActions {
         }
         let Some(action) = e.lookup.buttons[btn] else { continue };
         if let Some((flag, _, _)) = action.avatar_button() {
-            r.control_flags |= flag;
+            // the look buttons go the way of their name (`look_up_rate`)
+            r.control_flags |= match action {
+                Action::LookUp => control::PITCH_NEG,
+                Action::LookDown => control::PITCH_POS,
+                _ => flag,
+            };
             match action {
                 Action::TurnLeft => keep(&mut yaw, 32767),
                 Action::TurnRight => keep(&mut yaw, -32767),
