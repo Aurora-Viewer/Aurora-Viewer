@@ -74,7 +74,7 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations, no flash for a malformed one, Legacy Bake), Cinder
+//     invitations, no flash for a dropped one, Legacy Bake), Cinder
 //     Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
@@ -6678,9 +6678,11 @@ impl World {
                 self.on_inventory_offer_card(im, &from, asset_type, entry);
             }
             // FSShowJoinedGroupInvitations (FIRE-20385): an invitation to a
-            // group we are already in is dropped unless asked for
+            // group we are already in is dropped unless asked for, before the
+            // window flashes, as in Firestorm
             d::GROUP_INVITATION if self.groups.is_member(&im.from_agent_id) && !self.groups.show_joined_invitations => {
                 log::info!("group invitation to a group we are already in: not shown");
+                return true;
             }
             d::GROUP_INVITATION => {
                 // invite_bucket_t: the membership fee, shown with the

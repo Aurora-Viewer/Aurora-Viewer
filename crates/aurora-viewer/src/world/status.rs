@@ -864,6 +864,7 @@ mod tests {
         let shown = |world: &World| world.notifications.list.len();
         world.on_im(invite(group));
         assert_eq!(shown(&world), 0, "already a member");
+        assert!(world.attention.is_empty(), "nothing shown, nothing flashed");
         world.on_im(invite(Uuid::from_u128(8)));
         assert_eq!(shown(&world), 1, "another group");
         world.groups.show_joined_invitations = true;
