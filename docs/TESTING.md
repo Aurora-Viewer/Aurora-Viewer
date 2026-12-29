@@ -1657,7 +1657,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
-| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm]` | Filters or runs a result in Command Search, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Command Search, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2538,6 +2538,11 @@ when unfocused") is ignored during a screenshot.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
   "Override Command Search's opacity"), while the other menus keep theirs.
+  It opens as its field alone; the toggle at the field's right end shows the
+  menus under it, and is remembered (`command_search_menus`). For this run
+  only, `AURORA_DEMO_COMMAND_SEARCH=,menus` shows them. With
+  `AURORA_DEMO_MAP=landmarks`, 204 more landmarks fill Landmarks and the
+  lists of a search, which end after 16 rows.
   Sky environment, Water environment and Day/Night also search the Environment
   selector's presets. After its background inventory scan completes, search a
   preset name and press Enter. Check the local sky, water or cycle changes and
