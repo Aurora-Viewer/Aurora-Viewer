@@ -2424,6 +2424,22 @@ fn director_button_is_added_next_to_the_photo_button_once() {
     assert_eq!(commands(&placed.left), ["director"]);
 }
 
+/// The default bar and every built-in interface have Command Search right
+/// after Search, once.
+#[test]
+fn command_search_is_right_after_search_by_default() {
+    let skin = Layout::default();
+    let bars = [skin.toolbar.clone()]
+        .into_iter()
+        .chain(presets::Preset::ALL.map(|preset| preset.layout(&skin).buttons.expect("a bundled bottom bar")));
+    for bar in bars {
+        let bar = commands(&bar);
+        let search = bar.iter().position(|c| *c == "search").expect("Search");
+        assert_eq!(bar.get(search + 1), Some(&"command_search"), "{bar:?}");
+        assert_eq!(bar.iter().filter(|c| **c == "command_search").count(), 1, "{bar:?}");
+    }
+}
+
 /// Floating blocks (human request, 2026-11-25): the catalogue's entry makes
 /// one with its button, its buttons follow the one-place rule, it outlives
 /// its button, and the import block is deleted like the user's own.

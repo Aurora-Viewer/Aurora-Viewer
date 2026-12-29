@@ -90,6 +90,11 @@
         "tooltip": ""
       },
       {
+        "icon": "keyboard-filled",
+        "command": "command_search",
+        "tooltip": ""
+      },
+      {
         "icon": "separator-vertical",
         "command": "divider:aurora-inventory-places",
         "tooltip": ""

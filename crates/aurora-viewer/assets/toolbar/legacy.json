@@ -60,6 +60,11 @@
         "tooltip": ""
       },
       {
+        "icon": "keyboard-filled",
+        "command": "command_search",
+        "tooltip": ""
+      },
+      {
         "icon": "Command_Map_Icon",
         "command": "worldmap",
         "tooltip": ""

@@ -2870,7 +2870,8 @@ their fallback without modifiers, Pass through walls' derived shortcut,
 toolbar shortcuts, gestures and the focused inventory list's chords), never
 opens while the interface is hidden and closes when it is hidden, and keeps
 palette keystrokes out of movement and chat. The toolbar's `command_search`
-button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
+button, right after Search on the default bar and in the built-in interfaces,
+opens it without a keyboard. `ui/command_search.rs` hosts the shared main
 menus in a keyboard-focused popup and prefers exact labels when selecting
 the initial result. It opens as its field alone: the menus show under the empty
 field once the field's toggle asks for them (`Settings::command_search_menus`),
