@@ -27,7 +27,8 @@
 //! - the time in brackets first, when the conversation shows its times
 //!   (`show_time`: FSShowTimestampsNearbyChat, FSShowTimestampsIM), in the
 //!   timestamps' colour;
-//! - the sender's name in the senders' colour, a link to their profile (an
+//! - the sender's name in the senders' colour, or that of their relation to
+//!   us (`colors::name_color`, off by default), a link to their profile (an
 //!   `agent/…/inspect` link in Firestorm, the profile here as on the header
 //!   strips; an object's to its inspector), underlined under the pointer,
 //!   then ": ";
@@ -126,9 +127,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
             let (text, italics) = super::line_body(line, &shown);
             let visible = super::previews::text(env.previews.as_deref(), line, &text, ui.available_width());
             let color = tone.unwrap_or_else(|| crate::ui::colors::chat_color(line, world));
-            let name_color = crate::ui::colors::contact_sender_color(line, world)
-                .or(tone)
-                .unwrap_or_else(|| crate::ui::colors::sender_color(line));
+            let name_color = crate::ui::colors::name_color(line, world, tone);
             let emphasis = super::line_emphasis(env, line, italics);
             let emote = super::emote_action(line);
             // FSModNameStyle, on the name of a line and of an emote alike
