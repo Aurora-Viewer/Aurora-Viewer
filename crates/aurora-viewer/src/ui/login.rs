@@ -20,7 +20,7 @@
 
 use super::icons::Icons;
 use super::news::LoginInfo;
-use super::widgets::{self, ActionKind};
+use super::widgets::{self, ActionKind, ChoiceList as _};
 use crate::settings::{GridChoice, Settings};
 use crate::theme::Palette;
 use egui::{Color32, Frame, Margin, RichText, Sense, Stroke, TextEdit, Vec2};
@@ -1169,14 +1169,13 @@ pub(super) fn start_menu(
         _ => aurora_i18n::tr!("ui-login-last-location").to_owned(),
     };
     // the favourites unfold over up to half the screen before scrolling
-    let combo = if favorites.list.is_empty() {
-        combo
-    } else {
-        combo.height(ui.spacing().combo_height.max(ui.ctx().content_rect().height() * 0.5))
-    };
-    let shown = MenuLead::selected_text(lead, combo, selected).show_ui(ui, |ui| {
+    let mut height = ui.spacing().combo_height;
+    if !favorites.list.is_empty() {
+        height = height.max(ui.ctx().content_rect().height() * 0.5);
+    }
+    let shown = MenuLead::selected_text(lead, combo, selected).show_choices_within(ui, height, |ui| {
         if let Some(place) = &place {
-            let _ = ui.selectable_label(true, place);
+            let _ = widgets::choice_label(ui, true, place);
         }
         let usual = place.is_none() && chosen.is_none();
         for (value, text) in [
@@ -1184,7 +1183,7 @@ pub(super) fn start_menu(
             ("home", aurora_i18n::tr!("common-home")),
             ("region", aurora_i18n::tr!("ui-login-region")),
         ] {
-            if ui.selectable_label(usual && start == value, text).clicked() {
+            if widgets::choice_label(ui, usual && start == value, text).clicked() {
                 *start = value.into();
                 *slurl = None;
                 favorites.chosen = None;
@@ -1196,8 +1195,7 @@ pub(super) fn start_menu(
         }
         for favorite in favorites.list {
             let on = place.is_none() && chosen.as_ref().is_some_and(|c| c.item == favorite.item);
-            if ui
-                .selectable_label(on, &favorite.name)
+            if widgets::choice_label(ui, on, &favorite.name)
                 .on_hover_text(favorite_place(favorite))
                 .clicked()
             {
@@ -1948,6 +1946,34 @@ pub(crate) fn test_output(mut output: egui::FullOutput) -> egui::FullOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_menu_opens_on_the_chosen_favorite() {
+        use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+        let list: Vec<crate::login_favorites::Favorite> = (0..40)
+            .map(|n| crate::login_favorites::Favorite {
+                item: uuid::Uuid::from_u128(n + 1),
+                asset: uuid::Uuid::from_u128(n + 101),
+                name: format!("Synthetic place {n}"),
+                region: "Synthetic region".into(),
+                pos: [128.0, 128.0, 25.0],
+            })
+            .collect();
+        let mut favorites = StartFavorites {
+            list: &list,
+            chosen: Some(list[35].item),
+        };
+        let (mut start, mut slurl) = ("last".to_owned(), None);
+        let texts = opened("Synthetic place 35", |ui| {
+            let combo = egui::ComboBox::from_id_salt("start").width(240.0);
+            start_menu(ui, combo, &mut start, &mut slurl, &mut favorites, None);
+        });
+        assert_opens_on(&texts, "Synthetic place 35", aurora_i18n::tr!("ui-login-last-location"));
+        // up to half the window's height, not egui's six entries
+        let shown = texts.iter().filter(|t| t.starts_with("Synthetic place")).count();
+        assert!(shown > 8, "{shown} places shown");
+        assert_eq!(favorites.chosen, Some(list[35].item));
+    }
 
     #[test]
     fn required_update_disables_mouse_enter_and_terms_with_synthetic_credentials() {

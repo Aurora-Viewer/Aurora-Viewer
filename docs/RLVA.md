@@ -142,6 +142,10 @@ Viewer.)
   the exact distance boundary; sitting/teleport distances remain exclusive.
   A worn removal-locked HUD cannot be hidden through the HUD switch and
   prevents wireframe rendering. Add-only locks do not impose that condition.
+  The switch hides the other HUDs, which the user can take off anyway;
+  Firestorm and Alchemy refuse to hide any HUD while one is locked. When every
+  visible HUD is locked, nothing would change: the switch is refused with a
+  notice.
   Transparency highlighting also obeys edit and showloc.
   Under showloc, About Land shows only the agent's own parcel or a group's
   parcel when the agent holds one of the group's return powers, and Region /

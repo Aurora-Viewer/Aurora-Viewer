@@ -244,6 +244,9 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
         w.parked_moves.clear();
         w.resets += 1;
         w.reset_done.clear();
+        // a window reset alone but hidden before it took that takes this
+        // newer one instead, whenever it shows (`own_reset_pending`)
+        w.live.reset_one.clear();
         w.live.followed = None;
         w.live.follow.clear();
         w.live.settle.clear();
@@ -259,6 +262,7 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
 /// An Aurora addition: the Legacy Viewer has no per-floater reset.
 pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
     let key = id.value();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     windows(ctx, |w| {
         let neighbours: Vec<u64> = w
             .links
@@ -273,7 +277,7 @@ pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
         w.live.follow.remove(&key);
         w.live.settle.remove(&key);
         w.live.places.remove(&key);
-        w.live.reset_one.insert(key);
+        w.live.reset_one.insert(key, frame);
     });
     ctx.request_repaint();
 }
@@ -283,10 +287,51 @@ pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
 /// default place, size and expanded state.
 pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
     windows(ctx, |w| {
-        let one = w.live.reset_one.remove(&id.value());
+        let one = w.live.reset_one.remove(&id.value()).is_some();
         let all = w.resets > 0 && w.reset_done.insert(id.value());
         one || all
     })
+}
+
+/// The next `take_reset` of `id` answers its own reset button
+/// (`reset_window`), not a "Reset window positions and sizes" that may have
+/// been pressed long before the window opened.
+pub(crate) fn own_reset_pending(ctx: &egui::Context, id: Id) -> bool {
+    windows(ctx, |w| w.live.reset_one.contains_key(&id.value()))
+}
+
+/// The window `id` was closed before it took its own reset, and opens again
+/// as a new one: forget that reset. One pressed at the last frame stays, the
+/// window being there to take it.
+pub(crate) fn drop_stale_reset(ctx: &egui::Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    windows(ctx, |w| {
+        if w.live
+            .reset_one
+            .get(&id.value())
+            .is_some_and(|pressed| pressed.saturating_add(1) < frame)
+        {
+            w.live.reset_one.remove(&id.value());
+        }
+    });
+}
+
+/// The window `id` is open but kept off screen at this frame: its own reset,
+/// if it has one to take, is as fresh as one just pressed, so that it takes
+/// it when it shows again (`drop_stale_reset`).
+pub(crate) fn hold_reset(ctx: &egui::Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    windows(ctx, |w| {
+        if let Some(pressed) = w.live.reset_one.get_mut(&id.value()) {
+            *pressed = frame;
+        }
+    });
+}
+
+/// The window `id` closed: its own reset, not taken, goes with it, however
+/// soon it opens again.
+pub(crate) fn drop_reset(ctx: &egui::Context, id: Id) {
+    windows(ctx, |w| w.live.reset_one.remove(&id.value()));
 }
 
 /// `take_reset` would answer true for `id`, without taking it: a window
@@ -294,7 +339,7 @@ pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
 /// place.
 pub(crate) fn reset_pending(ctx: &egui::Context, id: Id) -> bool {
     windows(ctx, |w| {
-        w.live.reset_one.contains(&id.value()) || (w.resets > 0 && !w.reset_done.contains(&id.value()))
+        w.live.reset_one.contains_key(&id.value()) || (w.resets > 0 && !w.reset_done.contains(&id.value()))
     })
 }
 
@@ -694,10 +739,11 @@ struct Live {
     /// Explicit placements may be requested before layout::frame runs;
     /// wait until Slot::shown has recorded their actual result.
     reanchor_after_show: BTreeSet<u64>,
-    /// Windows whose own reset button was pressed (`reset_window`), until
-    /// their next frame takes it: the window is open at the press, so the
-    /// session is enough.
-    reset_one: BTreeSet<u64>,
+    /// Windows whose own reset button was pressed (`reset_window`), and the
+    /// frame of the press (or the last one kept off screen, `hold_reset`),
+    /// until their next frame takes it: the window is open at the press, so
+    /// the session is enough.
+    reset_one: BTreeMap<u64, u64>,
 }
 
 /// The windows the user places, by `Id::value`; persisted with egui's

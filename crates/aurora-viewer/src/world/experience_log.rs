@@ -305,12 +305,12 @@ fn read(path: &Path) -> Stored {
         Ok(bytes) => match crate::tolerant::from_slice::<Stored>(&bytes, FILE) {
             Some(read) => {
                 if read.repaired() {
-                    crate::tolerant::backup(path);
+                    crate::tolerant::backup_bytes(path, bytes);
                 }
                 read.value
             }
             None => {
-                crate::tolerant::backup(path);
+                crate::tolerant::backup_bytes(path, bytes);
                 Stored::default()
             }
         },

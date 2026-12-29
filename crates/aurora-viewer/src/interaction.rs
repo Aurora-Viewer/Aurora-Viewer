@@ -1,20 +1,24 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.h, llprimitive/llprimitive.h,
+// Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, llprimitive/llprimitive.h,
+//   newview/llagentcamera.cpp,
 //   newview/llfloaterbuy.cpp, newview/llfloaterbuy.h,
 //   newview/llfloaterbuycontents.cpp, newview/llfloaterbuycontents.h,
+//   newview/llfloateropenobject.cpp,
 //   newview/llfloaterpay.cpp, newview/llfloaterpay.h,
 //   newview/llfolderviewmodelinventory.cpp,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llstatusbar.cpp,
-//   newview/lltoolgrab.cpp, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/lltool.cpp, newview/lltoolgrab.cpp, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/lltoolselect.cpp,
 //   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
 //   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, FIRE-16812, last amount
-//     paid kept)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//     paid kept), Kitty Barnett (RLVa:KB, selection held by the Buy windows,
+//     @interact check)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -30,10 +34,14 @@ use crate::world::{World, objects::ObjKey};
 use aurora_net::{
     NetCommand,
     build::{ObjectProps, TaskItem, perm},
+    objects::ObjectUpdate,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod check;
+pub use check::{Holder, Refusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -181,6 +189,16 @@ pub fn target(world: &World, idx: usize, props: &HashMap<Uuid, ObjectProps>) -> 
     })
 }
 
+/// Whether a press on a worn HUD stops at it (its touch or physical grab).
+/// LLToolPie::useClickAction never applies a click action to an
+/// attachment, so a Disabled HUD does not eat the press as a Disabled prim
+/// of the world does: with neither a touch script nor physics it falls to
+/// LLTool::handleMouseDown and the scripts that took the left button hear
+/// it (#6228: vehicle HUDs are often set to Disabled).
+pub fn hud_takes_press(target: &Target) -> bool {
+    target.action != Action::Disabled
+}
+
 /// Whether `idx` is a prim worn by our own avatar (or a child of one).
 pub fn own_attachment(world: &World, idx: usize) -> bool {
     let mut current = idx;
@@ -290,6 +308,10 @@ pub struct Dialog {
     pub inventory: Option<Result<Vec<TaskItem>, String>>,
     pub error: Option<String>,
     pub opened: Instant,
+    /// Until the region has said that this is the object it has there: what
+    /// it answers about it waits in here, and the window has nothing to show
+    /// nor to confirm.
+    check: Option<check::Check>,
 }
 
 #[derive(Default)]
@@ -304,6 +326,12 @@ pub struct Interactions {
     pub paid: Option<Dialog>,
     pub contents: Option<Contents>,
     pub held: Option<Held>,
+    /// What the menus and windows about an object were opened on (`hold`).
+    picks: HashMap<check::Holder, check::Picked>,
+    /// Objects a check or a window refused (`refuse`).
+    refused: std::collections::HashSet<Uuid>,
+    /// The checks asked so far: the number of the last one.
+    checks: u64,
     pub media_url: Option<String>,
     last_amount: i32,
     /// L$ missing for the last confirmed payment or purchase: the app opens
@@ -392,7 +420,77 @@ impl GrabMotion {
     }
 }
 
+/// The linkset of root `root_id`, while the prim `idx` is still part of it.
+fn still_linked(world: &World, idx: usize, root_id: Uuid) -> Option<usize> {
+    let (idx, _) = root(world, idx)?;
+    (world.objects.get(idx)?.full_id == root_id).then_some(idx)
+}
+
+/// The prim a Pay or Buy window was opened on, while the simulator still
+/// gives it, and the object paid or bought (the root for Buy), the number it
+/// had: `Interactions::confirm` pays or buys no other, `ObjectBuy` naming the
+/// object by that number alone. A renumbered one (a region restarted, an
+/// object that crossed a border) leaves a window that can only be closed.
+fn clicked_prim(world: &World, target: &Target) -> Option<usize> {
+    let named = |key: &ObjKey, id: Uuid| {
+        world
+            .objects
+            .index_of(key)
+            .filter(|&i| world.objects.get(i).is_some_and(|o| o.full_id == id))
+    };
+    named(&target.key, target.object)?;
+    named(&target.clicked, target.clicked_id)
+}
+
 impl Interactions {
+    /// The objects whose Pay, Buy or Open window is up, whole linksets
+    /// (true = root colour), for the outline that says which object the
+    /// window is about. LLToolPie::handleLeftClickPick (Firestorm,
+    /// indra/newview/lltoolpie.cpp, through LLToolSelect, lltoolselect.cpp)
+    /// selects the linkset for these three actions, "Edit linked" or not, and
+    /// the windows (LLFloaterPay, LLFloaterBuy, LLFloaterBuyContents,
+    /// LLFloaterOpenObject: llfloaterpay.cpp, llfloaterbuy.cpp,
+    /// llfloaterbuycontents.cpp, llfloateropenobject.cpp) hold that selection
+    /// until they close. A payment made ends it, even while the terminal
+    /// still shows it (`paid`).
+    ///
+    /// Only an outline here: nothing is selected for the build tools, and it
+    /// stays as long as the window does, where Firestorm drops the selection,
+    /// not the window, once the avatar is too far
+    /// (LLSelectMgr::deselectAllIfTooFar, llselectmgr.cpp). RLVa's part of
+    /// that rule holds: under @interact only a HUD keeps it.
+    ///
+    /// An object relinked while its window is up loses the outline once it is
+    /// not the one the window names: the prim clicked for Pay and Buy, found
+    /// as `confirm` finds it (`clicked_prim`), the root for Open, whose
+    /// contents are listed. The outline says which object the window is
+    /// about, not that `confirm` will accept it.
+    ///
+    /// None in mouselook, which ends the selection in Firestorm
+    /// (LLAgentCamera::changeCameraToMouselook, llagentcamera.cpp) and puts
+    /// the windows away: here both come back after it.
+    pub fn outline(&self, world: &World, mouselook: bool) -> Vec<(usize, bool)> {
+        if mouselook {
+            return Vec::new();
+        }
+        let dialog = self
+            .dialog
+            .as_ref()
+            .and_then(|d| Some((clicked_prim(world, &d.target)?, d.target.root)));
+        let contents = self
+            .contents
+            .as_ref()
+            .and_then(|c| Some((world.objects.index_of_uuid(&c.target.object)?, c.target.root)));
+        let roots: Vec<ObjKey> = dialog
+            .into_iter()
+            .chain(contents)
+            .filter_map(|(prim, root)| still_linked(world, prim, root))
+            .filter(|&idx| crate::build::rlva_keeps_menu_selection(world, idx))
+            .filter_map(|idx| Some(world.objects.get(idx)?.key))
+            .collect();
+        crate::build::highlighted_of(world, &roots, false)
+    }
+
     /// The L$ a refused confirmation was missing, once.
     pub fn take_shortfall(&mut self) -> Option<i32> {
         self.shortfall.take()
@@ -403,7 +501,8 @@ impl Interactions {
             && d.target.action == Action::Buy
             && d.target.root == object
         {
-            d.inventory = Some(result.clone());
+            let inventory = d.check.as_mut().map_or(&mut d.inventory, |c| &mut c.inventory);
+            *inventory = Some(result.clone());
         }
     }
     pub fn on_contents(&mut self, object: Uuid, mut result: Result<Vec<aurora_net::inventory::InvItem>, String>) {
@@ -439,7 +538,9 @@ impl Interactions {
         Some(NetCommand::RequestObjectProperties { handle, object: root })
     }
 
-    pub fn open(&mut self, target: Target) -> Vec<NetCommand> {
+    /// The Pay or Buy window of `target`, and what is asked about its object:
+    /// `open_checked` puts the check in front of it.
+    fn open(&mut self, target: Target) -> Vec<NetCommand> {
         self.paid = None;
         self.dialog = Some(Dialog {
             target,
@@ -453,6 +554,7 @@ impl Interactions {
             inventory: None,
             error: None,
             opened: Instant::now(),
+            check: None,
         });
         let mut out = vec![NetCommand::RequestObjectProperties {
             handle: target.key.region,
@@ -473,14 +575,20 @@ impl Interactions {
         out
     }
 
+    /// A window as it is once the region has confirmed its object.
+    #[cfg(test)]
+    pub(crate) fn open_unchecked(&mut self, target: Target) {
+        self.open(target);
+    }
+
     pub fn on_properties(&mut self, props: &[ObjectProps]) {
         for p in props {
             self.props.insert(p.object_id, p.clone());
             if let Some(d) = &mut self.dialog
                 && d.target.root == p.object_id
-                && d.props.is_none()
             {
-                d.props = Some(p.clone());
+                let props = d.check.as_mut().map_or(&mut d.props, |c| &mut c.props);
+                props.get_or_insert_with(|| p.clone());
             }
         }
     }
@@ -495,18 +603,16 @@ impl Interactions {
             if default != -1 && default != -2 {
                 d.amount = default.saturating_abs().to_string();
             }
-            d.prices = Some((default, buttons.into_iter().take(4).collect()));
+            let prices = d.check.as_mut().map_or(&mut d.prices, |c| &mut c.prices);
+            *prices = Some((default, buttons.into_iter().take(4).collect()));
         }
     }
 
     /// Recheck object identity/flags and sale before producing a transaction.
     /// ObjectBuy carries the confirmed sale info; the simulator rejects a changed price.
     pub fn confirm(&mut self, world: &World, amount: Option<i32>) -> Option<NetCommand> {
-        let d = self.dialog.as_mut()?;
-        let idx = world.objects.index_of(&d.target.clicked)?;
-        if world.objects.get(idx)?.full_id != d.target.clicked_id {
-            return None;
-        }
+        let d = self.dialog.as_mut().filter(|d| d.check.is_none())?;
+        let idx = clicked_prim(world, &d.target)?;
         // LLFloaterPay::give pays the selected prim regardless of its normal
         // click action, and LLFloaterBuy buys the selection: a payment, or a
         // purchase chosen from a menu, rechecks its eligibility itself.
@@ -612,7 +718,7 @@ pub fn purchase_item(item: &TaskItem, buyer: Uuid, sale_type: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn world() -> World {
+    pub(super) fn world() -> World {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for ev in crate::demo::events() {
             w.apply(ev);
@@ -676,6 +782,44 @@ mod tests {
         // a prim without any click action: the ground path goes on
         w.objects.get_mut(idx).unwrap().click_action = code::NONE;
         assert!(object_takes_double_click(pick(&w), false));
+    }
+
+    #[test]
+    fn a_hud_without_touch_or_physics_leaves_the_press_to_scripts_even_disabled() {
+        // world_press sends LBUTTON_DOWN / UP to the scripts that took the
+        // button unless the HUD takes the press (#6228, LLToolPie: neither
+        // touchable nor physical; no click action on attachments).
+        let mut w = world();
+        for ev in crate::demo::hud::events() {
+            w.apply(ev);
+        }
+        let props = HashMap::new();
+        let idx = w.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
+        assert!(w.objects.worn_on_hud(idx));
+        let takes = |w: &World| target(w, idx, &props).is_some_and(|t| hud_takes_press(&t));
+        // a touch script takes it
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Touch);
+        assert!(takes(&w));
+        // an empty HUD does not
+        let o = w.objects.get_mut(idx).unwrap();
+        o.update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
+        o.click_action = code::NONE;
+        assert!(target(&w, idx, &props).is_none());
+        assert!(!takes(&w), "an empty HUD leaves the press to scripts");
+        // nor a Disabled one, as the grid's vehicle HUD (click_action 8)
+        w.objects.get_mut(idx).unwrap().click_action = code::DISABLED;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD leaves the press to scripts");
+        // Disabled silences its touch script too (handleLeftClickPick's
+        // `touchable` needs a click action other than Disabled)
+        w.objects.get_mut(idx).unwrap().update_flags |= crate::ui::context::flags::HANDLE_TOUCH;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD with a touch script leaves it too");
+        w.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
+        // a physical HUD is grabbed, Disabled or not
+        w.objects.get_mut(idx).unwrap().update_flags |= USE_PHYSICS;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Grab);
+        assert!(takes(&w));
     }
 
     #[test]
@@ -769,6 +913,273 @@ mod tests {
         w.objects.get_mut(root).unwrap().parent_id = 9000;
         w.objects.get_mut(child).unwrap().click_action = code::SIT;
         assert_eq!(target(&w, child, &props).unwrap().action, Action::Touch);
+    }
+
+    pub(super) fn index(w: &World, local_id: u32) -> usize {
+        w.objects.index_of_uuid(&crate::demo::action_id(local_id)).unwrap()
+    }
+
+    fn contents_of(target: Target) -> Contents {
+        Contents {
+            target,
+            result: None,
+            opened: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn an_open_window_outlines_its_whole_object_until_it_closes() {
+        let w = world();
+        let mut state = Interactions::default();
+        assert!(state.outline(&w, false).is_empty());
+
+        // Pay
+        let pay = index(&w, 972);
+        state.open(target(&w, pay, &state.props).unwrap());
+        assert_eq!(state.outline(&w, false), vec![(pay, true)]);
+
+        // Buy, clicked on a child: the root and the child
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        state.open(target(&w, child, &state.props).unwrap());
+        assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+        state.dialog = None;
+        assert!(state.outline(&w, false).is_empty());
+
+        // Open, beside a Pay window of its own
+        let open = index(&w, 976);
+        state.contents = Some(contents_of(target(&w, open, &state.props).unwrap()));
+        assert_eq!(state.outline(&w, false), vec![(open, true)]);
+        state.open(target(&w, pay, &state.props).unwrap());
+        assert_eq!(state.outline(&w, false), vec![(pay, true), (open, true)]);
+        // mouselook puts the windows away, and the outlines with them
+        assert!(state.outline(&w, true).is_empty());
+        // both windows on one object: outlined once
+        state.contents = Some(contents_of(menu_target(&w, pay, Action::Open).unwrap()));
+        assert_eq!(state.outline(&w, false), vec![(pay, true)]);
+        state.dialog = None;
+        state.contents = None;
+        assert!(state.outline(&w, false).is_empty());
+    }
+
+    #[test]
+    fn a_window_from_the_menu_outlines_the_linkset_of_the_paid_child() {
+        let mut w = world();
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let mut state = Interactions::default();
+        state.open(menu_target(&w, child, Action::Pay).unwrap());
+        assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+    }
+
+    #[test]
+    fn a_payment_made_or_an_object_gone_ends_the_outline() {
+        let mut w = world();
+        w.balance = Some(100);
+        let pay = index(&w, 972);
+        let mut state = Interactions::default();
+        let t = target(&w, pay, &state.props).unwrap();
+        state.open(t);
+        state.on_properties(&[ObjectProps {
+            object_id: t.root,
+            name: "Tip jar".into(),
+            ..Default::default()
+        }]);
+        state.on_prices(t.object, -1, vec![20]);
+        assert!(state.confirm(&w, Some(20)).is_some());
+        assert!(state.paid.is_some(), "the terminal still shows the payment");
+        assert!(state.outline(&w, false).is_empty());
+
+        state.open(t);
+        assert_eq!(state.outline(&w, false).len(), 1);
+        w.apply(aurora_net::NetEvent::ObjectsKilled {
+            handle: t.clicked.region,
+            local_ids: vec![t.clicked.local_id],
+        });
+        assert!(state.outline(&w, false).is_empty());
+    }
+
+    /// The outline never shows another object than the window's: gone once the
+    /// linkset it was opened on is no longer that one.
+    #[test]
+    fn an_object_relinked_under_its_window_loses_the_outline() {
+        fn relink(w: &mut World, local_id: u32, parent_id: u32) {
+            for event in crate::demo::action_events() {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
+                    && let Some(mut update) = objects.into_iter().find(|o| o.local_id == local_id)
+                {
+                    update.parent_id = parent_id;
+                    w.apply(aurora_net::NetEvent::ObjectUpdates {
+                        handle,
+                        objects: vec![update],
+                    });
+                    return;
+                }
+            }
+            panic!("no demo object {local_id}");
+        }
+        let mut w = world();
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let (mut buy, mut pay, mut open) = (Interactions::default(), Interactions::default(), Interactions::default());
+        buy.open(target(&w, child, &buy.props).unwrap());
+        pay.open(menu_target(&w, child, Action::Pay).unwrap());
+        open.contents = Some(contents_of(menu_target(&w, child, Action::Open).unwrap()));
+        for state in [&buy, &pay, &open] {
+            assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+        }
+
+        // the child clicked is unlinked: an object of its own, that Pay and
+        // Buy refuse; the contents listed are still the root's
+        relink(&mut w, 974, 0);
+        let root = index(&w, 971);
+        assert!(buy.outline(&w, false).is_empty());
+        assert!(pay.outline(&w, false).is_empty());
+        assert_eq!(open.outline(&w, false), vec![(root, true)]);
+
+        // the root is linked under another object: that one is not outlined
+        relink(&mut w, 971, 972);
+        assert!(open.outline(&w, false).is_empty());
+        relink(&mut w, 971, 0);
+        assert_eq!(open.outline(&w, false), vec![(index(&w, 971), true)]);
+    }
+
+    /// The simulator sends the demo object `id` again, under another number
+    /// and parent.
+    fn renumber(w: &mut World, id: Uuid, local_id: u32, parent_id: u32) {
+        for event in crate::demo::action_events() {
+            if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
+                && let Some(mut update) = objects.into_iter().find(|o| o.full_id == id)
+            {
+                update.local_id = local_id;
+                update.parent_id = parent_id;
+                w.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle,
+                    objects: vec![update],
+                });
+                return;
+            }
+        }
+        panic!("no demo object {id}");
+    }
+
+    /// Buy names the root by its number: once the root has another one, the
+    /// old number could be another object's. The prim clicked keeps its own
+    /// here, still linked to that root.
+    #[test]
+    fn a_renumbered_root_is_neither_bought_nor_outlined() {
+        let mut w = world();
+        w.balance = Some(100);
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        let mut buy = Interactions::default();
+        let t = target(&w, child, &buy.props).unwrap();
+        buy.open(t);
+        buy.on_properties(&[ObjectProps {
+            object_id: t.root,
+            sale_type: 2,
+            sale_price: 10,
+            ..Default::default()
+        }]);
+        assert_eq!(buy.outline(&w, false), vec![(root, true), (child, false)]);
+
+        renumber(&mut w, t.root, 9971, 0);
+        renumber(&mut w, t.clicked_id, 974, 9971);
+        let now = target(&w, child, &buy.props).unwrap();
+        assert_eq!(
+            (now.clicked, now.root, now.key.local_id),
+            (t.clicked, t.root, 9971),
+            "the same linkset"
+        );
+        assert!(buy.confirm(&w, None).is_none());
+        assert!(buy.outline(&w, false).is_empty());
+
+        renumber(&mut w, t.root, 971, 0);
+        renumber(&mut w, t.clicked_id, 974, 971);
+        assert_eq!(buy.outline(&w, false), vec![(root, true), (child, false)]);
+        assert!(matches!(buy.confirm(&w, None), Some(NetCommand::BuyObject { local_id: 971, .. })));
+    }
+
+    /// The simulator can give a prim another number: `confirm` then refuses
+    /// the window opened on the old one, which must not stay outlined.
+    #[test]
+    fn a_renumbered_prim_loses_the_outline_of_the_window_confirm_refuses() {
+        let mut w = world();
+        w.balance = Some(100);
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let (mut buy, mut pay, mut open) = (Interactions::default(), Interactions::default(), Interactions::default());
+        buy.open(target(&w, child, &buy.props).unwrap());
+        let t = menu_target(&w, child, Action::Pay).unwrap();
+        pay.open(t);
+        pay.on_properties(&[ObjectProps {
+            object_id: t.root,
+            name: "Tip jar".into(),
+            ..Default::default()
+        }]);
+        pay.on_prices(t.object, -1, vec![20]);
+        open.contents = Some(contents_of(menu_target(&w, child, Action::Open).unwrap()));
+        for state in [&buy, &pay, &open] {
+            assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+        }
+
+        renumber(&mut w, t.clicked_id, 9974, 971);
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        assert_eq!(w.objects.index_of_uuid(&t.clicked_id), Some(child), "the same prim, still linked");
+        assert!(pay.confirm(&w, Some(20)).is_none());
+        assert!(pay.outline(&w, false).is_empty());
+        assert!(buy.outline(&w, false).is_empty());
+        // the Open window lists the root's contents by its id
+        assert_eq!(open.outline(&w, false), vec![(root, true), (child, false)]);
+
+        renumber(&mut w, t.clicked_id, t.clicked.local_id, 971);
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        assert_eq!(pay.outline(&w, false), vec![(root, true), (child, false)]);
+        assert!(pay.confirm(&w, Some(20)).is_some());
+    }
+
+    /// LLSelectMgr::deselectAllIfTooFar: @interact leaves only a HUD.
+    #[test]
+    fn rlva_interact_leaves_the_outline_of_a_hud_only() {
+        let mut w = world();
+        for event in crate::demo::worn::events().into_iter().chain(crate::demo::hud::events()) {
+            w.apply(event);
+        }
+        let pay = index(&w, 972);
+        let mut state = Interactions::default();
+        state.open(target(&w, pay, &state.props).unwrap());
+        let restrict = |w: &mut World, text: &str| {
+            w.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Test object".to_owned(),
+                source_id: Uuid::from_u128(1),
+                owner_id: Uuid::from_u128(2),
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.to_owned(),
+            })
+        };
+        // RLVa off: the restriction does not exist
+        w.rlva.configure(false);
+        restrict(&mut w, "@interact=n");
+        assert_eq!(state.outline(&w, false), vec![(pay, true)]);
+
+        w.rlva.configure(true);
+        assert_eq!(state.outline(&w, false), vec![(pay, true)]);
+        assert!(restrict(&mut w, "@interact=n"));
+        assert!(state.outline(&w, false).is_empty());
+
+        let hud = w
+            .objects
+            .index_of_uuid(&crate::demo::hud::object(31, false).full_id)
+            .expect("the demo HUD");
+        assert!(w.hud_root(hud).is_some());
+        state.contents = Some(contents_of(menu_target(&w, hud, Action::Open).unwrap()));
+        let outlined = state.outline(&w, false);
+        assert!(!outlined.is_empty());
+        assert!(outlined.iter().all(|&(idx, _)| w.hud_root(idx).is_some()));
+
+        assert!(restrict(&mut w, "@interact=y"));
+        assert!(state.outline(&w, false).contains(&(pay, true)));
     }
     #[test]
     fn no_sale_no_money_and_price_reply_for_another_object() {

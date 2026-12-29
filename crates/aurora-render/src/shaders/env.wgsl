@@ -659,7 +659,9 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    return sky_pixel(in);
+    let sky = sky_pixel(in);
+    capture_sky = sky.rgb;
+    return vec4<f32>(sky.rgb, capture_alpha(sky.a));
 }
 
 @fragment
@@ -725,7 +727,7 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: TerrainOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     // (lighting, shadows and fog keep region coordinates)
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
@@ -745,7 +747,7 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: TerrainPbrOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
     if (rec.legacy.w >= 0.0) {
@@ -1034,8 +1036,10 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // tinted whole banks blue)
         wet_light=(sky_color(reflect(-v,n))*fresnel*0.25*(1.0-sheet)+sky_color(reflect(-v,mirror))*sheet_fresnel*0.4*sheet+frame.sun_color.rgb*sun_glass*min(glint,2.0)*(1.0+sheet)*select(sh, shadow_lift(sh), is_classic_sky()))*wet;
     }
+    if (softbox_on()) { softbox_prepare(in.world_pos, n, in.clip.xy, vec3<f32>(0.0), false); }
     // (asked once for both skies: water_fogs_source)
     let in_water = water_fogs_source(in.world_pos);
+    shaded_in_water = in_water;
     if (is_classic_sky()) {
         let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
         // (ll_classic_diffuse, its local lights kept aside for water_scene_lit;
@@ -1080,7 +1084,9 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
+        if (softbox_on()) { softbox_prepare(in.world_pos, n, in.clip.xy, vec3<f32>(0.0), false); }
         let in_water = water_fogs_source(in.world_pos);
+        shaded_in_water = in_water;
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             var local: vec3<f32>;
@@ -1121,7 +1127,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // M3 and later (AGX G15/G16) aborts while emitting this pipeline.
     var out = vec4<f32>(0.0);
     if (!reflection_clip(in.world_pos)) {
-        out = vec4<f32>(terrain_color(in), 1.0);
+        let color = terrain_color(in);
+        capture_sky_through(in.world_pos);
+        out = vec4<f32>(color, capture_alpha(1.0));
     } else {
         discard;
     }
@@ -1143,7 +1151,8 @@ fn fs_terrain_pbr(in: TerrainPbrOut) -> @location(0) vec4<f32> {
     if (reflection_clip(in.world_pos)) {
         discard;
     }
-    return shaded.color;
+    capture_sky_through(in.world_pos);
+    return vec4<f32>(shaded.color.rgb, capture_alpha(shaded.color.a));
 }
 
 @fragment
@@ -2576,6 +2585,33 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
     return vec4<f32>(color, 1.0);
+}
+
+// The planar water reflection's gate (water_gate.rs): [0..4) the counts the
+// reflection's draws read (its terrain, PBR terrain and objects lists, its
+// GPU bin), shut (zeros) before the main view's water is tested here;
+// [4..8) the same counts kept for them; [8] open. (Before `fs_water`: the
+// water's entries from there are compiled alone by a test.)
+@group(3) @binding(40) var<storage, read_write> water_gate: array<u32, 12>;
+
+// The main view's water against the prepass's depth, with the water's own
+// vertex stage and depth test: the test comes first (`force`), so only a
+// fragment the water pass would draw runs, and the first opens the gate
+// (the others read it open: no write).
+// Plain words, not atomics: every visible pixel of the water reads the flag,
+// and an atomic read goes past the shader cores' caches to the same word of
+// memory each time. Nothing needs the order: whoever writes a word writes
+// the same value, a fragment that still reads the gate shut writes the same
+// counts again, and the reflection's draws read them after the pass.
+@fragment
+@early_depth_test(force)
+fn fs_water_seen(in:WaterOut) {
+    if (water_gate[8] == 0u) {
+        for (var i = 0u; i < 4u; i++) {
+            water_gate[i] = water_gate[4u + i];
+        }
+        water_gate[8] = 1u;
+    }
 }
 
 @fragment
@@ -4570,49 +4606,65 @@ fn rain_terrain_shape(xy: vec2<f32>, h: f32) -> vec2<f32> {
     return vec2<f32>(around / 8.0 - h, length(vec2<f32>(gx, gy)));
 }
 
-// The ground's shape over about 30 cm around a point, from the depth: its
-// facing across several triangles (xyz), how much higher the point is than
-// around it (w: > 0 on a bump, < 0 in a dip); none (w 1e3) where both
-// points of a side are off the ground (holes in foliage, a narrow gap).
-// A point around that is on something standing on the ground (a box's side,
+// The ground on both sides of a point, along one axis of the screen.
+struct RainSides {
+    a: vec3<f32>,
+    b: vec3<f32>,
+    // no ground on either side
+    none: bool,
+};
+
+// The ground `r` pixels away from `world` (facing `n`) on both sides, along
+// `axis`. A point that is on something standing on the ground (a box's side,
 // a stem: much steeper than ground can be) is left out, its opposite stands
 // for it mirrored, so that objects keep no dry ring around them.
+// Where both are (the floor seen between an arm and the waist, or beside the
+// neck, over the shoulder and under the head), the ground is looked for
+// closer: without it the puddle stopped there, a dark outline around the
+// avatar. Only between two things that rise from it: where a side drops,
+// the point may be on a stone's round top, which water runs off.
+// Closer, whole pixels: between two, the depth is a neighbour's, which
+// tilts so short a side.
+fn rain_sides(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, r: f32, axis: vec2<f32>) -> RainSides {
+    var reach = r;
+    for (var i = 0; i < 6; i++) {
+        let o = axis * reach * frame.screen.zw;
+        let a = world_from_depth(uv + o, scene_depth_at(uv + o));
+        let b = world_from_depth(uv - o, scene_depth_at(uv - o));
+        var off_a = rain_off_ground(world, a) || rain_off_plane(world, n, a);
+        var off_b = rain_off_ground(world, b) || rain_off_plane(world, n, b);
+        if (!off_a && !off_b) {
+            // a lopsided pair: the side much higher or lower than the other
+            // is on something else (a plank's or a stone's edge, a low box)
+            let za = abs(a.z - world.z);
+            let zb = abs(b.z - world.z);
+            off_a = za > zb * 2.0 + 0.02;
+            off_b = zb > za * 2.0 + 0.02;
+        }
+        if (!off_a || !off_b) {
+            return RainSides(select(a, world * 2.0 - b, off_a), select(b, world * 2.0 - a, off_b), false);
+        }
+        reach = floor(reach * 0.5);
+        if (reach < 1.0 || min(a.z, b.z) <= world.z) { break; }
+    }
+    return RainSides(world, world, true);
+}
+
+// The ground's shape over about 30 cm around a point, from the depth: its
+// facing across several triangles (xyz), how much higher the point is than
+// around it (w: > 0 on a bump, < 0 in a dip); none (w 1e3) where there is no
+// ground on either side of it (`rain_sides`).
 fn rain_area_shape(uv: vec2<f32>, world: vec3<f32>) -> vec4<f32> {
     let cam = frame.camera_pos.xyz;
     let dist = max(distance(world, cam), 0.5);
     let r = clamp(0.3 * frame.screen.y / (1.15 * dist), 2.0, 40.0);
-    let o = r * frame.screen.zw;
-    var pr = world_from_depth(uv + vec2<f32>(o.x, 0.0), scene_depth_at(uv + vec2<f32>(o.x, 0.0)));
-    var pl = world_from_depth(uv - vec2<f32>(o.x, 0.0), scene_depth_at(uv - vec2<f32>(o.x, 0.0)));
-    var pd = world_from_depth(uv + vec2<f32>(0.0, o.y), scene_depth_at(uv + vec2<f32>(0.0, o.y)));
-    var pu = world_from_depth(uv - vec2<f32>(0.0, o.y), scene_depth_at(uv - vec2<f32>(0.0, o.y)));
     let n0 = rain_depth_normal(uv, world);
-    var br = rain_off_ground(world, pr) || rain_off_plane(world, n0, pr);
-    var bl = rain_off_ground(world, pl) || rain_off_plane(world, n0, pl);
-    var bd = rain_off_ground(world, pd) || rain_off_plane(world, n0, pd);
-    var bu = rain_off_ground(world, pu) || rain_off_plane(world, n0, pu);
-    // a lopsided pair: the side much higher or lower than the other is on
-    // something else (a plank's or a stone's edge, a low box)
-    let zr = abs(pr.z - world.z);
-    let zl = abs(pl.z - world.z);
-    let zd = abs(pd.z - world.z);
-    let zu = abs(pu.z - world.z);
-    if (!br && !bl) {
-        br = zr > zl * 2.0 + 0.02;
-        bl = zl > zr * 2.0 + 0.02;
-    }
-    if (!bd && !bu) {
-        bd = zd > zu * 2.0 + 0.02;
-        bu = zu > zd * 2.0 + 0.02;
-    }
-    if ((br && bl) || (bd && bu)) { return vec4<f32>(0.0, 0.0, 1.0, 1e3); }
-    if (br) { pr = world * 2.0 - pl; }
-    if (bl) { pl = world * 2.0 - pr; }
-    if (bd) { pd = world * 2.0 - pu; }
-    if (bu) { pu = world * 2.0 - pd; }
-    var n = normalize(cross(pr - pl, pd - pu));
+    let across = rain_sides(uv, world, n0, r, vec2<f32>(1.0, 0.0));
+    let along = rain_sides(uv, world, n0, r, vec2<f32>(0.0, 1.0));
+    if (across.none || along.none) { return vec4<f32>(0.0, 0.0, 1.0, 1e3); }
+    var n = normalize(cross(across.a - across.b, along.a - along.b));
     if (dot(n, cam - world) < 0.0) { n = -n; }
-    return vec4<f32>(n, world.z - (pr.z + pl.z + pd.z + pu.z) * 0.25);
+    return vec4<f32>(n, world.z - (across.a.z + across.b.z + along.a.z + along.b.z) * 0.25);
 }
 
 // A point around is not on the same ground: rising or dropping more than
@@ -5483,6 +5535,7 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     }
     var color: vec3<f32>;
     var fog = false;
+    if (softbox_on()) { softbox_prepare(world, sn, clip, vec3<f32>(0.0), false); }
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);
@@ -5775,7 +5828,10 @@ fn rain_oct_decode(e_in: vec2<f32>) -> vec3<f32> {
 // facings (G-buffer) at the point and at eight points about 15 and 30 cm
 // around it. A floor faces up everywhere; a log, a rock's top or a mound
 // curves away within a few centimetres. Points on something standing on
-// the floor (much higher or lower) are left out, as in `rain_area_shape`.
+// the floor (much higher or lower) are left out, as in `rain_sides`. Seen
+// low over the floor, an avatar's back is far enough from the floor behind
+// it to pass for a slope of it: what rises above the floor's plane is left
+// out too (rises only: a log or a mound drops away, and must tell).
 fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     let dist = max(distance(world, frame.camera_pos.xyz), 0.5);
     let r = clamp(0.3 * frame.screen.y / (1.15 * dist), 2.0, 40.0);
@@ -5795,7 +5851,7 @@ fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
         let d = scene_depth_at(at);
         if (d <= 0.0) { continue; }
         let p = world_from_depth(at, d);
-        if (rain_off_ground(world, p)) { continue; }
+        if (rain_off_ground(world, p) || p.z - world.z > 0.03 + 0.08 * distance(p, world)) { continue; }
         let g = textureLoad(rain_gbuf, vec2<i32>(at * frame.screen.xy), 0);
         if (abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004) { continue; }
         var gn = rain_oct_decode(g.xy);
@@ -6244,15 +6300,22 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     let uv = screen_uv(in.clip.xy);
     let cam = frame.camera_pos.xyz;
     let d = normalize(world_from_depth(uv, 0.5) - cam);
-    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    // Looking up: a moderate fade near zenith. Looking down: a wide, gentle
+    // curve from near the horizon toward nadir, so flat water at 45-100 m
+    // (from about 20 m up) has no ring band while straight-down still tapers.
+    // The veil uses this wide fade; the streak loop uses `streak_horizon`
+    // below, which keeps the older narrower downward cutoff so looking down
+    // skips the expensive layers while the veil still softens without a ring.
+    let horizon = select(
+        1.0 - smoothstep(0.05, 0.92, -d.z),
+        1.0 - smoothstep(0.25, 0.55, d.z),
+        d.z >= 0.0
+    );
     if (horizon <= 0.0) { discard; }
-    let flat_len = length(d.xy);
-    // a pixel's angle at the middle of the screen, the same for every pixel:
-    // a layer's columns must keep one width all down the screen, or they
-    // drift sideways and the streaks bend into arcs
-    let mid = normalize(world_from_depth(vec2<f32>(0.5, 0.5), 0.5) - cam);
-    let mid_up = normalize(world_from_depth(vec2<f32>(0.5, 0.5 + frame.screen.w), 0.5) - cam);
-    let pixel = max(length(mid_up - mid), 1e-5);
+    // Streak layers only: same fade as before the wide downward curve
+    // (`1.0 - smoothstep(0.2, 0.4, abs(d.z))`). Multiplied into `lift` so
+    // streaks blend out smoothly at the cutoff instead of a hard edge.
+    let streak_horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
     let depth = scene_depth_at(uv);
     var scene = 1e9;
     if (depth > 0.0) { scene = distance(world_from_depth(uv, depth), cam); }
@@ -6260,27 +6323,41 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // what is under it, and the layers and the veil drew over the sea, the
     // waves' faces risen over the still water too (the human, 2026-12-01)
     scene = min(scene, water_drawn_distance(uv, d));
+    // Upper bound with open = 1: streak clamp max is 0.5 * fall_seen when
+    // the streak fade still contributes, plus the veil at full openness.
+    // Leave before the shelter taps and the streak loop when even that is
+    // below the discard threshold (same idea as `rain_veiled`).
+    let streak_cap = select(0.0, 0.5 * fall_seen(), streak_horizon > 0.001);
+    if (streak_cap + rain_veil(scene, horizon) < 0.002) { discard; }
     let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let open = rain_far_open(cam, d, scene);
     if (open <= 0.01) { discard; }
 
-    // the two anchors: cell centres of a grid, and of the same grid moved
-    // by half a cell; each weighs the more the nearer the camera is to it
-    // (by the distances, which change smoothly everywhere: no jump)
-    let cell = cam.xy / RAIN_FAR_CELL;
-    let anchor_a = (floor(cell) + 0.5) * RAIN_FAR_CELL;
-    let anchor_b = floor(cell + 0.5) * RAIN_FAR_CELL;
-    let to_a = dot(fract(cell) - 0.5, fract(cell) - 0.5);
-    let to_b = dot(fract(cell + 0.5) - 0.5, fract(cell + 0.5) - 0.5);
-    let weight_a = to_b / max(to_a + to_b, 1e-6);
     var lift = 0.0;
-    if (weight_a > 0.001) { lift += rain_far_streaks(anchor_a, d, scene, pixel, heavy) * weight_a; }
-    if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
-    lift *= horizon * open;
+    if (streak_horizon > 0.001) {
+        // a pixel's angle at the middle of the screen, the same for every pixel:
+        // a layer's columns must keep one width all down the screen, or they
+        // drift sideways and the streaks bend into arcs
+        let mid = normalize(world_from_depth(vec2<f32>(0.5, 0.5), 0.5) - cam);
+        let mid_up = normalize(world_from_depth(vec2<f32>(0.5, 0.5 + frame.screen.w), 0.5) - cam);
+        let pixel = max(length(mid_up - mid), 1e-5);
+        // the two anchors: cell centres of a grid, and of the same grid moved
+        // by half a cell; each weighs the more the nearer the camera is to it
+        // (by the distances, which change smoothly everywhere: no jump)
+        let cell = cam.xy / RAIN_FAR_CELL;
+        let anchor_a = (floor(cell) + 0.5) * RAIN_FAR_CELL;
+        let anchor_b = floor(cell + 0.5) * RAIN_FAR_CELL;
+        let to_a = dot(fract(cell) - 0.5, fract(cell) - 0.5);
+        let to_b = dot(fract(cell + 0.5) - 0.5, fract(cell + 0.5) - 0.5);
+        let weight_a = to_b / max(to_a + to_b, 1e-6);
+        if (weight_a > 0.001) { lift += rain_far_streaks(anchor_a, d, scene, pixel, heavy) * weight_a; }
+        if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
+        lift *= streak_horizon * open;
+    }
 
     // (the streaks, and the veil in `rain_veil`, faded with the drops as
     // the camera leaves my avatar's weather)
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, horizon * open);
     if (a < 0.002) { discard; }
     let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
     return vec4<f32>(rain * a, a);
@@ -6304,27 +6381,35 @@ fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
 
 // The veil: drops too fine to see, more the farther the surface behind, at
 // `scene` m (smoothly: a step per layer drew an edge where one met the
-// ground). `flat_len`: the view's length on the ground; `seen`: how much of
-// the air the horizon and the cover leave. Faded with the drops as the
-// camera leaves my avatar's weather (`fall_seen`): kilometres up it laid a
-// grey band across the whole horizon.
-fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
+// ground). `seen`: how much of the air the horizon and the cover leave.
+// Faded with the drops as the camera leaves my avatar's weather
+// (`fall_seen`): kilometres up it laid a grey band across the whole horizon.
+fn rain_veil(scene: f32, seen: f32) -> f32 {
     let heavy = frame.rain.x;
-    let from_m = 22.0 / max(flat_len, 0.05);
+    // It grows from the nearest point the shelter test looks at (12 m, `reach`
+    // above), slowly first and then as a straight line, 10 m behind the
+    // distance: it began at one distance with a corner there (22 m along the
+    // ground), a ring around the camera, whiter the more snow.
+    // `veil_near^2 / (veil_near + 10)` is `scene - from_m` of the earlier
+    // form that subtracted a start distance from `scene`.
+    let veil_near = max(scene - 12.0, 0.0);
+    let depth = veil_near * veil_near / (veil_near + 10.0);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
     let reach = select(90.0, 55.0, snow);
-    let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
+    let veil = (1.0 - exp(-depth / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
     return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow)) * fall_seen();
 }
 
 // The distant rain's own colour: what is behind it lightened toward the sky,
-// through the fog of where it is (`fog_at`).
+// through the air and weather fog of where it is (`fog_at`). Both callers
+// return early when the camera is under water, so this haze is always seen
+// through air and never takes water fog.
 fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
     let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
+    return apply_air_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
 }
 
 // The distant rain's veil over a blended face's colour `col` at `world`
@@ -6335,21 +6420,40 @@ fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
 // stay behind it.
 // Only in a frame that draws the distant rain (`rain_far_drawn`: not in a
 // cut-out photo, whose solid faces stay clear).
-fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+// When the camera is above water, ordinary blended faces under the water as
+// drawn get no per-face haze: `fs_rain_far` already caps its veil at the
+// surface (`water_drawn_distance`), so hazing the full underwater distance
+// here would double the grey on see-through underwater faces.
+// Portals bypass water clipping and draw in the blended pass after
+// `fs_rain_far`, so `portal` keeps their per-face veil even behind water
+// (otherwise a distant portal behind the surface would get none).
+fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool) -> vec3<f32> {
     if (!rain_far_drawn() || in_reflection_pass() || camera_underwater()) { return col; }
+    // Same water-side test as the blended split (`water_clip_above`): 1 is
+    // behind the drawn surface, -1 unknown then the clip height decides.
+    // Portals skip this: they are not water-clipped and need the veil
+    // `fs_rain_far` already finished without them.
+    if (!portal) {
+        let over = water_drawn_over(world);
+        if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }
+    }
     let cam = frame.camera_pos.xyz;
     let to = world - cam;
     let dist = length(to);
-    // nearer than the veil starts anywhere (22 m along the ground)
-    if (dist < 22.0) { return col; }
+    // nearer than the veil starts (12 m)
+    if (dist < 12.0) { return col; }
     let d = to / dist;
-    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    // Same upward / downward horizon fade as `fs_rain_far`.
+    let horizon = select(
+        1.0 - smoothstep(0.05, 0.92, -d.z),
+        1.0 - smoothstep(0.25, 0.55, d.z),
+        d.z >= 0.0
+    );
     if (horizon <= 0.0) { return col; }
     // the most it can be, fully open: light rain, or a face just past the
     // veil's start, leaves before the shelter map's taps
-    let flat_len = length(d.xy);
-    if (rain_veil(dist, flat_len, horizon) < 0.002) { return col; }
-    let a = rain_veil(dist, flat_len, horizon * rain_far_open(cam, d, dist));
+    if (rain_veil(dist, horizon) < 0.002) { return col; }
+    let a = rain_veil(dist, horizon * rain_far_open(cam, d, dist));
     if (a < 0.002) { return col; }
     return mix(col, rain_far_colour(col, cam + d * min(dist, 80.0)), a);
 }

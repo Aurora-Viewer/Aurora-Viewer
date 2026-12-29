@@ -12,13 +12,14 @@
 //! the high level for the job. Both forms restore even the normals bit for
 //! bit, so the tangents computed on the first visit still apply.
 //!
-//! One sealed file per level beside the asset in the store, subject to the
-//! same size limit. The asset id identifies immutable bytes. Check the
+//! One record per level in the store's pack of meshes (`mesh_pack.rs`), beside
+//! the asset; without a pack, one sealed file, subject to the same size
+//! limit. The asset id identifies immutable bytes. Check the
 //! file format, simplifier and error separately. See `prepare` for the
 //! little-endian layout.
 
+use super::mesh_pack;
 use std::borrow::Cow;
-use std::io::Read;
 use std::path::Path;
 
 use aurora_assets::MeshFace;
@@ -110,18 +111,8 @@ pub fn path(dir: &Path, id: &uuid::Uuid, lod: u8, alt: u8) -> Option<std::path::
 }
 
 pub(super) fn load(path: &Path) -> Option<Kept> {
-    let mut reader = crate::cache::reader(path).ok()?;
-    let len = usize::try_from(reader.len()).ok()?;
     let largest = HEADER + WORN_BYTES + BLOCK_HEADER + lz4_flex::block::get_maximum_output_size(MAX_RAW);
-    if !(HEADER..=largest).contains(&len) {
-        return None;
-    }
-    let mut bytes = vec![0; len];
-    reader.read_exact(&mut bytes).ok()?;
-    crate::disk_io::read(crate::disk_io::Origin::Meshes, len);
-    let file = decode(bytes, aurora_assets::mesh_lod::VERSION)?;
-    crate::cache::touch_reader(reader);
-    Some(file)
+    mesh_pack::made(path, HEADER..=largest, |bytes| decode(bytes, aurora_assets::mesh_lod::VERSION))
 }
 
 /// Keep only a compact description while the writer is busy. The
@@ -293,7 +284,8 @@ struct Prepared {
 
 impl Prepared {
     fn write(self, path: &Path) -> bool {
-        self.encode().is_some_and(|bytes| crate::cache::write_queued(path, &bytes).is_ok())
+        let Some(bytes) = self.encode() else { return false };
+        mesh_pack::keep_made(path, bytes).is_none_or(|bytes| crate::cache::write_queued(path, &bytes).is_ok())
     }
 
     fn encode(self) -> Option<Vec<u8>> {

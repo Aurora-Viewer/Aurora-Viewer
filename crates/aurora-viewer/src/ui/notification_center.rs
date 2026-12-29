@@ -706,7 +706,11 @@ pub(crate) fn notification_controls(ui: &mut egui::Ui, p: &Palette, list: &Notif
         let minutes = (Notifications::GROUP_NOTICE_PAUSE.as_secs() / 60) as i64;
         tr!("ui-notifications-pause-group-notices", minutes = minutes)
     };
-    if ui.add(egui::Button::new(button).wrap()).clicked() {
+    if ui
+        .add(egui::Button::new(button).wrap())
+        .on_hover_text(tr!("ui-notifications-group-notice-pause-hint"))
+        .clicked()
+    {
         asks.push(Ask::SetGroupNoticePause(remaining.is_none()));
     }
 }

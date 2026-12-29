@@ -1,0 +1,231 @@
+Windows: media_plugin_cef.exe runs the web page plugin in Chromium's sandbox
+
+media_plugin_cef.dll exports RunWinMain(..), so CEF's bootstrap.exe, renamed to
+media_plugin_cef.exe, runs it. The DLL is then the plugin and the host of the
+plugin in one: there is only one copy of Dullahan in the process, the one that
+got the sandbox information. SLPlugin.exe works as before and runs the other
+plugins. The plugin tells the viewer when a page could not get its process.
+
+Base: FirestormViewer/phoenix-firestorm c33bfee. Needs Dullahan with
+dullahan-windows.patch. LGPL 2.1, as the files it changes.
+windows_bootstrap.cpp and the split of slplugin.cpp follow Alchemy Viewer
+(AlchemyViewer/Alchemy 35695a1b37, LGPL 2.1), without its shared daemon.
+
+diff --git a/indra/llplugin/slplugin/slplugin.cpp b/indra/llplugin/slplugin/slplugin.cpp
+index 81a27cf..ac25c4a 100644
+--- a/indra/llplugin/slplugin/slplugin.cpp
++++ b/indra/llplugin/slplugin/slplugin.cpp
+@@ -50,6 +50,10 @@ using namespace std;
+     #include <signal.h>
+ #endif
+ 
++// Runs the plugin the viewer at this port asks for, until it is done. Also called by
++// media_plugins/cef/windows_bootstrap.cpp.
++int slplugin_run(U32 port);
++
+ /*
+     On Mac OS, since we call WaitNextEvent, this process will show up in the dock unless we set the LSBackgroundOnly or LSUIElement flag in the Info.plist.
+ 
+@@ -184,7 +188,18 @@ int main(int argc, char **argv)
+ #endif
+ # if LL_DARWIN
+     signal(SIGEMT, &crash_handler);     // emulate instruction executed
++#endif //LL_DARWIN
++
++    const int result = slplugin_run(port);
++
++    ll_cleanup_apr();
++
++    return result;
++}
+ 
++int slplugin_run(U32 port)
++{
++#if LL_DARWIN
+     LLCocoaPlugin cocoa_interface;
+     cocoa_interface.setupCocoa();
+     cocoa_interface.createAutoReleasePool();
+@@ -261,8 +276,5 @@ int main(int argc, char **argv)
+     }
+     delete plugin;
+ 
+-    ll_cleanup_apr();
+-
+-
+     return 0;
+ }
+diff --git a/indra/media_plugins/cef/CMakeLists.txt b/indra/media_plugins/cef/CMakeLists.txt
+index 8a65569..aaf72a9 100644
+--- a/indra/media_plugins/cef/CMakeLists.txt
++++ b/indra/media_plugins/cef/CMakeLists.txt
+@@ -46,7 +46,12 @@ elseif (DARWIN)
+        ${AUDIOUNIT_LIBRARY}        # for AudioUnit calls
+        )
+ elseif (WINDOWS)
+-  list(APPEND media_plugin_cef_SOURCE_FILES windows_volume_catcher.cpp)
++  # This DLL is also what its own launcher runs: see windows_bootstrap.cpp
++  list(APPEND media_plugin_cef_SOURCE_FILES
++    windows_volume_catcher.cpp
++    windows_bootstrap.cpp
++    ${CMAKE_SOURCE_DIR}/llplugin/slplugin/slplugin.cpp
++    )
+ endif (LINUX)
+ 
+ list(APPEND media_plugin_cef_SOURCE_FILES ${media_plugin_cef_HEADER_FILES})
+@@ -67,6 +72,12 @@ target_link_libraries(media_plugin_cef
+ )
+ 
+ if (WINDOWS)
++  target_link_libraries(media_plugin_cef
++    llplugin
++    llmessage
++    llcommon
++    ll::pluginlibraries
++    )
+   set_target_properties(
+     media_plugin_cef
+     PROPERTIES
+diff --git a/indra/media_plugins/cef/media_plugin_cef.cpp b/indra/media_plugins/cef/media_plugin_cef.cpp
+index 4877a9c..3790535 100644
+--- a/indra/media_plugins/cef/media_plugin_cef.cpp
++++ b/indra/media_plugins/cef/media_plugin_cef.cpp
+@@ -74,6 +74,7 @@ private:
+     void onLoadStartCallback();
+     void onRequestExitCallback();
+     void onLoadEndCallback(int httpStatusCode, std::string url);
++    void onRenderProcessGone(bool could_not_start, int error_code);
+     void onLoadError(int status, const std::string error_text, const std::string error_url);
+     void onAddressChangeCallback(std::string url);
+     void onOpenPopupCallback(std::string url, std::string target);
+@@ -259,6 +260,20 @@ void MediaPluginCEF::onLoadStartCallback()
+ 
+ /////////////////////////////////////////////////////////////////////////////////
+ //
++// The page's process ended by itself or, on Windows, its sandbox did not let it start. The viewer
++// shows no page then, and says why.
++void MediaPluginCEF::onRenderProcessGone(bool could_not_start, int error_code)
++{
++    LLPluginMessage message(LLPLUGIN_MESSAGE_CLASS_MEDIA_BROWSER, "render_process_gone");
++    message.setValueBoolean("could_not_start", could_not_start);
++    message.setValueS32("error_code", error_code);
++    sendMessage(message);
++
++    setStatus(STATUS_ERROR);
++}
++
++////////////////////////////////////////////////////////////////////////////////
++//
+ void MediaPluginCEF::onLoadError(int status, const std::string error_text, const std::string error_url)
+ {
+     std::stringstream msg;
+@@ -627,6 +642,7 @@ void MediaPluginCEF::receiveMessage(const char* message_string)
+                 mCEFLib->setOnTitleChangeCallback(std::bind(&MediaPluginCEF::onTitleChangeCallback, this, std::placeholders::_1));
+                 mCEFLib->setOnTooltipCallback(std::bind(&MediaPluginCEF::onTooltipCallback, this, std::placeholders::_1));
+                 mCEFLib->setOnLoadStartCallback(std::bind(&MediaPluginCEF::onLoadStartCallback, this));
++                mCEFLib->setOnRenderProcessGoneCallback(std::bind(&MediaPluginCEF::onRenderProcessGone, this, std::placeholders::_1, std::placeholders::_2));
+                 mCEFLib->setOnLoadEndCallback(std::bind(&MediaPluginCEF::onLoadEndCallback, this, std::placeholders::_1, std::placeholders::_2));
+ 
+                 // CEF 139 seems to have introduced a loading failure at the login page (only?) I haven't seen it on
+@@ -644,16 +660,6 @@ void MediaPluginCEF::receiveMessage(const char* message_string)
+                 mCEFLib->setOnJSBeforeUnloadCallback(std::bind(&MediaPluginCEF::onJSBeforeUnloadCallback, this));
+ 
+                 dullahan::dullahan_settings settings;
+-#if LL_WINDOWS
+-                // As of CEF version 83+, for Windows versions, we need to tell CEF
+-                // where the host helper process is since this DLL is not in the same
+-                // dir as the executable that loaded it (SLPlugin.exe). The code in
+-                // Dullahan that tried to figure out the location automatically uses
+-                // the location of the exe which isn't helpful so we tell it explicitly.
+-                std::vector<wchar_t> buffer(MAX_PATH + 1);
+-                GetCurrentDirectoryW(MAX_PATH, &buffer[0]);
+-                settings.host_process_path = ll_convert_wide_to_string(&buffer[0]);
+-#endif
+                 settings.accept_language_list = mHostLanguage;
+ 
+                 // SL-15560: Product team overruled my change to set the default
+@@ -726,7 +732,8 @@ void MediaPluginCEF::receiveMessage(const char* message_string)
+                 bool result = mCEFLib->init(settings);
+                 if (!result)
+                 {
+-                    // if this fails, the media system in viewer will put up a message
++                    // no browser, on Windows also when it has no sandbox to run the page in
++                    onRenderProcessGone(true, 0);
+                 }
+ 
+                 // now we can set page zoom factor
+diff --git a/indra/media_plugins/cef/windows_bootstrap.cpp b/indra/media_plugins/cef/windows_bootstrap.cpp
+new file mode 100644
+index 0000000..b78e535
+--- /dev/null
++++ b/indra/media_plugins/cef/windows_bootstrap.cpp
+@@ -0,0 +1,70 @@
++/**
++ * @file windows_bootstrap.cpp
++ * @brief Entry point of media_plugin_cef.exe, which runs web pages in Chromium's sandbox.
++ *
++ * @cond
++ * $LicenseInfo:firstyear=2026&license=viewerlgpl$
++ * Second Life Viewer Source Code
++ * Copyright (C) 2026, Linden Research, Inc.
++ *
++ * After slplugin_cef_bootstrap.cpp of Alchemy Viewer
++ * Copyright (C) 2026, Alchemy Viewer Project.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation;
++ * version 2.1 of the License only.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
++ *
++ * Linden Research, Inc., 945 Battery Street, San Francisco, CA  94111  USA
++ * $/LicenseInfo$
++ * @endcond
++ */
++
++#include "linden_common.h"
++
++#include "llapr.h"
++#include "llerrorcontrol.h"
++#include "llstring.h"
++
++#include "dullahan.h"
++
++// slplugin.cpp
++int slplugin_run(U32 port);
++void initExceptionHandler();
++
++// media_plugin_cef.exe is CEF's bootstrap.exe under another name. It sets up the sandbox, loads
++// the DLL it shares its name with (this one) and calls RunWinMain (see cef_sandbox_win.h).
++// Chromium starts the same file again for its own processes, and all of them come through here.
++// SLPlugin.exe still runs the other plugins.
++extern "C" __declspec(dllexport) int RunWinMain(HINSTANCE instance, LPWSTR command_line, int show, void* sandbox_info, void* version_info)
++{
++    const int exit_code = dullahan::executeProcess(sandbox_info);
++    if (exit_code >= 0)
++    {
++        return exit_code;
++    }
++
++    ll_init_apr();
++    LLError::initForApplication(".", ".");
++    LLError::setDefaultLevel(LLError::LEVEL_INFO);
++
++    U32 port = 0;
++    if (!LLStringUtil::convertToU32(ll_convert_wide_to_string(command_line), port))
++    {
++        LL_ERRS("slplugin") << "port number must be numeric" << LL_ENDL;
++    }
++
++    initExceptionHandler();
++    const int result = slplugin_run(port);
++    ll_cleanup_apr();
++    return result;
++}

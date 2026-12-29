@@ -380,6 +380,7 @@ fn clear_face(shape: &mut egui::Shape, rect: egui::Rect) {
 /// menus instead of one call per menu. An opaque skin (panel_alpha = 255)
 /// keeps its plain menus.
 pub fn glaze(ctx: &egui::Context, p: &Palette) {
+    let p = &p.window();
     let distinct = ctx
         .data(|d| d.get_temp::<(u64, Vec<LayerId>)>(Id::unique("distinct_menu_surfaces")))
         .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
@@ -517,6 +518,7 @@ pub(crate) fn over_windows(ctx: &egui::Context) -> Vec<LayerId> {
 /// Right-click menu of a widget (replaces `Response::context_menu`).
 /// Returns whether the menu is open.
 pub fn context_menu(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
+    let p = &p.window();
     if !resp.enabled() {
         return false;
     }
@@ -527,6 +529,7 @@ pub fn context_menu(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut U
 /// click: the right-click menu needs an id of its own (egui keys both on
 /// the widget's).
 pub fn context_menu_of_button(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
+    let p = &p.window();
     if !resp.enabled() {
         return false;
     }
@@ -542,6 +545,7 @@ pub fn context_menu_of_button(resp: &egui::Response, p: &Palette, body: impl FnO
 /// click on the buttons laid over `resp`, which take it (the system island's
 /// audio controls).
 pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: impl FnOnce(&mut Ui)) -> bool {
+    let p = &p.window();
     if !resp.enabled() {
         return false;
     }
@@ -555,6 +559,7 @@ pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: i
 /// A context menu owned by a containing view instead of a transient row.
 /// Its caller opens `id` in popup memory and retains the original position.
 pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
+    let p = &p.window();
     // egui places a position on the screen: through `ui`'s scale (`bar_scale`)
     let pos = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), egui::Rect::from_pos(pos)).min;
     context_menu_popup(
@@ -621,6 +626,7 @@ pub(crate) fn hide_menus(ctx: &egui::Context) {
 /// The right-click menus' popup, one copy for all of them: their bodies come
 /// as `dyn` (`widgets::dyn_body`).
 fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut dyn FnMut(&mut Ui)) -> bool {
+    let p = &p.window();
     if dismiss_on_window_change(popup.ctx()) {
         return false;
     }
@@ -655,6 +661,7 @@ fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut
 /// `menu_button` closes on any of them, `CloseOnClickOutside` leaves the menu
 /// open until an entry closes it. Returns whether the menu is open.
 pub fn dropdown(resp: &egui::Response, p: &Palette, close: PopupCloseBehavior, body: impl FnOnce(&mut Ui)) -> bool {
+    let p = &p.window();
     dropdown_placed(resp, p, close, None, body)
 }
 
@@ -668,6 +675,7 @@ pub fn dropdown_placed(
     place: Option<(egui::RectAlign, f32)>,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
+    let p = &p.window();
     if !resp.enabled() {
         return false;
     }
@@ -694,6 +702,7 @@ pub fn dropdown_held(
     place: Option<(egui::RectAlign, f32)>,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
+    let p = &p.window();
     if dismiss_on_window_change(&resp.ctx) {
         return false;
     }
@@ -708,6 +717,7 @@ fn placed(
     place: Option<(egui::RectAlign, f32)>,
     body: &mut dyn FnMut(&mut Ui),
 ) -> bool {
+    let p = &p.window();
     use egui::containers::menu::MenuConfig;
     // the tag hands the same style and rule to the sub-menus
     let config = MenuConfig::new().close_behavior(close).style(style(p));
@@ -775,6 +785,7 @@ fn placed(
 /// `button` opening a [`dropdown`] that closes on any click, like a stock
 /// `menu_button`.
 pub fn button(ui: &mut Ui, p: &Palette, button: egui::Button<'_>, body: impl FnOnce(&mut Ui)) -> egui::Response {
+    let p = &p.window();
     let resp = ui.add(button);
     dropdown(&resp, p, PopupCloseBehavior::CloseOnClick, body);
     resp
@@ -784,6 +795,7 @@ pub fn button(ui: &mut Ui, p: &Palette, button: egui::Button<'_>, body: impl FnO
 /// right click). `open` is cleared when it closes. Returns the hovered row
 /// (top level only) for the slice sounds.
 pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p: &Palette, body: impl FnOnce(&mut Ui)) -> Option<usize> {
+    let p = &p.window();
     popup_at_dyn(ctx, id, pos, open, p, &mut dyn_once(body))
 }
 
@@ -859,6 +871,7 @@ pub fn picture_row(
     detail: &str,
     selected: bool,
 ) -> egui::Response {
+    let p = &p.window();
     row_lead(ui, p, Lead::Picture(picture, fallback), label, true, End::Keys(detail), selected)
 }
 
@@ -866,12 +879,14 @@ pub fn picture_row(
 /// list): its `detail` muted at the right end; the `current` row is lit
 /// like a hovered entry and takes no click.
 pub fn current_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str, current: bool) -> egui::Response {
+    let p = &p.window();
     let sense = if current { Sense::hover() } else { Sense::click() };
     row_lead_sensed(ui, p, Lead::Icon(icon), label, true, End::Keys(detail), current, sense)
 }
 
 /// [`picture_row`] with a Tabler icon: a resident to mention, a gesture.
 pub fn suggestion_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str, selected: bool) -> egui::Response {
+    let p = &p.window();
     row_lead(ui, p, Lead::Icon(icon), label, true, End::Keys(detail), selected)
 }
 
@@ -919,7 +934,11 @@ fn row_presented(
             End::Check(value) | End::CheckKeys(value, _) => Some(value),
             _ => None,
         };
-        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
+        let keys = match end {
+            End::Keys(keys) | End::CheckKeys(_, keys) => keys,
+            _ => "",
+        };
+        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
     }
     if !filter_row(ui, p, label) {
         return hidden(ui);
@@ -1082,6 +1101,7 @@ pub(crate) fn editable_row(
     down: Option<bool>,
     editable: bool,
 ) -> egui::Response {
+    let p = &p.window();
     let end = match down {
         Some(true) => End::Down,
         Some(false) => End::Caret,
@@ -1101,7 +1121,9 @@ pub(crate) fn editable_row(
 }
 
 /// A catalogue menu row: always its icon and its label, so it needs no
-/// tooltip repeating the label.
+/// tooltip repeating the label, and the keys of its shortcut (an empty
+/// `keys` shows none).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn command_row(
     ui: &mut Ui,
     p: &Palette,
@@ -1110,7 +1132,9 @@ pub(crate) fn command_row(
     enabled: bool,
     checked: Option<bool>,
     editable: bool,
+    keys: &str,
 ) -> egui::Response {
+    let p = &p.window();
     let sense = if editable {
         Sense::click_and_drag()
     } else if enabled {
@@ -1118,7 +1142,12 @@ pub(crate) fn command_row(
     } else {
         Sense::hover()
     };
-    let end = checked.map_or(End::None, End::Check);
+    let end = match checked {
+        Some(on) if keys.is_empty() => End::Check(on),
+        Some(on) => End::CheckKeys(on, keys),
+        None if keys.is_empty() => End::None,
+        None => End::Keys(keys),
+    };
     row_presented(ui, p, Lead::Icon(icon), label, label, enabled, end, false, sense)
 }
 
@@ -1136,6 +1165,7 @@ pub(crate) fn editable_row_keys(
     editable: bool,
     keys: &str,
 ) -> egui::Response {
+    let p = &p.window();
     if keys.is_empty() || down.is_some() {
         return editable_row(ui, p, icon, label, enabled, checked, down, editable);
     }
@@ -1152,6 +1182,7 @@ pub(crate) fn editable_row_keys(
 
 /// One absolute cell of an editable menu toolbar, including its empty cells.
 pub(crate) fn icon_cell(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, editable: bool, size: Vec2) -> egui::Response {
+    let p = &p.window();
     let sense = if editable {
         Sense::click_and_drag()
     } else if enabled {
@@ -1192,6 +1223,7 @@ pub(crate) fn keep_parent_open_this_pass(ui: &Ui) {
 
 /// Child choice panel using the same surface and popup hierarchy as menus.
 pub(crate) fn choice_panel(ui: &Ui, p: &Palette, id: Id, pos: egui::Pos2, open: &mut bool, body: impl FnOnce(&mut Ui)) {
+    let p = &p.window();
     // Register the child in egui's menu hierarchy so a click in its name
     // field does not dismiss the menu being edited underneath it.
     egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
@@ -1209,6 +1241,7 @@ pub(crate) fn choice_panel(ui: &Ui, p: &Palette, id: Id, pos: egui::Pos2, open: 
 
 /// A menu's editing companion, kept beside its owner until it is locked again.
 pub(crate) fn settings_panel(ui: &Ui, p: &Palette, id: Id, body: impl FnOnce(&mut Ui)) {
+    let p = &p.window();
     ui.ctx().data_mut(|d| d.insert_temp(ui.layer_id().id.with("editing_companion"), id));
     let deepest = egui::containers::menu::MenuState::is_deepest_open_sub_menu(ui.ctx(), ui.layer_id().id);
     egui::containers::menu::MenuState::from_ui(ui, |state, _| {
@@ -1258,6 +1291,7 @@ pub(crate) fn editable_submenu(
     persistent: bool,
     body: impl FnOnce(&mut Ui),
 ) {
+    let p = &p.window();
     if click_only {
         if response.clicked() {
             response.request_focus();
@@ -1320,6 +1354,7 @@ const TAG_PAD: f32 = 6.0;
 /// Entry with a detail at its right end (where a landmark leads); true when
 /// clicked (the menu closes).
 pub fn item_detail(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, true, End::Keys(detail), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1330,6 +1365,7 @@ pub fn item_detail(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &s
 /// Entry with a small teal tag at its right end (a suggestion); true when
 /// clicked (the menu closes).
 pub fn item_tag(ui: &mut Ui, p: &Palette, icon: &str, label: &str, tag: &str) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, true, End::Tag(tag), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1339,6 +1375,7 @@ pub fn item_tag(ui: &mut Ui, p: &Palette, icon: &str, label: &str, tag: &str) ->
 
 /// The title of a group of entries: small capitals, muted.
 pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
+    let p = &p.window();
     if super::toolbar::commands::scanning() {
         return;
     }
@@ -1392,6 +1429,7 @@ fn track(ui: &Ui, hovered: bool) {
 
 /// Enabled entry; true when clicked (the menu closes).
 pub fn item(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
+    let p = &p.window();
     item_if(ui, p, icon, label, true)
 }
 
@@ -1399,10 +1437,12 @@ pub fn item(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
 /// its toolbar button. `menu::command(…, key).toolbar_command(id)` gives the
 /// same row a stable menu identity for interface customization.
 pub fn toolbar_command(ui: &mut Ui, p: &Palette, id: &'static str) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, None, true, End::None, "")
 }
 
 pub fn toolbar_command_keys(ui: &mut Ui, p: &Palette, id: &'static str, keys: &str) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, None, true, End::Keys(keys), "")
 }
 
@@ -1410,14 +1450,17 @@ pub fn toolbar_command_keys(ui: &mut Ui, p: &Palette, id: &'static str, keys: &s
 /// when `enabled` is false, under the menu's own `label`: the Build menu's
 /// modes do not repeat the "Build - " their buttons and the catalogue carry.
 pub fn toolbar_command_keys_if(ui: &mut Ui, p: &Palette, id: &'static str, label: &str, enabled: bool, keys: &str) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, Some(label), enabled, End::Keys(keys), "")
 }
 
 pub fn toolbar_command_check(ui: &mut Ui, p: &Palette, id: &'static str, checked: bool) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, None, true, End::Check(checked), "")
 }
 
 pub fn toolbar_command_tip(ui: &mut Ui, p: &Palette, id: &'static str, enabled: bool, tip: &str) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, None, enabled, End::None, tip)
 }
 
@@ -1446,6 +1489,7 @@ fn catalogue_row(ui: &mut Ui, p: &Palette, id: &'static str, label: Option<&str>
 
 /// Entry greyed out when `enabled` is false (Firestorm's on_enable).
 pub fn item_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, enabled, End::None, false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1456,6 +1500,7 @@ pub fn item_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool)
 /// Entry with the keys of its shortcut at the right end; true when clicked
 /// (the menu closes).
 pub fn item_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, keys: &str) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, true, End::Keys(keys), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1466,6 +1511,7 @@ pub fn item_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, keys: &str) 
 /// Entry with a tooltip (an empty `tip` shows none), greyed out when
 /// `enabled` is false; true when clicked (the menu closes).
 pub fn item_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, tip: &str) -> bool {
+    let p = &p.window();
     let resp = row(ui, p, icon, label, enabled, End::None, false);
     let clicked = resp.clicked();
     if !tip.is_empty() {
@@ -1479,11 +1525,13 @@ pub fn item_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool
 
 /// Firestorm entry Aurora does not do yet: greyed, with a tooltip.
 pub fn todo(ui: &mut Ui, p: &Palette, icon: &str, label: &str) {
+    let p = &p.window();
     row(ui, p, icon, label, false, End::None, false).on_hover_text(not_yet());
 }
 
 /// Check entry (menu_item_check); true when clicked (the menu closes).
 pub fn check(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, enabled: bool) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, enabled, End::Check(checked), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1494,6 +1542,7 @@ pub fn check(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, e
 /// Check entry with the keys of its shortcut (an empty `keys` shows none);
 /// true when clicked (the menu closes).
 pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, enabled: bool, keys: &str) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, enabled, End::CheckKeys(checked, keys), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
@@ -1505,12 +1554,11 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
 /// open, redrawn with the new state, when it turns off ("Lock interface":
 /// unlocking shows the rows the lock hid, human request, 2026-11-29).
 pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
+    let p = &p.window();
     let response = row(ui, p, icon, label, true, End::Check(checked), false);
     if checked {
         // a menu that closes on any click stays open for this row
-        let key = keep_open_id(ui.layer_id());
-        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+        keep_open_on(ui, response.rect);
     }
     let clicked = response.clicked();
     if clicked && !checked && !super::toolbar::commands::scanning() {
@@ -1522,16 +1570,19 @@ pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checke
 /// Check entry that leaves the menu open (several options in a row, like
 /// the blocked properties of a block list entry).
 pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) -> bool {
+    let p = &p.window();
     toggle_keys(ui, p, icon, label, on, "")
 }
 
 /// `toggle` with a tooltip.
 pub fn toggle_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, tip: &str) -> bool {
+    let p = &p.window();
     toggle_row(ui, p, icon, label, on, "").on_hover_text(tip).clicked()
 }
 
 /// `toggle` with the keys of its shortcut (an empty `keys` shows none).
 pub fn toggle_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> bool {
+    let p = &p.window();
     toggle_row(ui, p, icon, label, on, keys).clicked()
 }
 
@@ -1552,11 +1603,13 @@ fn toggle_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, 
 /// Entry that leaves the menu open (a step before the menu's own action,
 /// like ticking several rows at once); true when clicked and enabled.
 pub fn item_stays(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool) -> bool {
+    let p = &p.window();
     row(ui, p, icon, label, enabled, End::None, false).clicked() && enabled
 }
 
 /// [`toggle`] that can be greyed out (a choice past its limit).
 pub fn toggle_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, enabled: bool) -> bool {
+    let p = &p.window();
     let clicked = row(ui, p, icon, label, enabled, End::Check(*on), false).clicked() && enabled;
     if clicked {
         *on = !*on;
@@ -1566,12 +1619,14 @@ pub fn toggle_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut boo
 
 /// Entry opening a sub-menu on hover (▸). A disabled sub-menu does not open.
 pub fn submenu(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: impl FnOnce(&mut Ui)) {
+    let p = &p.window();
     submenu_heading(ui, p, icon, label, enabled, body);
 }
 
 /// [`submenu`] that returns its own row, for a heading that is also an
 /// action when clicked (the import menu).
 pub fn submenu_heading(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: impl FnOnce(&mut Ui)) -> egui::Response {
+    let p = &p.window();
     command_submenu(ui, p, icon, label, enabled, body)
 }
 
@@ -1583,13 +1638,14 @@ pub(crate) fn command_submenu(
     enabled: bool,
     body: impl FnOnce(&mut Ui),
 ) -> egui::Response {
+    let p = &p.window();
     command_submenu_dyn(ui, p, icon, label, enabled, &mut dyn_once(body))
 }
 
 /// `command_submenu`, one copy for every body (`widgets::dyn_body`).
 fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: &mut dyn FnMut(&mut Ui)) -> egui::Response {
     if super::toolbar::commands::scanning() {
-        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None);
+        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None, "");
         super::toolbar::commands::descend(ui, enabled, &mut *body);
         return response;
     }
@@ -1701,6 +1757,7 @@ fn sub_menu_open(ui: &Ui) -> bool {
 
 /// Entry whose icon is a color dot (the mini-map marks); true when clicked.
 pub fn swatch(ui: &mut Ui, p: &Palette, color: Color32, label: &str) -> bool {
+    let p = &p.window();
     let resp = row(ui, p, "", label, true, End::None, false);
     dot(ui, p, &resp, color);
     if resp.clicked() && !super::toolbar::commands::scanning() {
@@ -1711,6 +1768,7 @@ pub fn swatch(ui: &mut Ui, p: &Palette, color: Color32, label: &str) -> bool {
 
 /// Presence entry with a check mark, leaving the menu open; true when clicked.
 pub fn status_toggle(ui: &mut Ui, p: &Palette, shape: super::presence::Shape, color: Color32, label: &str, on: bool) -> bool {
+    let p = &p.window();
     row_lead(ui, p, Lead::Status(shape, color), label, true, End::Check(on), false).clicked()
 }
 
@@ -1760,6 +1818,7 @@ const VOICE_BUTTON: f32 = 20.0;
 /// at the right end. Dragging or clicking it leaves the menu open; the
 /// change is returned at once (applied live by the app).
 pub fn voice_volume(ui: &mut Ui, p: &Palette, v: VoiceVolume) -> Option<VoiceEdit> {
+    let p = &p.window();
     let natural = MIN_W + 40.0;
     let w = if ui.is_sizing_pass() {
         natural
@@ -1767,11 +1826,7 @@ pub fn voice_volume(ui: &mut Ui, p: &Palette, v: VoiceVolume) -> Option<VoiceEdi
         ui.available_width().max(natural)
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, VOICE_ROW_H), Sense::hover());
-    let (key, frame) = (
-        keep_open_id(ui.layer_id()),
-        ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
-    );
-    ui.ctx().data_mut(|d| d.insert_temp(key, (frame, rect)));
+    keep_open_on(ui, rect);
     if !ui.is_rect_visible(rect) {
         return None;
     }
@@ -1837,25 +1892,43 @@ pub fn voice_volume(ui: &mut Ui, p: &Palette, v: VoiceVolume) -> Option<VoiceEdi
     edit
 }
 
-/// egui temp data: where the voice row of the menu in `layer` was drawn,
-/// and in which frame.
+/// A menu that closes on any click stays open for a click on `rect`, drawn
+/// this frame: a value typed in the menu (the radar's radius, #5792).
+/// Several rows of a menu can ask it (the radius and the age alert's
+/// threshold): each is kept, the first frame's list is replaced.
+pub fn keep_open_on(ui: &Ui, rect: egui::Rect) {
+    let key = keep_open_id(ui.layer_id());
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ui.ctx().data_mut(|d| {
+        let kept = d.get_temp_mut_or_default::<(u64, Vec<egui::Rect>)>(key);
+        if kept.0 != frame {
+            *kept = (frame, Vec::new());
+        }
+        kept.1.push(rect);
+    });
+}
+
+/// egui temp data: where the rows of the menu in `layer` that keep it open
+/// (`keep_open_on`) were drawn, and in which frame.
 fn keep_open_id(layer: LayerId) -> Id {
     Id::unique("aurora_menu_keep_open").with(layer.id)
 }
 
-/// A click this frame lands on the voice row the menu `popup` drew last
-/// frame: a menu that closes on any click stays open for it.
+/// A click this frame lands on a row the menu `popup` drew last frame with
+/// `keep_open_on` (a voice row, a typed value): a menu that closes on any
+/// click stays open for it.
 pub(crate) fn clicks_kept_row(ctx: &egui::Context, popup: Id) -> bool {
     let layer = LayerId::new(egui::Order::Foreground, popup);
-    let Some((frame, rect)) = ctx.data(|d| d.get_temp::<(u64, egui::Rect)>(keep_open_id(layer))) else {
+    let Some((frame, rects)) = ctx.data(|d| d.get_temp::<(u64, Vec<egui::Rect>)>(keep_open_id(layer))) else {
         return false;
     };
     frame + 1 >= ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
-        && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| rect.contains(pos)))
+        && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|pos| rects.iter().any(|r| r.contains(pos))))
 }
 
 /// Thin line between groups of entries.
 pub fn separator(ui: &mut Ui, p: &Palette) {
+    let p = &p.window();
     if super::toolbar::commands::scanning() {
         super::toolbar::commands::information("", "", true);
         return;
@@ -1871,6 +1944,7 @@ pub fn separator(ui: &mut Ui, p: &Palette) {
 
 /// Muted line that is not an action (an avatar's complexity…).
 pub fn info(ui: &mut Ui, p: &Palette, icon: &str, text: &str) {
+    let p = &p.window();
     if super::toolbar::commands::scanning() {
         super::toolbar::commands::information(icon, text, false);
         return;
@@ -1934,6 +2008,7 @@ fn info_line(
 /// The title of a group of rows, in small capitals (the parcel's rights,
 /// the recent places of the place menu).
 pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
+    let p = &p.window();
     if !filtering() {
         heading_line(ui, p, text);
     }
@@ -2131,6 +2206,7 @@ fn hidden(ui: &mut Ui) -> egui::Response {
 /// down arrows move the selection (wrapping around) and Enter clicks it.
 /// Aurora's own: the Legacy Viewer's menus have no search.
 pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
+    let p = &p.window();
     let id = ui.layer_id().id.with("aurora_menu_search");
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let mut state = ui.data(|d| d.get_temp::<SearchState>(id)).unwrap_or_default();
@@ -2166,11 +2242,8 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
         0
     };
     state.frame = frame;
-    let (key, rect) = (keep_open_id(ui.layer_id()), field.response.rect);
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(key, (frame, rect));
-        d.insert_temp(id, state.clone());
-    });
+    keep_open_on(ui, field.response.rect);
+    ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     ui.add_space(4.0);
     let words = query_words(&state.query);
     if words.is_empty() {
