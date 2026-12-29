@@ -152,9 +152,19 @@ pub mod flags {
     /// does not carry it. It lives in `flags[2]`, not `flags[0]`, whose
     /// upper 16 bits are the HUD zoom (`set_hud_zoom` overwrites them); the
     /// binds readers mask it off (`~FLAG_SKIN` in the shaders,
-    /// `skin_products::Key`). The contact shadows leave such a face alone
+    /// `skin_products::Key`). With ray tracing such a face takes the traced
+    /// sun alone, without the contact shadow baked into the traced mask
     /// (common.wgsl `contact_skin`).
     pub const SKIN: u32 = 1 << 31;
+    /// Bit of `flags[2]` beside `SKIN`, on a skinned record showing a head
+    /// or eyes bake (a worn rigged face on the head or eyes placeholder,
+    /// or the system avatar's head, eyes or eyelashes): without ray
+    /// tracing the contact shadows leave it alone too (common.wgsl
+    /// `contact_head_skin`), like every bake face with it. Body bakes keep
+    /// their contact shadows without ray tracing, where they are real
+    /// (an arm against the chest). The binds readers mask it off with
+    /// `SKIN`.
+    pub const SKIN_HEAD: u32 = 1 << 30;
     /// Bit of flags[3], above texture animation: world and worn object
     /// geometry, excluding HUDs and the system avatar's masked body. The
     /// shadow maps also tell a rigged mesh from that body by it
@@ -4372,6 +4382,7 @@ mod tests {
         assert!(wgsl.contains(&format!("const FLAG_SKINNED: u32 = {}u;", flags::SKINNED)));
         assert!(wgsl.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
         assert!(wgsl.contains(&format!("const FLAG_SKIN: u32 = {}u;", flags::SKIN)));
+        assert!(wgsl.contains(&format!("const FLAG_SKIN_HEAD: u32 = {}u;", flags::SKIN_HEAD)));
         let mut record = DrawRecord::default();
         assert_eq!(record.anchor(), None);
         record.set_anchor(Some(371));

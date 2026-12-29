@@ -965,17 +965,20 @@ fn traced_lighting_of_a_textured_alpha_ramp_on_gpu() {
     assert!(ramp.windows(2).all(|w| (0.0..0.03).contains(&(w[1] - w[0]))));
 }
 
-/// A face showing a bake takes no contact shadow (`contact_skin`, from
-/// `FLAG_SKIN` — not every skinned face: rigged clothing with its own
-/// textures keeps the contact shadows its folds take): the shadow-map
-/// branch skips the mask, and the traced branch reads the traced sun alone
-/// from the glass's alpha instead of the mask with the contact shadow baked
-/// into its red. The casters are untouched: skin still casts.
+/// A face showing a bake takes the traced sun alone under ray tracing
+/// (`contact_skin`, from `FLAG_SKIN` — not every skinned face: rigged
+/// clothing with its own textures keeps the contact shadows its folds
+/// take), and without ray tracing only a head bake face takes none
+/// (`contact_head_skin`, from `FLAG_SKIN_HEAD`): the shadow-map branch
+/// skips the mask for it alone, so a body's real contact shadows stay.
+/// The traced branch reads the traced sun alone from the glass's alpha
+/// instead of the mask with the contact shadow baked into its red. The
+/// casters are untouched: skin still casts.
 #[test]
 fn skinned_faces_take_no_contact_shadow() {
     let common = crate::common_wgsl().replace("\r\n", "\n");
     let sun = shader_function(&common, "sun_shadow", &[]);
-    assert!(sun.contains("contact_share > 0.0 && !contact_skin"), "{sun}");
+    assert!(sun.contains("contact_share > 0.0 && !contact_head_skin"), "{sun}");
     assert!(sun.contains("contact_skin && all(p >= vec2<i32>(0))"), "{sun}");
     assert!(sun.contains("all(p < size)"), "{sun}");
     assert!(sun.contains("textureLoad(sun_glass_tex, p, 0).a"), "{sun}");
@@ -986,14 +989,20 @@ fn skinned_faces_take_no_contact_shadow() {
     let mix = sun.find("mix(layer_sun.w, traced").expect("layer mix");
     assert!(load < mix, "{sun}");
     assert!(common.contains("var<private> contact_skin: bool = false;"));
+    assert!(common.contains("var<private> contact_head_skin: bool = false;"));
     // (in `flags[2]`, outside the HUD zoom packed into `flags[0]`'s top
     // bits: there it was cleared before upload and never read)
     assert!(common.contains("const FLAG_SKIN: u32 = 2147483648u;"));
+    assert!(common.contains("const FLAG_SKIN_HEAD: u32 = 1073741824u;"));
     let object = crate::object_wgsl().replace("\r\n", "\n");
     // (both setters: the wet lobes take the sun shadow while the material
     // is evaluated, before `shade_material` sets it again)
     assert_eq!(object.matches("contact_skin = (rec.flags.z & FLAG_SKIN) != 0u;").count(), 2);
-    assert!(object.contains("skin_binds[(rec.flags.z & ~FLAG_SKIN) +"));
+    assert_eq!(
+        object.matches("contact_head_skin = (rec.flags.z & FLAG_SKIN_HEAD) != 0u;").count(),
+        2
+    );
+    assert!(object.contains("skin_binds[(rec.flags.z & ~(FLAG_SKIN | FLAG_SKIN_HEAD)) +"));
     let traced = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
     assert!(traced.contains("textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), light.y));"));
 }

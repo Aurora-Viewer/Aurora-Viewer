@@ -22,6 +22,7 @@ fn shader() -> String {
         r#"
 const FLAG_SKINNED:u32={skinned}u;
 const FLAG_SKIN:u32={skin}u;
+const FLAG_SKIN_HEAD:u32={skin_head}u;
 const FLAG_ALPHA_MASK:u32={mask}u;
 const FLAG_ALPHA_BLEND:u32={blend}u;
 const FLAG_DOUBLE_SIDED:u32={sided}u;
@@ -55,6 +56,7 @@ fn input(vertex:u32,instance:u32)->VsIn {{
 "#,
         skinned = flags::SKINNED,
         skin = flags::SKIN,
+        skin_head = flags::SKIN_HEAD,
         mask = flags::ALPHA_MASK,
         blend = flags::ALPHA_BLEND,
         sided = flags::DOUBLE_SIDED,

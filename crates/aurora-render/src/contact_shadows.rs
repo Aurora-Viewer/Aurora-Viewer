@@ -51,14 +51,17 @@
 //! (`stretch_of`), or the march would end inside the toe it meets and take it
 //! for a thin thing.
 //!
-//! What takes none: a face showing a bake (`contact_skin` in common.wgsl,
-//! `flags::SKIN` in types.rs: a system avatar part, or a worn rigged face
-//! whose base texture is a bake placeholder with a bake wearer - a mesh
-//! head or body after its bakes; rigged clothing on its own texture, an
-//! animesh face showing the placeholder as an ordinary texture, and a
-//! face whose bake a media texture replaces, still take them). At the
-//! millimetres of a face the march lays the lips' own lip-shaped band on
-//! the philtrum and the chin, which no guard covers; such a face still
+//! What takes none: with ray tracing, a face showing a bake
+//! (`contact_skin` in common.wgsl, `flags::SKIN` in types.rs: a system
+//! avatar part, or a worn rigged face whose base texture is a bake
+//! placeholder with a bake wearer - a mesh head or body after its bakes;
+//! rigged clothing on its own texture, an animesh face showing the
+//! placeholder as an ordinary texture, and a face whose bake a media
+//! texture replaces, still take them) takes the traced sun alone. Without
+//! ray tracing only a head bake face takes none (`contact_head_skin`,
+//! `flags::SKIN_HEAD`): at the millimetres of a face the march lays the
+//! lips' own lip-shaped band on the philtrum and the chin, which no guard
+//! covers, while a body's contact shadows are real. Such a face still
 //! casts (the ground under the feet), it only does not receive. And a
 //! surface turned from the light (`turned_from_light`,
 //! contact_shadows.wgsl). The march finds that surface itself in front of

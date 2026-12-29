@@ -18944,16 +18944,17 @@ What the inventory must show with these scenarios:
   instead of a body as deep as it is wide along the ray (up to 12 cm, and
   where the shadow map has some shade): a ray that
   goes under a thick caster is stopped only where it grazes its edges. A face showing a bake takes
-  none of it (a system avatar part, or a worn rigged face whose base
-  texture is a bake placeholder with a bake wearer, `flags::SKIN`): at
-  the millimetres of a face the lips cast a lip-shaped band on the
-  philtrum and the chin, which
-  no guard covers. It still casts (the ground under the feet keeps its
-  contact shadow), and under ray tracing the traced sun alone still
-  shades it. Rigged clothing on its own texture and worn rigid
-  attachments (hair, glasses) still receive it; a mesh head on its own
-  skin texture, with no bake placeholder, still takes it too, and a face
-  whose bake a media texture replaces keeps its contact shadows.
+  none of it under ray tracing (a system avatar part, or a worn rigged
+  face whose base texture is a bake placeholder with a bake wearer,
+  `flags::SKIN`), where the traced sun alone shades it; without ray
+  tracing only a head or eyes bake face takes none (`flags::SKIN_HEAD`):
+  at the millimetres of a face the lips cast a lip-shaped band on the
+  philtrum and the chin, which no guard covers, while a body's contact
+  shadows are real and stay. It still casts (the ground under the feet
+  keeps its contact shadow). Rigged clothing on its own texture and worn
+  rigid attachments (hair, glasses) still receive it; a mesh head on its
+  own skin texture, with no bake placeholder, still takes it too, and a
+  face whose bake a media texture replaces keeps its contact shadows.
   **`AURORA_CONTACT_SOFT=0`**:
   the mask reaches the shading as the pass wrote it, without the 5 × 5
   softening over each surface nor the edges that widen with the distance to
@@ -18985,8 +18986,10 @@ What the inventory must show with these scenarios:
   takes them too) with `AURORA_DEMO_TOD=2` (high sun) or `3` (low sun),
   `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS=129,134`: thin shadows appear
   where things touch or overhang closely — feet on the ground, the
-  waist over the skirt, the base of the lamp posts, the crowd's hands —
-  which the shadow map is too coarse to hold. `g_contact` of
+  waist over the skirt, the base of the lamp posts, the crowd's hands
+  (the two on a system avatar part without ray tracing; with it, bake
+  faces take the traced sun alone) — which the shadow map is too coarse
+  to hold. `g_contact` of
   `perf summary` is their GPU time, the copy of the depth and its extra
   casters included (same crowd with `AURORA_DEMO_FEET=blend`,
   2560 × 1369, RTX 4090, 120 fps cap: about 0.17 to 0.26 ms).

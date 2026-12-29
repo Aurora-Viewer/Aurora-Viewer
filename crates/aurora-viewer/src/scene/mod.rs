@@ -6065,7 +6065,8 @@ impl Scene {
             }
             // texture (with bake-on-mesh redirection); without a bake wearer
             // the placeholder stays, an ordinary texture asset
-            let skin_face = avatar::bake_slot_for(&base_tex).is_some();
+            let skin_slot = avatar::bake_slot_for(&base_tex).map(|(_, name)| name);
+            let skin_face = skin_slot.is_some();
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
@@ -6135,18 +6136,10 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
-                // (a face on a bake placeholder, with a bake wearer to fill
-                // it, is skin, head or body: the contact shadows leave it
-                // alone, common.wgsl `contact_skin`; rigged clothing on its
-                // own texture keeps them, and an animesh or HUD face showing
-                // the placeholder as an ordinary texture has no wearer and
-                // keeps them too, as does a face whose bake a media texture
-                // replaces. The marker rides the top bit of `flags[2]`,
-                // outside the HUD zoom packed into `flags[0]`, whose top bit
-                // it shared with the binds readers masked off there.)
-                if skin_face && bake_wearer.is_some() && !media_replaced {
-                    rec.flags[2] |= flags::SKIN;
-                }
+                // (the markers in `flags[2]`, outside the HUD zoom packed
+                // into `flags[0]`; `skin_contact_flags`: which faces are
+                // skin, and which of them the head)
+                rec.flags[2] |= Self::skin_contact_flags(skin_slot, bake_wearer.is_some(), media_replaced);
             }
             // texture animation: written once, evaluated by the vertex shaders
             if plant.is_none()
@@ -6376,6 +6369,23 @@ impl Scene {
     fn bake_wearer(world: &World, idx: usize, hud: bool) -> Option<(Uuid, usize)> {
         let wearer = Self::wearer_avatar(world, idx)?;
         (!hud && Self::skeleton_owner(world, idx) == Some(wearer)).then_some(wearer)
+    }
+
+    /// The contact-shadow markers of a worn rigged face: `SKIN` when it
+    /// shows a bake — its base texture is a bake placeholder (`slot`, a
+    /// `bake_slot_for` name), a bake wearer fills it, and no media texture
+    /// replaces it — plus `SKIN_HEAD` when the bake is the head's or the
+    /// eyes'. Nothing for rigged clothing on its own texture, nor for an
+    /// animesh or HUD face showing the placeholder as an ordinary texture.
+    fn skin_contact_flags(slot: Option<&str>, has_wearer: bool, media_replaced: bool) -> u32 {
+        if slot.is_none() || !has_wearer || media_replaced {
+            return 0;
+        }
+        let mut markers = flags::SKIN;
+        if matches!(slot, Some("head" | "eyes")) {
+            markers |= flags::SKIN_HEAD;
+        }
+        markers
     }
 
     /// LLVOAvatarSelf::updateAttachmentVisibility uses the root attachment's
@@ -6658,12 +6668,18 @@ impl Scene {
                 } else {
                     AVATAR_MINIMUM_ALPHA
                 };
+                // (a system part is skin: with ray tracing it takes the
+                // traced sun alone, and the head, eyes and eyelashes take
+                // no contact shadow without it either, common.wgsl
+                // `contact_skin` / `contact_head_skin`)
+                let mut skin_markers = flags::SKIN;
+                if matches!(part.name, "head" | "eyelashes" | "eye_left" | "eye_right") {
+                    skin_markers |= flags::SKIN_HEAD;
+                }
                 let mut rec = DrawRecord {
                     model: record_model,
                     params: [0.0, 0.0, 0.8, minimum_alpha],
-                    // (a system part is skin: no contact shadow on it,
-                    // common.wgsl `contact_skin`)
-                    flags: [flags::SKINNED, palette, system_binds | flags::SKIN, 0],
+                    flags: [flags::SKINNED, palette, system_binds | skin_markers, 0],
                     // the OIT tie-break: the avatar's id and the part, in a
                     // range of its own above the faces of an object
                     identity: [aurora_render::oit_tie(*o.full_id.as_bytes(), 0x8000 | pi as u32), 0, 0, 0],
@@ -10355,6 +10371,29 @@ mod tests {
             .map(|(i, _)| i)
             .expect("ground object");
         assert_eq!(Scene::bake_wearer(&w, ground, false), None);
+    }
+
+    #[test]
+    fn only_a_worn_bake_face_is_skin_and_only_the_head_is_head_skin() {
+        // no placeholder: rigged clothing on its own texture, never skin
+        assert_eq!(Scene::skin_contact_flags(None, true, false), 0);
+        // a placeholder with no wearer (an animesh, a HUD) is an ordinary
+        // texture there, and a media texture over the bake is not skin
+        assert_eq!(Scene::skin_contact_flags(Some("head"), false, false), 0);
+        assert_eq!(Scene::skin_contact_flags(Some("head"), true, true), 0);
+        assert_eq!(Scene::skin_contact_flags(Some("upper"), true, true), 0);
+        // head and eyes bakes: skin everywhere, head skin without tracing
+        for slot in ["head", "eyes"] {
+            assert_eq!(
+                Scene::skin_contact_flags(Some(slot), true, false),
+                flags::SKIN | flags::SKIN_HEAD,
+                "{slot}"
+            );
+        }
+        // body bakes: skin under ray tracing, contact shadows without it
+        for slot in ["upper", "lower", "skirt", "hair", "leftarm", "aux1"] {
+            assert_eq!(Scene::skin_contact_flags(Some(slot), true, false), flags::SKIN, "{slot}");
+        }
     }
 
     #[test]

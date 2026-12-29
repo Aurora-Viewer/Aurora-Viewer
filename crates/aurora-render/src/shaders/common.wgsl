@@ -622,9 +622,11 @@ const FLAG_LIP_SYNC: u32 = 8192u;
 // the face shows a bake (types.rs `SKIN`, a bit of flags.z on skinned
 // records, outside the HUD zoom packed into flags.x's upper bits): a
 // system avatar part, or a worn rigged face on a bake placeholder; rigged
-// clothing with its own texture does not carry it. The binds readers
-// mask it off (`flags.z & ~FLAG_SKIN`).
+// clothing with its own texture does not carry it. FLAG_SKIN_HEAD beside
+// it: the bake is the head's or the eyes'. The binds readers mask both
+// off (`flags.z & ~(FLAG_SKIN | FLAG_SKIN_HEAD)`).
 const FLAG_SKIN: u32 = 2147483648u;
+const FLAG_SKIN_HEAD: u32 = 1073741824u;
 // a skeleton's own anchor (skeleton space to world), from its first joint
 const SKELETON_ANCHOR: u32 = 208u;
 // the weights of a skeleton's live morphs, after its anchors (object.wgsl)
@@ -2542,17 +2544,20 @@ var<private> contact_share: f32 = 1.0;
 // Whether the fragment being shaded shows a bake (`FLAG_SKIN`, set in
 // object.wgsl from the record: a system avatar part, or a worn rigged face
 // on a bake placeholder with a bake wearer — a mesh head or body after
-// its bakes). Rigged
-// clothing with its own textures keeps the contact shadows its folds take.
-// Such a face takes no contact shadow of its own: at the few millimetres
-// of a face the march finds the lips, the nose and the brow in front of
-// the skin behind them and lays a full-strength lip-shaped band on the
-// philtrum and the chin (`contact_shadows.wgsl`'s `turned_from_light` and
+// its bakes), and `contact_head_skin` beside it (`FLAG_SKIN_HEAD`: the
+// bake is the head's or the eyes'). Rigged clothing with its own textures
+// keeps the contact shadows its folds take. Under ray tracing a bake face
+// takes the traced sun alone (the glass's alpha, `sun_shadow`); without
+// it only a head bake face takes none: at the few millimetres of a face
+// the march finds the lips, the nose and the brow in front of the skin
+// behind them and lays a full-strength lip-shaped band on the philtrum
+// and the chin (`contact_shadows.wgsl`'s `turned_from_light` and
 // `on_rounding` cover a surface turned from the light and the next facet
-// round a rounding, not a feature facing it). It still casts: the
-// ground under the feet keeps its contact shadow, and under ray tracing
-// the traced sun alone (the glass's alpha, `sun_shadow`) still shades it.
+// round a rounding, not a feature facing it), while a body's contact
+// shadows are real (an upper arm against the chest). It still casts: the
+// ground under the feet keeps its contact shadow.
 var<private> contact_skin: bool = false;
+var<private> contact_head_skin: bool = false;
 
 // How much of the traced sun's glass the fragment takes with its shadow
 // (`sun_shadow`): all on the surface the mask was traced for, none on a
@@ -3030,7 +3035,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     if (frame_params_z() < 0.5) {
         return s;
     }
-    if (contact_share > 0.0 && !contact_skin) {
+    if (contact_share > 0.0 && !contact_head_skin) {
         s = contact_light(s, n, frag);
     }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide
