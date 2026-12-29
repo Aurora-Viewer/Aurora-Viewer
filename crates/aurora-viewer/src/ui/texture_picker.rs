@@ -498,6 +498,12 @@ impl TexturePicker {
         Some(value)
     }
 
+    /// Close without a choice, its pipette included: what it changed is gone.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.stop_pipette(ctx);
+    }
+
     /// Escape is the picker's own: open, with no eyedropper in hand, which
     /// takes it itself. (So does a question over it, once it shows: the
     /// caller looks for a dialog on top.)
