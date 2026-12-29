@@ -3,6 +3,9 @@
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Ansariel Hiller (FS:Ansariel, group chat snooze and snooze duration per
+//     group)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -63,7 +66,7 @@ pub fn dialog(ctx: &egui::Context, p: &Palette, world: &World, st: &mut ChatUi) 
         ui.set_width(340.0);
         ui.label(RichText::new(title).size(17.0).color(p.ink));
         ui.add_space(8.0);
-        ui.label(aurora_i18n::tr!("ui-chat-snooze-prompt"));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-chat-snooze-prompt"));
         ui.add_space(4.0);
         let r = ui.add(
             egui::TextEdit::singleline(&mut prompt.text)

@@ -9,6 +9,9 @@
 //   newview/llviewerobject.h, newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2002-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background) and
+//     Ansariel Hiller (FS:Ansariel, name tag typing and distance, name tag
+//     complexity and floating text fading)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -157,16 +160,19 @@ impl NameTag {
 /// Port of LLVOAvatar::idleUpdateNameTag/updateCharacter
 /// (indra/newview/llvoavatar.cpp, originally LGPL 2.1): ten seconds by
 /// default, fading over the final second, and a fresh interval after the
-/// avatar leaves the view. Both tag styles share the clock and hit rules.
+/// avatar leaves the view. Both tag styles share the clock and hit rules,
+/// and where the tags that overlap slid to (`nameplate::declutter`).
 #[derive(Default)]
 pub struct NameTagVisibility {
     visible: HashMap<uuid::Uuid, (f64, bool)>,
     config: Option<(uuid::Uuid, bool, bool, bool, bool, u32)>,
+    declutter: super::nameplate::declutter::Declutter,
 }
 
 impl NameTagVisibility {
     pub fn clear(&mut self) {
         self.visible.clear();
+        self.declutter.clear();
     }
 
     fn begin(&mut self, settings: &crate::settings::Settings, agent: uuid::Uuid) {
@@ -270,7 +276,7 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
         if !world.rlva.hover_visible(o.full_id, true) {
             continue;
         }
-        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) {
+        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) || world.hud_put_away(idx) {
             continue;
         }
         let Some((pos, _, _)) = Scene::object_transform(world, idx, now, 0) else {
@@ -312,6 +318,9 @@ pub struct PlateFrame<'a> {
 
 /// An object's floating text, as it will be painted.
 struct ObjectText {
+    /// Its object, which frame generation follows from frame to frame
+    /// (`aurora_render::world_label_of`).
+    id: uuid::Uuid,
     distance: f32,
     /// Where it stands in the world, for the scene to hide it.
     at: Vec3,
@@ -365,6 +374,37 @@ pub fn floating_text_background(settings: &crate::settings::Settings, highlighte
     } else {
         Some(Color32::from_black_alpha(a))
     }
+}
+
+/// A name tag's block: the tag and the chat bubble under it.
+fn with_bubble(tag: egui::Rect, bubble: Option<&super::chat_bubbles::Bubble>) -> egui::Rect {
+    bubble.map_or(tag, |b| {
+        tag.union(egui::Rect::from_min_size(
+            Pos2::new(tag.center().x - b.size.x * 0.5, tag.bottom() + super::chat_bubbles::GAP),
+            b.size,
+        ))
+    })
+}
+
+/// Where the name tags that overlap slid to (`nameplate::declutter`), in
+/// the order of `items`; none moves with the setting off.
+fn declutter_offsets(
+    settings: &crate::settings::Settings,
+    state: &mut super::nameplate::declutter::Declutter,
+    proj: &Projector,
+    eye: Vec3,
+    now: f64,
+    items: &[super::nameplate::declutter::Item],
+) -> Vec<egui::Vec2> {
+    if !settings.name_tag_declutter {
+        state.clear();
+        return vec![egui::Vec2::ZERO; items.len()];
+    }
+    // shortcut: the whole window is the view, the bars over it included
+    // (Firestorm keeps its tags off the menu and status bars); take
+    // the bars out if a tag kept under one shows the need
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(proj.width, proj.height) / proj.ppp);
+    state.update(items, screen, &super::nameplate::declutter::Options::of(settings), eye, now)
 }
 
 /// What a name plate says about the avatar `o`. The states are those of
@@ -481,6 +521,220 @@ pub fn avatar_tags(immersive: bool, immersive_name_tags: bool, show_name_tags: b
     }
 }
 
+/// Where an object's floating text stands (LLHUDText): 0.6 x its height
+/// above it, pulled towards the camera by its radius.
+fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
+    let top = pos + Vec3::new(0.0, 0.0, scale.z * 0.6);
+    let radius = (scale * 0.5).length();
+    let to = top - eye;
+    if to.length() > radius + 0.3 {
+        top - to.normalize() * radius
+    } else {
+        top
+    }
+}
+
+/// Whether the object `idx` (`id`) has a label in the world at all: shown
+/// by its parcel (`parcel_object_visible`), by the snapshot's isolation, and
+/// not the animation editor's local copy. The name tags, the floating texts
+/// and the bubbles above objects all ask it.
+fn label_visible(world: &World, idx: usize, id: &uuid::Uuid) -> bool {
+    world.parcel_object_visible(idx) && crate::snapshot::isolate::object_visible(world, idx) && !world.is_local_copy(id)
+}
+
+/// How opaque a floating text is `distance` metres from the camera
+/// (LLHUDText: whole up to FSHudTextFadeDistance, then fading over
+/// FSHudTextFadeRange); a highlighted text never fades.
+fn text_fade(settings: &crate::settings::Settings, distance: f32, highlighted: bool) -> f32 {
+    let (fade_distance, fade_range) = (settings.floating_text_fade_distance, settings.floating_text_fade_range);
+    if !highlighted && distance > fade_distance {
+        (1.0 - (distance - fade_distance) / fade_range).max(0.0)
+    } else {
+        1.0
+    }
+}
+
+/// Where a speaking object's bubble goes (`object_bubble_spots`).
+#[derive(Debug)]
+struct BubbleSpot {
+    /// The speaker (`World::object_bubble_chat`).
+    id: uuid::Uuid,
+    /// The prim whose text anchor the bubble stands on: the speaker's, or
+    /// its root's. Several speakers of a linkset can share one.
+    anchor: usize,
+    /// When the speaker's newest line was said.
+    newest: Instant,
+    /// Where that prim's floating text stands (`text_anchor`), the foot.
+    at: Vec3,
+    distance: f32,
+    /// The floating text `draw` paints there, which the bubble rises over.
+    text: Option<String>,
+    /// That text is hover-highlighted: `draw` paints it in front of the
+    /// scene, and the bubble goes with it.
+    highlighted: bool,
+}
+
+/// How far each bubble on one anchor rises over the one under it: the
+/// newest speaker's against the text (or the anchor), the others stacked
+/// above it, newer under older, as the lines of one bubble read. `spots`:
+/// (anchor, newest line, bubble height); the result is in the same order.
+fn stacked_lifts(spots: &[(usize, Instant, f32)]) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..spots.len()).collect();
+    order.sort_by(|&a, &b| spots[a].0.cmp(&spots[b].0).then(spots[b].1.cmp(&spots[a].1)));
+    let mut lifts = vec![0.0; spots.len()];
+    let mut under: Option<(usize, f32)> = None;
+    for k in order {
+        let (anchor, _, height) = spots[k];
+        let lift = match under {
+            Some((a, top)) if a == anchor => top,
+            _ => 0.0,
+        };
+        lifts[k] = lift;
+        under = Some((anchor, lift + height + super::chat_bubbles::GAP));
+    }
+    lifts
+}
+
+/// The objects with a bubble to show, and where (`object_bubbles`). A child
+/// prim without a visible text of its own speaks from under its root's when
+/// the root has one (the vendor's script in a child, the text on the root:
+/// as `text_highlighted` takes them together), at any distance so that the
+/// bubble does not jump when that text fades out; else from its own place.
+/// `show_own`: our own attachments too; `hovered`: the object under the
+/// pointer, whose linkset's text `draw` highlights at any distance.
+fn object_bubble_spots(
+    world: &World,
+    eye: Vec3,
+    settings: &crate::settings::Settings,
+    show_own: bool,
+    hovered: Option<usize>,
+    now: Instant,
+) -> Vec<BubbleSpot> {
+    let objects = &world.objects;
+    let highlight_root = hovered
+        .filter(|_| settings.floating_text_hover_highlight)
+        .map(|idx| objects.linkset_root(idx));
+    // a text `draw` paints (it skips one of alpha 0 and RLVa's hidden ones)
+    let has_text =
+        |o: &crate::world::objects::Object| !o.text.is_empty() && o.text_color[3] != 0 && world.rlva.hover_visible(o.full_id, false);
+    let mut spots = Vec::new();
+    for id in world.object_bubble_chat.speakers(now) {
+        let Some(idx) = objects.index_of_uuid(&id) else {
+            continue;
+        };
+        let Some(o) = objects.get(idx) else {
+            continue;
+        };
+        if !label_visible(world, idx, &id) {
+            continue;
+        }
+        let root = objects.linkset_root(idx);
+        let ours = objects
+            .get(root)
+            .and_then(|r| objects.parent_of(r))
+            .and_then(|a| objects.get(a))
+            .is_some_and(|a| a.is_avatar() && a.full_id == world.agent_id);
+        if ours && !show_own {
+            continue;
+        }
+        let text_idx = match objects.get(root) {
+            Some(r) if root != idx && !has_text(o) && has_text(r) => root,
+            _ => idx,
+        };
+        let Some(t) = objects.get(text_idx) else {
+            continue;
+        };
+        let Some((pos, _, hud)) = Scene::object_transform(world, text_idx, now, 0) else {
+            continue;
+        };
+        if hud {
+            continue;
+        }
+        let at = text_anchor(pos, t.scale, eye);
+        let distance = at.distance(eye);
+        // over the floating text while `draw` paints it: highlighted, or
+        // not yet too faint for `floating_text::paint` (alpha under 3)
+        let highlighted = highlight_root.is_some_and(|r| text_highlighted(world, text_idx, r));
+        let shown = has_text(t) && (highlighted || f32::from(t.text_color[3]) * text_fade(settings, distance, false) >= 3.0);
+        let Some(newest) = world.object_bubble_chat.lines(&id, now).last().map(|(l, _)| l.said) else {
+            continue;
+        };
+        spots.push(BubbleSpot {
+            id,
+            anchor: text_idx,
+            newest,
+            at,
+            distance,
+            text: shown.then(|| hover_text(world, t.full_id, false, &t.text)),
+            highlighted: shown && highlighted,
+        });
+    }
+    spots
+}
+
+/// The chat bubbles above the objects that speak (Preferences › Chat,
+/// `object_chat_bubbles`, off; `chat_bubbles::object_layout`), an Aurora
+/// option: where the object's floating text stands, above that text while
+/// it shows, far first (`object_bubble_spots`). `plate`: in glass, as under
+/// the name plates; else the classic tags' flat card. Painted before
+/// `draw`, so that the name tags and the floating texts stay over them; the
+/// scene hides what it has in front of them, as it does a name tag.
+#[allow(clippy::too_many_arguments)]
+pub fn object_bubbles(
+    ctx: &egui::Context,
+    p: &Palette,
+    world: &World,
+    proj: &Projector,
+    eye: Vec3,
+    settings: &crate::settings::Settings,
+    show_own: bool,
+    hovered: Option<usize>,
+    plate: bool,
+) {
+    let now = Instant::now();
+    let painter = world_painter(ctx);
+    let mut laid = Vec::new();
+    for spot in object_bubble_spots(world, eye, settings, show_own, hovered, now) {
+        let Some(bubble) = super::chat_bubbles::object_layout(&painter, p, world, &world.object_bubble_chat, now, spot.id, spot.distance)
+        else {
+            continue;
+        };
+        let Some((sp, _)) = proj.project(spot.at) else {
+            continue;
+        };
+        let text = spot.text.as_ref().map_or(0.0, |t| {
+            super::floating_text::height(ctx, t.clone(), super::floating_text::WORLD_SIZE)
+        });
+        laid.push((spot, Pos2::new(sp.x, sp.y - text - super::chat_bubbles::GAP), bubble));
+    }
+    if laid.is_empty() {
+        return;
+    }
+    // speakers of one linkset on one anchor: stacked, not on top of each other
+    let lifts = stacked_lifts(&laid.iter().map(|(s, _, b)| (s.anchor, s.newest, b.size.y)).collect::<Vec<_>>());
+    let mut bubbles: Vec<_> = laid
+        .into_iter()
+        .zip(lifts)
+        .map(|((spot, foot, bubble), lift)| {
+            let top = Pos2::new(foot.x, foot.y - lift - bubble.size.y);
+            (spot.highlighted, spot.distance, spot.at, spot.id, top, bubble)
+        })
+        .collect();
+    // far first; those over a highlighted text last, in front of the scene
+    // as that text is (`draw`: no depth test while highlighted)
+    bubbles.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    let now_s = ctx.input(|i| i.time);
+    for (highlighted, _, at, speaker, top, bubble) in &bubbles {
+        if *highlighted {
+            aurora_render::world_label_at(ctx, None);
+        } else {
+            aurora_render::world_label_of(ctx, *at, &("object bubble", speaker));
+        }
+        super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
+    }
+    aurora_render::world_label_at(ctx, None);
+}
+
 /// `voice`: avatars in voice chat (level, speaking); absence means no voice.
 /// `plates`: the avatars get name plates instead of the classic tags.
 /// Each name tag and floating text is painted after the mark of where it
@@ -544,8 +798,10 @@ pub fn draw(
     // only the avatars and the objects with a text: a shop has thousands of
     // objects for a few dozen of these
     for (idx, o) in world.objects.avatars().chain(world.objects.texted()) {
+        // (AURORA_PROFILE: the avatars' turns and the texts' apart)
+        let _scope = crate::frame_profile::Scope::new(if o.is_avatar() { "tags_avatars" } else { "tags_texts" });
         // the animation editor's mirror of us has no name tag
-        if !world.parcel_object_visible(idx) || !crate::snapshot::isolate::object_visible(world, idx) || world.is_local_copy(&o.full_id) {
+        if !label_visible(world, idx, &o.full_id) || scene.hides_loading_label(world, idx) {
             continue;
         }
         if !o.is_avatar() && !world.rlva.hover_visible(o.full_id, scene.gpu.get(idx).is_some_and(|g| g.hud)) {
@@ -789,23 +1045,12 @@ pub fn draw(
                 continue;
             }
             let highlighted = highlight_root.is_some_and(|root| text_highlighted(world, idx, root));
-            let top = pos + Vec3::new(0.0, 0.0, o.scale.z * 0.6);
-            let radius = (o.scale * 0.5).length();
-            let to = top - eye;
-            let anchor = if to.length() > radius + 0.3 {
-                top - to.normalize() * radius
-            } else {
-                top
-            };
+            let anchor = text_anchor(pos, o.scale, eye);
             let d = anchor.distance(eye);
             if !highlighted && d > fade_distance + fade_range {
                 continue;
             }
-            let fade = if !highlighted && d > fade_distance {
-                (1.0 - (d - fade_distance) / fade_range).max(0.0)
-            } else {
-                1.0
-            };
+            let fade = text_fade(settings, d, highlighted);
             let Some((sp, _)) = proj.project(anchor) else {
                 continue;
             };
@@ -813,6 +1058,7 @@ pub fn draw(
             let alpha = if highlighted { 255.0 } else { c[3] as f32 * fade };
             let background = floating_text_background(settings, highlighted, fade, c).filter(|_| !worn(world, idx));
             texts.push(ObjectText {
+                id: o.full_id,
                 distance: d,
                 at: anchor,
                 screen: sp,
@@ -824,6 +1070,7 @@ pub fn draw(
         }
     }
     visibility.finish();
+    let mut ts = Instant::now();
     // the filtered texts of the objects gone are forgotten
     let cached = world.rlva.hover_texts.count();
     if cached > 256 && cached > 2 * world.objects.texted().count() {
@@ -834,33 +1081,73 @@ pub fn draw(
     texts.sort_by(|a, b| b.distance.total_cmp(&a.distance));
     let (highlighted, texts): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| t.highlighted);
     for t in texts {
-        aurora_render::world_label_at(ctx, Some(t.at));
-        super::floating_text::paint(&painter, t.text, t.screen, 12.0, t.color, 1.0, t.background);
+        aurora_render::world_label_of(ctx, t.at, &("floating text", t.id));
+        super::floating_text::paint(
+            &painter,
+            t.text,
+            t.screen,
+            super::floating_text::WORLD_SIZE,
+            t.color,
+            1.0,
+            t.background,
+        );
     }
+    ts = crate::frame_profile::step("tags_texts_paint", ts);
     // the classic tag is a small card of the theme
     let tag_radius = ctx.global_style().visuals.window_corner_radius;
     // far first so near tags draw on top
     tags.sort_by(|a, b| b.0.total_cmp(&a.0));
     let opacity = bubbles.as_ref().map_or(0.0, |b| b.opacity);
-    for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble) in tags {
-        // the scene hides what it has in front of this point
-        aurora_render::world_label_at(ctx, Some(at));
-        let fade = (1.0 - (d - 40.0) / 24.0).clamp(0.35, 1.0) * alpha;
-        let mut y = sp.y;
-        // measure
-        let galleys: Vec<_> = lines
-            .iter()
-            .map(|(t, c, s)| super::bidi::no_wrap(painter.ctx(), t.clone(), FontId::proportional(*s), c.gamma_multiply(fade)))
-            .collect();
+    // measured before any is drawn: the ones that overlap slide apart
+    let measured: Vec<(f32, Vec<_>)> = tags
+        .iter()
+        .map(|(d, _, lines, .., alpha, _)| {
+            let fade = (1.0 - (d - 40.0) / 24.0).clamp(0.35, 1.0) * alpha;
+            let galleys = lines
+                .iter()
+                .map(|(t, c, s)| super::bidi::no_wrap(painter.ctx(), t.clone(), FontId::proportional(*s), c.gamma_multiply(fade)))
+                .collect();
+            (fade, galleys)
+        })
+        .collect();
+    let classic_rect = |sp: Pos2, galleys: &[std::sync::Arc<egui::Galley>]| {
         let total_h: f32 = galleys.iter().map(|g| g.size().y).sum();
         let max_w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
-        y -= total_h;
+        let w = max_w + 12.0 + super::voice_tag::TAG_EXTRA_WIDTH;
+        egui::Rect::from_min_size(Pos2::new(sp.x - w * 0.5, sp.y - total_h - 3.0), egui::vec2(w, total_h + 6.0))
+    };
+    // (with the plates, every avatar has one and these are empty)
+    let offsets = if plates.is_none() {
+        let items: Vec<_> = tags
+            .iter()
+            .zip(&measured)
+            .map(|(t, (_, galleys))| {
+                let tag = classic_rect(t.1, galleys);
+                super::nameplate::declutter::Item {
+                    id: t.5.unwrap_or_default(),
+                    rect: with_bubble(tag, t.8.as_ref()),
+                    height: tag.height(),
+                }
+            })
+            .collect();
+        declutter_offsets(settings, &mut visibility.declutter, proj, eye, now_s, &items)
+    } else {
+        Vec::new()
+    };
+    for (i, ((_, sp, _, in_voice, progress, avatar, at, _, bubble), (fade, galleys))) in tags.into_iter().zip(measured).enumerate() {
+        // the scene hides what it has in front of this point; frame
+        // generation follows the avatar's tag from frame to frame
+        match avatar {
+            Some(id) => aurora_render::world_label_of(ctx, at, &("name tag", id)),
+            None => aurora_render::world_label_at(ctx, Some(at)),
+        }
+        let sp = sp + offsets.get(i).copied().unwrap_or_default();
+        let r = classic_rect(sp, &galleys);
+        let mut y = r.top() + 3.0;
         let visualizer = audio.world_voice_visualizer(avatar == Some(world.agent_id), world.calls.active.is_some(), false);
         let no_voice = visualizer && in_voice.is_none();
         let voice_w = if no_voice { super::voice_tag::ICON_WIDTH } else { 0.0 };
         let text_x = sp.x + voice_w * 0.5;
-        let w = max_w + 12.0 + super::voice_tag::TAG_EXTRA_WIDTH;
-        let r = egui::Rect::from_min_size(Pos2::new(sp.x - w * 0.5, y - 3.0), egui::vec2(w, total_h + 6.0));
         if let Some(id) = avatar {
             name_tags.push(NameTag::new(id, r, at, proj));
         }
@@ -920,8 +1207,36 @@ pub fn draw(
             y += h;
         }
     }
+    ts = crate::frame_profile::step("tags_classic_paint", ts);
     if let Some(plates) = plates {
         plate_tags.sort_by(|a, b| b.distance.total_cmp(&a.distance));
+        // a plate's size is known once drawn: the plates of the last frame
+        // slide apart, a new one joins them once it has been drawn at rest
+        let (index, items): (Vec<usize>, Vec<_>) = plate_tags
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                // laid out as `paint::plate` does: centred on the anchor,
+                // above it; its size at rest (rounded to whole pixels as
+                // drawn, the rectangle would feed back into the push)
+                let size = plates.steady_size(t.id)?;
+                let plate = egui::Rect::from_min_size(t.anchor - egui::vec2(size.x * 0.5, size.y), size);
+                Some((
+                    i,
+                    super::nameplate::declutter::Item {
+                        id: t.id,
+                        rect: with_bubble(plate, plate_bubbles.get(&t.id)),
+                        height: plate.height(),
+                    },
+                ))
+            })
+            .unzip();
+        for (i, offset) in index
+            .into_iter()
+            .zip(declutter_offsets(settings, &mut visibility.declutter, proj, eye, now_s, &items))
+        {
+            plate_tags[i].anchor += offset;
+        }
         let fades: HashMap<uuid::Uuid, f32> = if plate_bubbles.is_empty() {
             HashMap::new()
         } else {
@@ -940,13 +1255,24 @@ pub fn draw(
             })
         });
     }
+    crate::frame_profile::step("tags_plates_paint", ts);
     // what else is painted for the world (the tracking beacon) stands nowhere
     aurora_render::world_label_at(ctx, None);
     // the highlighted text, in front of the scene too (LLHUDText::render:
-    // no depth test while highlighted)
+    // no depth test while highlighted), timed with the other floating texts
+    let highlighted_paint = crate::frame_profile::Scope::new("tags_texts_paint");
     for t in highlighted {
-        super::floating_text::paint(&painter, t.text, t.screen, 12.0, t.color, 1.0, t.background);
+        super::floating_text::paint(
+            &painter,
+            t.text,
+            t.screen,
+            super::floating_text::WORLD_SIZE,
+            t.color,
+            1.0,
+            t.background,
+        );
     }
+    drop(highlighted_paint);
     voice_tags.prune(now_s);
     name_tags
 }
@@ -1419,8 +1745,11 @@ mod tests {
                 output.textures_delta.clear();
                 hits.into_iter().map(|tag| (tag.id, tag.rect)).collect::<HashMap<_, _>>()
             };
+            // the tags measured where their avatars put them: none slides
+            // away from the others (`nameplate::declutter`)
             let mut settings = crate::settings::Settings {
                 name_tag_distance: 128.0,
+                name_tag_declutter: false,
                 ..Default::default()
             };
             let all = frame(&settings, None, 0.0);
@@ -1453,6 +1782,7 @@ mod tests {
             settings = crate::settings::Settings {
                 name_tag_distance: 1.0,
                 temporary_name_tags: true,
+                name_tag_declutter: false,
                 ..Default::default()
             };
             let shown: HashSet<_> = frame(&settings, Some(&chat), 30.0).into_keys().collect();
@@ -1604,3 +1934,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hud/privacy_tests.rs"]
 mod privacy_tests;
+
+#[cfg(test)]
+#[path = "hud/object_bubble_tests.rs"]
+mod object_bubble_tests;

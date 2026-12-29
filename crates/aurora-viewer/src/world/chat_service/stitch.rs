@@ -132,7 +132,8 @@ impl Scan<'_> {
 }
 
 /// A service row as a history message (serviceMessage): shown at its SLT
-/// time with the date, its id kept for the dedup.
+/// time with the date, its id kept for the dedup, and its dialog for how
+/// it reads (`super::offers`, an Aurora addition: #4891).
 pub fn service_message(row: &HistoryRow) -> HistoryMessage {
     // static_cast<U32> of the seconds: whole seconds, never negative
     let secs = created_at_seconds(&row.created_at).unwrap_or(0.0).max(0.0) as u32;
@@ -146,6 +147,7 @@ pub fn service_message(row: &HistoryRow) -> HistoryMessage {
         timestamp: Some(secs as i32),
         is_history: true,
         msg_id: Some(row.msg_id.clone()),
+        dialog: Some(row.dialog),
         ..HistoryMessage::default()
     }
 }
@@ -259,6 +261,9 @@ pub fn read_stitched(
         if scan.state == ArchiveState::Valid {
             oldest_epoch = scan.oldest.map(|k| k.ticks.saturating_sub(UUID_EPOCH) as f64 / 10_000_000.0);
             archive_rows = scan.display_rows;
+            // RLVa's busy replies an archive kept before #5246 (masks.rs);
+            // the preview never holds one
+            archive_rows.retain(|row| !super::masks::rlva_reply(row, agent));
         }
     }
     let legacy = match family {

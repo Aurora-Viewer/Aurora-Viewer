@@ -11,6 +11,9 @@
 //   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, legacy baking kept for
+//     OpenSim), Nicky Dasmijn (the bake uploader) and Beq Janus (FS:Beq,
+//     bakes on mesh on OpenSim)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -26,9 +29,95 @@
 //! llwearabledata.cpp; all originally LGPL 2.1). OpenSim takes them in
 //! UploadBakedTextureModule.cs and AvatarFactoryModule.cs.
 
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use glam::Vec3;
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::{Uuid, uuid};
+
+/// The same check when the viewer prepares a bake and when the session
+/// dispatches it. A neighbour can still lack the inventory capabilities.
+pub fn supported(caps: &std::collections::HashMap<String, String>) -> bool {
+    caps.contains_key("UploadBakedTexture")
+        && caps.contains_key("FetchInventoryDescendents2")
+        && !caps.contains_key("UpdateAvatarAppearance")
+}
+
+/// A handle alone can name two simulators on different grids. Keep a
+/// local identity for each turn as main on a given circuit and seed.
+/// Capability refreshes preserve it. This value never goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Destination {
+    pub handle: crate::RegionHandle,
+    activation: Uuid,
+}
+
+impl Destination {
+    pub fn new(handle: crate::RegionHandle) -> Self {
+        Self {
+            handle,
+            activation: Uuid::new_v4(),
+        }
+    }
+}
+
+/// The viewer alone owns the round. Dropping it revokes even permits
+/// already held by the network thread.
+pub struct Round(Arc<Permit>);
+
+#[derive(Debug)]
+pub struct Permit {
+    destination: Destination,
+    active: parking_lot::Mutex<bool>,
+}
+
+impl Round {
+    pub fn new(destination: Destination) -> Self {
+        Self(Arc::new(Permit {
+            destination,
+            active: parking_lot::Mutex::new(true),
+        }))
+    }
+
+    pub fn destination(&self) -> Destination {
+        self.0.destination
+    }
+
+    pub fn permit(&self) -> Arc<Permit> {
+        self.0.clone()
+    }
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        *self.0.active.lock() = false;
+    }
+}
+
+impl Permit {
+    pub fn destination(&self) -> Option<Destination> {
+        (*self.active.lock()).then_some(self.destination)
+    }
+
+    /// Serialize only the nonblocking write with cancellation. Never
+    /// hold this lock while encoding, waiting for an ACK or doing HTTP.
+    pub(crate) fn write(&self, send: impl FnOnce() -> bool) -> Option<bool> {
+        let active = self.active.lock();
+        active.then(send)
+    }
+}
+
+/// Local outcome of AgentSetAppearance. A successful socket write does
+/// not imply that the simulator has acknowledged or applied the outfit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    Sent,
+    /// The round or destination changed. Recheck the region's cache.
+    Stale,
+    /// No write succeeded. The current region's completed faces still apply.
+    Unsent,
+}
 
 /// One bake: its texture-entry face, the id mixed into its cache key, and
 /// the wearable types (`Wearable::kind`) it is made of, in hashing order
@@ -197,24 +286,33 @@ pub fn agent_cached_texture(agent: Uuid, session: Uuid, serial: i32, keys: &[(Uu
 
 /// Largest bake OpenSim takes (UploadBakedTextureModule.cs).
 const MAX_UPLOAD: usize = 6_000_000;
+/// A retry waits for outstanding faces. Bound each step as the Second Life
+/// viewer does in LLViewerAssetUpload::AssetInventoryUploadCoproc
+/// (indra/newview/llviewerassetupload.cpp).
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Upload one bake (LLViewerAssetUpload, the `UploadBakedTexture`
 /// capability): ask for an uploader, then send it the JPEG 2000 bytes. The
 /// answer names the new texture.
-pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<Uuid, String> {
+pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>, permit: &Permit) -> Result<Uuid, String> {
     if j2c.is_empty() || j2c.len() > MAX_UPLOAD {
         return Err(aurora_i18n::tr!("local-bakes-the-bake-is-too-large").into());
     }
     let failed = || aurora_i18n::tr!("local-bakes-the-bake-could-not-be-uploaded").to_string();
-    let reply = crate::caps::post_llsd(http, cap, &llsd_map! { "item_id" => Uuid::nil() })
+    let body = llsd_map! { "item_id" => Uuid::nil() };
+    if permit.destination().is_none() {
+        return Err(failed());
+    }
+    let reply = crate::caps::send_cap_body(http.post(cap).timeout(UPLOAD_TIMEOUT), &body)
         .await
         .map_err(|_| failed())?;
     let uploader = reply["uploader"].as_str().to_owned();
-    if uploader.is_empty() {
+    if uploader.is_empty() || permit.destination().is_none() {
         return Err(failed());
     }
     let response = http
         .post(&uploader)
+        .timeout(UPLOAD_TIMEOUT)
         .header("Content-Type", "image/x-j2c")
         .body(j2c)
         .send()
@@ -223,7 +321,7 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
     if !response.status().is_success() {
         return Err(failed());
     }
-    let bytes = response.bytes().await.map_err(|_| failed())?;
+    let bytes = http_body::read(response, http_body::SMALL_REPLY).await.map_err(|_| failed())?;
     let done: Llsd = aurora_llsd::from_xml(&bytes).map_err(|_| failed())?;
     let id = done["new_asset"].as_uuid();
     if done["state"].as_str() != "complete" || id.is_nil() {
@@ -235,6 +333,36 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_query_serializes_cancellation_with_each_attempt_until_written() {
+        use crate::circuit::{Circuit, rewind};
+        use crate::circuit_socket::DatagramOut;
+        use crate::stats::NetStats;
+
+        struct Socket<'a>(&'a Permit, bool);
+        impl DatagramOut for Socket<'_> {
+            fn try_send_to(&self, bytes: &[u8], _: std::net::SocketAddr) -> std::io::Result<usize> {
+                assert!(self.0.active.try_lock().is_none(), "cancellation must wait for this write");
+                if self.1 {
+                    Ok(bytes.len())
+                } else {
+                    Err(std::io::ErrorKind::WouldBlock.into())
+                }
+            }
+        }
+        let mut circuit = Circuit::new("127.0.0.1:9".parse().unwrap());
+        let stats = NetStats::default();
+        let round = Round::new(Destination::new(1));
+        let permit = round.permit();
+        let msg = aurora_msg::msgs::AgentCachedTexture::default();
+        circuit.send_bake(&Socket(&permit, false), &stats, &msg, permit.clone(), None);
+        rewind(&mut circuit, Duration::from_secs(6));
+        circuit.tick_with_bakes(&Socket(&permit, true), &stats, |_| true);
+        assert_eq!(stats.packets_out.load(std::sync::atomic::Ordering::Relaxed), 1);
+        drop(round);
+        assert!(permit.destination().is_none());
+    }
 
     #[test]
     fn the_cache_key_is_the_legacy_viewers() {
@@ -297,6 +425,11 @@ mod tests {
         );
     }
 
+    async fn upload_bake(cap: &str, bytes: Vec<u8>) -> Result<Uuid, String> {
+        let round = Round::new(Destination::new(1));
+        upload(&crate::test_http_client(), cap, bytes, &round.permit()).await
+    }
+
     #[tokio::test]
     async fn a_bake_goes_up_through_its_uploader() {
         let asset = Uuid::from_u128(42);
@@ -310,7 +443,7 @@ mod tests {
             llsd_map! { "uploader" => format!("{uploader}/up"), "state" => "upload" },
         )])
         .await;
-        let id = upload(&crate::test_http_client(), &cap, vec![1, 2, 3]).await;
+        let id = upload_bake(&cap, vec![1, 2, 3]).await;
         assert_eq!(id, Ok(asset));
         let asked = asked.await.expect("cap server");
         assert_eq!(asked[0].1["item_id"].as_uuid(), Uuid::nil());
@@ -320,13 +453,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_bake_during_the_capability_request_skips_the_image_post() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uploader = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", cap.local_addr().unwrap());
+        let round = Round::new(Destination::new(1));
+        let permit = round.permit();
+        let task = tokio::spawn(async move { upload(&crate::test_http_client(), &url, vec![1], &permit).await });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), cap.accept()).await.unwrap().unwrap();
+        let mut bytes = [0; 4096];
+        assert!(socket.read(&mut bytes).await.unwrap() > 0);
+        drop(round);
+        let url = format!("http://{}", uploader.local_addr().unwrap());
+        let body = aurora_llsd::to_xml(&llsd_map! { "uploader" => url });
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        crate::test_http::finish(socket);
+        tokio::select! {
+            _ = uploader.accept() => panic!("a cancelled bake sent the image"),
+            result = task => assert!(result.unwrap().is_err()),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("upload did not stop"),
+        }
+    }
+
+    #[tokio::test]
+    async fn either_step_of_a_stalled_bake_upload_times_out() {
+        for stall_uploader in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let cap = if stall_uploader {
+                crate::outfits::tests::server(vec![(200, llsd_map! { "uploader" => url })]).await.0
+            } else {
+                url
+            };
+            let task = tokio::spawn(async move { upload_bake(&cap, vec![1]).await });
+            // Let the loopback connection open before switching to virtual time.
+            let (_socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(59)).await;
+            tokio::task::yield_now().await;
+            assert!(!task.is_finished(), "upload timed out early");
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let result = tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .expect("upload still pending");
+            assert!(result.unwrap().is_err());
+            tokio::time::resume();
+        }
+    }
+
+    #[tokio::test]
     async fn an_upload_the_server_does_not_complete_fails() {
         let (uploader, _sent) = crate::outfits::tests::server(vec![(200, llsd_map! { "state" => "error" })]).await;
         let (cap, _asked) = crate::outfits::tests::server(vec![(200, llsd_map! { "uploader" => uploader })]).await;
-        assert!(upload(&crate::test_http_client(), &cap, vec![1]).await.is_err());
-        assert!(
-            upload(&crate::test_http_client(), &cap, Vec::new()).await.is_err(),
-            "an empty bake is refused"
-        );
+        assert!(upload_bake(&cap, vec![1]).await.is_err());
+        assert!(upload_bake(&cap, Vec::new()).await.is_err(), "an empty bake is refused");
     }
 }

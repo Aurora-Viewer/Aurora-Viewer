@@ -310,3 +310,153 @@ fn dropped_scripts_send_the_active_group_without_replacing_the_items_permission_
         }
     }
 }
+
+/// The linkset of `root` worn by `wearer` on the attachment point `point`.
+fn wear(w: &mut World, root: usize, wearer: Uuid, point: u8) {
+    let wearer = w.objects.index_of_uuid(&wearer).unwrap();
+    let parent = w.objects.get(wearer).unwrap().key.local_id;
+    let o = w.objects.get_mut(root).unwrap();
+    o.parent_id = parent;
+    o.state = point.rotate_left(4);
+}
+
+/// LLToolDragAndDrop::pick: a HUD of ours is an object, any other attachment
+/// stands for its wearer.
+#[test]
+fn our_hud_takes_contents_like_a_world_object_and_other_attachments_do_not() {
+    let (mut w, root, child) = world();
+    let (agent, root_id, child_id) = (
+        w.agent_id,
+        w.objects.get(root).unwrap().key.local_id,
+        w.objects.get(child).unwrap().key.local_id,
+    );
+    for point in 31..=38 {
+        wear(&mut w, root, agent, point);
+        assert!(own_hud(&w, root) && own_hud(&w, child), "point {point}");
+    }
+    // Scripts and notecards into the root, without Ctrl too.
+    let drops = plan(&w, &[id(NOTECARD), id(SCRIPT)], child, false, Target::World).unwrap();
+    assert_eq!(sent(&drops), vec![(root_id, id(NOTECARD), None), (root_id, id(SCRIPT), Some(true))]);
+    // An object into the prim under the pointer, with Ctrl only.
+    assert_eq!(plan(&w, &[id(OBJECT)], child, false, Target::World).err(), Some("rez-hold-ctrl"));
+    let drops = plan(&w, &[id(OBJECT), id(SCRIPT)], child, true, Target::World).unwrap();
+    assert_eq!(sent(&drops), vec![(child_id, id(OBJECT), None), (root_id, id(SCRIPT), Some(false))]);
+    // dad3dUpdateInventoryCategory refuses every attachment.
+    assert_eq!(
+        plan(&w, &[id(FOLDER)], child, true, Target::World).err(),
+        Some("rez-contents-denied")
+    );
+    let notecard = w.inventory.items[&id(NOTECARD)].clone();
+    assert!(contents_allowed(&w, child, &notecard).is_ok());
+    // Never a support to rez on.
+    assert_eq!(surface_allowed(&w, child), Err("rez-no-surface"));
+    assert_eq!(target_allowed(&w, child, &notecard, true), Err("rez-no-surface"));
+
+    let other = w
+        .objects
+        .iter()
+        .find(|(_, o)| o.is_avatar() && o.full_id != agent)
+        .unwrap()
+        .1
+        .full_id;
+    for (wearer, point) in [(agent, 1), (agent, 30), (agent, 39), (other, 1), (other, 31)] {
+        wear(&mut w, root, wearer, point);
+        assert!(!own_hud(&w, root) && !own_hud(&w, child), "point {point}");
+        assert_eq!(
+            plan(&w, &[id(NOTECARD)], child, true, Target::World).err(),
+            Some("rez-no-surface"),
+            "point {point}"
+        );
+        assert_eq!(contents_allowed(&w, child, &notecard), Err("rez-no-surface"), "point {point}");
+    }
+    // On the ground: `target_allowed` with Ctrl, as before.
+    w.objects.get_mut(root).unwrap().parent_id = 0;
+    assert!(!own_hud(&w, root));
+    assert_eq!(contents_allowed(&w, child, &notecard), target_allowed(&w, child, &notecard, true));
+    let avatar = w.objects.index_of_uuid(&agent).unwrap();
+    assert!(!own_hud(&w, avatar));
+    assert_eq!(contents_allowed(&w, avatar, &notecard), Err("rez-no-surface"));
+}
+
+/// willObjectAcceptInventory on a worn object: unrestricted base rights
+/// besides the rules of any drop.
+#[test]
+fn our_hud_keeps_the_rights_of_a_worn_object() {
+    let (mut w, root, _) = world();
+    let agent = w.agent_id;
+    wear(&mut w, root, agent, 35);
+    let full = UNRESTRICTED;
+    let resident = id(0xb7);
+    let library = w.inventory.lib_owner;
+    // owner, group-owned, base, owner and everyone rights, the answer
+    let cases = [
+        (agent, false, full, full, 0, Ok(())),
+        (agent, false, full, full & !rules::COPY, 0, Ok(())),
+        (agent, false, full, full & !rules::TRANSFER, 0, Ok(())),
+        (
+            agent,
+            false,
+            full & !rules::COPY,
+            full & !rules::COPY,
+            0,
+            Err("rez-contents-denied"),
+        ),
+        (
+            agent,
+            false,
+            full & !rules::TRANSFER,
+            full & !rules::TRANSFER,
+            0,
+            Err("rez-contents-denied"),
+        ),
+        (
+            agent,
+            false,
+            full & !rules::MODIFY,
+            full & !rules::MODIFY,
+            0,
+            Err("rez-contents-denied"),
+        ),
+        (id(0x6a), true, full, full, 0, Err("rez-transfer-denied")),
+        (id(0x6a), true, full, 0, rules::TRANSFER, Ok(())),
+        (resident, false, full, full, 0, Err("rez-transfer-denied")),
+        (resident, false, full, 0, rules::TRANSFER, Ok(())),
+        (resident, false, rules::TRANSFER, 0, rules::TRANSFER, Err("rez-contents-denied")),
+        (library, false, full, full, rules::COPY, Err("rez-transfer-denied")),
+        (library, false, full, full, rules::COPY | rules::TRANSFER, Ok(())),
+    ];
+    for kind in [AT_OBJECT, AT_TEXTURE, AT_MATERIAL, AT_LSL_TEXT, 7, 1, 20, 21, 57] {
+        for (owner, group_owned, base_mask, owner_mask, everyone_mask, answer) in cases {
+            let item = w.inventory.items.get_mut(&id(OBJECT)).unwrap();
+            item.asset_type = kind;
+            item.owner = owner;
+            item.group_owned = group_owned;
+            item.base_mask = base_mask;
+            item.owner_mask = owner_mask;
+            item.everyone_mask = everyone_mask;
+            let item = item.clone();
+            let what = format!("type {kind}, {owner}, base {base_mask:#x}, owner {owner_mask:#x}, everyone {everyone_mask:#x}");
+            assert_eq!(contents_allowed(&w, root, &item), answer, "{what}");
+            let drop = plan(&w, &[item.id], root, true, Target::World);
+            assert_eq!(drop.map(|drops| drops.len()), answer.map(|()| 1), "{what}");
+        }
+    }
+    for kind in [AT_CALLINGCARD, AT_LINK, AT_LINK_FOLDER] {
+        let item = w.inventory.items.get_mut(&id(OBJECT)).unwrap();
+        item.asset_type = kind;
+        let item = item.clone();
+        assert_eq!(contents_allowed(&w, root, &item), Err("rez-contents-denied"), "type {kind}");
+    }
+    // A HUD we may not modify: refused, unless it allows drops (never a script).
+    w.objects.get_mut(root).unwrap().update_flags = OBJECT_YOU_OWNER;
+    assert_eq!(
+        plan(&w, &[id(NOTECARD)], root, true, Target::World).err(),
+        Some("rez-contents-denied")
+    );
+    w.objects.get_mut(root).unwrap().update_flags |= ALLOW_INVENTORY_DROP;
+    assert!(plan(&w, &[id(NOTECARD)], root, true, Target::World).is_ok());
+    assert_eq!(
+        plan(&w, &[id(SCRIPT)], root, true, Target::World).err(),
+        Some("rez-contents-denied")
+    );
+}

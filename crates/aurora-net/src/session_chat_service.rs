@@ -66,7 +66,8 @@ async fn request(http: &reqwest::Client, url: &str, body: Option<&Llsd>) -> (u16
             t.finish(status, bytes, ok);
         }
     };
-    let resp = match req.send().await {
+    // (timed for the grid's clock, which the matching of its rows needs)
+    let resp = match crate::caps::send_timed(req, crate::caps::GridReply::ChatService).await {
         Ok(resp) => resp,
         Err(e) => {
             log::info!("chat service history: request failed ({})", e.without_url());
@@ -80,10 +81,10 @@ async fn request(http: &reqwest::Client, url: &str, body: Option<&Llsd>) -> (u16
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("application/llsd+xml"));
-    let bytes = match resp.bytes().await {
+    let bytes = match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await {
         Ok(bytes) => bytes,
         Err(e) => {
-            log::info!("chat service history: reading the answer failed ({})", e.without_url());
+            log::info!("chat service history: reading the answer failed ({e})");
             finish(timed, 0, 0, false);
             return (0, None);
         }

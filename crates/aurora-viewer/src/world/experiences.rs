@@ -8,6 +8,9 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llenvironment.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -162,6 +165,19 @@ impl Experiences {
         self.out.push(NetCommand::ExperienceAdmin(experience));
         self.profile_edit = false;
         self.saved.remove(&experience);
+    }
+
+    /// DayInjection::onParcelChange: whether the experiences that pushed an
+    /// environment may act on the agent's parcel. Nothing to ask without one
+    /// (there is no DayInjection then).
+    pub fn check_parcel(&mut self, handle: aurora_net::RegionHandle, parcel: i32, experiences: Vec<Uuid>) {
+        if !experiences.is_empty() {
+            self.out.push(NetCommand::ExperienceQuery {
+                handle,
+                parcel,
+                experiences,
+            });
+        }
     }
 
     /// experienceIsAdmin's answer.

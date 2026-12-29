@@ -65,7 +65,6 @@ impl App {
     /// The bars were replaced as a whole, like a built-in interface chosen
     /// (`preset_request`).
     fn interface_replaced(&mut self, ctx: &egui::Context) {
-        self.toolbar_ui.notecards.selection_changed();
         self.toolbar_ui.selected = None;
         egui::Popup::close_all(ctx);
         self.settings.save();

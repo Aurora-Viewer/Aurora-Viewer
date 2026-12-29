@@ -106,7 +106,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette) -> Option<Answer> {
     let mut answer = None;
     let interface = OFFERED.label();
     let customize = aurora_i18n::tr!("toolbar-interface-edit");
-    let modal = widgets::Modal::new(egui::Id::unique("interface_notice")).show(ctx, |ui| {
+    let modal = widgets::Modal::new(egui::Id::unique("interface_notice")).unasked().show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(
             egui::RichText::new(aurora_i18n::tr!("interface-notice-title"))
@@ -127,10 +127,10 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette) -> Option<Answer> {
             previous = aurora_i18n::tr!("toolbar-previous-interface"),
             customize = customize
         );
-        ui.label(egui::RichText::new(offer).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(offer).size(12.5).color(p.muted));
         ui.add_space(4.0);
         let later = aurora_i18n::tr!("interface-notice-later", customize = customize);
-        ui.label(egui::RichText::new(later).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(later).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = egui::Vec2::new(0.0, 28.0);

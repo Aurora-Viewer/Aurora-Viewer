@@ -16,6 +16,8 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (the parcel's UUID in About Land) and
+//     Ubit Umarov (FIRE-31213, patch provided, var region origin)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -449,23 +451,32 @@ impl Session<'_> {
                 region_id,
                 position,
             } => self.request_parcel_id(handle, local_id, region_id, position),
-            LandCommand::EnvironmentRequest { local_id } => self.parcel_environment(local_id, None, EnvVerb::Get),
+            LandCommand::EnvironmentRequest { handle, local_id } => self.parcel_environment(handle, local_id, None, None, EnvVerb::Get),
             LandCommand::EnvironmentUpdate {
+                handle,
                 local_id,
                 day_length,
                 day_offset,
-            } => self.parcel_environment(local_id, None, EnvVerb::Put(land::environment_update_body(day_length, day_offset))),
-            LandCommand::EnvironmentReset { local_id } => self.parcel_environment(local_id, None, EnvVerb::Delete),
+            } => self.parcel_environment(
+                handle,
+                local_id,
+                None,
+                None,
+                EnvVerb::Put(land::environment_update_body(day_length, day_offset)),
+            ),
+            LandCommand::EnvironmentReset { handle, local_id } => self.parcel_environment(handle, local_id, None, None, EnvVerb::Delete),
             LandCommand::EnvironmentAltitudes {
+                handle,
                 local_id,
                 day_length,
                 day_offset,
                 altitudes,
             } => {
                 let body = land::environment_altitudes_body(day_length, day_offset, altitudes);
-                self.parcel_environment(local_id, None, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, None, None, EnvVerb::Put(body));
             }
             LandCommand::EnvironmentApply {
+                handle,
                 local_id,
                 track,
                 asset,
@@ -473,20 +484,23 @@ impl Session<'_> {
                 flags,
                 day_length,
                 day_offset,
+                request,
             } => {
                 let body = land::environment_apply_body(track.is_none(), asset, &name, flags, day_length, day_offset);
-                self.parcel_environment(local_id, track, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, track, request, EnvVerb::Put(body));
             }
             LandCommand::EnvironmentApplyDay {
+                handle,
                 local_id,
                 track,
                 day,
                 flags,
                 day_length,
                 day_offset,
+                request,
             } => {
                 let body = land::environment_day_body(track.is_none(), &day, flags, day_length, day_offset);
-                self.parcel_environment(local_id, track, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, track, request, EnvVerb::Put(body));
             }
             LandCommand::ExperienceSearch { query, page } => self.experience_search(query, page),
             LandCommand::ExperienceInfo(ids) => self.request_experience_info(ids),
@@ -581,7 +595,14 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         let Some(url) = self.land_cap(handle, "RemoteParcelRequest") else {
             log::warn!("RemoteParcelRequest not available. Cannot request parcel ID");
-            emit(self.sh, NetEvent::Land(LandEvent::ParcelId { local_id, id: None }));
+            emit(
+                self.sh,
+                NetEvent::Land(LandEvent::ParcelId {
+                    handle,
+                    local_id,
+                    id: None,
+                }),
+            );
             return;
         };
         let body = land::remote_parcel_body(position, region_id, Some(handle));
@@ -592,7 +613,7 @@ impl Session<'_> {
                 Err(land::RemoteParcelError::NoParcel) => Some(Uuid::nil()),
                 Err(_) => None,
             };
-            let _ = events.send(NetEvent::Land(LandEvent::ParcelId { local_id, id }));
+            let _ = events.send(NetEvent::Land(LandEvent::ParcelId { handle, local_id, id }));
         });
     }
 
@@ -626,12 +647,24 @@ impl Session<'_> {
     }
 
     /// LLEnvironment::requestParcel / coroUpdateEnvironment /
-    /// coroResetEnvironment on `ExtEnvironment?parcelid=N` of the agent
+    /// coroResetEnvironment on `ExtEnvironment?parcelid=N` of the parcel's
     /// region, or without a parcel for the whole region (REGION_PARCEL_ID).
-    fn parcel_environment(&mut self, local_id: i32, track: Option<i32>, verb: EnvVerb) {
-        let Some(url) = self.main_cap("ExtEnvironment") else {
+    /// The reference viewers ask the agent's region, which is this one when
+    /// the window sends it, but may no longer be when it leaves (a crossing).
+    /// A region no longer connected is a failure of that parcel's request.
+    /// `request` goes back with the answer.
+    fn parcel_environment(&mut self, handle: RegionHandle, local_id: i32, track: Option<i32>, request: Option<Uuid>, verb: EnvVerb) {
+        let Some(url) = self.land_cap(handle, "ExtEnvironment") else {
             let result = Err(aurora_i18n::tr!("session-land-the-region-does-not-provide-the-extenvironment-capability").to_owned());
-            emit(self.sh, NetEvent::Land(LandEvent::Environment { local_id, result }));
+            emit(
+                self.sh,
+                NetEvent::Land(LandEvent::Environment {
+                    handle,
+                    local_id,
+                    request,
+                    result,
+                }),
+            );
             return;
         };
         let url = format!("{url}{}", land::environment_query(local_id, track));
@@ -647,7 +680,11 @@ impl Session<'_> {
                 EnvVerb::Delete => http.delete(&url),
             };
             let result = match req.header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                Ok(r) if r.status().is_success() => match crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                {
                     // a refused change comes back as success = false with a message
                     Some(v) if v.has("success") && !v["success"].as_bool() => Err(v["message"].to_string_value()),
                     Some(v) => Ok(v["environment"].clone()),
@@ -659,7 +696,12 @@ impl Session<'_> {
             if let Err(e) = &result {
                 log::warn!("parcel {local_id} environment: {e}");
             }
-            let _ = events.send(NetEvent::Land(LandEvent::Environment { local_id, result }));
+            let _ = events.send(NetEvent::Land(LandEvent::Environment {
+                handle,
+                local_id,
+                request,
+                result,
+            }));
         });
     }
 
@@ -675,7 +717,11 @@ impl Session<'_> {
             for (url, _) in crate::experience::info_urls(&base, &ids) {
                 match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                     Ok(r) if r.status().is_success() => {
-                        if let Some(v) = r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        if let Some(v) = crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                        {
                             let list = v["experience_keys"]
                                 .as_array()
                                 .iter()
@@ -714,7 +760,10 @@ impl Session<'_> {
                 .send()
                 .await;
             let answer = match first {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok()),
                 Ok(r) => {
                     log::warn!("LandResources: HTTP {}", r.status().as_u16());
                     None
@@ -733,8 +782,7 @@ impl Session<'_> {
                 let http = http.clone();
                 async move {
                     match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                        Ok(r) if r.status().is_success() => r
-                            .bytes()
+                        Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                             .await
                             .ok()
                             .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -782,8 +830,7 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let result = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r
-                    .bytes()
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                     .await
                     .ok()
                     .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -808,14 +855,18 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
-                    v["experience_keys"]
-                        .as_array()
-                        .iter()
-                        .map(land::FoundExperience::from_llsd)
-                        .filter(|e| !e.id.is_nil())
-                        .collect()
-                }),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                    .map(|v| {
+                        v["experience_keys"]
+                            .as_array()
+                            .iter()
+                            .map(land::FoundExperience::from_llsd)
+                            .filter(|e| !e.id.is_nil())
+                            .collect()
+                    }),
                 Ok(r) => {
                     log::warn!("FindExperienceByName: HTTP {}", r.status().as_u16());
                     None
@@ -849,18 +900,22 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
-                    v["agents"]
-                        .as_array()
-                        .iter()
-                        .map(|a| land::FoundAvatar {
-                            id: a["id"].as_uuid(),
-                            display_name: a["display_name"].to_string_value(),
-                            username: a["username"].to_string_value(),
-                        })
-                        .filter(|a| !a.id.is_nil())
-                        .collect()
-                }),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                    .map(|v| {
+                        v["agents"]
+                            .as_array()
+                            .iter()
+                            .map(|a| land::FoundAvatar {
+                                id: a["id"].as_uuid(),
+                                display_name: a["display_name"].to_string_value(),
+                                username: a["username"].to_string_value(),
+                            })
+                            .filter(|a| !a.id.is_nil())
+                            .collect()
+                    }),
                 Ok(r) => {
                     log::warn!("AvatarPickerSearch: HTTP {}", r.status().as_u16());
                     None
@@ -898,6 +953,7 @@ impl Session<'_> {
             emit(
                 self.sh,
                 NetEvent::Land(LandEvent::AccessList {
+                    handle: self.handle_of(from),
                     local_id: m.data.local_id,
                     flags: m.data.flags,
                     entries,
@@ -946,6 +1002,7 @@ impl Session<'_> {
             emit(
                 self.sh,
                 NetEvent::Land(LandEvent::Dwell {
+                    handle: self.handle_of(from),
                     local_id: m.data.local_id,
                     dwell: m.data.dwell,
                 }),
@@ -977,7 +1034,8 @@ impl Session<'_> {
                     most_recent: 0,
                 })
                 .collect();
-            emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners(owners)));
+            let handle = self.handle_of(from);
+            emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners { handle, owners }));
         } else if id == EstateCovenantReply::ID {
             let m: EstateCovenantReply = pkt.decode()?;
             let d = &m.data;
@@ -1056,12 +1114,14 @@ impl Session<'_> {
         });
     }
 
-    /// Event-queue messages of this module; false when not one of them.
-    pub(super) fn on_land_eq(&mut self, message: &str, b: &Llsd) -> bool {
+    /// Event-queue messages of this module from region `handle`; false when
+    /// not one of them.
+    pub(super) fn on_land_eq(&mut self, message: &str, handle: RegionHandle, b: &Llsd) -> bool {
         match message {
             // ParcelObjectOwnersReply is UDPDeprecated: it comes this way
             "ParcelObjectOwnersReply" => {
-                emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners(land::parse_object_owners(b))));
+                let owners = land::parse_object_owners(b);
+                emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners { handle, owners }));
                 true
             }
             _ => false,

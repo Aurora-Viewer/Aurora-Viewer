@@ -77,6 +77,9 @@ pub struct State {
     cursor_rest: (f32, f32),
     /// Clicks of the controller waiting for the event loop.
     pub synthetic: Vec<(MouseButton, bool)>,
+    /// The cursor's move waiting with them, when the real cursor is not
+    /// ours to move (window_show.rs `stays_behind`).
+    pointer: Option<winit::dpi::PhysicalPosition<f64>>,
     hide: CursorHide,
     /// A binding popup of the preferences waits for an input: nothing is
     /// sent and the controller drives nothing (isWaitingForInputChannel).
@@ -446,9 +449,12 @@ impl App {
         let x = (self.cursor_pos.0 + dx).clamp(0.0, size.width as f32);
         let y = (self.cursor_pos.1 + dy).clamp(0.0, size.height as f32);
         if (x, y) != self.cursor_pos {
-            let _ = g
-                .window
-                .set_cursor_position(winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
+            let at = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+            if crate::window_show::stays_behind() {
+                self.game_control.pointer = Some(at);
+            } else {
+                let _ = g.window.set_cursor_position(at);
+            }
             self.cursor_pos = (x, y);
             self.last_input = now;
         }
@@ -467,15 +473,24 @@ impl App {
         gc.mouse_bits = bits;
     }
 
-    /// The clicks of the controller, handed to the window as real ones.
+    /// The clicks of the controller, handed to the window as real ones, and
+    /// the cursor's move the system was not asked for.
     pub(super) fn game_control_dispatch(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        if self.game_control.synthetic.is_empty() {
+        let pointer = self.game_control.pointer.take();
+        if self.game_control.synthetic.is_empty() && pointer.is_none() {
             return;
         }
         let Some(id) = self.gfx.as_ref().map(|g| g.window.id()) else {
             self.game_control.synthetic.clear();
             return;
         };
+        if let Some(position) = pointer {
+            let event = WindowEvent::CursorMoved {
+                device_id: winit::event::DeviceId::dummy(),
+                position,
+            };
+            winit::application::ApplicationHandler::window_event(self, event_loop, id, event);
+        }
         for (button, pressed) in std::mem::take(&mut self.game_control.synthetic) {
             let event = WindowEvent::MouseInput {
                 device_id: winit::event::DeviceId::dummy(),
@@ -572,15 +587,7 @@ impl App {
             self.game_control_reset_to_avatar();
             return;
         }
-        let key = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-        let ch = &mut inputs.channels;
-        ch[flycam::DOLLY] += key(keys.forward, keys.back);
-        ch[flycam::TRUCK] += key(keys.strafe_left, keys.strafe_right);
-        ch[flycam::BOOM] += key(keys.up, keys.down);
-        ch[flycam::PAN] += key(keys.turn_left, keys.turn_right);
-        for v in ch.iter_mut() {
-            *v = v.clamp(-1.0, 1.0);
-        }
+        flycam::add_keys(&mut inputs.channels, keys);
         let orbit = (inputs.modifiers & actions::FLYCAM_ORBIT != 0).then(|| self.game_control_orbit_distance());
         let input = flycam::Input {
             channels: inputs.channels,
@@ -597,6 +604,29 @@ impl App {
         self.lr_since = None;
         self.up_since = None;
         self.turn_since = None;
+    }
+
+    /// The movement keys under the joystick flycam, on a screen: they fly it
+    /// through the same key path and rates as this controller's flycam
+    /// (`flycam::add_keys`, LLAgentCamera::updateFlycam), the device flying
+    /// it by its own rules beside them. `allow_roll`: the joystick flycam's
+    /// roll is kept (its "Keep the flycam level" off).
+    pub(super) fn flycam_keys_step(&mut self, keys: &MoveInput, allow_roll: bool, dt: f32) {
+        let mut channels = [0.0; 7];
+        flycam::add_keys(&mut channels, keys);
+        if channels.iter().all(|v| *v == 0.0) {
+            return;
+        }
+        let input = flycam::Input {
+            channels,
+            unroll: false,
+            orbit: None,
+            speed_factor: self.settings.game_control.speed_factor(Mode::Flycam),
+            allow_roll,
+        };
+        if let Some(cam) = self.camera.flycam.as_mut() {
+            self.game_control.flycam_state.step(cam, input, dt);
+        }
     }
 
     /// The orbit's focal distance: the first surface ahead, 20 m when none.

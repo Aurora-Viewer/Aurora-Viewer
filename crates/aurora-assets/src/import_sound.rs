@@ -16,12 +16,13 @@
 use crate::AssetError;
 use std::num::{NonZeroU8, NonZeroU32};
 
-pub const MAX_WAV_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SOUND_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Sound {
     pub source_channels: u16,
-    pub source_bits: u16,
+    /// Original PCM bit depth for WAV sources.
+    pub source_bits: Option<u16>,
     pub mono: Vec<f32>,
 }
 impl Sound {
@@ -56,8 +57,10 @@ impl Sound {
 
 pub fn decode_wav(data: &[u8], max_seconds: u32) -> Result<Sound, AssetError> {
     // Aurora's editor can split a bounded long source into valid upload assets.
-    if data.len() as u64 > MAX_WAV_FILE_BYTES {
-        return Err(AssetError::WavFileSize { limit: MAX_WAV_FILE_BYTES });
+    if data.len() as u64 > MAX_SOUND_FILE_BYTES {
+        return Err(AssetError::WavFileSize {
+            limit: MAX_SOUND_FILE_BYTES,
+        });
     }
     if !(1..=600).contains(&max_seconds) {
         return Err(AssetError::invalid("WAV duration limit must be between 1 and 600 seconds"));
@@ -146,7 +149,7 @@ pub fn decode_wav(data: &[u8], max_seconds: u32) -> Result<Sound, AssetError> {
         .collect();
     Ok(Sound {
         source_channels: channels,
-        source_bits: bits,
+        source_bits: Some(bits),
         mono,
     })
 }

@@ -17,8 +17,10 @@
 
 //! RlvSettings::updateLoginLastLocation and LLStartUp's start SLURL override
 //! (rlvcommon.cpp, llstartup.cpp, LGPL 2.1). Only avatar UUIDs and next-login
-//! flags persist. Ordered, coalesced writes run off the frame thread; disable
-//! clears this policy too. Session restrictions are never serialized.
+//! flags persist. Ordered, coalesced writes run off the frame thread. Only a
+//! running RLVa changes them, as in Firestorm, where RlvHandler alone calls
+//! updateLoginLastLocation: they are kept, unread, while it does not run.
+//! Session restrictions are never serialized.
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use std::{collections::BTreeMap, path::PathBuf, thread::JoinHandle};
 use uuid::Uuid;
@@ -117,17 +119,15 @@ impl State {
         enabled && agent.and_then(|agent| self.flags.get(&agent)).copied().unwrap_or(true)
     }
 
-    pub fn update(&mut self, enabled: bool, agent: Uuid, ready: bool, locked: bool) {
-        let changed = if !enabled {
-            let changed = !self.flags.is_empty();
-            self.flags.clear();
-            changed
-        } else if ready && !agent.is_nil() {
-            self.flags.insert(agent, locked) != Some(locked)
-        } else {
-            false
-        };
-        if !changed {
+    /// Called every frame, on the login screen too, where RLVa does not run
+    /// before the first login (`switch.rs`): without a running RLVa and an
+    /// agent arrived in the world, nothing changes. Clearing the flags there
+    /// forced every first login to the last location.
+    pub fn update(&mut self, running: bool, agent: Uuid, ready: bool, locked: bool) {
+        if !running || !ready || agent.is_nil() {
+            return;
+        }
+        if self.flags.insert(agent, locked) == Some(locked) {
             return;
         }
         if self.writer.is_none()
@@ -159,13 +159,40 @@ mod tests {
         assert!(state.requires_last(true, Some(a)));
         state.update(true, a, false, false);
         assert!(state.requires_last(true, Some(a)), "incomplete crossings cannot clear a lock");
-        state.update(false, Uuid::nil(), false, false);
-        assert!(state.flags.is_empty());
         assert!(!state.requires_last(false, Some(a)));
     }
 
+    /// The viewer's start: the login screen's frames run before RLVa does,
+    /// and must leave what the last session stored.
     #[test]
-    fn rlva_login_state_coalesces_writes_and_persists_the_final_disable_without_frame_thread_io() {
+    fn the_login_screen_keeps_the_stored_flags_until_rlva_runs() {
+        use crate::world::rlva::switch::Switch;
+        let free = Uuid::from_u128(1);
+        let locked = Uuid::from_u128(2);
+        let mut state = State::default();
+        state.update(true, free, true, false);
+        state.update(true, locked, true, true);
+
+        let mut switch = Switch::new(true);
+        switch.follow(true, true);
+        state.update(switch.running(), Uuid::nil(), false, false);
+        switch.login_starts(true);
+        assert!(
+            !state.requires_last(switch.running(), Some(free)),
+            "the chosen start location holds"
+        );
+        assert!(state.requires_last(switch.running(), Some(locked)));
+
+        // a session without RLVa neither reads nor changes them
+        let off = Switch::new(false);
+        state.update(off.running(), locked, true, false);
+        assert!(!state.requires_last(off.running(), Some(locked)));
+        assert!(state.requires_last(true, Some(locked)));
+        assert!(!state.requires_last(true, Some(free)));
+    }
+
+    #[test]
+    fn rlva_login_state_coalesces_writes_and_flushes_the_latest_without_frame_thread_io() {
         let directory = std::env::temp_dir().join(format!("aurora-rlva-login-{}", Uuid::new_v4()));
         let path = directory.join("login.json");
         let a = Uuid::from_u128(1);
@@ -179,10 +206,11 @@ mod tests {
             let mut restored = State::load(path.clone());
             assert!(restored.requires_last(true, Some(a)));
             assert_eq!(restored.flags.len(), 1);
+            restored.update(true, a, true, false);
             restored.update(false, Uuid::nil(), false, false);
         }
         let restored = State::load(path.clone());
-        assert!(restored.flags.is_empty(), "shutdown flushes the latest cleared snapshot");
+        assert!(!restored.requires_last(true, Some(a)), "shutdown flushes the latest snapshot");
         drop(restored);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&directory).unwrap();

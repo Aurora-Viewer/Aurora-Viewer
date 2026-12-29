@@ -3,6 +3,7 @@
 //   newview/fschathistory.cpp, newview/llimprocessing.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames offer giver)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -53,9 +54,12 @@ fn wording() -> TextScope {
 /// with, the resident's own or the `rlvanonym` one.
 fn giver(env: &LineEnv, line: &ChatLine, v: &Offer) -> String {
     if v.named {
-        env.world
+        let name = env
+            .world
             .person_name_in(NameScope::Roster, &v.from)
-            .unwrap_or_else(|| line.from.clone())
+            .unwrap_or_else(|| line.from.clone());
+        // without the username Preferences › Chat hides
+        env.world.chat_name(&v.from, &name).into_owned()
     } else {
         env.world.rlva_anonymous(v.from).display_name.clone()
     }
@@ -254,6 +258,7 @@ mod tests {
                     plain_history: false,
                     compact_automated: false,
                     compact_notices: false,
+                    usernames: true,
                     menu: None,
                     bubbles: Some(false),
                     previews: None,

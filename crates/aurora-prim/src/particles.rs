@@ -22,7 +22,9 @@
 //! - `llmessage/llpartdata.{h,cpp}` (`LLPartData`, `LLPartSysData` unpacking),
 //! - `newview/llviewerpartsource.cpp` (`LLViewerPartSourceScript::update`,
 //!   `LLViewerPartSourceScript::unpackPSS`),
-//! - `newview/llviewerpartsim.cpp` (`LLViewerPartGroup::updateParticles`),
+//! - `newview/llviewerpartsim.cpp` (`LLViewerPartGroup::updateParticles`;
+//!   `LLViewerPartSim::updateSimulation` and `updatePartBurstRate`, how the
+//!   particle limit is shared between the sources: [`ParticleSim`]),
 //! - `newview/llviewerobject.cpp` (`LLViewerObject::unpackParticleSource`:
 //!   a dead source is replaced, its particles stay with it).
 //!
@@ -430,6 +432,8 @@ pub struct SourceContext {
     /// Uniform wind for [`ParticleSource::update`]. The viewer uses
     /// [`ParticleSource::update_with_wind`] to sample each particle instead.
     pub wind: Vec3,
+    /// How the source's bursts are thinned this frame ([`ParticleSim`]).
+    pub throttle: Throttle,
 }
 
 impl Default for SourceContext {
@@ -440,6 +444,150 @@ impl Default for SourceContext {
             vel: Vec3::ZERO,
             target: None,
             wind: Vec3::ZERO,
+            throttle: Throttle::default(),
+        }
+    }
+}
+
+/// How a source's bursts are thinned this frame, from [`ParticleSim`], and
+/// the camera the distance is measured from. The default keeps every
+/// particle: no limit near, no camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Throttle {
+    /// LLViewerPartSim::getBurstRate: the share of each burst that is made,
+    /// the same for every source.
+    pub burst_rate: f32,
+    /// LLViewerPartSim::getRefRate (`sParticleAdaptiveRate`): how fast a far
+    /// source loses its particles.
+    pub ref_rate: f32,
+    /// The camera's position and LLViewerCamera::getPixelMeterRatio (pixels
+    /// per metre at 1 m, at the default field of view). `None`: no throttle
+    /// by distance.
+    pub camera: Option<(Vec3, f32)>,
+    /// Aurora's second camera, while its window shows our avatar, as
+    /// `camera`: its own picture's height and field of view. It draws the
+    /// same particles, so a source keeps what the more generous of the two
+    /// views allows (the Second Life viewer has only one camera).
+    pub second: Option<(Vec3, f32)>,
+}
+
+impl Default for Throttle {
+    fn default() -> Self {
+        Self {
+            burst_rate: 1.0,
+            ref_rate: ParticleSim::START_ADAPTIVE_RATE,
+            camera: None,
+            second: None,
+        }
+    }
+}
+
+/// The particle limit shared between every source, as LLViewerPartSim shares
+/// it (updateSimulation and updatePartBurstRate,
+/// indra/newview/llviewerpartsim.cpp, originally LGPL 2.1; the same in
+/// Firestorm and Alchemy). The sources are walked from a random one, in a
+/// random direction, so that none always gets the free places first; and as
+/// the count nears the limit, every source makes the same share of its
+/// bursts, the far ones less. Without it, a busy place gave the limit to the
+/// same emitters frame after frame, and an aura or a tip jar's hearts could
+/// get nothing at all (#4558).
+#[derive(Debug, Clone)]
+pub struct ParticleSim {
+    burst_rate: f32,
+    adaptive_rate: f32,
+    frame: u32,
+    rng: Rng,
+}
+
+impl Default for ParticleSim {
+    fn default() -> Self {
+        Self::new(0x5041_5254_5349_4d00)
+    }
+}
+
+impl ParticleSim {
+    /// `sParticleBurstRate`'s start value.
+    pub const START_BURST_RATE: f32 = 0.5;
+    /// `sParticleAdaptiveRate`'s start value.
+    pub const START_ADAPTIVE_RATE: f32 = 0.0625;
+
+    pub fn new(seed: u64) -> Self {
+        Self {
+            burst_rate: Self::START_BURST_RATE,
+            adaptive_rate: Self::START_ADAPTIVE_RATE,
+            frame: 0,
+            rng: Rng::new(seed),
+        }
+    }
+
+    /// This frame's walk over `count` sources, each index once: from a
+    /// random one, forward or backward at random (the start of
+    /// LLViewerPartSim::updateSimulation).
+    pub fn walk(&mut self, count: usize) -> impl Iterator<Item = usize> + use<> {
+        let start = ((self.rng.frand() * count as f32) as usize).min(count.saturating_sub(1));
+        let back = self.rng.frand() > 0.5;
+        (0..count).map(move |k| if back { (start + count - k) % count } else { (start + k) % count })
+    }
+
+    /// What the sources read this frame.
+    pub fn throttle(&self, camera: Option<(Vec3, f32)>, second: Option<(Vec3, f32)>) -> Throttle {
+        Throttle {
+            burst_rate: self.burst_rate,
+            ref_rate: self.adaptive_rate,
+            camera,
+            second,
+        }
+    }
+
+    pub fn burst_rate(&self) -> f32 {
+        self.burst_rate
+    }
+
+    pub fn adaptive_rate(&self) -> f32 {
+        self.adaptive_rate
+    }
+
+    /// The end of LLViewerPartSim::updateSimulation, once a frame, with the
+    /// particles then alive and the limit: every 16th frame, the adaptive
+    /// rate doubles near the limit and halves well under it, and the share
+    /// of the bursts moves halfway towards the one that keeps the count at
+    /// 90 % of the limit (updatePartBurstRate).
+    ///
+    /// One difference: updatePartBurstRate sets the share to zero once
+    /// 8 192 particles are alive (MAX_PART_COUNT), and from there it climbs
+    /// back by a ten-millionth, then a few hundredths, every 16 frames:
+    /// nearly every particle of the place went out for the lifetime of the
+    /// last ones and a few seconds more. Its default limit (4 096) rarely
+    /// meets it; Aurora's highest presets set 8 192, where a busy place met
+    /// it again and again. The share follows the same rule there as below
+    /// it, and the budget the sources share (`max` less the particles
+    /// alive) is what never lets the count pass the limit.
+    pub fn end_frame(&mut self, count: usize, max: usize) {
+        let frame = self.frame;
+        self.frame = self.frame.wrapping_add(1);
+        if !frame.is_multiple_of(16) {
+            return;
+        }
+        let (count_f, max_f) = (count as f32, max as f32);
+        if count_f > max_f * 0.875 && self.adaptive_rate < 2.0 {
+            self.adaptive_rate *= 2.0;
+        } else if count_f < max_f * 0.5 && self.adaptive_rate > 0.031_25 {
+            self.adaptive_rate *= 0.5;
+        }
+        if count > 0 {
+            if self.burst_rate > 0.000_000_1 {
+                // the particles the sources would make at a full share
+                let total = count_f / self.burst_rate;
+                let new_rate = (0.9 * max_f / total).clamp(0.0, 1.0);
+                let threshold = (0.1 * new_rate.max(self.burst_rate)).min(0.1);
+                let delta = (new_rate - self.burst_rate).clamp(-threshold, threshold);
+                self.burst_rate = (self.burst_rate + 0.5 * delta).clamp(0.0, 1.0);
+            } else {
+                self.burst_rate += 0.000_000_1;
+            }
+        } else {
+            // no clamp, as LL: the next frame with particles brings it back
+            self.burst_rate += 0.001_25;
         }
     }
 }
@@ -447,6 +595,8 @@ impl Default for SourceContext {
 /// One live particle (`LLViewerPart`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
+    /// Image at emission time. Later changes apply only to new particles.
+    pub texture: Uuid,
     pub pos: Vec3,
     /// Ribbons: position of the neighbouring segment end towards the source
     /// (LL's `mParent`, the next-newer particle of the chain); the source
@@ -847,9 +997,21 @@ impl ParticleSource {
                 break;
             }
 
+            let Some(limited_rate) = self.distance_throttle(&ctx.throttle) else {
+                self.last_part_time = self.last_update_time;
+                break;
+            };
+            // the share of the burst left out: the same for every source,
+            // more for a far one
+            let skip = (1.0 - ctx.throttle.burst_rate).max(limited_rate);
             for _ in 0..self.data.burst_part_count {
                 if *budget == 0 {
                     break;
+                }
+                // (no draw when nothing is left out: the same particles as
+                // before the throttle, for the same seed)
+                if skip > 0.0 && self.rng.frand() < skip {
+                    continue;
                 }
                 if self.spawn() {
                     *budget -= 1;
@@ -858,6 +1020,45 @@ impl ParticleSource {
 
             self.last_part_time = self.last_update_time;
             dt_update -= burst_rate;
+        }
+    }
+
+    /// The share of a burst a source loses to its distance from the camera
+    /// (`limited_rate` of LLViewerPartSourceScript::update), or `None` when
+    /// the burst is not made at all: its particles would be under a pixel
+    /// even 25 cm from the camera, or would die before a camera coming at
+    /// them could see them. Within `max_dist` of the camera the particles
+    /// cover a pixel or more and lose nothing; beyond it, the faster the
+    /// adaptive rate (the nearer the limit), the more a source loses.
+    /// Aurora's second camera draws the same particles: with it, the view
+    /// that keeps more of the burst decides.
+    fn distance_throttle(&self, throttle: &Throttle) -> Option<f32> {
+        let Some(main) = throttle.camera else {
+            return Some(0.0);
+        };
+        let pd = &self.data.part;
+        let (s, e) = (pd.start_scale, pd.end_scale);
+        // the greatest length the shortest side of a particle is expected
+        // to have
+        let max_short_side = s.x.min(s.y).max(e.x.min(e.y)).max(((s.x + e.x) / 2.0).min((s.y + e.y) / 2.0));
+        let view = |(eye, pixel_meter_ratio): (Vec3, f32)| {
+            let max_dist = max_short_side * pixel_meter_ratio;
+            if max_dist.is_nan() || max_dist < 0.25 {
+                return None;
+            }
+            let beyond = self.pos.distance(eye) - max_dist;
+            if beyond > 0.0 {
+                let travel = throttle.ref_rate.min(1.0);
+                if beyond * travel > pd.max_age - 0.2 {
+                    return None;
+                }
+                return Some(beyond * travel / pd.max_age);
+            }
+            Some(0.0)
+        };
+        match (view(main), throttle.second.and_then(view)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -917,6 +1118,8 @@ impl ParticleSource {
         }
 
         self.particles.push(Particle {
+            // LLViewerPartSourceScript::update passes mImagep to each new part.
+            texture: sd.part_image_id,
             pos,
             prev_pos: pos,
             vel,
@@ -1459,6 +1662,20 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_change_only_affects_new_particles() {
+        let mut data = explode_data(1, 5.0);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        data.part_image_id = first;
+        let mut source = ParticleSource::new(data, 42);
+        assert!(source.spawn());
+        data.part_image_id = second;
+        source.set_data(data);
+        assert!(source.spawn());
+        assert_eq!(source.particles().iter().map(|p| p.texture).collect::<Vec<_>>(), [first, second]);
+    }
+
+    #[test]
     fn zero_budget_spawns_nothing() {
         let mut src = ParticleSource::new(explode_data(10, 1.0), 7);
         let ctx = SourceContext::default();
@@ -1859,5 +2076,202 @@ mod tests {
         }
         let p = src.particles()[0];
         assert!(close(p.pos.x, 10.0 * p.age));
+    }
+
+    /// A source making `per_burst` particles of `scale` every `burst_rate`
+    /// seconds (or the next frame after), each living 1.6 s.
+    fn steady(burst_rate: f32, per_burst: u8, scale: f32, seed: u64) -> ParticleSource {
+        let mut data = PartSysData {
+            pattern: LL_PART_SRC_PATTERN_DROP,
+            burst_rate,
+            burst_part_count: per_burst,
+            ..Default::default()
+        };
+        data.part.max_age = 1.6;
+        data.part.start_scale = Vec2::splat(scale);
+        data.part.end_scale = Vec2::splat(scale);
+        ParticleSource::new(data, seed)
+    }
+
+    /// `frames` frames of the viewer's walk (scene/particles.rs), each
+    /// source from its frame in `starts`: the free places under `max` go to
+    /// the sources in the order `sim` walks them, at the share it gives;
+    /// without `sim`, always in the same order, at a full share. The
+    /// particles each source has alive, summed over the last 120 frames.
+    fn share_out(sources: &mut [ParticleSource], starts: &[usize], max: usize, frames: usize, mut sim: Option<ParticleSim>) -> Vec<usize> {
+        let mut alive = vec![0; sources.len()];
+        for frame in 0..frames {
+            let live: usize = sources.iter().map(|s| s.particles().len()).sum();
+            let mut budget = max.saturating_sub(live);
+            let (order, throttle): (Vec<usize>, Throttle) = match &mut sim {
+                Some(sim) => (sim.walk(sources.len()).collect(), sim.throttle(None, None)),
+                None => ((0..sources.len()).collect(), Throttle::default()),
+            };
+            let ctx = SourceContext {
+                throttle,
+                ..Default::default()
+            };
+            for i in order {
+                if frame >= starts[i] {
+                    sources[i].update(1.0 / 60.0, &ctx, &mut budget);
+                }
+            }
+            if let Some(sim) = &mut sim {
+                sim.end_frame(sources.iter().map(|s| s.particles().len()).sum(), max);
+            }
+            if frame + 120 >= frames {
+                for (sum, s) in alive.iter_mut().zip(sources.iter()) {
+                    *sum += s.particles().len();
+                }
+            }
+        }
+        alive
+    }
+
+    #[test]
+    fn an_aura_keeps_a_share_of_the_limit_in_a_busy_place() {
+        // three greedy emitters, 50 particles every frame each, under a
+        // limit of 1 000, and an aura of 4 particles every 0.05 s turned on
+        // 5 s later: a busy club and the aura of #4558
+        let sources = || {
+            let mut sources: Vec<_> = (0..3).map(|i| steady(0.01, 50, 0.2, 100 + i)).collect();
+            sources.push(steady(0.05, 4, 0.2, 200));
+            sources
+        };
+        let starts = [0, 0, 0, 300];
+        // walked always in the same order, the emitters before the aura took
+        // every place that came free, and it got nothing
+        let unfair = share_out(&mut sources(), &starts, 1000, 1200, None);
+        assert_eq!(unfair[3], 0, "{unfair:?}");
+        // walked from a random source, every one making the same share of
+        // its bursts: the aura keeps a few particles out at all times
+        let fair = share_out(&mut sources(), &starts, 1000, 1200, Some(ParticleSim::new(9)));
+        assert!(fair[3] >= 120 * 2, "{fair:?}");
+        assert!(fair.iter().sum::<usize>() <= 120 * 1000);
+    }
+
+    #[test]
+    fn the_walk_visits_every_source_once_from_a_random_start_either_way() {
+        let mut sim = ParticleSim::new(3);
+        assert_eq!(sim.walk(0).count(), 0);
+        assert_eq!(sim.walk(1).collect::<Vec<_>>(), [0]);
+        let mut starts = std::collections::HashSet::new();
+        let (mut forward, mut backward) = (false, false);
+        for _ in 0..200 {
+            let order: Vec<usize> = sim.walk(7).collect();
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..7).collect::<Vec<_>>());
+            let step = (order[1] + 7 - order[0]) % 7;
+            assert!(order.windows(2).all(|w| (w[1] + 7 - w[0]) % 7 == step), "{order:?}");
+            forward |= step == 1;
+            backward |= step == 6;
+            starts.insert(order[0]);
+        }
+        assert_eq!(starts.len(), 7);
+        assert!(forward && backward);
+    }
+
+    #[test]
+    fn the_burst_share_settles_where_the_count_stays_under_the_limit() {
+        // sources that would make 4 000 particles at a full share, under a
+        // limit of 1 000: each keeps 0.9 × 1 000 / 4 000 of its bursts
+        let mut sim = ParticleSim::default();
+        for _ in 0..4000 {
+            let count = (4000.0 * sim.burst_rate()) as usize;
+            sim.end_frame(count, 1000);
+        }
+        assert!((sim.burst_rate() - 0.225).abs() < 0.01, "{}", sim.burst_rate());
+        // at 90 % of the limit, the far sources are thinned at the top rate
+        assert_eq!(sim.adaptive_rate(), 2.0);
+    }
+
+    #[test]
+    fn the_burst_share_comes_back_to_full_when_the_place_empties() {
+        let mut sim = ParticleSim::default();
+        assert_eq!(sim.burst_rate(), ParticleSim::START_BURST_RATE);
+        // +0.05 a step up to 0.95, then half the gap left at each step
+        for _ in 0..16 * 20 {
+            sim.end_frame(100, 4096);
+        }
+        assert!(sim.burst_rate() > 0.999 && sim.burst_rate() <= 1.0, "{}", sim.burst_rate());
+        assert_eq!(sim.adaptive_rate(), 0.031_25);
+        assert_eq!(sim.throttle(None, None).burst_rate, sim.burst_rate());
+    }
+
+    #[test]
+    fn the_burst_share_at_the_hard_cap_goes_down_without_going_out() {
+        // 8 192 particles alive under a limit of 8 192 (the highest
+        // presets): LL's zero share would leave the place nearly empty
+        let mut sim = ParticleSim::default();
+        for _ in 0..16 * 20 {
+            sim.end_frame(100, LL_MAX_PARTICLE_COUNT);
+        }
+        let before = sim.burst_rate();
+        sim.end_frame(LL_MAX_PARTICLE_COUNT, LL_MAX_PARTICLE_COUNT);
+        assert!(sim.burst_rate() < before);
+        assert!(sim.burst_rate() >= 0.9, "{}", sim.burst_rate());
+    }
+
+    #[test]
+    fn a_far_source_makes_fewer_particles_and_a_tiny_one_none() {
+        // 100 pixels per metre at 1 m: 10 cm particles cover a pixel up to
+        // 10 m from the camera
+        let throttle = Throttle {
+            burst_rate: 1.0,
+            ref_rate: 1.0,
+            camera: Some((Vec3::ZERO, 100.0)),
+            second: None,
+        };
+        let made_with = |throttle: Throttle, pos: Vec3, scale: f32| {
+            let mut src = steady(0.05, 4, scale, 11);
+            let ctx = SourceContext {
+                pos,
+                throttle,
+                ..Default::default()
+            };
+            let mut budget = usize::MAX;
+            for _ in 0..600 {
+                src.update(1.0 / 60.0, &ctx, &mut budget);
+            }
+            usize::MAX - budget
+        };
+        let made = |pos: Vec3, scale: f32| made_with(throttle, pos, scale);
+        // within 10 m, every particle is made
+        let near = made(Vec3::X * 5.0, 0.1);
+        assert!(near >= 600, "{near}");
+        // 0.7 m beyond: 0.7 / 1.6 of each burst is left out
+        let kept = made(Vec3::X * 10.7, 0.1) as f32 / near as f32;
+        assert!((0.45..0.68).contains(&kept), "{kept}");
+        // 2 m beyond, more than the 1.4 m its particles live for
+        assert_eq!(made(Vec3::X * 12.0, 0.1), 0);
+        // the second camera 2 m from it: as near as the first source
+        let second = Throttle {
+            second: Some((Vec3::X * 14.0, 100.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(second, Vec3::X * 12.0, 0.1), near);
+        // or as far as the main one, with a narrower view (twice the pixels
+        // per metre: its particles cover a pixel up to 20 m)
+        let narrow = Throttle {
+            second: Some((Vec3::ZERO, 200.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(narrow, Vec3::X * 12.0, 0.1), near);
+        // a second view that keeps less does not take what the main one shows
+        let wide = Throttle {
+            second: Some((Vec3::X * 50.0, 10.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(wide, Vec3::X * 5.0, 0.1), near);
+        // a tenth of a pixel at 1 m: under one even at 25 cm
+        assert_eq!(made(Vec3::X, 0.001), 0);
+        // without a camera, nothing is thinned
+        let mut src = steady(0.05, 4, 0.001, 11);
+        let mut budget = usize::MAX;
+        for _ in 0..600 {
+            src.update(1.0 / 60.0, &SourceContext::default(), &mut budget);
+        }
+        assert_eq!(usize::MAX - budget, near);
     }
 }

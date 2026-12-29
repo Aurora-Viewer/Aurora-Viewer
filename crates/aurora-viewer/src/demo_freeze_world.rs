@@ -5,17 +5,36 @@
 //! 400; at 650 the box is derezzed and a script starts a fountain of
 //! particles on the disc. Frozen, the box stays and the disc emits nothing;
 //! before, the box went and the disc piled a burst a frame at its centre.
+//! `AURORA_DEMO_FREEZE_WORLD=teleport` adds a local teleport at 700, the
+//! world still frozen: the teleport thaws it, and our avatar is drawn where
+//! it arrives (before, it stayed held where it left until the thaw).
+//! `AURORA_DEMO_FREEZE_WORLD=rez`: the box and the disc rez at 650 instead,
+//! the world already frozen, as a prop dropped from the inventory: both show
+//! (before, they stayed invisible until the thaw).
 
 use aurora_net::NetEvent;
 use aurora_net::objects::ParticleUpdate;
 use glam::{Quat, Vec3};
 
+fn value() -> Option<String> {
+    std::env::var("AURORA_DEMO_FREEZE_WORLD").ok().map(|v| v.trim().to_owned())
+}
+
 pub fn on() -> bool {
-    std::env::var("AURORA_DEMO_FREEZE_WORLD").is_ok_and(|v| v.trim() == "1")
+    value().is_some_and(|v| matches!(v.as_str(), "1" | "teleport" | "rez"))
+}
+
+/// `AURORA_DEMO_FREEZE_WORLD=teleport`: whether `frame` is the frozen
+/// world's teleport.
+pub fn teleport_at(frame: u64) -> bool {
+    frame == TELEPORT_AT && value().is_some_and(|v| v == "teleport")
 }
 
 pub const REZ_AT: u64 = 400;
 pub const CHANGE_AT: u64 = 650;
+pub const TELEPORT_AT: u64 = 700;
+/// Where the teleport goes, from where our avatar stands.
+pub const TELEPORT_BY: Vec3 = Vec3::new(10.0, 6.0, 0.0);
 
 const BOX: u32 = 980;
 const DISC: u32 = 981;
@@ -58,8 +77,10 @@ fn props() -> Option<[aurora_net::objects::ObjectUpdate; 2]> {
 
 /// The events of `frame`.
 pub fn events(frame: u64) -> Vec<NetEvent> {
+    let late = value().is_some_and(|v| v == "rez");
     match frame {
-        REZ_AT => props()
+        REZ_AT if late => Vec::new(),
+        _ if frame == if late { CHANGE_AT } else { REZ_AT } => props()
             .map(|p| {
                 vec![NetEvent::ObjectUpdates {
                     handle: super::HANDLE,

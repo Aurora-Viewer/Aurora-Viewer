@@ -28,8 +28,19 @@
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
+pub(crate) mod outline_batches;
+mod prim_outlines;
+pub(crate) use prim_outlines::PrimOutlines;
 #[cfg(test)]
 mod tests;
+
+/// A selection pass only reads depth. With reversed Z a viewport at depth 1
+/// passes every in-frustum fragment, including through another selected prim.
+/// Clipping, XY projection and the scene depth texture are unchanged.
+pub(crate) fn selection_viewport(pass: &mut wgpu::RenderPass<'_>, size: [u32; 2], occlusion: bool) {
+    let min_depth = if occlusion { 0.0 } else { 1.0 };
+    pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, min_depth, 1.0);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

@@ -363,6 +363,108 @@ fn only_a_worn_selection_narrows_the_picker() {
     assert_eq!(picker_permissions(&w, &sel, PickTarget::PbrMap(0)), both);
 }
 
+/// A picker choice is applied only if the picker would take its item: the
+/// rule the picker greys its rows with, read the same way (the agent's
+/// rights on the item, through a link to its original).
+#[test]
+fn a_picker_choice_passes_the_filter_of_its_picker() {
+    let (mut w, sel) = world();
+    let agent = w.agent_id;
+    let (copy, modify, transfer, full) = (rules::COPY, rules::MODIFY, rules::TRANSFER, rules::FULL);
+    let other = Uuid::from_u128(0xb7);
+    let library = Uuid::from_u128(0x11b);
+    w.inventory.folders.insert(
+        library,
+        crate::world::inventory::Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: library,
+                ..Default::default()
+            },
+            state: crate::world::inventory::FetchState::Fetched,
+            children: Vec::new(),
+            items: Vec::new(),
+            library: true,
+        },
+    );
+    let (id, link) = (Uuid::from_u128(TEXTURE), Uuid::from_u128(0x71c));
+    let base = item(&w, TEXTURE);
+    let filtered = [PickTarget::PbrMap(0), PickTarget::PbrMap(3), PickTarget::Sculpt];
+    let unfiltered = [
+        PickTarget::Diffuse,
+        PickTarget::Normal,
+        PickTarget::Specular,
+        PickTarget::LightTexture,
+        PickTarget::PbrMaterial,
+    ];
+    // (case, owner, group-owned, owner mask, everyone mask, in the Library,
+    // copy and transfer for the agent)
+    let cases = [
+        ("full permissions", agent, false, full, 0, false, true),
+        ("no modify", agent, false, copy | transfer, 0, false, true),
+        ("no copy", agent, false, modify | transfer, 0, false, false),
+        ("no transfer", agent, false, copy | modify, 0, false, false),
+        ("group-owned", other, true, full, copy, false, false),
+        ("group-owned, copy and transfer", other, true, full, copy | transfer, false, true),
+        ("someone else's", other, false, full, copy, false, false),
+        (
+            "someone else's, copy and transfer",
+            other,
+            false,
+            full,
+            copy | transfer,
+            false,
+            true,
+        ),
+        ("a Library texture", other, false, full, copy | transfer, true, true),
+        ("a Library texture without transfer", other, false, full, copy, true, false),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask, in_library, takes) in cases {
+        w.inventory.items.insert(
+            id,
+            InvItem {
+                parent: if in_library { library } else { Uuid::nil() },
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..base.clone()
+            },
+        );
+        // a link of the agent's own reads its original's rights
+        w.inventory.items.insert(
+            link,
+            InvItem {
+                id: link,
+                asset_type: 24,
+                asset_id: id,
+                owner: agent,
+                owner_mask: full,
+                ..Default::default()
+            },
+        );
+        for target in filtered {
+            assert_eq!(picker_takes(&w, &sel, target, id), takes, "{case}, {target:?}");
+            assert_eq!(picker_takes(&w, &sel, target, link), takes, "{case} through a link, {target:?}");
+        }
+        for target in unfiltered {
+            assert!(
+                picker_takes(&w, &sel, target, id),
+                "{case}, {target:?}: no filter on a rezzed object"
+            );
+        }
+    }
+    // an id that is no inventory item (typed, a built-in button) passes
+    assert!(picker_takes(&w, &sel, PickTarget::PbrMap(0), Uuid::from_u128(0x7e57)));
+    // a worn object narrows its image slots the same way, not its material
+    wear(&mut w, sel[0].idx);
+    let no_transfer = Uuid::from_u128(NO_TRANSFER_TEXTURE);
+    for target in [PickTarget::Diffuse, PickTarget::Normal, PickTarget::Specular] {
+        assert!(!picker_takes(&w, &sel, target, no_transfer), "{target:?}");
+        assert!(picker_takes(&w, &sel, target, Uuid::from_u128(NO_MODIFY_TEXTURE)), "{target:?}");
+    }
+    assert!(picker_takes(&w, &sel, PickTarget::PbrMaterial, no_transfer));
+}
+
 #[test]
 fn every_refusal_has_a_reason() {
     for (refusal, target) in [

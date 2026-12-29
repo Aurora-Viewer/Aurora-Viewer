@@ -1,21 +1,29 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
-//   newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
-//   llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
-//   newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
-//   llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
-//   newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
-//   llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
-//   newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
-//   newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
-//   llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
-//   newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
-//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
-//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
-//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
-//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//   [Firestorm] llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
+//     newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
+//     llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
+//     newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
+//     llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
+//     newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
+//     llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
+//     newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
+//     newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
+//     llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
+//     newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
+//     newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//     newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//     newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//     llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over
+//     UDP for OpenSim)
+//   [Second Life viewer] newview/llappcorehttp.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerassetstorage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -1033,7 +1041,9 @@ pub(crate) fn checksum_in_folder(it: &InvItem, folder: Uuid) -> u32 {
 }
 
 pub async fn preview(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, String> {
-    preview_attempt(http, cap, kind, asset).await.map_err(|failure| failure.message)
+    preview_attempt(http, cap, kind, asset, &PREVIEW_GATE)
+        .await
+        .map_err(|failure| failure.message)
 }
 
 /// [`preview`] with the retries of the Legacy Viewer's asset requests
@@ -1042,7 +1052,7 @@ pub async fn preview(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid)
 /// backoff). A gesture loaded at login gave up at its first timeout or 503
 /// and stayed inactive for the session (#4178).
 pub async fn preview_retried(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, String> {
-    preview_with_retries(http, cap, kind, asset, crate::fetch::RetryPolicy::FIRESTORM).await
+    preview_with_retries(http, cap, kind, asset, crate::fetch::RetryPolicy::FIRESTORM, &PREVIEW_GATE).await
 }
 
 async fn preview_with_retries(
@@ -1051,10 +1061,11 @@ async fn preview_with_retries(
     kind: &str,
     asset: Uuid,
     policy: crate::fetch::RetryPolicy,
+    gate: &tokio::sync::Semaphore,
 ) -> Result<Vec<u8>, String> {
     let mut retry = 0;
     loop {
-        match preview_attempt(http, cap, kind, asset).await {
+        match preview_attempt(http, cap, kind, asset, gate).await {
             Ok(bytes) => return Ok(bytes),
             Err(failure) if failure.retryable && retry < policy.retries => {
                 log::debug!(
@@ -1089,13 +1100,35 @@ impl PreviewFailure {
     }
 }
 
-async fn preview_attempt(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, PreviewFailure> {
+/// ViewerAsset loads of the capabilities client under way at once: the
+/// Second Life viewer's asset storage requests go through the 8 connections
+/// per host of its texture class (`AP_TEXTURE` in `LLAppCoreHttp::init_data`,
+/// llappcorehttp.cpp, used by `LLViewerAssetStorage::assetRequestCoro`).
+/// Gestures loaded at login, one request each, opened as many connections
+/// at once as there were active gestures: to the asset service on Second
+/// Life, to the simulator on grids that serve ViewerAsset there (#3626).
+pub(crate) const PREVIEW_SLOTS: usize = 8;
+
+static PREVIEW_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PREVIEW_SLOTS);
+
+/// One request of [`preview`], under a slot of `gate` ([`PREVIEW_GATE`];
+/// a test passes its own).
+async fn preview_attempt(
+    http: &reqwest::Client,
+    cap: &str,
+    kind: &str,
+    asset: Uuid,
+    gate: &tokio::sync::Semaphore,
+) -> Result<Vec<u8>, PreviewFailure> {
     if kind.is_empty() || asset.is_nil() {
         return Err(PreviewFailure::new(
             aurora_i18n::tr!("inventory-operations-this-item-has-no-viewable-contents"),
             false,
         ));
     }
+    // held until the body is read, and let go during a retry's wait (the
+    // gate is never closed)
+    let _slot = gate.acquire().await.ok();
     let url = format!("{cap}{}{kind}={asset}", if cap.contains('?') { "&" } else { "?" });
     let mut response = http
         .get(url)
@@ -1275,8 +1308,7 @@ async fn upload_content(http: &reqwest::Client, cap: &str, body: &Llsd, data: Ve
             value0 = format!("{}", response.status().as_u16())
         ));
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::http_body::read(response, crate::http_body::SMALL_REPLY)
         .await
         .map_err(|_| aurora_i18n::tr!("common-interrupted-response").to_owned())?;
     let ack = aurora_llsd::from_xml(&bytes).map_err(|_| aurora_i18n::tr!("inventory-operations-unreadable-response").to_owned())?;
@@ -2515,19 +2547,57 @@ mod tests {
         ])
         .await;
         assert_eq!(
-            preview_with_retries(&http, &url, "gesture_id", id(1), FAST).await.as_deref(),
+            preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate())
+                .await
+                .as_deref(),
             Ok(&b"gesture"[..])
         );
         assert_eq!(task.await.expect("server"), 3);
 
         let (url, task) = status_server(vec![("404 Not Found", b""), ("200 OK", b"gesture")]).await;
-        assert!(preview_with_retries(&http, &url, "gesture_id", id(1), FAST).await.is_err());
+        assert!(preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate()).await.is_err());
         drop(http);
         let http = crate::test_http_client();
         let (more, more_task) = status_server(vec![("503 Service Unavailable", b""); 7]).await;
-        assert!(preview_with_retries(&http, &more, "gesture_id", id(1), FAST).await.is_err());
+        assert!(
+            preview_with_retries(&http, &more, "gesture_id", id(1), FAST, &gate())
+                .await
+                .is_err()
+        );
         assert_eq!(more_task.await.expect("server"), 6, "the first attempt and 5 retries");
         assert_eq!(task.await.expect("server"), 1, "a missing asset is asked once");
+    }
+
+    /// A gate of [`PREVIEW_SLOTS`] of its own, as [`PREVIEW_GATE`] is: the
+    /// tests running at the same time do not wait for each other's loads.
+    fn gate() -> tokio::sync::Semaphore {
+        tokio::sync::Semaphore::new(PREVIEW_SLOTS)
+    }
+
+    /// Thirty gestures loaded at once (a login with that many active) are
+    /// asked [`PREVIEW_SLOTS`] at a time, like the Second Life viewer's
+    /// texture class: never thirty requests, each on a connection of its
+    /// own, at once (#3626). Every one still loads.
+    #[tokio::test]
+    async fn asset_loads_go_out_eight_at_a_time() {
+        use std::sync::atomic::Ordering;
+        let (addr, counts) = crate::test_http::keep_alive_server(std::time::Duration::from_millis(100)).await;
+        let http = crate::test_http_client();
+        let cap = format!("http://{addr}/asset");
+        let gate = std::sync::Arc::new(gate());
+        let mut loads = tokio::task::JoinSet::new();
+        for n in 0..30 {
+            let (http, cap, gate) = (http.clone(), cap.clone(), gate.clone());
+            loads.spawn(async move {
+                let policy = crate::fetch::RetryPolicy::FIRESTORM;
+                preview_with_retries(&http, &cap, "gesture_id", id(100 + n), policy, &gate).await
+            });
+        }
+        while let Some(load) = loads.join_next().await {
+            assert_eq!(load.expect("load").as_deref(), Ok(&b"ok"[..]));
+        }
+        let peak = counts.busy_peak.load(Ordering::SeqCst);
+        assert!((1..=PREVIEW_SLOTS).contains(&peak), "{peak} asked at once");
     }
 }
 

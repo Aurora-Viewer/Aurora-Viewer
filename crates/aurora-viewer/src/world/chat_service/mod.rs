@@ -35,16 +35,22 @@
 //! - `manager`: the runtime state, the inputs, the queries, the manager
 //!   loop and the storage maintenance turns;
 //! - `sync`: the conversation list request and one resident's pass;
-//! - `delete`: the transcript deletion and its recovery after a crash.
+//! - `delete`: the transcript deletion and its recovery after a crash;
+//! - `masks`: RLVa's `@recvim` in the rows (Aurora's own, #5246).
 
 mod delete;
 mod manager;
+pub mod masks;
 pub mod stitch;
 pub mod storage;
 mod sync;
 
 #[cfg(test)]
 mod tests;
+
+/// How a stored row of an offer or an automatic response reads (#4891),
+/// for the World's conversations and the History window.
+pub mod offers;
 
 pub use manager::Manager;
 
@@ -242,6 +248,9 @@ pub enum Action {
     /// ChatServiceHistoryDeleteFailed; either way the Delete button comes
     /// back.
     DeleteFinished { success: bool },
+    /// Write the `@recvim` masks' file with these contents (masks.rs), in
+    /// turn with the other files; nothing waits for it.
+    SaveMasks(String),
 }
 
 /// The inclusive deletion cutoff of a click, the last UUIDv1 tick of its

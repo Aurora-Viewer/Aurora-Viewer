@@ -27,7 +27,7 @@ use super::view::View;
 use crate::theme::Palette;
 use crate::ui::avatar_picker::AvatarPicker;
 use crate::ui::place_details::Ctx;
-use crate::ui::widgets::{self, ActionKind, Floater};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::world::World;
 use crate::world::names::NameScope;
 use aurora_net::groups::{self, MAX_GROUP_INVITES};
@@ -232,7 +232,7 @@ impl InviteUi {
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("group_invite_choice_list")
                         .max_height(list_h)
                         .min_scrolled_height(list_h)
@@ -362,7 +362,7 @@ impl InviteUi {
         let mut done = false;
         let modal = widgets::Modal::new(egui::Id::unique("group_invite_notice")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new(text).size(12.5).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(text).size(12.5).color(p.ink));
             ui.add_space(10.0);
             if widgets::action_button(
                 ui,
@@ -472,7 +472,7 @@ impl Invitation {
             let list_h = (list.available_height() - frame.total_margin().sum().y).max(0.0);
             frame.show(&mut list, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("group_invitees", self.group))
                     .max_height(list_h)
                     .min_scrolled_height(list_h)
@@ -532,9 +532,9 @@ impl Invitation {
                     egui::ComboBox::from_id_salt(("group_invite_role", v.id))
                         .width(ui.available_width())
                         .selected_text(current)
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for r in &roles {
-                                if ui.selectable_label(r.id == self.role, role_name(&r.name)).clicked() {
+                                if widgets::choice_label(ui, r.id == self.role, role_name(&r.name)).clicked() {
                                     self.role = r.id;
                                 }
                             }

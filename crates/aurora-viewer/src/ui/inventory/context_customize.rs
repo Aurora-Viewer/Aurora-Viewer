@@ -219,6 +219,17 @@ impl State {
         }
     }
 
+    /// A menu is shown (`finish_inventory_frame` has work).
+    pub(super) fn shown(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// Where the last menu drew a row or an icon cell (`slot:<zone>:<n>`).
+    #[cfg(test)]
+    pub(super) fn rect(&self, key: &str) -> Option<egui::Rect> {
+        self.rects.get(key).copied()
+    }
+
     pub(super) fn finish_inventory_frame(&mut self, ctx: &egui::Context, prefs: &mut super::menu_layout::Preferences) {
         if let Some((_, _, scope)) = &self.root
             && let Some(profile) = prefs.profiles.get_mut(scope)
@@ -392,7 +403,7 @@ pub(crate) fn show(
     ui.set_min_width(WIDTH);
     let height = (ui.ctx().content_rect().height() - 32.0).max(100.0);
     ui.set_max_height(height);
-    let body = egui::ScrollArea::vertical()
+    let body = crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| view.zone(ui, TEXT, 0));
     view.state.regions.push(ui.min_rect().expand(4.0));
@@ -800,7 +811,7 @@ impl View<'_> {
                                 self.state.submenus.push(ui.layer_id());
                                 menu::distinct_surface(ui);
                                 ui.set_min_width(WIDTH);
-                                egui::ScrollArea::vertical()
+                                crate::ui::scroll_area::ScrollArea::vertical()
                                     .max_height((ui.ctx().content_rect().height() - 40.0).min(550.0))
                                     .show(ui, |ui| self.zone(ui, &child, depth + 1));
                                 self.state.regions.push(ui.min_rect().expand(4.0));
@@ -912,7 +923,7 @@ impl View<'_> {
             }
             let height = (ui.ctx().content_rect().height() - 220.0).max(80.0);
             let hidden = widgets::surface(ui, self.p, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(HIDDEN)
                     .max_height(height)
                     .show(ui, |ui| self.zone(ui, HIDDEN, 0))

@@ -41,8 +41,8 @@ pub struct Cli {
     /// argument. Like the Legacy Viewer's `last_option`, nothing after it is
     /// read: a link opened from a web page cannot slip other options in.
     pub url: Option<String>,
-    /// `--login <first> <last> <password>` (UserLoginInfoCmdLine), taken
-    /// once by the login screen (`take_login`) and not kept after.
+    /// `--login <first> <last>` (UserLoginInfoCmdLine without its password),
+    /// taken once by the login screen (`take_login`).
     login: Mutex<Option<Login>>,
     /// `--uninstall`: remove what the viewer registered on this computer,
     /// print what it did and exit, without a window (`uninstall.rs`).
@@ -52,6 +52,14 @@ pub struct Cli {
     /// link opened while Aurora is closed starts the executable, not the
     /// package's launcher that sets the variable.
     pub packaged: bool,
+    /// `--safe`: start with the safe graphics (the Potato level), the
+    /// settings before kept aside for the login screen to offer back
+    /// (`app/safe_graphics.rs`): a way out of graphics that leave the window
+    /// black, which reinstalling does not reset. The Second Life viewer,
+    /// Firestorm and Alchemy list `--safe` (SafeMode, app_settings/
+    /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
+    /// setSafe`), which none of them calls today.
+    pub safe: bool,
     help: bool,
     version: bool,
 }
@@ -68,24 +76,16 @@ pub enum Grid {
 }
 
 /// `--login`: the account to log in with as soon as the login screen opens
-/// (LLLoginHandler::loadSavedUserLoginInfo, AutoLogin).
-#[derive(Clone, PartialEq)]
+/// (LLLoginHandler::loadSavedUserLoginInfo, AutoLogin). Stricter than the
+/// Legacy Viewer, which also takes the password here: Aurora never reads one
+/// from the command line, the remembered password is the only one used.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Login {
     pub first: String,
     pub last: String,
-    pub password: String,
 }
 
-impl std::fmt::Debug for Login {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Login")
-            .field("first", &self.first)
-            .field("last", &self.last)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The `--login` account, once: the password is not kept after.
+/// The `--login` account, once.
 pub fn take_login() -> Option<Login> {
     get().login.lock().ok()?.take()
 }
@@ -102,7 +102,7 @@ pub fn get() -> &'static Cli {
                 .map(|(code, _)| code)
                 .collect::<Vec<_>>()
                 .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-help", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-usage-text", languages = languages));
             std::process::exit(0);
         }
         if cli.version {
@@ -137,6 +137,8 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.vr = true;
         } else if a == "--packaged" {
             cli.packaged = true;
+        } else if a == "--safe" {
+            cli.safe = true;
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,
@@ -156,18 +158,24 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
         } else if a == "--loginuri" {
             cli.grid = args.next().as_deref().and_then(parse_login_uri);
         } else if a == "--login" {
-            let mut tokens = (&mut args).take(3).collect::<Vec<_>>();
-            if tokens.len() == 3 && tokens.iter().all(|t| !t.trim().is_empty()) {
-                let password = tokens.pop().unwrap_or_default();
+            let mut tokens = (&mut args).take(2).collect::<Vec<_>>();
+            if tokens.len() == 2 && tokens.iter().all(|t| !t.trim().is_empty()) {
                 let last = tokens.pop().unwrap_or_default();
                 let first = tokens.pop().unwrap_or_default();
                 cli.login = Mutex::new(Some(Login {
                     first: first.trim().to_owned(),
                     last: last.trim().to_owned(),
-                    password,
                 }));
+                // The Legacy Viewer's third value, the password: a password
+                // on the command line shows in the process list, the shell
+                // history and launcher logs, so it is read past and dropped,
+                // never stored. A startup SLURL or an option is not one.
+                if args.peek().is_some_and(|next| is_legacy_password(next)) {
+                    args.next();
+                    eprintln!("{}", aurora_i18n::tr!("cli-login-password-ignored"));
+                }
             } else {
-                eprintln!("{}", aurora_i18n::tr!("cli-login-requires-three-values"));
+                eprintln!("{}", aurora_i18n::tr!("cli-login-requires-two-values"));
             }
         } else if let Some(v) = a.strip_prefix("--url=") {
             cli.url = Some(v.to_owned());
@@ -185,6 +193,14 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
     cli.language = cli.language.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     cli.url = cli.url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
     cli
+}
+
+/// The value after `--login <first> <last>` that the Legacy Viewer reads as
+/// the password: anything that is neither an option nor a startup SLURL (a
+/// link has a scheme, `secondlife:` or `hop:` included).
+fn is_legacy_password(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    !value.starts_with('-') && !lower.contains("://") && !lower.starts_with("secondlife:") && !lower.starts_with("hop:")
 }
 
 /// `--grid`: the names the Legacy Viewer's grid manager knows for the two
@@ -227,10 +243,57 @@ fn parse_fps_limit(value: &str) -> Option<u32> {
     limit
 }
 
+/// The tag an automated test window carries in its title
+/// (`scripts/automation-window-border.ps1` looks for the same text).
+pub const AUTOMATION_TAG: &str = "[AUTOMATION - DO NOT TOUCH]";
+
+/// Whether `title` is that of an automated test (docs/TESTING.md).
+pub fn automation_title(title: &str) -> bool {
+    title.contains(AUTOMATION_TAG)
+}
+
 /// The window title, ending with the build profile ("(Dev)", "(Release)",
 /// "(Debug)"): test windows of different builds can be told apart.
 pub fn window_title() -> String {
+    window_title_parts().render(None)
+}
+
+/// The parts of the window title, for the account's name to be added.
+pub(crate) fn window_title_parts() -> TitleParts<'static> {
     title_with(get().title.as_deref(), env!("AURORA_BUILD_PROFILE"), aurora_version::version())
+}
+
+pub(crate) struct TitleParts<'a> {
+    version: &'a str,
+    custom: Option<&'a str>,
+    profile: Option<&'static str>,
+}
+
+impl TitleParts<'_> {
+    pub(crate) fn render(&self, account: Option<&str>) -> String {
+        // In an authenticated title the profile describes the version, and
+        // the account is the last part of the base title.
+        let profiled_version;
+        let version = if let (Some(_), Some(profile)) = (account, self.profile) {
+            profiled_version = format!("{} ({profile})", self.version);
+            profiled_version.as_str()
+        } else {
+            self.version
+        };
+        let mut base = match self.custom {
+            Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = t),
+            None => aurora_i18n::tr!("cli-aurora-viewer", version = version),
+        };
+        match (account, self.profile) {
+            (Some(account), _) => {
+                base.push_str(aurora_i18n::tr!("window-title-account-separator"));
+                base.push_str(account);
+                base
+            }
+            (None, Some(profile)) => format!("{base} ({profile})"),
+            (None, None) => base,
+        }
+    }
 }
 
 /// The viewer's identity on the Linux desktop: Wayland app_id, X11
@@ -256,14 +319,11 @@ pub fn with_desktop_id(attrs: winit::window::WindowAttributes) -> winit::window:
     attrs
 }
 
-fn title_with(title: Option<&str>, profile_dir: &str, version: &str) -> String {
-    let base = match title {
-        Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version.to_string(), t = t.to_string()),
-        None => aurora_i18n::tr!("cli-aurora-viewer", version = version.to_string()),
-    };
-    match profile_label(profile_dir) {
-        Some(p) => format!("{base} ({p})"),
-        None => base,
+pub(crate) fn title_with<'a>(custom: Option<&'a str>, profile_dir: &str, version: &'a str) -> TitleParts<'a> {
+    TitleParts {
+        version,
+        custom,
+        profile: profile_label(profile_dir),
     }
 }
 
@@ -298,6 +358,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_automated_test_is_told_by_the_tag_anywhere_in_its_title() {
+        // the tag of docs/TESTING.md
+        assert!(automation_title("Test my-task [AUTOMATION - DO NOT TOUCH]"));
+        assert!(!automation_title("Test my-task"));
+    }
+
+    #[test]
     fn uninstall_is_a_flag_and_a_link_cannot_carry_it() {
         assert!(parse(["--uninstall"].into_iter().map(String::from)).uninstall);
         assert!(parse(["--language", "fr", "--uninstall"].into_iter().map(String::from)).uninstall);
@@ -310,6 +377,10 @@ mod tests {
     #[test]
     fn packaged_is_a_flag_and_a_link_cannot_carry_it() {
         assert!(parse(["--packaged", "-url", "secondlife://Region/1/2/3"].into_iter().map(String::from)).packaged);
+        assert!(parse(["--safe", "--title", "T"].into_iter().map(String::from)).safe);
+        assert!(!parse(["--title", "T"].into_iter().map(String::from)).safe);
+        // after a link, nothing is read
+        assert!(!parse(["-url", "secondlife://Region/1/2/3", "--safe"].into_iter().map(String::from)).safe);
         let cli = parse(["-url", "secondlife://Region/1/2/3", "--packaged"].into_iter().map(String::from));
         assert!(!cli.packaged);
         assert!(!parse(std::iter::empty()).packaged);
@@ -333,6 +404,7 @@ mod tests {
 
     #[test]
     fn title_ends_with_the_build_profile() {
+        let title_with = |title: Option<&str>, profile: &str, version: &str| super::title_with(title, profile, version).render(None);
         // the catalogue's own words: a language may join the name, the
         // version and the title another way than " - " (Japanese does), and
         // translate "Debug"
@@ -406,14 +478,32 @@ mod tests {
     }
 
     #[test]
-    fn login_takes_three_values_and_hides_the_password() {
-        let cli = args(&["--login", "Synthetic", "Resident", "not-a-password", "--title", "T"]);
-        let login = cli.login.lock().expect("login").take().expect("three values");
+    fn login_takes_two_values() {
+        let cli = args(&["--login", "Synthetic", "Resident", "--title", "T"]);
+        let login = cli.login.lock().expect("login").take().expect("two values");
         assert_eq!((login.first.as_str(), login.last.as_str()), ("Synthetic", "Resident"));
-        assert_eq!(login.password, "not-a-password");
+        assert_eq!(cli.title.as_deref(), Some("T"));
+        assert!(args(&["--login", "Synthetic"]).login.lock().expect("login").is_none());
+    }
+
+    #[test]
+    fn login_drops_a_legacy_password_value() {
+        // the Legacy Viewer's form: the third value is read past, never kept
+        let cli = args(&["--login", "Synthetic", "Resident", "not-a-password", "--title", "T"]);
+        let login = cli.login.lock().expect("login").take().expect("two values");
         assert!(!format!("{login:?}").contains("not-a-password"));
         assert_eq!(cli.title.as_deref(), Some("T"));
-        assert!(args(&["--login", "Synthetic", "Resident"]).login.lock().expect("login").is_none());
+        assert_eq!(cli.url, None);
+        // a startup SLURL after the account is still the SLURL
+        let url = "secondlife://Aurora%20D%C3%A9mo/12/34/56";
+        assert_eq!(args(&["--login", "Synthetic", "Resident", url]).url.as_deref(), Some(url));
+        let hop = "hop://grid.example/a/1/2/3";
+        assert_eq!(args(&["--login", "Synthetic", "Resident", hop]).url.as_deref(), Some(hop));
+        // an option is not a password
+        assert_eq!(
+            args(&["--login", "Synthetic", "Resident", "--grid", "aditi"]).grid,
+            Some(Grid::SecondLifeBeta)
+        );
     }
 
     #[test]

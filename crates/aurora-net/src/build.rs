@@ -10,6 +10,7 @@
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, OpenSim export permission)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -277,6 +278,16 @@ pub enum BuildCmd {
         field: u8,
         set: bool,
         mask: u32,
+    },
+    /// The next owner rights of a prim the Create tool made, in one
+    /// ObjectPermissions of three blocks (Modify, Copy, Transfer), as
+    /// FSCommon::applyDefaultBuildPreferences sends it.
+    SetNewObjectNextOwner {
+        handle: RegionHandle,
+        local_id: u32,
+        modify: bool,
+        copy: bool,
+        transfer: bool,
     },
     /// ObjectGroup.
     SetGroup {
@@ -552,6 +563,7 @@ impl TaskItem {
             everyone_mask: self.everyone_mask,
             next_owner_mask: self.next_owner_mask,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: self.base_mask,
             owner_mask: self.owner_mask,
             last_owner: self.last_owner_id,

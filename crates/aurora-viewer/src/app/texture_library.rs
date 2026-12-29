@@ -707,6 +707,7 @@ impl App {
                         } else {
                             ui::inventory::InvAction::Preview(id, None)
                         };
+                        self.photo_inventory_says(&action);
                         self.apply_inventory_action(action);
                     }
                 }
@@ -741,7 +742,11 @@ impl App {
                         self.texture_library.export_texture(item, png);
                     }
                 }
-                library::Action::Profile(resident) => self.apply_inventory_action(ui::inventory::InvAction::Profile(resident)),
+                library::Action::Profile(resident) => {
+                    let action = ui::inventory::InvAction::Profile(resident);
+                    self.photo_inventory_says(&action);
+                    self.apply_inventory_action(action);
+                }
                 library::Action::MaterialMapFile { item, slot } => {
                     if !self.world.inventory.items.get(&item).is_some_and(|it| {
                         it.owner == self.world.agent_id
@@ -1049,20 +1054,15 @@ impl App {
         if refresh {
             // Unlike rez supports, texture/material targets include transparent
             // faces. Keep the exact face from the same query as the object.
-            let hud = self
-                .settings
-                .show_huds
-                .then_some(self.scene.lists.hud_view)
-                .flatten()
-                .and_then(|view| {
-                    self.scene.resource_drop_face_at_ray(
-                        &self.world,
-                        view.ray(position.0, position.1),
-                        true,
-                        f32::INFINITY,
-                        &mut self.library_drag.candidates,
-                    )
-                });
+            let hud = self.huds_shown().then_some(self.scene.lists.hud_view).flatten().and_then(|view| {
+                self.scene.resource_drop_face_at_ray(
+                    &self.world,
+                    view.ray(position.0, position.1),
+                    true,
+                    f32::INFINITY,
+                    &mut self.library_drag.candidates,
+                )
+            });
             let surface = hud.or_else(|| {
                 self.scene.resource_drop_face_at_ray(
                     &self.world,
@@ -1113,7 +1113,7 @@ impl App {
                     && (if ctrl {
                         // A world drop follows willObjectAcceptInventory;
                         // the Contents panel's New script rule is narrower.
-                        super::inventory_drag::target_allowed(&self.world, idx, item, true).is_ok()
+                        contents_drop::contents_allowed(&self.world, idx, item).is_ok()
                     } else {
                         self.build.can_modify(&self.world, idx)
                     })
@@ -1180,7 +1180,7 @@ impl App {
                         reason = Some(aurora_i18n::tr!("texture-library-locked"));
                     }
                 }
-            } else if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            } else if contents_drop::contents_allowed(&self.world, idx, item).is_err() {
                 reason = Some(aurora_i18n::tr!("texture-library-locked"));
             }
         }
@@ -1429,7 +1429,12 @@ impl App {
         }
         let retained = self.contents_retain(object_id, item);
         if contents || requires_contents(&self.world.inventory, item, self.world.agent_id) && !retained {
-            if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            let target = if contents {
+                contents_drop::contents_allowed(&self.world, idx, item)
+            } else {
+                super::inventory_drag::target_allowed(&self.world, idx, item, true)
+            };
+            if target.is_err() {
                 return false;
             }
             let task = crate::build::task_inventory::from_inventory(object_id, item);

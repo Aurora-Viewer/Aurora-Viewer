@@ -11,7 +11,7 @@
 pub mod autotune;
 mod disk;
 mod draw;
-mod fmt;
+pub(crate) mod fmt;
 mod memory;
 pub mod model;
 mod network;

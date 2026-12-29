@@ -501,12 +501,17 @@ pub struct Fog {
     walls_coarse: wgpu::ComputePipeline,
 }
 
+/// The fog's module: common and fog.wgsl.
+pub(crate) fn shader_source() -> String {
+    format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl"))
+}
+
 impl Fog {
     /// `noise` the noise's mip levels (`noise_ready`).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, noise: &[Vec<u8>]) -> Fog {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fog"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         let cs = wgpu::ShaderStages::COMPUTE;
         let tex = |binding, visibility, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -1518,7 +1523,7 @@ mod tests {
             assert!((0.0..=1.0).contains(&got), "{za} {zb}: {got}");
             assert!((got - numeric(za, zb, 20.0, 6.0)).abs() < 2e-3, "{za} {zb}: {got}");
         }
-        assert!(include_str!("shaders/common.wgsl").contains("let b = max(hi, base);"));
+        assert!(crate::common_wgsl().contains("let b = max(hi, base);"));
     }
 
     #[test]
@@ -1627,7 +1632,7 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_with_common_and_matches_its_constants() {
-        let src = format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/fog.wgsl"));
+        let src = format!("{}\n{}", crate::common_shader(), include_str!("shaders/fog.wgsl"));
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

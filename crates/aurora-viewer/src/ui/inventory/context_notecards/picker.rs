@@ -39,6 +39,10 @@ pub(crate) struct Picker {
     loaded: bool,
     focus: bool,
     reveal: Option<Uuid>,
+    /// The window's title and its action button, for an owner whose choice
+    /// does something else than reload a layout; read at each frame, as the
+    /// language may change.
+    labels: Option<fn() -> (&'static str, &'static str)>,
 }
 
 impl Picker {
@@ -47,6 +51,12 @@ impl Picker {
             owner: Some(owner),
             ..Default::default()
         }
+    }
+
+    /// The picker with a title and an action button of its owner's.
+    pub(crate) fn labelled(mut self, labels: fn() -> (&'static str, &'static str)) -> Self {
+        self.labels = Some(labels);
+        self
     }
 
     pub(super) fn reveal(&mut self, item: Uuid) {
@@ -107,9 +117,18 @@ impl Picker {
         let mut open = true;
         let mut cancel = false;
         let mut chosen = None;
+        let (title, action) = self.labels.map_or_else(
+            || {
+                (
+                    aurora_i18n::tr!("inventory-menu-load-notecard"),
+                    aurora_i18n::tr!("build-layout-reload"),
+                )
+            },
+            |labels| labels(),
+        );
         widgets::Floater::new(
             self.owner.unwrap_or("inventory_menu_notecard_picker"),
-            aurora_i18n::tr!("inventory-menu-load-notecard"),
+            title,
             ctx.content_rect().center() - egui::vec2(220.0, 240.0),
             egui::vec2(440.0, 480.0),
         )
@@ -145,7 +164,7 @@ impl Picker {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("build-layout-no-notecards")).color(p.muted));
                 }
                 let selected_row = self.tree.rows.iter().position(|row| !row.folder && Some(row.id) == *selected);
-                widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 22.0)
+                widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 22.0)
                     .id_salt("menu_note_tree")
                     .auto_shrink([false, false])
                     .max_height(ui.available_height())
@@ -233,9 +252,7 @@ impl Picker {
             footer.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let can_load = enabled && selected.is_some_and(|id| available(inv, id).is_some());
-                    let reload = ui
-                        .add_enabled_ui(can_load, |ui| widgets::flat_button(ui, p, aurora_i18n::tr!("build-layout-reload")))
-                        .inner;
+                    let reload = ui.add_enabled_ui(can_load, |ui| widgets::flat_button(ui, p, action)).inner;
                     #[cfg(test)]
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("menu_note_reload"), reload.rect));
                     if reload.clicked() {

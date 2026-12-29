@@ -1,8 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+//   [Firestorm] llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llstatusbar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -26,6 +31,13 @@
 //! driver's present, minimized, after hours with a VR runtime on the card).
 //! The rate of the last screen is kept and looked at again on restore.
 //!
+//! The name in the log is not winit's `MonitorHandle::name` on Windows:
+//! that unwraps `GetMonitorInfoW` and panics when the handle is stale
+//! (`platform_impl/windows/monitor.rs:155`, #5507). A missing name is
+//! "unknown". When `GetMonitorInfoW` fails, winit's
+//! `refresh_rate_millihertz` returns `None`, so `hz` falls back to
+//! `FALLBACK_HZ` (60 Hz) until a later read succeeds, the same as on `main`.
+//!
 //! Firestorm reads the rate once, of the primary display, when its window is
 //! created (`LLWindowWin32`, indra/llwindow/llwindowwin32.cpp: `mRefreshRate`
 //! from `EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS)`) and only bounds
@@ -44,12 +56,16 @@ const FALLBACK_HZ: f32 = 60.0;
 /// default rate of the display hardware" (virtual and remote displays).
 const MIN_HZ: f32 = 10.0;
 
-/// Rate in Hz from what the system reports in millihertz.
-pub fn rate_hz(millihertz: Option<u32>) -> f32 {
-    match millihertz.map(|mhz| mhz as f32 / 1000.0) {
-        Some(hz) if hz >= MIN_HZ => hz,
-        _ => FALLBACK_HZ,
-    }
+/// Rate in Hz from what the system reports in millihertz, None when it
+/// gives no real rate (`FALLBACK_HZ` is assumed then).
+fn reported_hz(millihertz: Option<u32>) -> Option<f32> {
+    millihertz.map(|mhz| mhz as f32 / 1000.0).filter(|hz| *hz >= MIN_HZ)
+}
+
+/// Log label of a monitor name. A missing name (the handle went stale, or
+/// the window is on no screen) is `unknown`.
+fn screen_log_name(name: Option<String>) -> String {
+    name.unwrap_or_else(|| "unknown".into())
 }
 
 /// The screen is looked at again once `PERIOD` has passed since `checked`,
@@ -60,6 +76,8 @@ fn due(checked: Option<Instant>, now: Instant, minimized: Option<bool>) -> bool 
 
 pub struct ScreenRate {
     hz: f32,
+    /// Whether `hz` is what the system reported, not `FALLBACK_HZ`.
+    known: bool,
     monitor: Option<MonitorHandle>,
     checked: Option<Instant>,
 }
@@ -68,6 +86,7 @@ impl Default for ScreenRate {
     fn default() -> Self {
         Self {
             hz: FALLBACK_HZ,
+            known: false,
             monitor: None,
             checked: None,
         }
@@ -80,6 +99,14 @@ impl ScreenRate {
         self.hz
     }
 
+    /// The rate the system reported, None while it gives none: the status
+    /// bar's frame rate colour takes no vsync target from a guessed rate,
+    /// as Firestorm skips it when `getRefreshRate` is not above 0
+    /// (LLStatusBar::refresh, indra/newview/llstatusbar.cpp, FIRE-14482).
+    pub fn reported_hz(&self) -> Option<f32> {
+        self.known.then_some(self.hz)
+    }
+
     /// Follow the window: at most once per `PERIOD`, the screen it is on and
     /// the rate of that screen's current mode, not while it is minimized.
     /// Changes go to the log.
@@ -89,9 +116,11 @@ impl ScreenRate {
         }
         self.checked = Some(now);
         let monitor = window.current_monitor();
-        let hz = rate_hz(monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()));
+        let reported = reported_hz(monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()));
+        self.known = reported.is_some();
+        let hz = reported.unwrap_or(FALLBACK_HZ);
         if monitor != self.monitor || hz != self.hz {
-            let name = monitor.as_ref().and_then(|m| m.name()).unwrap_or_else(|| "unknown".into());
+            let name = screen_log_name(monitor.as_ref().and_then(crate::window_display::monitor_name));
             log::info!("screen under the window: {name}, {hz:.0} Hz");
             self.monitor = monitor;
             self.hz = hz;
@@ -105,14 +134,18 @@ mod tests {
 
     #[test]
     fn rate_from_the_system_value() {
-        assert_eq!(rate_hz(Some(144_000)), 144.0);
-        assert_eq!(rate_hz(Some(59_940)), 59.94);
-        assert_eq!(rate_hz(Some(600_000)), 600.0);
-        // no answer, or "hardware default" (0 or 1 Hz): never a 1 fps cap
-        assert_eq!(rate_hz(None), 60.0);
-        assert_eq!(rate_hz(Some(0)), 60.0);
-        assert_eq!(rate_hz(Some(1_000)), 60.0);
-        assert_eq!(rate_hz(Some(10_000)), 10.0);
+        assert_eq!(reported_hz(Some(144_000)), Some(144.0));
+        assert_eq!(reported_hz(Some(59_940)), Some(59.94));
+        assert_eq!(reported_hz(Some(600_000)), Some(600.0));
+        assert_eq!(reported_hz(Some(10_000)), Some(10.0));
+        // no answer, or "hardware default" (0 or 1 Hz): no rate, never a
+        // 1 fps cap; the limiter assumes 60 Hz, the status bar no target
+        assert_eq!(reported_hz(None), None);
+        assert_eq!(reported_hz(Some(0)), None);
+        assert_eq!(reported_hz(Some(1_000)), None);
+        let unknown = ScreenRate::default();
+        assert_eq!(unknown.hz(), 60.0);
+        assert_eq!(unknown.reported_hz(), None);
     }
 
     #[test]
@@ -137,5 +170,19 @@ mod tests {
         // systems that cannot tell (Wayland): as before
         assert!(due(Some(t0), later, None));
         assert!(!due(Some(t0), t0, None));
+    }
+
+    #[test]
+    fn a_missing_monitor_name_is_logged_as_unknown() {
+        assert_eq!(screen_log_name(None), "unknown");
+        assert_eq!(screen_log_name(Some(r"\\.\DISPLAY1".into())), r"\\.\DISPLAY1");
+    }
+
+    /// `GetMonitorInfoW` failed. winit 0.30.13 unwraps that inside
+    /// `MonitorHandle::name` (monitor.rs:155); the log must still be written.
+    #[test]
+    fn a_stale_monitor_name_is_logged_as_unknown_without_panicking() {
+        let name = screen_log_name(crate::window_display::name_from_monitor_info(None));
+        assert_eq!(name, "unknown");
     }
 }

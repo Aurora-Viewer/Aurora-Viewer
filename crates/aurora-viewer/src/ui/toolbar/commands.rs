@@ -23,6 +23,9 @@ pub struct Entry {
     pub separator: bool,
     pub enabled: bool,
     pub checked: Option<bool>,
+    /// The keys of the row's shortcut, as the menu writes them at its right
+    /// end (the Legacy Viewer's menus do too); empty without one.
+    pub keys: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,7 +130,7 @@ pub fn scope(ui: &mut Ui, target: Option<String>, body: impl FnOnce(&mut Ui)) ->
 }
 
 /// Synthetic responses never receive pointer/keyboard input from the hidden UI.
-pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked: Option<bool>) -> Response {
+pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked: Option<bool>, keys: &str) -> Response {
     let (id, clicked) = SESSION.with_borrow_mut(|session| {
         let Some(session) = session else { return (String::new(), false) };
         let id = format!("{PREFIX}{}", session.path.join("/"));
@@ -154,6 +157,7 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
                 separator: false,
                 enabled,
                 checked,
+                keys: keys.to_owned(),
             });
         }
         let clicked = enabled && !group && !session.fired && session.target.as_ref() == Some(&id);
@@ -190,6 +194,7 @@ pub fn information(icon: &str, label: &str, separator: bool) {
             separator,
             enabled: false,
             checked: None,
+            keys: String::new(),
         });
     });
 }
@@ -294,7 +299,7 @@ fn show_children(
             })
             .interact(egui::Sense::click_and_drag())
         } else {
-            menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked)
+            menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked, &entry.keys)
         };
         if response.rect.is_positive() {
             rects.push(response.rect);
@@ -321,7 +326,7 @@ fn show_children(
         let zone = ui.interact(rect, Id::unique(("main_menu_drop", parent)), egui::Sense::hover());
         super::drop_preview::protect(ui.ctx(), rect, ui.layer_id());
         if zone.dnd_hover_payload::<Drag>().is_some()
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())
         {
             let rank = super::insertion(&rects, pos, true);
             let y = rects
@@ -333,7 +338,7 @@ fn show_children(
             && let Some(drag) = zone.dnd_release_payload::<Drag>()
             && drag.members.is_empty()
             && catalogue.can_place(&drag.button.command, parent, &settings.menu_layout)
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())
         {
             toolbar.pending = Some(Edit::MenuInsert(
                 parent.to_owned(),

@@ -1,8 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/lltextbase.cpp,
-//   llui/lltextbase.h, llui/lltexteditor.cpp, llui/lltexteditor.h
-//     Copyright (C) 2009-2010, Linden Research, Inc.
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -226,6 +225,27 @@ fn selection_command_in(ctx: &egui::Context, id: Id, source: &mut String, comman
     true
 }
 
+/// The spaces Shift+Tab removes before `at` (a byte index): back to the
+/// previous four-column stop when they are all spaces, else one, none
+/// when the cursor does not follow a space (LLTextEditor::handleSpecialKey,
+/// indra/llui/lltexteditor.cpp).
+fn pseudo_tab_before(source: &str, at: usize) -> Option<usize> {
+    let line = source[..at].rsplit('\n').next().unwrap_or_default();
+    if !line.ends_with(' ') {
+        return None;
+    }
+    let offset = line.chars().count();
+    let step = match offset % 4 {
+        0 => 4,
+        rest => rest,
+    };
+    Some(if line.chars().rev().take(step).all(|c| c == ' ') && offset >= step {
+        step
+    } else {
+        1
+    })
+}
+
 /// Commands run at an input boundary. If native cursor movement / typing came
 /// first, defer the suffix to the next frame so it uses egui's actual cursor.
 pub(super) fn keyboard(ui: &mut egui::Ui, id: Id, source: &mut String, scope: &dyn Fn(&str, usize) -> Option<Range<usize>>) -> bool {
@@ -299,6 +319,19 @@ pub(super) fn keyboard(ui: &mut egui::Ui, id: Id, source: &mut String, scope: &d
             let language = scope(source, selected.start).filter(|range| selected.end <= range.end);
             if matches!(command, SelectionCommand::LineComment | SelectionCommand::BlockComment) && language.is_none() {
                 native.push(event);
+                continue;
+            }
+            // Text with no language (a notecard): Shift+Tab after spaces
+            // removes a pseudo-tab before the cursor, as Firestorm's
+            // LLTextEditor::handleSpecialKey does (FS:Ansariel, Shift-Tab
+            // tab-remove); elsewhere on the line it outdents the line.
+            if matches!(command, SelectionCommand::Outdent)
+                && language.is_none()
+                && selected.is_empty()
+                && let Some(count) = pseudo_tab_before(source, selected.start)
+            {
+                let at = source[..selected.start].chars().count();
+                changed |= replace(ui.ctx(), id, source, at - count..at, "");
                 continue;
             }
             if selection_command_in(ui.ctx(), id, source, command, language.unwrap_or(0..source.len())) {
@@ -547,54 +580,6 @@ pub(crate) fn next_match(ranges: &[Range<usize>], selection: Range<usize>, up: b
     }
 }
 
-/// LLScrollContainer::autoScroll: a mouse selection held at the edge of the
-/// visible source, or past it, scrolls the view towards the pointer. egui
-/// 0.37 only scrolls a TextEdit to its cursor after a keyboard change, so a
-/// drag never reached the lines outside the view. `visible` is the text's
-/// visible area and `content` the whole laid-out text, both on screen.
-/// Within 16 px of an edge, the rate starts at 260 px/s and gains 156 px/s
-/// every second, up to 1040 px/s: the text editor's scroller (200 and 800
-/// px/s in LLTextBase::LLTextBase, indra/llui/lltextbase.cpp, with
-/// AUTO_SCROLL_RATE_ACCEL's 120) made 30% faster, as a script is often
-/// taller than one view.
-pub(super) fn drag_autoscroll(ui: &egui::Ui, response: &egui::Response, visible: egui::Rect, content: egui::Rect, horizontal: bool) {
-    const MIN_RATE: f32 = 260.0;
-    const MAX_RATE: f32 = 1040.0;
-    const ACCELERATION: f32 = 156.0;
-    const ZONE: f32 = 16.0;
-    let rate_id = response.id.with("drag_autoscroll_rate");
-    let pointer = response.dragged().then(|| ui.input(|i| i.pointer.interact_pos())).flatten();
-    let mut direction = egui::Vec2::ZERO;
-    if let Some(pointer) = pointer {
-        for axis in [0, 1] {
-            if axis == 0 && !horizontal {
-                continue;
-            }
-            let zone = ZONE.min(visible.size()[axis] / 3.0);
-            // Content moving down shows what is above the view.
-            if pointer[axis] < visible.min[axis] + zone && content.min[axis] < visible.min[axis] - 0.5 {
-                direction[axis] = 1.0;
-            } else if pointer[axis] > visible.max[axis] - zone && content.max[axis] > visible.max[axis] + 0.5 {
-                direction[axis] = -1.0;
-            }
-        }
-    }
-    if direction == egui::Vec2::ZERO {
-        ui.ctx().data_mut(|d| d.remove::<f32>(rate_id));
-        return;
-    }
-    let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let rate = ui.ctx().data_mut(|d| {
-        let rate = d.get_temp_mut_or(rate_id, MIN_RATE);
-        let now = *rate;
-        *rate = (*rate + dt * ACCELERATION).min(MAX_RATE);
-        now
-    });
-    ui.scroll_with_delta_animation(direction * rate * dt, egui::style::ScrollAnimation::none());
-    // The pointer may stay still: the next frame extends the selection.
-    ui.ctx().request_repaint();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,6 +627,16 @@ mod tests {
         assert_eq!(source, "    éあ\r\n      second\r\nthird");
         undo(&ctx, id, &mut source, false);
         assert_eq!(source, original);
+    }
+
+    #[test]
+    fn shift_tab_removes_a_pseudo_tab_before_the_cursor_like_firestorm() {
+        assert_eq!(pseudo_tab_before("a       b", 8), Some(4), "back to the stop");
+        assert_eq!(pseudo_tab_before("a   b", 4), Some(1), "text within the stop: one space");
+        assert_eq!(pseudo_tab_before("        x", 8), Some(4));
+        assert_eq!(pseudo_tab_before("ab x ", 5), Some(1), "fewer than a stop of spaces");
+        assert_eq!(pseudo_tab_before("ab\n", 3), None, "line start");
+        assert_eq!(pseudo_tab_before("abc", 3), None, "after text");
     }
 
     #[test]

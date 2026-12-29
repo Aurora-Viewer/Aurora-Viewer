@@ -67,7 +67,7 @@ pub(super) fn category(command: &str) -> Category {
         return match path.split('/').next().unwrap_or_default() {
             "common-me" => Avatar,
             "ui-bars-communicate" => Communication,
-            "common-world" => World,
+            "common-world" | "vehicle-menu" => World,
             "common-build" | "common-contents" => Creation,
             "common-advanced" => Advanced,
             "common-help" => Help,
@@ -125,6 +125,7 @@ pub(super) fn category(command: &str) -> Category {
         | "360capture"
         | "director"
         | "second_camera"
+        | "studio_lights"
         | "inventory_dual"
         | "build_focus"
         | "build_grab"
@@ -164,7 +165,8 @@ pub(super) fn category(command: &str) -> Category {
         | "bar_network"
         | "bar_media"
         | "bar_music"
-        | "bar_volume" => Interface,
+        | "bar_volume"
+        | "command_search" => Interface,
         "performance" | "beacons" | "settings_debug" | "statistics" | "soundexplorer" | "assetblacklist" | "omnifilter" | "RFO" => Advanced,
         "report_bug" | "reporter" | "gridstatus" | "howto" => Help,
         _ => Custom,

@@ -5,6 +5,8 @@
 //   newview/llvoicevisualizer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag distance and
+//     complexity) and Cinder Roxley (FS:CR, FIRE-1061 relation colours)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -31,6 +33,7 @@ use uuid::Uuid;
 
 pub(crate) mod aurora;
 pub(crate) mod combo;
+pub(crate) mod declutter;
 mod fidget;
 mod linden;
 pub(crate) mod mark;
@@ -798,6 +801,16 @@ pub struct Halo {
     pub heat: f32,
 }
 
+impl Halo {
+    /// The colour of the voice's ring away from a plate (the dot of a
+    /// map): the plate's own, green then amber and red past the overdriven
+    /// level, as faint as the voice is low.
+    pub(crate) fn ring_color(&self, p: &Palette) -> Color32 {
+        let ring = paint::loud_ring(p, self.level, self.heat);
+        ring.color.gamma_multiply(self.gate.clamp(0.0, 1.0) * ring.alpha)
+    }
+}
+
 /// One of the three typing dots at `time` seconds: (opacity, lift in mockup
 /// pixels). The mockup's `dot` keyframes: a dot rises and lights up in the
 /// first 30 % of its 1.1 s, comes back by 60 %, then rests; each dot starts
@@ -867,6 +880,10 @@ struct Entry {
     seen: f64,
     /// Its geometry, kept while its state does not change.
     cache: paint::Cache,
+    /// Its size at rest, neither grown by the pointer nor between two
+    /// levels: the size it pushes the others with (`declutter`), so a
+    /// plate under the pointer grows over them without moving them.
+    steady: Option<Vec2>,
 }
 
 /// At most `PICTURES_PER_SECOND` new pictures a second.
@@ -906,7 +923,7 @@ pub struct Plates {
     waiting: Vec<Uuid>,
     /// Preferences › Aurora › "Full plates for friends only".
     pub friends_only_full: bool,
-    /// Preferences › Avatars › "Tint friends' plates": the friends' color
+    /// Preferences › Avatars › "Tint friends’ plates": the friends' color
     /// of Preferences › Colors, read each frame so a new color shows at once.
     pub friend_tint: bool,
     /// Preferences › Aurora › "Expand a plate on hover".
@@ -944,6 +961,11 @@ fn grows(from: Level, to: Level) -> bool {
 }
 
 impl Plates {
+    /// `id`'s plate size at rest, as last drawn (`Entry::steady`).
+    pub fn steady_size(&self, id: Uuid) -> Option<Vec2> {
+        self.entries.get(&id)?.steady
+    }
+
     /// A click on `id`'s plate at `now`, for the click combo: counted,
     /// and the plate pressed in. None when it has no plate on screen.
     pub fn click(&mut self, id: Uuid, now: f64) -> Option<combo::Hit> {
@@ -1006,7 +1028,11 @@ impl Plates {
         }
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.clear();
-        for ((tag, glass), level) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()) {
+        // the plate under the pointer comes to the front, whatever its
+        // distance: drawn last, over the plates it grows on
+        let front = hover.and_then(|id| tags.iter().position(|t| t.id == id));
+        for i in (0..tags.len()).filter(|&i| Some(i) != front).chain(front) {
+            let (tag, glass, level) = (&tags[i], glass[i], levels[i]);
             let entry = self.entries.entry(tag.id).or_insert_with(|| Entry {
                 level,
                 from: level,
@@ -1021,6 +1047,7 @@ impl Plates {
                 picture_asked: false,
                 seen: now,
                 cache: paint::Cache::default(),
+                steady: None,
             });
             let dt = (now - entry.seen).clamp(0.0, 0.25) as f32;
             entry.seen = now;
@@ -1092,8 +1119,13 @@ impl Plates {
                 grow,
                 still: self.still,
             };
-            aurora_render::world_label_at(painter.ctx(), Some(tag.at));
+            // (frame generation follows each avatar's plate from frame to
+            // frame, its point pulled toward the eye and moving with it)
+            aurora_render::world_label_of(painter.ctx(), tag.at, &("name tag", tag.id));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
+            if progress >= 1.0 && !(hovered && self.expand_on_hover) {
+                entry.steady = Some(rect.size());
+            }
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);

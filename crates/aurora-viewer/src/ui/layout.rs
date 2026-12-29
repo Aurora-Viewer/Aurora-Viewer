@@ -13,7 +13,11 @@
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
-//! restored at startup. Which panels are open lives in the settings.
+//! restored at startup. Which panels are open lives in the settings. egui
+//! keeps a layer for every tooltip and popup it showed (`layers`): the
+//! restore drops those not shown, and the session drops them again once
+//! 1,024 more have gathered since the last pruning, so the file saved holds
+//! at most those few.
 //!
 //! Each window retains one of eight invisible perimeter anchors and its
 //! signed offset in the room where windows may move. Existing default rects
@@ -29,6 +33,9 @@
 
 mod anchor;
 mod gesture;
+mod layers;
+
+pub(crate) use layers::keep_all as keep_all_layers;
 
 use super::snap;
 use crate::theme::Palette;
@@ -52,8 +59,12 @@ fn path() -> PathBuf {
 /// for the next pass in the memory this replaces, so fonts installed before
 /// it are dropped and the interface starts with egui's own.
 pub fn load(ctx: &egui::Context) {
-    let Ok(bytes) = std::fs::read(path()) else {
-        return;
+    let bytes = match std::fs::read(path()) {
+        Ok(bytes) => bytes,
+        // the demo's stale layers (AURORA_DEMO_UI_LAYERS) go into the
+        // default layout when the demo has none saved
+        Err(_) if layers::saves_off() => ron::to_string(&ctx.memory(|m| m.clone())).unwrap_or_default().into_bytes(),
+        Err(_) => return,
     };
     if let Err(e) = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|s| restore(ctx, s)) {
         log::warn!("ui layout ignored: {e}");
@@ -62,6 +73,8 @@ pub fn load(ctx: &egui::Context) {
 
 fn restore(ctx: &egui::Context, saved: &str) -> Result<(), String> {
     let mem = ron::from_str::<egui::Memory>(saved).map_err(|e| e.to_string())?;
+    // without the tooltips and popups egui kept from earlier sessions
+    let mem = layers::restored(mem, saved);
     let options = ctx.options(|o| o.clone());
     ctx.memory_mut(|m| *m = mem);
     ctx.options_mut(|o| *o = options);
@@ -78,6 +91,9 @@ pub fn save(ctx: &egui::Context) {
 /// Hands the snapshot's write to a save thread: one after the other, a
 /// snapshot not written yet replaced by the newer one.
 fn queue(generation: u64, mem: egui::Memory) {
+    if layers::saves_off() {
+        return;
+    }
     crate::saves::replace(path(), move || write(generation, &mem));
 }
 
@@ -161,9 +177,16 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 pub struct Autosave {
     due: Option<Instant>,
     room: Option<Rect>,
+    layers: layers::Pruner,
 }
 
 impl Autosave {
+    /// Call it after each egui pass, captures included: it saves nothing,
+    /// and before `after_pass`, whose layout then leaves them out.
+    pub fn prune_layers(&mut self, ctx: &egui::Context) {
+        self.layers.after_pass(ctx);
+    }
+
     /// Call it after each egui pass.
     pub fn after_pass(&mut self, ctx: &egui::Context, now: Instant) {
         let room = move_area(ctx);
@@ -221,6 +244,9 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
         w.parked_moves.clear();
         w.resets += 1;
         w.reset_done.clear();
+        // a window reset alone but hidden before it took that takes this
+        // newer one instead, whenever it shows (`own_reset_pending`)
+        w.live.reset_one.clear();
         w.live.followed = None;
         w.live.follow.clear();
         w.live.settle.clear();
@@ -236,6 +262,7 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
 /// An Aurora addition: the Legacy Viewer has no per-floater reset.
 pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
     let key = id.value();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     windows(ctx, |w| {
         let neighbours: Vec<u64> = w
             .links
@@ -250,7 +277,7 @@ pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
         w.live.follow.remove(&key);
         w.live.settle.remove(&key);
         w.live.places.remove(&key);
-        w.live.reset_one.insert(key);
+        w.live.reset_one.insert(key, frame);
     });
     ctx.request_repaint();
 }
@@ -260,10 +287,51 @@ pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
 /// default place, size and expanded state.
 pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
     windows(ctx, |w| {
-        let one = w.live.reset_one.remove(&id.value());
+        let one = w.live.reset_one.remove(&id.value()).is_some();
         let all = w.resets > 0 && w.reset_done.insert(id.value());
         one || all
     })
+}
+
+/// The next `take_reset` of `id` answers its own reset button
+/// (`reset_window`), not a "Reset window positions and sizes" that may have
+/// been pressed long before the window opened.
+pub(crate) fn own_reset_pending(ctx: &egui::Context, id: Id) -> bool {
+    windows(ctx, |w| w.live.reset_one.contains_key(&id.value()))
+}
+
+/// The window `id` was closed before it took its own reset, and opens again
+/// as a new one: forget that reset. One pressed at the last frame stays, the
+/// window being there to take it.
+pub(crate) fn drop_stale_reset(ctx: &egui::Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    windows(ctx, |w| {
+        if w.live
+            .reset_one
+            .get(&id.value())
+            .is_some_and(|pressed| pressed.saturating_add(1) < frame)
+        {
+            w.live.reset_one.remove(&id.value());
+        }
+    });
+}
+
+/// The window `id` is open but kept off screen at this frame: its own reset,
+/// if it has one to take, is as fresh as one just pressed, so that it takes
+/// it when it shows again (`drop_stale_reset`).
+pub(crate) fn hold_reset(ctx: &egui::Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    windows(ctx, |w| {
+        if let Some(pressed) = w.live.reset_one.get_mut(&id.value()) {
+            *pressed = frame;
+        }
+    });
+}
+
+/// The window `id` closed: its own reset, not taken, goes with it, however
+/// soon it opens again.
+pub(crate) fn drop_reset(ctx: &egui::Context, id: Id) {
+    windows(ctx, |w| w.live.reset_one.remove(&id.value()));
 }
 
 /// `take_reset` would answer true for `id`, without taking it: a window
@@ -271,7 +339,7 @@ pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
 /// place.
 pub(crate) fn reset_pending(ctx: &egui::Context, id: Id) -> bool {
     windows(ctx, |w| {
-        w.live.reset_one.contains(&id.value()) || (w.resets > 0 && !w.reset_done.contains(&id.value()))
+        w.live.reset_one.contains_key(&id.value()) || (w.resets > 0 && !w.reset_done.contains(&id.value()))
     })
 }
 
@@ -354,6 +422,13 @@ pub(crate) fn move_area(ctx: &egui::Context) -> Rect {
 pub(crate) const TITLE_BAR_H: f32 = 38.0;
 pub(crate) const TITLE_GRIP: f32 = 96.0;
 
+/// What stays on the screen of a window pushed past an edge let open: a
+/// strip as wide (past a side) or as tall (past the bottom) as Firestorm's
+/// FLOATER_MIN_VISIBLE_PIXELS (indra/llui/llfloater.h), which
+/// getNeededTranslation (indra/llui/llview.cpp) keeps of a floater dragged
+/// partly off screen.
+pub(crate) const EDGE_GRIP: f32 = 16.0;
+
 /// Enabled stops keep windows whole on those sides (`Settings::windows_stop_*`).
 /// With a stop disabled, a window may cross that edge while its title bar
 /// stays within reach. The top edge always stops windows.
@@ -398,6 +473,39 @@ pub(crate) fn window_edges(ctx: &egui::Context) -> Edges {
     ctx.data(|d| d.get_temp::<Edges>(edges_id())).unwrap_or_default()
 }
 
+fn tear_off_id() -> Id {
+    Id::unique("layout_window_tear_off")
+}
+
+/// Whether a title bar dragged past the viewer's edge sends its window
+/// outside, this frame (`Settings::windows_tear_off`): call it with
+/// `set_window_edges`.
+pub(crate) fn set_window_tear_off(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(tear_off_id(), on));
+}
+
+/// Whether a drag past the edge tears a window off (`set_window_tear_off`).
+/// A context without a policy keeps them inside, as Firestorm does.
+pub(crate) fn window_tear_off(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(tear_off_id())).unwrap_or(false)
+}
+
+fn window_dragged_id() -> Id {
+    Id::unique("layout_window_dragged")
+}
+
+/// A window is dragged by its title bar inside the viewer this pass, a drag
+/// that cannot send it outside: the app keeps the cursor in the viewer's
+/// window (app/window_drag_cursor.rs).
+pub(crate) fn window_dragged(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(window_dragged_id(), true));
+}
+
+/// Whether a pass since the last call marked a title drag (`window_dragged`).
+pub(crate) fn take_window_dragged(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(window_dragged_id())).unwrap_or(false)
+}
+
 /// Per-window exception to the edge stops, retaining the shared title grip.
 pub(crate) fn set_partial_outside(ctx: &egui::Context, id: Id, allowed: bool) {
     ctx.data_mut(|d| d.insert_temp(id.with("partial_outside"), allowed));
@@ -412,13 +520,17 @@ pub(crate) fn edges_for(ctx: &egui::Context, id: Id) -> Edges {
 }
 
 /// The rect a window of `size` is kept in (`egui::Window::constrain_to`):
-/// whole in `area` on the sides whose edge stops it (`edges`); past the
-/// left or right edge otherwise but `TITLE_GRIP` of its title bar, past the
-/// bottom one but its whole title bar. Never above the top.
+/// whole in `area` on the sides whose edge stops it (`edges`); past an edge
+/// let open but `EDGE_GRIP` of it, as Firestorm keeps of a floater: past
+/// the right edge its left end, past the left edge its right end (the end
+/// of its title bar holds the close button there, as Firestorm's close box
+/// is the last 16 pixels of its bar, LLFloater::layoutButtons; a press on
+/// it that moves still drags the window, egui giving the drag to the window
+/// under a button that only clicks), past the bottom the top of its title
+/// bar. Never above the top.
 pub(crate) fn reach(area: Rect, size: Vec2, edges: Edges) -> Rect {
-    let grip = TITLE_GRIP.min(size.x);
-    let over_x = (size.x - grip).max(0.0);
-    let over_y = (size.y - TITLE_BAR_H).max(0.0);
+    let over_x = (size.x - EDGE_GRIP).max(0.0);
+    let over_y = (size.y - EDGE_GRIP).max(0.0);
     Rect::from_min_max(
         Pos2::new(area.left() - if edges.left { 0.0 } else { over_x }, area.top()),
         Pos2::new(
@@ -426,6 +538,42 @@ pub(crate) fn reach(area: Rect, size: Vec2, edges: Edges) -> Rect {
             area.bottom() + if edges.bottom { 0.0 } else { over_y },
         ),
     )
+}
+
+/// `reach` of the window at `rect`, whose top stops `EDGE_GRIP` above the
+/// islands of the lower half of `area` (the chat bar, a toolbar at the
+/// bottom) when, past the bottom edge, they would hide all but `TITLE_GRIP`
+/// of its title bar: the window slides under them with the top of its
+/// title showing, as a Firestorm floater keeps FLOATER_MIN_VISIBLE_PIXELS
+/// in the floater view's snap rect, which the bottom toolbar leaves out
+/// (LLFloaterView::getSnapRect, indra/llui/llfloater.cpp). Kept while it is
+/// dragged, so it is not brought back up once let go (`clear_of_islands`;
+/// the human's report of 2026-12-03, a window dragged under the chat bar
+/// bounced back).
+pub(crate) fn reach_over_islands(area: Rect, rect: Rect, edges: Edges, islands: &[Rect]) -> Rect {
+    let mut limits = reach(area, rect.size(), edges);
+    if edges.bottom {
+        return limits;
+    }
+    let lowest = Rect::from_min_size(
+        Pos2::new(rect.left(), limits.bottom() - rect.height()),
+        Vec2::new(rect.width(), TITLE_BAR_H),
+    );
+    if uncovered(lowest, area, islands) >= TITLE_GRIP.min(rect.width()) {
+        return limits;
+    }
+    let floor = islands
+        .iter()
+        .filter(|i| i.center().y >= area.center().y && i.left() < lowest.right() && i.right() > lowest.left())
+        .filter(|i| i.top() < lowest.bottom() && i.bottom() > lowest.top())
+        .map(|i| i.top())
+        .reduce(f32::min);
+    if let Some(top) = floor {
+        limits.max.y = (top - EDGE_GRIP + rect.height())
+            .max(limits.top() + rect.height().min(EDGE_GRIP))
+            .min(limits.max.y);
+    }
+    limits
 }
 
 /// `pos` of a window of `size`, moved within `reach`; a window larger than
@@ -495,8 +643,9 @@ const ISLAND_CLEARANCE: f32 = 8.0;
 /// hidden by them all but `TITLE_GRIP` (the islands and the windows share a
 /// layer: the last one clicked comes on top, and a title left under an
 /// island could not be grabbed again). It goes below the islands of the
-/// upper half of `area`, above those of the lower half, and stays within
-/// reach (`keep_title_in`).
+/// upper half of `area`, above those of the lower half (with the bottom
+/// edge let open, as `reach_over_islands` lets it go: the top `EDGE_GRIP`
+/// of its title above them), and stays within reach (`keep_title_in`).
 pub(crate) fn clear_of_islands(area: Rect, pos: Pos2, size: Vec2, edges: Edges, islands: &[Rect]) -> Pos2 {
     let width = size.x;
     let title = Rect::from_min_size(pos, Vec2::new(width, TITLE_BAR_H));
@@ -512,7 +661,11 @@ pub(crate) fn clear_of_islands(area: Rect, pos: Pos2, size: Vec2, edges: Edges, 
     let y = if let Some(bottom) = upper.map(|i| i.bottom()).reduce(f32::max) {
         bottom + ISLAND_CLEARANCE
     } else if let Some(top) = lower.map(|i| i.top()).reduce(f32::min) {
-        top - ISLAND_CLEARANCE - TITLE_BAR_H
+        if edges.bottom {
+            top - ISLAND_CLEARANCE - TITLE_BAR_H
+        } else {
+            pos.y.min(top - EDGE_GRIP)
+        }
     } else {
         pos.y
     };
@@ -538,6 +691,11 @@ struct Placed {
     room: Option<Rect>,
     #[serde(default)]
     anchor: Option<Anchor>,
+    /// The rect is where the screen shows it. Absent in older layouts, where
+    /// a floating block of the bars was recorded in the bars' own points
+    /// (`block_on_screen`); the windows always were on the screen.
+    #[serde(default)]
+    on_screen: bool,
 }
 
 /// A window shown this frame or the last one.
@@ -581,10 +739,11 @@ struct Live {
     /// Explicit placements may be requested before layout::frame runs;
     /// wait until Slot::shown has recorded their actual result.
     reanchor_after_show: BTreeSet<u64>,
-    /// Windows whose own reset button was pressed (`reset_window`), until
-    /// their next frame takes it: the window is open at the press, so the
-    /// session is enough.
-    reset_one: BTreeSet<u64>,
+    /// Windows whose own reset button was pressed (`reset_window`), and the
+    /// frame of the press (or the last one kept off screen, `hold_reset`),
+    /// until their next frame takes it: the window is open at the press, so
+    /// the session is enough.
+    reset_one: BTreeMap<u64, u64>,
 }
 
 /// The windows the user places, by `Id::value`; persisted with egui's
@@ -683,8 +842,20 @@ impl Windows {
     }
 }
 
+/// Where Aurora last placed the window `id` (its rect when last shown), kept
+/// across sessions. egui knows a window's size only once shown since the
+/// start, or since the session last forgot its layers (`layers`): a window
+/// placed beside a closed one reads this instead.
+pub(crate) fn placed_rect(ctx: &egui::Context, id: Id) -> Option<Rect> {
+    windows(ctx, |w| w.placed.get(&id.value()).map(|placed| placed.rect))
+}
+
+fn windows_id() -> Id {
+    Id::unique("window_layout")
+}
+
 fn windows<R>(ctx: &egui::Context, read: impl FnOnce(&mut Windows) -> R) -> R {
-    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(Id::unique("window_layout"))))
+    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(windows_id())))
 }
 
 /// One window of the layout for one frame: ask for it before the window is
@@ -707,6 +878,30 @@ pub(crate) struct Slot {
     /// Where the window can be dragged this frame instead of the whole
     /// screen: it carries a group that must stay inside with it.
     pub limits: Option<Rect>,
+}
+
+/// Before the slot of a floating block of the bars: a place an older version
+/// recorded in the bars' points (`bar_scale`) becomes its place on the
+/// screen, once, so that the block stays where it was shown.
+pub(crate) fn block_on_screen(ctx: &egui::Context, id: Id) {
+    let old = windows(ctx, |w| {
+        w.placed
+            .get(&id.value())
+            .filter(|placed| !placed.on_screen)
+            .map(|placed| placed.rect)
+    });
+    let Some(old) = old else { return };
+    let rect = super::bar_scale::to_screen(ctx, old);
+    windows(ctx, |w| {
+        if let Some(placed) = w.placed.get_mut(&id.value()) {
+            placed.on_screen = true;
+            if rect != old {
+                placed.rect = rect;
+                placed.anchor = placed.room.map(|room| Anchor::nearest(room, rect));
+                w.live.followed = None;
+            }
+        }
+    });
 }
 
 /// The slot of window `id` (the id given to `egui::Window::id`).
@@ -753,6 +948,8 @@ impl Slot {
             if self.pos.is_none()
                 && let Some(size) = egui::AreaState::load(ctx, self.id).and_then(|s| s.size)
             {
+                // (a floating block's, in the bars' points)
+                let size = super::bar_scale::to_screen(ctx, Rect::from_min_size(Pos2::ZERO, size)).size();
                 self.pos = Some(point.anchor_size(at, size).min);
             }
         }
@@ -800,6 +997,7 @@ impl Slot {
                 screen,
                 room: Some(room),
                 anchor,
+                on_screen: true,
             };
             if usable(screen) && (self.sized || recorded.is_some()) && recorded != Some(new) {
                 w.placed.insert(key, new);
@@ -1115,6 +1313,76 @@ mod tests {
         );
     }
 
+    /// A floating block an older version recorded in the bars' points comes
+    /// back where it was shown, in the sessions after the update too; one
+    /// recorded at equal scales stays where it was.
+    #[test]
+    fn a_block_recorded_in_the_bars_points_stays_where_it_was_shown() {
+        use crate::ui::bar_scale;
+        const BLOCK: &str = "old_block";
+        let id = Id::unique(BLOCK);
+        let screen = screen(1600.0, 900.0);
+        let frames = |ctx: &egui::Context, ratio: f32| {
+            bar_scale::set_ratio(ctx, ratio);
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                    set_move_area(ui.ctx(), screen);
+                    bar_scale::scope(ui.ctx(), || {
+                        crate::ui::widgets::toolstrip(ui.ctx(), BLOCK, Align2::CENTER_CENTER, screen.center(), |ui| {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 40.0), egui::Sense::hover());
+                            ui.put(rect, egui::Label::new("Block"));
+                        });
+                    });
+                    bar_scale::end_frame(ui.ctx());
+                }));
+            }
+            let layer = egui::LayerId::new(egui::Order::Middle, id);
+            let rect = ctx.memory(|m| m.area_rect(id)).expect("shown");
+            bar_scale::layer_rect_on_screen(ctx, layer, rect)
+        };
+        for ratio in [0.8, 1.0, 1.25] {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::new(400.0, 200.0), Vec2::new(200.0, 40.0));
+            windows(&ctx, |w| {
+                w.placed.insert(
+                    id.value(),
+                    Placed {
+                        rect,
+                        screen,
+                        room: Some(screen),
+                        anchor: Some(Anchor::nearest(screen, rect)),
+                        on_screen: false,
+                    },
+                );
+            });
+            let expected = bar_scale::scaled(rect, ratio);
+            for session in 0..3 {
+                // a new session: the layout alone, no size known to egui
+                let next = egui::Context::default();
+                let saved = windows_of(&ctx);
+                let saved: Windows = ron::from_str(&ron::to_string(&saved).expect("saved")).expect("read");
+                windows(&next, |w| *w = saved);
+                let shown = frames(&next, ratio);
+                assert!(
+                    (shown.min - expected.min).length() < 1.0,
+                    "session {session} at {ratio}: {shown:?}, was {expected:?}"
+                );
+                let recorded = windows(&next, |w| w.placed[&id.value()]);
+                assert!(recorded.on_screen && (recorded.rect.min - expected.min).length() < 1.0);
+                let kept = windows_of(&next);
+                windows(&ctx, |w| *w = kept);
+            }
+        }
+    }
+
+    fn windows_of(ctx: &egui::Context) -> Windows {
+        windows(ctx, |w| w.clone())
+    }
+
     #[test]
     fn the_allowed_movement_room_drives_anchors_and_clamping_does_not_rewrite_them() {
         let screen = screen(1600.0, 900.0);
@@ -1130,6 +1398,7 @@ mod tests {
                 screen,
                 room: Some(old),
                 anchor: Some(anchor),
+                on_screen: true,
             },
         );
         let small = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(400.0, 300.0));
@@ -1501,8 +1770,8 @@ mod tests {
         assert!(!defaults.windows_stop_left && !defaults.windows_stop_right && !defaults.windows_stop_bottom);
     }
 
-    /// An edge let open: a window crosses it, by the sides but `TITLE_GRIP`
-    /// of its title bar, by the bottom but its whole title bar; the other
+    /// An edge let open: a window crosses it but `EDGE_GRIP` of it, as a
+    /// Firestorm floater, as far by the left as by the right. The other
     /// edges still stop it, the top always does.
     #[test]
     fn an_open_edge_lets_a_window_cross_it_within_reach() {
@@ -1510,18 +1779,18 @@ mod tests {
         let size = Vec2::new(400.0, 300.0);
         let fits = |edges: Edges, pos: Pos2| reach(room, size, edges).contains_rect(Rect::from_min_size(pos, size));
         let only = |left, right, bottom| Edges { left, right, bottom };
-        // right open
-        assert!(fits(only(true, false, true), Pos2::new(1280.0 - TITLE_GRIP, 300.0)));
-        assert!(!fits(only(true, false, true), Pos2::new(1281.0 - TITLE_GRIP, 300.0)));
+        // right open: its left end, 16 points
+        assert!(fits(only(true, false, true), Pos2::new(1280.0 - EDGE_GRIP, 300.0)));
+        assert!(!fits(only(true, false, true), Pos2::new(1281.0 - EDGE_GRIP, 300.0)));
         assert!(!fits(only(true, false, true), Pos2::new(-1.0, 300.0)), "the left still stops it");
         assert!(!fits(only(true, false, true), Pos2::new(300.0, 421.0)), "the bottom still stops it");
-        // left open
-        assert!(fits(only(false, true, true), Pos2::new(-(400.0 - TITLE_GRIP), 300.0)));
-        assert!(!fits(only(false, true, true), Pos2::new(-(401.0 - TITLE_GRIP), 300.0)));
+        // left open: its right end, 16 points
+        assert!(fits(only(false, true, true), Pos2::new(-(400.0 - EDGE_GRIP), 300.0)));
+        assert!(!fits(only(false, true, true), Pos2::new(-(401.0 - EDGE_GRIP), 300.0)));
         assert!(!fits(only(false, true, true), Pos2::new(881.0, 300.0)), "the right still stops it");
-        // bottom open: down to its title bar
-        assert!(fits(only(true, true, false), Pos2::new(300.0, 720.0 - TITLE_BAR_H)));
-        assert!(!fits(only(true, true, false), Pos2::new(300.0, 721.0 - TITLE_BAR_H)));
+        // bottom open: down to the top 16 points of its title bar
+        assert!(fits(only(true, true, false), Pos2::new(300.0, 720.0 - EDGE_GRIP)));
+        assert!(!fits(only(true, true, false), Pos2::new(300.0, 721.0 - EDGE_GRIP)));
         // all open: never above the top
         assert!(!fits(NONE, Pos2::new(300.0, -1.0)));
         // a saved place comes back by the same rules
@@ -1530,8 +1799,8 @@ mod tests {
                 assert!(fits(edges, keep_title_in(room, pos, size, edges)), "{edges:?} {pos:?}");
             }
         }
-        // a window narrower than the grip never crosses a side
-        assert_eq!(reach(room, Vec2::new(60.0, TITLE_BAR_H), NONE), room);
+        // a window no wider than the strip never crosses a side
+        assert_eq!(reach(room, Vec2::new(EDGE_GRIP, TITLE_BAR_H), NONE).x_range(), room.x_range());
     }
 
     /// Islands of the top row at 8..44 px: one 600 px wide on the left, one
@@ -1569,13 +1838,57 @@ mod tests {
             clear_of_islands(room, Pos2::new(500.0, 670.0), minimized, ALL, &dock),
             Pos2::new(500.0, 668.0 - 8.0 - TITLE_BAR_H)
         );
-        // a window let past the bottom, its title on the dock: above it too
+        // a window let past the bottom, its title on the dock: the top of
+        // its title above it, as it was dragged (`reach_over_islands`)
         assert_eq!(
             clear_of_islands(room, Pos2::new(500.0, 670.0), window, NONE, &dock),
-            Pos2::new(500.0, 668.0 - 8.0 - TITLE_BAR_H)
+            Pos2::new(500.0, 668.0 - EDGE_GRIP)
         );
+        // and left where it was dragged with that strip showing, or higher
+        for y in [668.0 - EDGE_GRIP, 640.0] {
+            assert_eq!(
+                clear_of_islands(room, Pos2::new(500.0, y), window, NONE, &dock),
+                Pos2::new(500.0, y)
+            );
+        }
         // no island: nothing moves
         assert_eq!(clear_of_islands(room, hidden, window, ALL, &[]), hidden);
+    }
+
+    /// Dragged down past the bottom, a window stops with the top of its
+    /// title `EDGE_GRIP` above the chat bar it would slide under, and goes
+    /// down to the edge beside it; the bottom edge stopping it, nothing
+    /// changes.
+    #[test]
+    fn a_window_past_the_bottom_stops_over_the_chat_bar() {
+        let room = screen(1280.0, 720.0);
+        let chat = [Rect::from_min_max(Pos2::new(8.0, 676.0), Pos2::new(600.0, 712.0))];
+        let size = Vec2::new(300.0, 400.0);
+        let over = |x: f32, edges: Edges| reach_over_islands(room, Rect::from_min_size(Pos2::new(x, 100.0), size), edges, &chat);
+        // over the chat bar: its top at 676 - 16
+        assert_eq!(over(100.0, NONE).bottom(), 676.0 - EDGE_GRIP + size.y);
+        // as far left as the bar goes, past the left edge
+        assert_eq!(over(-200.0, NONE).bottom(), 676.0 - EDGE_GRIP + size.y);
+        // beside it: down to the edge
+        assert_eq!(over(900.0, NONE), reach(room, size, NONE));
+        // straddling its end with `TITLE_GRIP` beside it: down to the edge
+        assert_eq!(over(600.0 - size.x + TITLE_GRIP, NONE), reach(room, size, NONE));
+        assert_eq!(over(599.0 - size.x + TITLE_GRIP, NONE).bottom(), 676.0 - EDGE_GRIP + size.y);
+        // the bottom edge stopping it: whole on the screen, as before
+        let stopped = Edges {
+            left: false,
+            right: false,
+            bottom: true,
+        };
+        assert_eq!(over(100.0, stopped), reach(room, size, stopped));
+        // no island: the edge
+        assert_eq!(
+            reach_over_islands(room, Rect::from_min_size(Pos2::new(100.0, 100.0), size), NONE, &[]),
+            reach(room, size, NONE)
+        );
+        // where it stops, letting it go leaves it there
+        let pos = Pos2::new(100.0, 676.0 - EDGE_GRIP);
+        assert_eq!(clear_of_islands(room, pos, size, NONE, &chat), pos);
     }
 
     /// What shows of a title bar beside the islands crossing its height.

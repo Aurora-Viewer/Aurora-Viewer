@@ -63,6 +63,9 @@ pub const COMMANDS: &[Command] = commands![
     "bar_conversations", "messages-filled", "toolbar-block-conversations", true;
     "bar_chat", "message-filled", "toolbar-block-chat", true;
     "report_bug", "bug-filled", "bug-title", true;
+    // Command Search on a button, where no keyboard brings it up (a touch
+    // screen): `BarAction::CommandSearch`, ui/command_search.rs
+    "command_search", "keyboard-filled", "command-search-title", true;
     "import_texture", "photo-filled", "toolbar-import-textures", true;
     "import_sound", "file-music-filled", "toolbar-import-sounds", true;
     "import_animation", "run", "toolbar-import-animations", true;
@@ -89,7 +92,7 @@ pub const COMMANDS: &[Command] = commands![
     "texture_library", "stack-2-filled", "texture-library-title", true;
     "gestures", "Command_Gestures_Icon", "gesture-title", true;
     "appearance", "Command_Appearance_Icon", "common-appearance", true;
-    "avatar_studio", "man-filled", "avatar-studio-title", true;
+    "avatar_studio", "accessible-filled", "avatar-studio-title", true;
     "search", "Command_Search_Icon", "search-title", true;
     "places", "Command_Places_Icon", "common-places", true;
     "snapshot", "Command_Snapshot_Icon", "photo-title", true;
@@ -157,6 +160,8 @@ pub const COMMANDS: &[Command] = commands![
     "director", "movie", "toolbar-command-director", true;
     // Aurora's own: our avatar seen by a camera of its own
     "second_camera", "device-cctv-filled", "second-camera-title", true;
+    // Aurora's own: the studio lights, outside the photo mode too
+    "studio_lights", "bulb-filled", "photo-placed-title", true;
     // Aurora's own: the viewer steps back for a game (app/gaming_mode.rs)
     "gaming_mode", "device-gamepad-2-filled", "toolbar-command-gaming-mode", true;
     // Firestorm's, not in Aurora yet

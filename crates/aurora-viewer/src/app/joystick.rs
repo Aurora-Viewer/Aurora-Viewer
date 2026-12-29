@@ -4,7 +4,7 @@
 //   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
 //   newview/llmoveview.cpp, newview/llmoveview.h,
 //   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
-//   newview/llviewermenu.cpp
+//   newview/llviewerinput.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -196,9 +196,18 @@ impl App {
             self.world.agent.yaw = previous_body_yaw;
             return;
         }
+        // VR first person with mouse look off turns the rig with the turn
+        // keys, so the pad's gradual turn joins them there. The pad's Left
+        // and Right buttons are already left out of the held buttons while
+        // it turns, so one gesture counts once.
+        let pad_yaw = if vr_rig_takes_pad_yaw(self.vr_mode, self.settings.camera.vr.mouse_look, self.world.agent.rotate_grabbed) {
+            std::mem::take(&mut self.input.pad_yaw)
+        } else {
+            0.0
+        };
         let (key_yaw, yaw_rate, orbit_rate, consume_turn_keys) = vr_turn_input(
             self.world.agent.rotate_grabbed,
-            self.input.keyboard_yaw(),
+            self.input.keyboard_yaw() + pad_yaw,
             std::mem::take(&mut self.input.joystick_yaw),
         );
         let turn = yaw_rate * dt.clamp(0.0, 0.2);
@@ -254,11 +263,12 @@ impl App {
         let head = self.vr_head_pose.filter(|p| {
             p.matches(self.world.main_region, self.vr_revision) && matches!(p.mode, aurora_render::stereo_view::RigMode::FirstPerson)
         });
-        let manual = self.input.resets_camera(self.crouch_toggle.latched())
-            || self.turn_since.is_some()
-            || self.input.up
-            || self.input.down
-            || self.joystick.motion.player_movement_input()
+        let manual = vr_manual_input(
+            &self.input,
+            self.crouch_toggle.latched(),
+            self.turn_since.is_some(),
+            self.controls_pad_yaw != 0.0,
+        ) || self.joystick.motion.player_movement_input()
             || self.joystick.motion.yaw_input
             || self.autopilot.is_some();
         let locked = self.settings.bridge.get(&self.world.agent_id).is_some_and(|prefs| prefs.enabled);
@@ -319,14 +329,15 @@ impl App {
     /// Reset the selected view without leaving that movement mode.
     pub(super) fn reset_gamepad_view(&mut self) {
         use crate::camera::VrView;
-        match self.vr_mode {
+        let mode = self.vr_mode;
+        match mode {
             Some(VrView::FirstPerson) => self.apply_vr_mode(VrView::FirstPerson),
-            Some(VrView::Avatar) => self.camera.vr_reset_avatar_view(&mut self.world.agent, &self.settings.camera),
-            _ if self.vr_mode == Some(VrView::Flycam) || self.joystick.active => {
-                if let Some(cam) = self.camera.flycam.as_mut() {
-                    cam.reset_orientation();
-                }
-            }
+            // the headset's avatar view, a flycam: by the app's view, so
+            // that a headset view never falls through to reset_camera_view,
+            // which would send it back here
+            _ if self
+                .camera
+                .reset_gamepad_camera_view(mode, &mut self.world.agent, &self.settings.camera, self.joystick.active) => {}
             _ if self.camera.mouselook() => {
                 self.world.agent.pitch = 0.0;
                 self.camera.reset_gamepad_mouselook_zoom();
@@ -482,6 +493,11 @@ impl App {
         }
     }
 
+    /// The joystick flycam's frame: the device flies it, and so do the
+    /// movement keys, in VR through the device's axes, on a screen through
+    /// the Game Control flycam's key path (`flycam_keys_step`), as the Legacy
+    /// Viewer's MODE_FLYCAM bindings fly its single flycam (#4613). The
+    /// avatar gets no input meanwhile.
     pub(super) fn joystick_flycam_step(&mut self, keys: &MoveInput, dt: f32) {
         if self.joystick_input_focused()
             && !self.options_ui.joystick_capturing()
@@ -517,6 +533,15 @@ impl App {
             } else {
                 cam.step(axes, profile, dt);
             }
+        }
+        if self.vr_camera.is_none() {
+            let profile = if self.joystick.flycam_gamepad {
+                &self.settings.gamepad
+            } else {
+                &self.settings.joystick
+            };
+            let allow_roll = !profile.auto_level;
+            self.flycam_keys_step(keys, allow_roll, dt);
         }
         self.input = MoveInput::default();
         self.fb_since = None;
@@ -1040,6 +1065,16 @@ impl App {
         {
             self.toggle_joystick_flycam();
         }
+        // with AURORA_DEMO_KEY=up, the key flies the flycam and the avatar
+        // stays put (#4613)
+        if mode == "flycam" && matches!(self.frame_count, 640 | 900) {
+            log::info!(
+                "demo flycam: frame={} flycam={:?} avatar={:?}",
+                self.frame_count,
+                self.camera.flycam.as_ref().map(|c| c.position),
+                self.world.agent.position
+            );
+        }
     }
 }
 
@@ -1090,6 +1125,23 @@ fn vr_turn_input(grabbed: bool, key_yaw: f32, stick_yaw: f32) -> (f32, f32, f32,
     }
 }
 
+/// Whether the VR rig takes the movement pad's gradual turn with the turn
+/// keys (`vr_turn_input`): VR first person with mouse look off, unless a
+/// script holds left and right (#3450). Under a take the pad's turn stays in
+/// the input, so the controls sent to the script carry its `YAW_*` flag, as
+/// the turn keys left unconsumed do (`vr_sends_digital_turns`).
+fn vr_rig_takes_pad_yaw(view: Option<crate::camera::VrView>, mouse_look: bool, grabbed: bool) -> bool {
+    view == Some(crate::camera::VrView::FirstPerson) && !mouse_look && !grabbed
+}
+
+/// Whether the player moves the avatar by hand, which holds the VR body
+/// follow back. The movement pad's turn counts even once the rig has taken
+/// it from the input: unlike a turn key it starts no `turn_since`, and a drag
+/// between the Forward and Back thresholds holds no other control.
+fn vr_manual_input(input: &MoveInput, crouch_latched: bool, turn_key_held: bool, pad_turning: bool) -> bool {
+    input.resets_camera(crouch_latched) || turn_key_held || pad_turning || input.up || input.down
+}
+
 /// Whether VR sends the turn keys as turns (`YAW_*`), not as mouselook's
 /// turn-to-strafe: seated (a vehicle script needs the digital turn
 /// controls) and standing while a script holds left and right, which then
@@ -1133,6 +1185,42 @@ mod tests {
         assert!(!vr_sends_digital_turns(true, false, false));
         assert!(!vr_sends_digital_turns(false, false, true));
         assert!(vr_sends_digital_turns(true, true, false));
+    }
+
+    /// Review of PR #5628: in VR first person with mouse look off, a script
+    /// that took left and right lost the movement pad's turn, which the rig
+    /// took before `vr_turn_input` dropped it. Under a take the turn stays in
+    /// the input and reaches the script as a turn, like a turn key.
+    #[test]
+    fn a_grabbed_pad_turn_in_vr_reaches_the_script_as_a_turn() {
+        use crate::camera::VrView::{Avatar, FirstPerson};
+        assert!(vr_rig_takes_pad_yaw(Some(FirstPerson), false, false));
+        assert!(!vr_rig_takes_pad_yaw(Some(FirstPerson), false, true), "a script holds the turn");
+        assert!(!vr_rig_takes_pad_yaw(Some(FirstPerson), true, false), "mouse look strafes");
+        assert!(!vr_rig_takes_pad_yaw(Some(Avatar), false, false));
+        assert!(!vr_rig_takes_pad_yaw(None, false, false));
+        let input = MoveInput {
+            pad_yaw: 0.8,
+            ..Default::default()
+        };
+        let agent = crate::agent::AgentState::default();
+        let sent = agent.control_flags(&input, false);
+        assert!(sent & aurora_net::control::YAW_POS != 0 && sent & aurora_net::control::LEFT_POS == 0);
+    }
+
+    /// Review of PR #5628: a pad drag that only turns holds the VR body
+    /// follow back once the rig has taken its turn, as a held turn key does.
+    #[test]
+    fn a_turn_only_pad_drag_holds_the_vr_body_follow_back() {
+        let taken = MoveInput::default();
+        assert!(!vr_manual_input(&taken, false, false, false));
+        assert!(vr_manual_input(&taken, false, false, true), "the pad turns");
+        assert!(vr_manual_input(&taken, false, true, false), "a held turn key");
+        let left = MoveInput {
+            pad_yaw: -0.5,
+            ..Default::default()
+        };
+        assert!(vr_manual_input(&left, false, false, false), "a turn left in the input");
     }
 
     #[test]

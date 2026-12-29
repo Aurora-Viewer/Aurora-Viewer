@@ -28,7 +28,9 @@
 //!   (`MeshStreamer::retry_failed`);
 //! - the avatar and every worn prim asked again from the simulator, as a
 //!   cache miss is (RequestMultipleObjects, LLViewerRegion::requestCacheMisses
-//!   in indra/newview/llviewerregion.cpp);
+//!   in indra/newview/llviewerregion.cpp); that brings the root prim of
+//!   what never came and not its linked prims, so the region of another's
+//!   avatar is also asked for everything for a moment (app/worn_complete.rs);
 //! - its skeleton reset, its animations kept (LLAvatarResetSkeleton).
 //!
 //! Another resident's avatar is reloaded on our screen only: the protocol
@@ -116,6 +118,9 @@ impl App {
             self.send(NetCommand::RequestObjects { handle, local_ids });
         }
         self.reset_skeleton(id, false);
+        if !me {
+            self.worn_complete_reload(id);
+        }
         log::info!(
             "reload avatar {id}: {} worn objects, {} prims asked again, {meshes} failed meshes retried",
             roots.len(),

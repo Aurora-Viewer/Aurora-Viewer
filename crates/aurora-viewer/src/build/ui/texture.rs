@@ -13,6 +13,7 @@
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, select faces with the same texture)
 //   newview/skins/default/xui/en/panel_fs_tools_texture.xml,
 //   newview/skins/default/xui/en/panel_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -43,7 +44,10 @@ pub(super) mod texture_drop;
 use super::common::{check, combo, row, same, small, spin, swatch};
 use super::{Confirm, Env, FaceClip, PickTarget};
 use crate::build::materials::{GltfUpdate, MF_HAS_MEDIA};
+use crate::build::planar_align::{PlanarFace, Xform, aligned};
 use crate::build::{BuildSettings, BuildTool, Tool, texture_copy};
+use crate::media::entry::MediaEntry;
+use crate::scene::Scene;
 use crate::scene::legacy_mat::{LegacyMaterial, alpha_mode};
 use crate::theme::Palette;
 use crate::ui::widgets::tabs;
@@ -280,12 +284,17 @@ impl BuildTool {
             self.gltf_update(world, updates);
         }
         self.apply_texture(world, env, PickTarget::Diffuse, asset, &legacy);
+        self.pictures_dropped(env.scene, world, &legacy, asset);
     }
 
     /// Blinn-Phong material of a face as the panel sees it: the one just
     /// sent (until the simulator's new material is loaded), else the
     /// region's, else none.
     pub(super) fn face_legacy(&mut self, env: &Env, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
+        self.stored_legacy(env.scene, world, idx, face, te)
+    }
+
+    pub(super) fn stored_legacy(&mut self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
         let id = world.objects.get(idx)?.full_id;
         if let Some((old, m)) = self.ui.legacy_pending.get(&(id, face))
             && *old == te.material_id
@@ -295,7 +304,7 @@ impl BuildTool {
         let current = if te.material_id.is_nil() {
             None
         } else {
-            env.scene.legacy_mats.peek(&te.material_id)
+            scene.legacy_mats.peek(&te.material_id)
         };
         if !te.material_id.is_nil() && current.is_none() {
             // ObjectUpdate can precede RenderMaterials. Keep the submitted
@@ -308,14 +317,19 @@ impl BuildTool {
 
     /// Change the Blinn-Phong material of the selected faces (LLSelectedTEMaterial::
     /// set*): remove only the default material, preserving UVs of empty maps.
-    fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
+    pub(super) fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
+        self.edit_legacy_faces(env, world, sel, |_, m| f(m));
+    }
+
+    /// `edit_legacy` with the index of each face in `sel`.
+    fn edit_legacy_faces(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(usize, &mut LegacyMaterial)) {
         let mut puts = Vec::new();
-        for s in sel {
+        for (k, s) in sel.iter().enumerate() {
             let default = default_legacy_for_face(env, world, s);
             let mut m = self
                 .face_legacy(env, world, s.idx, s.face, &s.te)
                 .unwrap_or_else(|| default.clone());
-            f(&mut m);
+            f(k, &mut m);
             // A local diffuse can have alpha while the server texture is opaque.
             // Keep an explicit mode: removing it would restore auto detection
             // of the local image and make None transparent again.
@@ -1444,7 +1458,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     combo_width,
                     editable && has_alpha && transp_zero,
                 ) {
-                    tool.edit_legacy(env, world, sel, |x| x.diffuse_alpha_mode = m);
+                    tool.set_alpha_mode(env, world, sel, m);
                 }
             });
             let (cut, cut_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.alpha_cutoff as i32).unwrap_or(127)));
@@ -1527,6 +1541,106 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
     bp_transforms(ui, p, tool, world, s, env, sel, &legacy, normal, spec, editable);
 }
 
+/// The UV spinners edit the reference while planar alignment is on. Two
+/// aligned neighbours can have different offsets and rotations in their TEs.
+fn bp_uv_fields(values: &[[f32; 5]], reference: Option<(usize, bool)>) -> ([f32; 5], [bool; 5]) {
+    if let Some((r, aligned)) = reference {
+        return (values[r], [!aligned; 5]);
+    }
+    let first = values[0];
+    (
+        first,
+        std::array::from_fn(|i| values.iter().any(|v| (v[i] - first[i]).abs() > 1e-5)),
+    )
+}
+
+fn te_xform(f: &TextureFace) -> Xform {
+    Xform {
+        scale: glam::Vec2::new(f.scale_s, f.scale_t),
+        offset: glam::Vec2::new(f.offset_s, f.offset_t),
+        rotation: f.rotation,
+    }
+}
+
+/// FSPanelFaceGetIsAlignedTEFunctor's tolerance for packed UVs. Offsets a
+/// whole tile apart and rotations a full turn apart draw the same texture.
+fn has_planar_xform(te: &TextureFace, expected: Xform) -> bool {
+    let actual = te_xform(te);
+    let offset = actual.offset - expected.offset;
+    let angle = actual.rotation - expected.rotation;
+    let turn = std::f32::consts::TAU;
+    actual.scale.abs_diff_eq(expected.scale, 1.0 / 4096.0)
+        && (offset - offset.round()).abs().max_element() < 1.0 / 4096.0
+        && (angle - (angle / turn).round() * turn).abs() < 1.0 / 64.0
+}
+
+/// The projection only changes when the drawn mesh, its transform or the
+/// face changes. Keep it while editing to avoid walking triangles every frame.
+#[derive(Clone, Default)]
+struct CachedPlanarFace {
+    geom: std::sync::Weak<crate::scene::GpuGeom>,
+    model: glam::Mat4,
+    face: u8,
+    projection: Option<PlanarFace>,
+}
+
+impl CachedPlanarFace {
+    fn get(&mut self, env: &Env, world: &World, x: &Sel, now: std::time::Instant) -> Option<PlanarFace> {
+        let (model, geom) = env.scene.drawn_geometry(world, x.idx, now)?;
+        if self.geom.as_ptr() != std::sync::Arc::as_ptr(&geom) || self.model != model || self.face != x.face {
+            self.geom = std::sync::Arc::downgrade(&geom);
+            self.model = model;
+            self.face = x.face;
+            self.projection = project_face(model, &geom, x.face);
+        }
+        self.projection
+    }
+}
+
+fn planar_selection_aligned(cache: &mut Vec<CachedPlanarFace>, world: &World, env: &Env, sel: &[Sel], r: usize) -> bool {
+    if sel.len() == 1 {
+        return true;
+    }
+    cache.resize_with(sel.len(), CachedPlanarFace::default);
+    let now = std::time::Instant::now();
+    let Some(reference) = cache[r].get(env, world, &sel[r], now) else {
+        return false;
+    };
+    let transform = te_xform(&sel[r].te);
+    sel.iter().zip(cache).enumerate().all(|(i, (x, cached))| {
+        i == r
+            || cached
+                .get(env, world, x, now)
+                .and_then(|target| aligned(&reference, &transform, &target))
+                .is_some_and(|expected| has_planar_xform(&x.te, expected))
+    })
+}
+
+/// FSPanelFaceSetTEFunctor reads the active tab's controls on the reference.
+/// With independent material edits, only the normal/specular rotation
+/// commits run this alignment; synchronized edits run it for every field.
+fn commit_planar_uvs(
+    tool: &mut BuildTool,
+    world: &mut World,
+    env: &Env,
+    sel: &[Sel],
+    values: [f32; 5],
+    sync: bool,
+    rotation: bool,
+) -> bool {
+    if !tool.ui.planar_align || !sel.iter().all(|x| x.te.planar()) || !(tool.ui.bp_channel == 0 || sync || rotation) {
+        return false;
+    }
+    let Some(r) = tool.align_reference(world, sel) else { return false };
+    tool.edit_faces(world, |f, idx, face| {
+        if (idx, face) == (sel[r].idx, sel[r].face) {
+            [f.scale_s, f.scale_t, f.offset_s, f.offset_t, f.rotation] = values;
+        }
+    });
+    tool.align_planar_faces(world, env, sel, AlignLayer::All);
+    true
+}
+
 /// Shared UV commits for the Aurora controls and the Legacy vertical rows.
 #[allow(clippy::too_many_arguments)]
 fn bp_transforms(
@@ -1579,26 +1693,40 @@ fn bp_transforms(
             .unwrap_or([1.0, 1.0, 0.0, 0.0, 0.0])
         };
         let vals: Vec<[f32; 5]> = sel.iter().zip(legacy).map(|(x, m)| read(x, m)).collect();
-        let mixed = |i: usize| vals.iter().any(|v| (v[i] - vals[0][i]).abs() > 1e-5);
-        let mut v = vals[0];
+        let reference = if planar && tool.ui.planar_align {
+            tool.align_reference(world, sel)
+        } else {
+            None
+        };
+        let aligned = reference.map(|r| {
+            let id = ui.scope_id().with("planar-face-projections");
+            let all_aligned = ui.data_mut(|d| planar_selection_aligned(d.get_temp_mut_or_default(id), world, env, sel, r));
+            (r, all_aligned)
+        });
+        let (seed, mixed) = bp_uv_fields(&vals, aligned);
+        let mut v = seed;
         v[0] *= k;
         v[1] *= k;
         v[4] = v[4].to_degrees();
         let decimals = s.decimal_precision.min(7) as usize;
 
         let axes = if super::legacy::active(ui) { ["U", "V"] } else { ["H", "V"] };
-        let write = uv_controls(ui, p, &mut v, std::array::from_fn(mixed), decimals, editable, axes);
+        let write = uv_controls(ui, p, &mut v, mixed, decimals, editable, axes);
 
         if write.contains(&true) {
             // only the committed components; the others keep each face's value
             let changed: Vec<usize> = (0..5).filter(|&i| write[i]).collect();
-            let new = [v[0] / k, v[1] / k, v[2], v[3], v[4].to_radians()];
+            let edited = [v[0] / k, v[1] / k, v[2], v[3], v[4].to_radians()];
+            let new = std::array::from_fn(|i| if write[i] { edited[i] } else { seed[i] });
+            let sync = s.sync_materials;
+            if commit_planar_uvs(tool, world, env, sel, new, sync, write[4]) {
+                return;
+            }
             let set = |a: &mut [f32; 5]| {
                 for &i in &changed {
                     a[i] = new[i];
                 }
             };
-            let sync = s.sync_materials;
             if ch == 0 {
                 tool.edit_faces(world, |f, _, _| {
                     let mut a = [f.scale_s, f.scale_t, f.offset_s, f.offset_t, f.rotation];
@@ -1829,7 +1957,6 @@ fn face_options(
     sel: &[Sel],
 ) {
     const LEFT: f32 = 186.0;
-    let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
     let cell = egui::vec2(LEFT, ui.spacing().interact_size.y);
     let left = egui::Layout::left_to_right(egui::Align::Center);
     ui.add_space(6.0);
@@ -1876,33 +2003,60 @@ fn face_options(
         }
     });
     // Align planar faces | Align
+    let align_enabled = update_planar_align(tool, sel);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(cell, left, |ui| {
             ui.set_min_width(LEFT);
             let mut align = tool.ui.planar_align;
             if ui
-                .add_enabled_ui(planar, |ui| {
+                .add_enabled_ui(align_enabled, |ui| {
                     let label = RichText::new(aurora_i18n::tr!("build-ui-texture-align-planar-faces")).size(12.0);
                     crate::ui::widgets::checkbox(ui, p, &mut align, label)
                 })
                 .inner
                 .changed()
             {
-                tool.ui.planar_align = align;
+                set_planar_align(tool, world, env, sel, align);
             }
         });
-        let objects = sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>().len();
         if ui
             .add_enabled(
-                planar && tool.ui.planar_align && objects > 1,
+                align_button_enabled(align_enabled, sel),
                 egui::Button::new(RichText::new(aurora_i18n::tr!("common-align")).size(12.0)),
             )
-            .on_hover_text(aurora_i18n::tr!("build-ui-texture-aligns-the-available-texture-layers"))
+            .on_hover_text(aurora_i18n::tr!("build-ui-texture-align-current-layer"))
             .clicked()
         {
-            tool.align_planar_faces(world, sel.iter().map(|x| (x.idx, x.face)).collect());
+            tool.align_planar_faces(world, env, sel, AlignLayer::of_tab(tool));
         }
     });
+}
+
+/// The Blinn-Phong alignment controls require planar faces. Clear the
+/// check box when the user switches to PBR or selects a non-planar face
+/// (FSPanelFace::updateUI).
+pub(super) fn update_planar_align(tool: &mut BuildTool, sel: &[Sel]) -> bool {
+    let enabled = tool.ui.tex_tab != 1 && sel.iter().all(|x| x.te.planar());
+    if !enabled {
+        tool.ui.planar_align = false;
+    }
+    enabled
+}
+
+/// The check box changed: turned on, it aligns the faces at once
+/// (FSPanelFace::onCommitPlanarAlign).
+pub(super) fn set_planar_align(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel], on: bool) {
+    tool.ui.planar_align = on;
+    if on {
+        tool.align_planar_faces(world, env, sel, AlignLayer::All);
+    }
+}
+
+/// The Align button: planar faces, at least two of them. The Legacy
+/// Viewer asks for two objects (FSPanelFace::updateUI); faces of one prim
+/// line up too here, as the check box already does there.
+pub(super) fn align_button_enabled(align_enabled: bool, sel: &[Sel]) -> bool {
+    align_enabled && sel.len() > 1
 }
 
 /// Whether "Copy" may run (FSPanelFace::updateCopyTexButton): the faces of
@@ -1954,6 +2108,15 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
                 maps,
                 normal_kept,
                 specular_kept,
+                media: if x.te.media_flags & MF_HAS_MEDIA == 0 {
+                    Some(None)
+                } else {
+                    // (not known, or older than the object's: asked for,
+                    // and Paste says to copy again)
+                    tool.ask_media(world, env, x.idx);
+                    tool.media_known(env.media, world, x.idx)
+                        .then(|| tool.face_media(env.media, world, x.idx, x.face))
+                },
             }
         })
         .collect()
@@ -1965,7 +2128,7 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
 /// item (else nothing is pasted), which goes into the target's contents
 /// when it cannot be transferred; a material whose override maps are not
 /// all free stays off the face, the target keeps its own.
-fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) {
+pub(super) fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     use crate::world::notice_topics::Topic;
     let Some(clip) = tool.ui.face_clipboard.clone() else { return };
     if clip.is_empty() {
@@ -2002,9 +2165,31 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-wait-contents"), Topic::Items);
         return;
     }
+    // the media too, before anything changes: `set_media` sends nothing while
+    // those of one of the objects are not known
+    let gives_media = |i: usize, x: &Sel| {
+        let media = pick(i).media.as_ref();
+        media.is_some_and(|media| media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0)
+    };
+    let unknown: std::collections::BTreeSet<usize> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| gives_media(*i, x) && !tool.media_known(env.media, world, x.idx))
+        .map(|(_, x)| x.idx)
+        .collect();
+    if !unknown.is_empty() {
+        for idx in unknown {
+            tool.ask_media(world, env, idx);
+        }
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+        return;
+    }
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.full)) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-limited"), Topic::Items);
     }
+    // The paste is the latest choice, as a drop is: a picker left open could
+    // put back the picture before it, or have its alpha mode follow again.
+    tool.dismiss_texture_picker();
     let through = |tool: &mut BuildTool, world: &World, idx: usize, a: texture_copy::Availability| {
         a.item
             .is_none_or(|id| tool.retain_for_paste(world, idx, id) == texture_copy::Retain::Done)
@@ -2036,7 +2221,10 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         let c = pick(i).face;
         // the material id is the simulator's: the legacy material is put below
         let (mat, texture) = (f.material_id, f.texture);
+        // (the media goes with its settings, below)
+        let media = f.media_flags & MF_HAS_MEDIA;
         *f = c;
+        f.media_flags = c.media_flags & !MF_HAS_MEDIA | media;
         f.material_id = mat;
         if !image_ok.get(i).copied().unwrap_or(false) {
             f.texture = texture;
@@ -2069,37 +2257,33 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
             });
         }
     }
+    // (the alpha mode pasted is the one wanted)
+    tool.forget_new_pictures(world, sel);
     tool.legacy_put(world, puts);
     if !gltf.is_empty() {
         tool.gltf_update(world, gltf);
+    }
+    // (FSPanelFace::onPasteTexture: syncMediaData, then sendMediaDataUpdate)
+    let media = sel.iter().enumerate().filter_map(|(i, x)| {
+        let media = pick(i).media.clone()?;
+        (media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0).then_some((x.idx, x.face, media))
+    });
+    tool.set_media(world, env, media.collect());
+    if (0..sel.len()).any(|i| pick(i).media.is_none()) {
+        // copied before its media were known: the faces keep their own, and
+        // the copy never learns them
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-copy-again").into();
     }
 }
 
 // --------------------------------------------------------------- media
 
 fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
-    // ask for the media data of the selected objects once
+    // ask for the media data of the selected objects
     for idx in sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>() {
-        if let Some(o) = world.objects.get(idx)
-            && o.te
-                .as_ref()
-                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0))
-            && tool.object_media(env.media, &o.full_id).is_none()
-            && !tool.ui.media_asked.contains(&o.full_id)
-        {
-            tool.ui.media_asked.insert(o.full_id);
-            if !env.demo {
-                tool.media_get(world, idx);
-            }
-        }
+        tool.ask_media(world, env, idx);
     }
-    let entries: Vec<Option<crate::media::entry::MediaEntry>> = sel
-        .iter()
-        .map(|x| {
-            let id = world.objects.get(x.idx)?.full_id;
-            tool.object_media(env.media, &id)?.faces.get(x.face as usize)?.clone()
-        })
-        .collect();
+    let entries: Vec<Option<MediaEntry>> = sel.iter().map(|x| tool.face_media(env.media, world, x.idx, x.face)).collect();
     let (url, mixed) = same(entries.iter().map(|e| e.as_ref().map(|e| e.home_url.as_str())));
     let text = if mixed {
         aurora_i18n::tr!("build-ui-texture-multiple-media").to_owned()
@@ -2128,8 +2312,8 @@ fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World
             .button(RichText::new(aurora_i18n::tr!("build-ui-texture-choose-2")).size(12.0))
             .clicked()
         {
-            let first = entries.iter().flatten().next().cloned();
-            tool.ui.media_settings = Some(super::MediaSettingsState::new(first));
+            // (filled from the selected faces as it opens)
+            tool.ui.media_settings = Some(super::MediaSettingsState::default());
         }
         if ui
             .add_enabled(
@@ -2176,68 +2360,429 @@ fn media_autofix(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[
 }
 
 impl BuildTool {
-    /// Apply the media settings to the selected faces (LLSelectMgr::
-    /// selectionSetMedia): media flag on each face, ObjectImage, then the
-    /// ObjectMedia UPDATE of each object with every face's entry.
-    pub fn apply_media(&mut self, world: &mut World, env: &mut Env, entry: Option<crate::media::entry::MediaEntry>) {
-        let sel = selected(self, world);
-        let on = entry.is_some();
-        self.edit_faces(world, |f, _, _| {
-            f.media_flags = if on {
-                f.media_flags | MF_HAS_MEDIA
-            } else {
-                f.media_flags & !MF_HAS_MEDIA
-            };
-        });
-        let mut by_object: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
-        for x in &sel {
-            by_object.entry(x.idx).or_default().push(x.face);
+    /// The media of one face, when known; none once the face lost its flag
+    /// (deleted by a script or another resident).
+    pub(super) fn face_media(&self, media: &crate::media::MediaManager, world: &World, idx: usize, face: u8) -> Option<MediaEntry> {
+        let o = world.objects.get(idx)?;
+        if o.te.as_ref()?.face(face as usize).media_flags & MF_HAS_MEDIA == 0 {
+            return None;
         }
-        for (idx, faces) in by_object {
-            let Some(o) = world.objects.get(idx) else { continue };
-            let id = o.full_id;
-            let n = self.num_faces(world, idx);
-            let mut data = self.object_media(env.media, &id).cloned().unwrap_or_default();
-            data.faces.resize(n, None);
-            for f in faces {
-                if let Some(slot) = data.faces.get_mut(f as usize) {
-                    *slot = entry.clone();
-                }
-            }
-            data.version += 1;
-            self.media_update(world, idx, &data.faces);
-            self.ui.media_data.insert(id, data.clone());
-            env.media.set_object_media(id, data, env.demo);
+        self.object_media(media, &o.full_id)?.faces.get(face as usize)?.clone()
+    }
+
+    /// Whether the media of an object's faces are known, at the version the
+    /// object announces (its media URL): an older answer may miss what a
+    /// script or another resident changed since. An object without media has
+    /// nothing to know, unless the media manager still holds some: it is
+    /// checking whether they are gone (`flags_lost_since`).
+    pub(super) fn media_known(&self, media: &crate::media::MediaManager, world: &World, idx: usize) -> bool {
+        let Some(o) = world.objects.get(idx) else { return true };
+        let has_media =
+            o.te.as_ref()
+                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0));
+        if !has_media {
+            return media
+                .object_media(&o.full_id)
+                .is_none_or(|data| data.faces.iter().all(Option::is_none));
+        }
+        self.object_media(media, &o.full_id)
+            .is_some_and(|data| data.version >= crate::media::entry::media_version(&o.media_url).unwrap_or(0))
+    }
+
+    /// Ask for the media of an object when they are not known: at once
+    /// without any, and after `MEDIA_ASK_AGAIN` when they are out of date
+    /// (the media manager reads each new version itself) or when the answer
+    /// did not come.
+    pub(super) fn ask_media(&mut self, world: &World, env: &Env, idx: usize) {
+        const MEDIA_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+        let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+            return;
+        };
+        if self.media_known(env.media, world, idx) {
+            self.ui.media_asked.remove(&id);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let ask = match self.ui.media_asked.get(&id) {
+            Some(at) if now.duration_since(*at) < MEDIA_ASK_AGAIN => return,
+            Some(_) => true,
+            None => self.object_media(env.media, &id).is_none(),
+        };
+        self.ui.media_asked.insert(id, now);
+        if ask && !env.demo {
+            self.media_get(world, idx);
         }
     }
 
-    /// "Align planar faces": the planar-mapped faces take the
-    /// repeats, rotation and offsets of the last selected one. Deviation:
-    /// LLFace::calcAlignedPlanarTE also shifts the offsets by the faces'
-    /// positions so that coplanar faces of different objects line up.
-    pub fn align_planar_faces(&mut self, world: &mut World, faces: Vec<(usize, u8)>) {
-        let Some(&(ref_idx, ref_face)) = faces.last() else { return };
-        let Some(r) = world
-            .objects
-            .get(ref_idx)
-            .and_then(|o| o.te.as_ref())
-            .map(|te| *te.face(ref_face as usize))
-        else {
-            return;
+    /// Give media to faces, or take it away (LLSelectMgr::selectionSetMedia):
+    /// the media flag of each face, ObjectImage, then the ObjectMedia UPDATE
+    /// of each object with every face's entry. The UPDATE replaces them all,
+    /// so nothing is sent while those of one of the objects are not known:
+    /// its other faces would lose theirs. Returns whether it was sent.
+    pub(super) fn set_media(&mut self, world: &mut World, env: &mut Env, faces: Vec<(usize, u8, Option<MediaEntry>)>) -> bool {
+        let mut by_object: std::collections::BTreeMap<usize, Vec<(u8, Option<MediaEntry>)>> = Default::default();
+        for (idx, face, entry) in faces {
+            by_object.entry(idx).or_default().push((face, entry));
+        }
+        let unknown: Vec<usize> = by_object
+            .keys()
+            .copied()
+            .filter(|idx| !self.media_known(env.media, world, *idx))
+            .collect();
+        if !unknown.is_empty() {
+            for idx in unknown {
+                self.ask_media(world, env, idx);
+            }
+            self.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+            return false;
+        }
+        self.edit_faces(world, |f, idx, face| {
+            let of = by_object.get(&idx).and_then(|faces| faces.iter().find(|(own, _)| *own == face));
+            if let Some((_, entry)) = of {
+                f.media_flags = if entry.is_some() {
+                    f.media_flags | MF_HAS_MEDIA
+                } else {
+                    f.media_flags & !MF_HAS_MEDIA
+                };
+            }
+        });
+        for (idx, faces) in by_object {
+            let Some(o) = world.objects.get(idx) else { continue };
+            let id = o.full_id;
+            let announced = crate::media::entry::media_version(&o.media_url).unwrap_or(0);
+            let te = o.te.clone();
+            let mut data = self.object_media(env.media, &id).cloned().unwrap_or_default();
+            // (never fewer: a mesh not loaded in full counts less faces)
+            let n = self.num_faces(world, idx).max(data.faces.len());
+            data.faces.resize(n, None);
+            // media the other faces lost since does not come back
+            for (face, slot) in data.faces.iter_mut().enumerate() {
+                if te.as_ref().is_none_or(|te| te.face(face).media_flags & MF_HAS_MEDIA == 0) {
+                    *slot = None;
+                }
+            }
+            for (face, entry) in faces {
+                if let Some(slot) = data.faces.get_mut(face as usize) {
+                    *slot = entry;
+                }
+            }
+            data.version = data.version.max(announced).saturating_add(1);
+            self.media_update(world, idx, &data);
+            self.ui.media_data.insert(id, data.clone());
+            env.media.set_object_media(id, data, env.demo);
+        }
+        true
+    }
+
+    /// Delete of the Media tab: the selected faces without media.
+    pub(super) fn delete_media(&mut self, world: &mut World, env: &mut Env) {
+        let faces = selected(self, world).iter().map(|x| (x.idx, x.face, None)).collect();
+        self.set_media(world, env, faces);
+    }
+
+    /// "Align planar faces": the selected planar-mapped faces continue the
+    /// texture of the reference face, the last one picked
+    /// (LLObjectSelection::getSelectedTEValue: the primary object's last
+    /// selected face), so that their edges meet (`build::planar_align`).
+    /// `AlignLayer::All` is the check box (FSPanelFaceSetAlignedTEFunctor:
+    /// the diffuse transform, given to the faces' normal and specular maps
+    /// too), the other layers the Align button on that map's tab
+    /// (FSPanelFaceSetAlignedConcreteTEFunctor, indra/newview/fspanelface.cpp).
+    /// Faces whose geometry is not loaded yet, or that are not planar, stay
+    /// as they are, like calcAlignedPlanarTE's `false`.
+    pub(super) fn align_planar_faces(&mut self, world: &mut World, env: &Env, sel: &[Sel], layer: AlignLayer) {
+        let Some(r) = self.align_reference(world, sel) else { return };
+        let now = std::time::Instant::now();
+        let faces: Vec<Option<PlanarFace>> = sel
+            .iter()
+            .map(|x| {
+                let te = world.objects.get(x.idx)?.te.as_ref()?;
+                te.face(x.face as usize)
+                    .planar()
+                    .then(|| planar_face(env, world, x.idx, x.face, now))?
+            })
+            .collect();
+        let Some(reference) = faces[r] else { return };
+        // the faces read now: a spinner edit of this frame is in the world
+        // already, not in `sel`
+        let current: Vec<Sel> = sel
+            .iter()
+            .map(|x| {
+                let te = world
+                    .objects
+                    .get(x.idx)
+                    .and_then(|o| o.te.as_ref())
+                    .map(|te| *te.face(x.face as usize));
+                Sel {
+                    te: te.unwrap_or(x.te),
+                    ..*x
+                }
+            })
+            .collect();
+        let legacy: Vec<Option<LegacyMaterial>> = current.iter().map(|x| self.face_legacy(env, world, x.idx, x.face, &x.te)).collect();
+        let map_xform = |st: [f32; 4], rotation: f32| Xform {
+            scale: glam::Vec2::new(st[0], st[1]),
+            offset: glam::Vec2::new(st[2], st[3]),
+            rotation,
         };
-        self.edit_faces(world, |f, _, _| {
-            f.scale_s = r.scale_s;
-            f.scale_t = r.scale_t;
-            f.rotation = r.rotation;
-            f.offset_s = r.offset_s;
-            f.offset_t = r.offset_t;
+        let reference_xform = match layer {
+            AlignLayer::All | AlignLayer::Diffuse => Some(te_xform(&current[r].te)),
+            // calcAlignedPlanarTE: a reference without that map aligns nothing
+            AlignLayer::Normal => legacy[r]
+                .as_ref()
+                .filter(|m| !m.normal_map.is_nil())
+                .map(|m| map_xform(m.normal_st, m.normal_rot)),
+            AlignLayer::Specular => legacy[r]
+                .as_ref()
+                .filter(|m| !m.specular_map.is_nil())
+                .map(|m| map_xform(m.specular_st, m.specular_rot)),
+        };
+        let Some(reference_xform) = reference_xform else { return };
+        let mut results: Vec<Option<Xform>> = faces
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (k != r).then(|| aligned(&reference, &reference_xform, f.as_ref()?)).flatten())
+            .collect();
+
+        if matches!(layer, AlignLayer::All | AlignLayer::Diffuse) {
+            let by_face: std::collections::HashMap<(usize, u8), Xform> = sel
+                .iter()
+                .zip(&results)
+                .filter_map(|(x, a)| Some(((x.idx, x.face), (*a)?)))
+                .collect();
+            self.edit_faces(world, |f, idx, face| {
+                if let Some(a) = by_face.get(&(idx, face)) {
+                    [f.scale_s, f.scale_t] = a.scale.to_array();
+                    [f.offset_s, f.offset_t] = a.offset.to_array();
+                    f.rotation = a.rotation;
+                }
+            });
+        }
+        // the maps of the faces that have a legacy material: a face without
+        // one keeps none, rather than getting a material for its UVs only
+        let (normal, specular) = match layer {
+            AlignLayer::All => {
+                // FSPanelFaceSetTEFunctor also synchronizes the reference
+                // material to its own diffuse transform when the box is on.
+                results[r] = Some(reference_xform);
+                (true, true)
+            }
+            AlignLayer::Diffuse => return,
+            AlignLayer::Normal => (true, false),
+            AlignLayer::Specular => (false, true),
+        };
+        let (targets, xforms): (Vec<Sel>, Vec<Xform>) = current
+            .iter()
+            .zip(&results)
+            .zip(&legacy)
+            .filter_map(|((x, a), m)| Some((*x, a.filter(|_| m.is_some())?)))
+            .unzip();
+        if targets.is_empty() {
+            return;
+        }
+        self.edit_legacy_faces(env, world, &targets, |k, m| {
+            let a = xforms[k];
+            let st = [a.scale.x, a.scale.y, a.offset.x, a.offset.y];
+            if normal {
+                (m.normal_st, m.normal_rot) = (st, a.rotation);
+            }
+            if specular {
+                (m.specular_st, m.specular_rot) = (st, a.rotation);
+            }
         });
     }
+
+    /// LLObjectSelection::getSelectedTEValue: the primary prim and its own
+    /// most recently selected face. A whole-object selection uses its first TE.
+    fn align_reference(&self, world: &World, sel: &[Sel]) -> Option<usize> {
+        let picked = self.selection.first().and_then(|primary| {
+            let idx = world.objects.index_of(primary)?;
+            let face = *self.faces.get(primary)?.last()?;
+            sel.iter().position(|x| x.idx == idx && x.face == face)
+        });
+        picked.or_else(|| (!sel.is_empty()).then_some(0))
+    }
+}
+
+/// What "Align planar faces" lines up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AlignLayer {
+    /// The check box: the diffuse transform, for every map.
+    All,
+    Diffuse,
+    Normal,
+    Specular,
+}
+
+impl AlignLayer {
+    /// The Align button's layer: the map of the open Blinn-Phong tab
+    /// (FSPanelFace::getTextureChannelToEdit), the diffuse elsewhere.
+    pub(super) fn of_tab(tool: &BuildTool) -> Self {
+        match (tool.ui.tex_tab, tool.ui.bp_channel) {
+            (0, 1) => Self::Normal,
+            (0, 2) => Self::Specular,
+            _ => Self::Diffuse,
+        }
+    }
+}
+
+/// Where a selected face lies, from its drawn geometry.
+fn planar_face(env: &Env, world: &World, idx: usize, face: u8, now: std::time::Instant) -> Option<PlanarFace> {
+    let (model, geom) = env.scene.drawn_geometry(world, idx, now)?;
+    project_face(model, &geom, face)
+}
+
+fn project_face(model: glam::Mat4, geom: &crate::scene::GpuGeom, face: u8) -> Option<PlanarFace> {
+    let f = geom.pick_faces.get(face as usize)?.as_ref()?;
+    let p = |i: u16| f.positions.get(i as usize).map(|p| glam::Vec3::from_array(*p));
+    let triangles = f
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|t| Some([p(t[0])?, p(t[1])?, p(t[2])?]));
+    PlanarFace::new(triangles, model)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planar_checkbox_syncs_the_reference_maps_and_preserves_a_face_without_a_material() {
+        let (mut world, mut scene, reference, neighbour) = crate::scene::picking::tests::scene_with_two_objects();
+        let mut tool = BuildTool::default();
+        let material = Uuid::from_u128(4522);
+        scene.legacy_mats.insert(
+            material,
+            LegacyMaterial {
+                normal_map: DEFAULT_NORMAL,
+                specular_map: DEFAULT_SPECULAR,
+                ..Default::default()
+            },
+        );
+        for idx in [reference, neighbour] {
+            let object = world.objects.get_mut(idx).unwrap();
+            object.update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+            let face = &mut std::sync::Arc::make_mut(object.te.get_or_insert_with(Default::default)).faces[0];
+            face.media_flags = TEX_GEN_PLANAR;
+            face.material_id = if idx == reference { material } else { Uuid::nil() };
+            if idx == reference {
+                face.scale_t = 3.0;
+                face.offset_s = 0.25;
+                face.rotation = 0.5;
+            }
+        }
+        tool.face_click(&mut world, Some(neighbour), Some(0), false);
+        tool.face_click(&mut world, Some(reference), Some(0), true);
+        let selection = selected(&tool, &world);
+        assert_eq!(selection.len(), 2);
+        let env = Env {
+            images: &Default::default(),
+            media: &mut Default::default(),
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        set_planar_align(&mut tool, &mut world, &env, &selection, true);
+        let ref_object = world.objects.get(reference).unwrap();
+        let te = ref_object.te.as_ref().unwrap().face(0);
+        let maps = tool.face_legacy(&env, &world, reference, 0, te).unwrap();
+        let expected = [te.scale_s, te.scale_t, te.offset_s, te.offset_t];
+        assert_eq!((maps.normal_st, maps.normal_rot), (expected, te.rotation));
+        assert_eq!((maps.specular_st, maps.specular_rot), (expected, te.rotation));
+        let other_id = world.objects.get(neighbour).unwrap().full_id;
+        assert!(!tool.ui.legacy_pending.contains_key(&(other_id, 0)));
+    }
+
+    #[test]
+    fn planar_reference_follows_the_primary_prim_and_its_own_pick_order() {
+        let (mut world, _, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let mut tool = BuildTool::default();
+        for idx in [a, b] {
+            world.objects.get_mut(idx).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+        }
+        tool.face_click(&mut world, Some(a), Some(1), false);
+        tool.face_click(&mut world, Some(b), Some(3), true);
+        tool.face_click(&mut world, Some(b), Some(2), true);
+        // Picking another face of A leaves B primary. Face 3 is selected
+        // on both, so looking up the global last_face would choose B:3.
+        tool.face_click(&mut world, Some(a), Some(3), true);
+        let faces = selected(&tool, &world);
+        let r = tool.align_reference(&world, &faces).unwrap();
+        assert_eq!((faces[r].idx, faces[r].face), (b, 2));
+        let values: Vec<_> = (0..faces.len()).map(|i| [1.0, 1.0, i as f32 * 0.1, 0.0, 0.0]).collect();
+        assert_ne!(values[0], values[r]);
+        assert_eq!(bp_uv_fields(&values, Some((r, true))), (values[r], [false; 5]));
+        assert_eq!(bp_uv_fields(&values, Some((r, false))), (values[r], [true; 5]));
+        assert_eq!(bp_uv_fields(&values, None), (values[0], [false, false, true, false, false]));
+
+        tool.faces.clear();
+        let all_faces = selected(&tool, &world);
+        let r = tool.align_reference(&world, &all_faces).unwrap();
+        assert_eq!((all_faces[r].idx, all_faces[r].face), (b, 0));
+    }
+
+    #[test]
+    fn planar_map_rotation_uses_the_active_tabs_values_and_keeps_adjacent_faces_aligned() {
+        let (mut world, mut scene, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let material = Uuid::from_u128(4522);
+        scene.legacy_mats.insert(
+            material,
+            LegacyMaterial {
+                normal_map: DEFAULT_NORMAL,
+                specular_map: DEFAULT_SPECULAR,
+                ..Default::default()
+            },
+        );
+        for idx in [a, b] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+            let te = &mut std::sync::Arc::make_mut(o.te.get_or_insert_with(Default::default)).faces[0];
+            te.media_flags = TEX_GEN_PLANAR;
+            te.material_id = material;
+        }
+        world.objects.get_mut(a).unwrap().position.y += 0.17;
+        let mut tool = BuildTool::default();
+        tool.face_click(&mut world, Some(a), Some(0), false);
+        tool.face_click(&mut world, Some(b), Some(0), true);
+        tool.ui.planar_align = true;
+        let env = Env {
+            images: &Default::default(),
+            media: &mut Default::default(),
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        let mut cache = Vec::new();
+        for (channel, sync, angle) in [(1, false, 0.21), (2, false, -0.75), (1, true, 1.32)] {
+            tool.ui.bp_channel = channel;
+            let sel = selected(&tool, &world);
+            let new = [2.0, 3.0, 0.32, -0.14, angle];
+            assert!(commit_planar_uvs(&mut tool, &mut world, &env, &sel, new, sync, true));
+            let changed = selected(&tool, &world);
+            let r = tool.align_reference(&world, &changed).unwrap();
+            let te = changed[r].te;
+            assert_eq!(changed[r].idx, b);
+            assert_eq!([te.scale_s, te.scale_t, te.offset_s, te.offset_t, te.rotation], new);
+            assert!(planar_selection_aligned(&mut cache, &world, &env, &changed, r));
+            assert_ne!(changed[1 - r].te.offset_s, te.offset_s);
+            for x in &changed {
+                let maps = tool.face_legacy(&env, &world, x.idx, x.face, &x.te).unwrap();
+                let st = [x.te.scale_s, x.te.scale_t, x.te.offset_s, x.te.offset_t];
+                assert_eq!((maps.normal_st, maps.normal_rot), (st, x.te.rotation));
+                assert_eq!((maps.specular_st, maps.specular_rot), (st, x.te.rotation));
+            }
+        }
+        let sel = selected(&tool, &world);
+        let r = tool.align_reference(&world, &sel).unwrap();
+        // Moving the prim invalidates the previously cached projection.
+        world.objects.get_mut(a).unwrap().position.y += 0.19;
+        assert!(!planar_selection_aligned(&mut cache, &world, &env, &sel, r));
+        assert!(!commit_planar_uvs(&mut tool, &mut world, &env, &sel, [1.0; 5], false, false));
+    }
 
     #[test]
     fn pbr_conversion_identity() {

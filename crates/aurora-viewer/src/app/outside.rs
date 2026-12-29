@@ -19,10 +19,25 @@ pub(super) enum Went {
 }
 
 impl App {
+    pub(super) fn apply_window_modifiers(&mut self, modifiers: winit::keyboard::ModifiersState) {
+        self.super_held = modifiers.super_key();
+        self.shift = modifiers.shift_key();
+        self.ctrl = modifiers.control_key();
+        self.alt = modifiers.alt_key();
+        self.command = cfg!(target_os = "macos") && self.super_held;
+    }
+
     /// The viewer is in front: one of its windows has the focus, its own
     /// or one outside (`outside::in_front`).
     pub(super) fn in_front(&self) -> bool {
         crate::outside::in_front(self.focused, self.outside.focused())
+    }
+
+    /// `in_front`, for what the user or another viewer gets of it: a launch
+    /// left behind (window_show.rs) runs its test as if it had the focus, but
+    /// the user is in another program.
+    pub(super) fn seen_in_front(&self) -> bool {
+        crate::outside::in_front(self.focused && !crate::window_show::left_behind(), self.outside.focused())
     }
 
     /// Before the interface's pass: what the render thread answered, the
@@ -85,17 +100,25 @@ impl App {
                 let saved = saved.filter(|_| ask.tearoff.is_none());
                 let saved_position = was_at.map(|at| (at.x, at.y)).or_else(|| saved.and_then(|p| p.position));
                 let asked = opens_at(was_at, origin, ask.rect.min, zoom);
-                let position = asked.map(|asked| {
+                let position = asked.and_then(|asked| {
                     let screens = displays.get_or_init(|| {
                         event_loop
                             .available_monitors()
-                            .map(|monitor| window_display::Display::from(&monitor))
+                            .filter_map(|monitor| window_display::Display::from_monitor(&monitor))
                             .collect::<Vec<_>>()
                     });
+                    // (no screen the system still describes: nothing tells
+                    // where a position is on the desktop, the system places
+                    // the window, as restore_placement's None says)
+                    if screens.is_empty() {
+                        return None;
+                    }
                     if !display_recovery {
-                        return saved_position
-                            .and_then(|at| window_display::reachable_placement(screens, at))
-                            .map_or(asked, |placement| placement.position);
+                        return Some(
+                            saved_position
+                                .and_then(|at| window_display::reachable_placement(screens, at))
+                                .map_or(asked, |placement| placement.position),
+                        );
                     }
                     let home_index = *home.get_or_init(|| {
                         let home = own.current_monitor().or_else(|| event_loop.primary_monitor());
@@ -110,7 +133,7 @@ impl App {
                         screens,
                         home_index,
                     )
-                    .map_or(asked, |placement| placement.position)
+                    .map(|placement| placement.position)
                 });
                 match position {
                     Some(at) => attributes.with_position(at),
@@ -325,8 +348,8 @@ impl App {
     /// A Windows Alt code typed in a field of the window outside `id`
     /// (alt_codes.rs), as `alt_code_key` reads it in the viewer's own
     /// window: true for one of its digits, which neither the field nor the
-    /// viewer sees. Left Alt's release hands the character to the window's
-    /// next pass.
+    /// viewer sees. The release of the last Alt held hands the character to
+    /// the window's next pass.
     fn outside_alt_code_key(&mut self, id: WindowId, event: &WindowEvent) -> bool {
         if self.outside.size_of(id).is_none() {
             return false;
@@ -344,15 +367,19 @@ impl App {
         };
         let pressed = ke.state == ElementState::Pressed;
         let reads = self.outside.reads_keys(id);
-        if code == KeyCode::AltLeft {
-            if pressed {
-                if !ke.repeat {
-                    self.alt_codes.alt_pressed();
-                }
-            } else if let Some(text) = self.alt_codes.alt_released(ke.text.as_deref())
+        // the press decides by what the layout types (AltGr is no Alt
+        // here); any Alt release lets go, so a sequence never stays held
+        if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
                 && reads
             {
                 self.outside.text(id, text);
+            }
+            return false;
+        }
+        if pressed && crate::alt_codes::alt_key(code, &ke.logical_key) {
+            if !ke.repeat {
+                self.alt_codes.alt_pressed(code);
             }
             return false;
         }
@@ -376,7 +403,7 @@ impl App {
         };
         // (a menu open in the window reads the keyboard too: the text it is
         // handed then goes to no field)
-        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id)) else {
+        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id), false) else {
             return false;
         };
         // typing like any other: activity for auto-away
@@ -395,6 +422,25 @@ impl App {
         if self.outside_ctrl_alt_text(id, event) {
             return Went::Outside;
         }
+        // a held world key's repeat (Z walking on AZERTY, then Ctrl) is no
+        // press here either, before this window's egui reads it as its Undo
+        // (KeyBindings::held_repeat), unless a field of this window has it
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && ke.state == ElementState::Pressed
+            && let PhysicalKey::Code(code) = ke.physical_key
+            && self.outside.viewport_of(id).is_some()
+        {
+            let input = Input::key(crate::keybinds::binding_code(code, &ke.logical_key));
+            if self
+                .settings
+                .keybinds
+                .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+            {
+                // still keyboard activity (a held camera key: no auto-away)
+                self.last_input = Instant::now();
+                return Went::Outside;
+            }
+        }
         let Some(asked) = self.outside.window_event(id, event) else {
             return Went::Own;
         };
@@ -408,11 +454,14 @@ impl App {
         match event {
             // the keyboard is where the focus is: a field of the viewer's
             // own window lets go of it, as when a window inside is clicked
-            WindowEvent::Focused(true) => self.egui_ctx.memory_mut(|m| {
-                if let Some(field) = m.focused() {
-                    m.surrender_focus(field);
-                }
-            }),
+            WindowEvent::Focused(true) => {
+                self.focused = own_focus_after(event, self.focused);
+                self.egui_ctx.memory_mut(|m| {
+                    if let Some(field) = m.focused() {
+                        m.surrender_focus(field);
+                    }
+                });
+            }
             // (the keys note it in the viewer's own handling)
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -467,12 +516,20 @@ fn opens_at(
     was.or_else(|| origin.map(|(origin, scale)| on_screen(origin, scale, at, zoom)))
 }
 
+/// Whether the viewer's own window has the focus after `event`, which a
+/// window outside got: not when that one takes it, even where the system had
+/// nothing to say about the viewer's, which never had it (one that opened
+/// behind the others, window_show.rs).
+fn own_focus_after(event: &WindowEvent, own_focused: bool) -> bool {
+    own_focused && !matches!(event, WindowEvent::Focused(true))
+}
+
 /// An event a window outside hands on (`Asked::Viewer`). Its focus that
 /// goes lets go of what the keyboard and the pointer held, as the viewer's
 /// own does, unless the viewer's own window has the focus already: what
 /// is held there is its own.
 fn went_on(event: &WindowEvent, own_focused: bool) -> Went {
-    if matches!(event, WindowEvent::Focused(false)) && own_focused {
+    if own_focused && matches!(event, WindowEvent::Focused(false) | WindowEvent::ModifiersChanged(_)) {
         Went::Outside
     } else {
         Went::On
@@ -527,15 +584,25 @@ mod tests {
     }
 
     #[test]
+    fn a_window_outside_that_takes_the_focus_takes_it_from_the_viewers_own() {
+        // (a test's window counts as focused from its start, the system
+        // never having said anything of its focus)
+        assert!(!own_focus_after(&WindowEvent::Focused(true), true));
+        // the focus it loses says nothing of where it goes
+        assert!(own_focus_after(&WindowEvent::Focused(false), true));
+        assert!(!own_focus_after(&WindowEvent::Focused(false), false));
+    }
+
+    #[test]
     fn the_focus_a_window_outside_loses_lets_go_of_what_was_held() {
         let lost = WindowEvent::Focused(false);
         // to another program
         assert_eq!(went_on(&lost, false), Went::On);
         // to the viewer's own window, which has it already
         assert_eq!(went_on(&lost, true), Went::Outside);
-        // the modifiers are the viewer's whichever window has the focus
+        // A detached window cannot clear the main window's active modifiers.
         let modifiers = WindowEvent::ModifiersChanged(winit::event::Modifiers::default());
-        assert_eq!(went_on(&modifiers, true), Went::On);
+        assert_eq!(went_on(&modifiers, true), Went::Outside);
         assert_eq!(went_on(&modifiers, false), Went::On);
     }
 }

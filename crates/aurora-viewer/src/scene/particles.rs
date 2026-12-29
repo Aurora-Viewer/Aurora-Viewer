@@ -4,6 +4,7 @@
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llviewercamera.cpp,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h,
 //   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
 //   newview/llviewerpartsource.h, newview/llviewerregion.cpp,
@@ -32,7 +33,7 @@ use super::textures::{TexSource, TextureStreamer};
 use crate::frame_profile::{Part, Parts};
 use crate::world::World;
 use aurora_net::objects::ParticleUpdate;
-use aurora_prim::particles::{self as ps, ParticleSource, SourceContext};
+use aurora_prim::particles::{self as ps, ParticleSim, ParticleSource, SourceContext};
 use aurora_render::{ParticleInstance, Renderer, particle_flags};
 use glam::Vec3;
 use std::collections::HashMap;
@@ -41,8 +42,6 @@ use uuid::Uuid;
 
 struct Source {
     ps: ParticleSource,
-    texture: Uuid,
-    slot: u32,
     /// Loading cloud of an avatar (not an object's particle system).
     cloud: bool,
     owner: Uuid,
@@ -50,6 +49,11 @@ struct Source {
     /// The object (or avatar) whose place it follows: its own key, except for
     /// the particle editor's preview (`ParticleManager::set_preview`).
     emitter: Uuid,
+}
+
+struct ParticleImage {
+    slot: u32,
+    drawn_slot: Option<u32>,
 }
 
 /// Key of the particle editor's preview source of `object`, beside the
@@ -131,8 +135,15 @@ fn cloud_data(avatar: Uuid) -> ps::PartSysData {
 #[derive(Default)]
 pub struct ParticleManager {
     sources: HashMap<Uuid, Source>,
+    /// One streamer reference per image used by the current particle list.
+    images: HashMap<Uuid, ParticleImage>,
     property_owners: HashMap<Uuid, Uuid>,
     seed: u64,
+    /// The limit shared between the sources: their walk order and their
+    /// share of each burst (LLViewerPartSim).
+    sim: ParticleSim,
+    /// The sources' keys, for this frame's walk (reused).
+    walk_tmp: Vec<Uuid>,
     /// The frame's instances in source order, and their back to front
     /// order (reused).
     inst_tmp: Vec<ParticleInstance>,
@@ -152,6 +163,14 @@ pub struct ParticleManager {
 
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// LLViewerCamera::getPixelMeterRatio (indra/newview/llviewercamera.cpp,
+/// originally LGPL 2.1): pixels per metre at 1 m for a view `height` pixels
+/// tall, at the default vertical field of view `fov_y` (CameraAngle), not a
+/// zoomed one.
+pub fn pixel_meter_ratio(height: f32, fov_y: f32) -> f32 {
+    height / (2.0 * (fov_y * 0.5).tan())
 }
 
 /// Sort key of an instance: ascending keys go from the farthest to the
@@ -193,8 +212,6 @@ impl ParticleManager {
                 *id,
                 Source {
                     ps: ParticleSource::new(cloud_data(*id), self.seed ^ id.as_u128() as u64),
-                    texture: Uuid::nil(),
-                    slot: 0,
                     cloud: true,
                     owner: Uuid::nil(),
                     object: *id,
@@ -206,12 +223,10 @@ impl ParticleManager {
 
     /// The clouds of `avatars` go at once, their particles too (the rez
     /// effect draws those avatars instead).
-    pub fn drop_clouds(&mut self, textures: &mut TextureStreamer, avatars: &[Uuid]) {
+    pub fn drop_clouds(&mut self, avatars: &[Uuid]) {
         for id in avatars {
-            if self.sources.get(id).is_some_and(|s| s.cloud)
-                && let Some(s) = self.sources.remove(id)
-            {
-                textures.release(&s.texture);
+            if self.sources.get(id).is_some_and(|s| s.cloud) {
+                self.sources.remove(id);
             }
         }
     }
@@ -226,6 +241,30 @@ impl ParticleManager {
             .values()
             .find(|s| s.object == object && !s.cloud && (s.ps.is_emitting() || !s.ps.particles().is_empty()))
             .map(|s| s.owner)
+    }
+
+    /// Particles alive from what the avatar `avatar` wears, and the share of
+    /// each burst the sources make now (AURORA_DEMO_PARTICLES=crowd's log).
+    pub(crate) fn worn_particles(&self, world: &World, avatar: Uuid) -> (usize, f32) {
+        let local = world
+            .objects
+            .index_of_uuid(&avatar)
+            .and_then(|i| world.objects.get(i))
+            .map(|o| o.key.local_id);
+        let worn = self
+            .sources
+            .values()
+            .filter(|s| {
+                !s.cloud
+                    && world
+                        .objects
+                        .index_of_uuid(&s.object)
+                        .and_then(|i| world.objects.get(i))
+                        .is_some_and(|o| Some(o.parent_id) == local)
+            })
+            .map(|s| s.ps.particles().len())
+            .sum();
+        (worn, self.sim.burst_rate())
     }
 
     pub(crate) fn owner_particle_count(&self, owner: Uuid) -> usize {
@@ -314,13 +353,10 @@ impl ParticleManager {
             return;
         }
         self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        // the texture is acquired by the update's texture change
         self.sources.insert(
             key,
             Source {
                 ps: ParticleSource::new(data, self.seed ^ key.as_u128() as u64),
-                texture: Uuid::nil(),
-                slot: 0,
                 cloud: false,
                 owner: Uuid::nil(),
                 object,
@@ -383,10 +419,11 @@ impl ParticleManager {
         }));
     }
 
-    /// Release every source (logout).
+    /// Release every source and image (logout).
     pub fn clear(&mut self, textures: &mut TextureStreamer) {
-        for (_, s) in self.sources.drain() {
-            textures.release(&s.texture);
+        self.sources.clear();
+        for (image, _) in self.images.drain() {
+            textures.release(&image);
         }
         self.live = 0;
         self.property_owners.clear();
@@ -402,7 +439,14 @@ impl ParticleManager {
     /// LLViewerPartSim::enable(false), whose zero particle count makes
     /// shouldAddPart refuse every new particle; llviewerpartsim.cpp,
     /// originally LGPL 2.1). The avatars' loading clouds go on, like the
-    /// rez effects.
+    /// rez effects. `paused`: the 3D drawing is paused (gaming mode,
+    /// busy_pause.rs): the object updates still set up and stop the
+    /// systems, nothing is simulated nor listed, and the particles go on
+    /// from where they were once the world is drawn again.
+    /// `pixel_meter_ratio`: the camera's ([`pixel_meter_ratio`]), for the
+    /// sources' throttle by distance; `second`: the second camera's position
+    /// and ratio, while its window shows our avatar (it draws the same
+    /// particles).
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -411,7 +455,10 @@ impl ParticleManager {
         world: &mut World,
         dt: f32,
         frozen: bool,
+        paused: bool,
         eye: Vec3,
+        second: Option<(Vec3, f32)>,
+        pixel_meter_ratio: f32,
         max_particles: usize,
         draw_distance: f32,
         attached: bool,
@@ -448,14 +495,10 @@ impl ParticleManager {
                 (Some(d), Some(s)) => s.ps.set_data(d),
                 (Some(d), None) => {
                     self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                    let texture = d.part_image_id;
-                    let slot = textures.acquire(renderer, texture, TexSource::Asset);
                     self.sources.insert(
                         o.full_id,
                         Source {
                             ps: ParticleSource::new(d, self.seed ^ o.full_id.as_u128() as u64),
-                            texture,
-                            slot,
                             cloud: false,
                             owner: o.owner_id,
                             object,
@@ -474,6 +517,9 @@ impl ParticleManager {
             self.clear(textures);
             return;
         }
+        if paused {
+            return;
+        }
 
         // ---- simulate
         let now = Instant::now();
@@ -482,7 +528,24 @@ impl ParticleManager {
         let mut budget = max_particles.saturating_sub(live);
         let mut dead = Vec::new();
         let previewed = self.preview;
-        for (id, s) in self.sources.iter_mut() {
+        // the limit is shared as LLViewerPartSim::updateSimulation shares it
+        // (ParticleSim): the walk starts at a random source, in a random
+        // direction, and every source makes the same share of its bursts.
+        // Walked in the map's order, the same sources took every free place
+        // in a busy place, frame after frame (#4558).
+        // (no throttle by distance without a view: a minimised window would
+        // otherwise stop every source)
+        let camera = (pixel_meter_ratio.is_finite() && pixel_meter_ratio > 0.0).then_some((eye, pixel_meter_ratio));
+        let second = second.filter(|(_, ratio)| ratio.is_finite() && *ratio > 0.0);
+        let throttle = self.sim.throttle(camera, second);
+        let mut walk = std::mem::take(&mut self.walk_tmp);
+        walk.clear();
+        walk.extend(self.sources.keys().copied());
+        for i in self.sim.walk(walk.len()) {
+            let id = &walk[i];
+            let Some(s) = self.sources.get_mut(id) else {
+                continue;
+            };
             let idx = world.objects.index_of_uuid(&s.emitter);
             if let Some(object) = idx
                 .and_then(|i| world.objects.get(crate::build::root_of(world, i)))
@@ -543,6 +606,7 @@ impl ParticleManager {
                 vel: Vec3::ZERO,
                 target,
                 wind: Vec3::ZERO,
+                throttle,
             };
             // sources beyond the draw distance, or of a blocked owner
             // (LLViewerPartSourceScript, flagParticles), keep simulating but do not emit
@@ -552,34 +616,28 @@ impl ParticleManager {
             } else {
                 s.update(dt, &ctx, &mut budget, world);
             }
-            // texture changes
-            let tex = world.rlva.camera_texture().unwrap_or_else(|| s.ps.texture());
-            if tex != s.texture {
-                textures.release(&s.texture);
-                s.slot = textures.acquire(renderer, tex, TexSource::Asset);
-                s.texture = tex;
-            }
             if s.ps.is_dead() {
                 dead.push(*id);
             }
         }
+        self.walk_tmp = walk;
         for id in dead {
-            if let Some(s) = self.sources.remove(&id) {
-                textures.release(&s.texture);
-            }
+            self.sources.remove(&id);
         }
+        // the shares of the next frames follow the particles now alive
+        let alive: usize = self.sources.values().map(|s| s.ps.particles().len()).sum();
+        self.sim.end_frame(alive, max_particles);
         let t = parts.lap(Part::ParamsPartSim, t);
 
         // ---- instances, back to front
         self.inst_tmp.clear();
         self.order_tmp.clear();
+        for image in self.images.values_mut() {
+            image.drawn_slot = None;
+        }
+        let forced_image = world.rlva.camera_texture();
         for s in self.sources.values() {
-            let slot = if s.texture.is_nil() || !(textures.is_loaded(&s.texture) || textures.is_local(&s.texture)) {
-                0
-            } else {
-                s.slot
-            };
-            textures.note_usage(&s.texture, 128.0);
+            let (mut last_texture, mut slot) = (Uuid::nil(), 0);
             for p in s.ps.particles() {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
@@ -594,6 +652,26 @@ impl ParticleManager {
                 let Some(quad) = geometry(p) else {
                     continue;
                 };
+                let texture = forced_image.unwrap_or(p.texture);
+                if texture != last_texture {
+                    last_texture = texture;
+                    slot = if texture.is_nil() {
+                        0
+                    } else {
+                        let image = self.images.entry(texture).or_insert_with(|| ParticleImage {
+                            slot: textures.acquire(renderer, texture, TexSource::Asset),
+                            drawn_slot: None,
+                        });
+                        *image.drawn_slot.get_or_insert_with(|| {
+                            textures.note_usage(&texture, 128.0);
+                            if textures.is_loaded(&texture) || textures.is_local(&texture) {
+                                image.slot
+                            } else {
+                                0
+                            }
+                        })
+                    };
+                }
                 flags |= quad.shape;
                 let inst = ParticleInstance {
                     pos: quad.pos.to_array(),
@@ -613,6 +691,12 @@ impl ParticleManager {
                 self.inst_tmp.push(inst);
             }
         }
+        self.images.retain(|texture, image| {
+            if image.drawn_slot.is_none() {
+                textures.release(texture);
+            }
+            image.drawn_slot.is_some()
+        });
         self.live = self.inst_tmp.len();
         // the order is sorted as plain integers (8 bytes each, not the
         // 48-byte instances), then the instances are gathered
@@ -784,8 +868,6 @@ mod tests {
         data.part.end_scale = size;
         let mut source = Source {
             ps: ParticleSource::new(data, 1),
-            texture: Uuid::nil(),
-            slot: 0,
             cloud: false,
             owner: Uuid::from_u128(71),
             object: Uuid::from_u128(72),
@@ -992,8 +1074,6 @@ mod tests {
                     },
                     1,
                 ),
-                texture: Uuid::nil(),
-                slot: 0,
                 cloud: false,
                 owner: Uuid::nil(),
                 object: Uuid::from_u128(72),
@@ -1054,8 +1134,6 @@ mod tests {
         data.part.flags = ps::LL_PART_WIND_MASK;
         let mut source = Source {
             ps: ParticleSource::new(data, 1),
-            texture: Uuid::nil(),
-            slot: 0,
             cloud: false,
             owner: Uuid::nil(),
             object: Uuid::from_u128(72),

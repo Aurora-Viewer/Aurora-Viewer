@@ -58,6 +58,14 @@ pub(super) struct Session {
     applied: bool,
 }
 
+impl Session {
+    /// See `FloaterState::follow_rekeyed`.
+    pub(super) fn follow_rekeyed(&mut self, pairs: &[(ObjKey, ObjKey)]) {
+        crate::build::rekey_all(&mut self.selection, pairs);
+        crate::build::rekey_map(&mut self.faces, pairs);
+    }
+}
+
 impl Original {
     fn rgb(&self) -> Rgb {
         match self {
@@ -78,17 +86,6 @@ impl Original {
 }
 
 impl BuildTool {
-    pub(in crate::build) fn color_highlighted(&self, world: &World) -> Vec<(usize, bool)> {
-        let mut prims = self.highlighted(world);
-        if self.ui.color_picker.pipette
-            && let Some(idx) = self.ui.color_picker.sampled.and_then(|id| world.objects.index_of_uuid(&id))
-            && !prims.iter().any(|(i, _)| *i == idx)
-        {
-            prims.push((idx, true));
-        }
-        prims
-    }
-
     pub(super) fn color_swatch_response(
         &mut self,
         world: &mut World,
@@ -511,6 +508,28 @@ mod tests {
             assert_eq!(te.face(0).color[3], 0.9);
             assert_eq!(te.face(1), original.face(1));
         }
+    }
+
+    /// A colour left being tried at logout sends nothing, then or once the
+    /// next session selects something else.
+    #[test]
+    fn a_color_being_tried_ends_with_the_session() {
+        let (mut world, mut tool, _) = fixture(ColorTarget::Diffuse);
+        tool.color_event(&mut world, Event::Preview([1.0; 3]));
+        tool.ui.edits.insert("name", "typed".into());
+        tool.ui.confirm = Some(super::super::Confirm::DeleteMedia);
+        tool.ui.tex_tab = 1;
+        tool.open_build(crate::build::Tool::Create);
+        tool.open = true;
+        tool.main_open = true;
+        tool.session_ended();
+        assert!(!tool.open && !tool.main_open && tool.tool_windows().is_empty());
+        assert!(tool.ui.color_edit.is_none() && !tool.ui.color_picker.is_open());
+        assert!(tool.ui.edits.is_empty() && tool.ui.confirm.is_none() && tool.selection.is_empty());
+        assert_eq!(tool.ui.tex_tab, 1, "the tab shown last stays");
+        tool.cancel_color_picker(&mut world);
+        tool.commit_color_edit();
+        assert!(tool.color_preview.is_empty() && tool.out.is_empty());
     }
 
     #[test]

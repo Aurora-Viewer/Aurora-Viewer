@@ -18,6 +18,7 @@
 //! originally LGPL 2.1) and of the helper pages of LLGridManager
 //! (llviewernetwork.cpp).
 
+use crate::http_body;
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
 use std::time::Duration;
@@ -179,7 +180,9 @@ pub(crate) async fn call(http: &reqwest::Client, helper: &str, page: &str, metho
         .await
         .map_err(|e| failed(e.without_url().to_string()))?;
     let status = response.status();
-    let body = response.bytes().await.map_err(|e| failed(e.without_url().to_string()))?;
+    let body = http_body::read(response, http_body::SMALL_REPLY)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
     if !status.is_success() {
         return Err(failed(format!("HTTP {status}")));
     }

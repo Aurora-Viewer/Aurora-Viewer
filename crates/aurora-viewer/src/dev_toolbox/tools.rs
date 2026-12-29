@@ -16,6 +16,8 @@ pub enum Kind {
     Live,
     /// Opens a window (or a short menu of actions).
     Window,
+    /// Does one thing at once (T2 reloads the shaders, V1 shows a gift).
+    Action,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,16 +39,18 @@ pub enum Group {
     Rendering,
     Objects,
     Network,
+    Prompts,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::Favorites,
         Group::Reports,
         Group::Live,
         Group::Rendering,
         Group::Objects,
         Group::Network,
+        Group::Prompts,
     ];
 
     /// Its key in the saved layout.
@@ -58,6 +62,7 @@ impl Group {
             Group::Rendering => "rendering",
             Group::Objects => "objects",
             Group::Network => "network",
+            Group::Prompts => "prompts",
         }
     }
 
@@ -121,12 +126,21 @@ const TOOLS: &[Tool] = &[
     t("P5", K::Toggle, "route", G::Network),
     t("P6", K::Toggle, "clock-filled", G::Network),
     t("M1", K::Toggle, "movie", G::Network),
+    t("V1", K::Action, "gift-filled", G::Prompts),
+    t("V2", K::Action, "gift-filled", G::Prompts),
+    t("V3", K::Action, "map-pin-filled", G::Prompts),
+    t("V4", K::Action, "send-filled", G::Prompts),
+    t("V5", K::Action, "heart-filled", G::Prompts),
+    t("V6", K::Action, "sparkles-filled", G::Prompts),
 ];
 
 /// The tools of development builds only (`dev`, `ci`, `debugging`): a
 /// published build neither lists them nor finds them, and drops them from a
 /// saved layout.
-const DEV_TOOLS: &[Tool] = &[t("T1", K::Window, "flask-filled", G::Reports)];
+const DEV_TOOLS: &[Tool] = &[
+    t("T1", K::Window, "flask-filled", G::Reports),
+    t("T2", K::Action, "refresh", G::Rendering),
+];
 
 /// Every tool of this build, in catalogue order.
 pub fn all() -> impl Iterator<Item = &'static Tool> {
@@ -195,6 +209,13 @@ pub fn label(id: &str) -> &'static str {
         "P6" => tr!("dev-toolbox-p6"),
         "M1" => tr!("dev-toolbox-m1"),
         "T1" => tr!("dev-toolbox-t1"),
+        "T2" => tr!("dev-toolbox-t2"),
+        "V1" => tr!("dev-toolbox-v1"),
+        "V2" => tr!("dev-toolbox-v2"),
+        "V3" => tr!("dev-toolbox-v3"),
+        "V4" => tr!("dev-toolbox-v4"),
+        "V5" => tr!("dev-toolbox-v5"),
+        "V6" => tr!("dev-toolbox-v6"),
         _ => "?",
     }
 }
@@ -207,6 +228,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Copy => tr!("dev-toolbox-kind-copy"),
         Kind::Live => tr!("dev-toolbox-kind-live"),
         Kind::Window => tr!("dev-toolbox-kind-window"),
+        Kind::Action => tr!("dev-toolbox-kind-action"),
     }
 }
 
@@ -220,6 +242,7 @@ pub fn group_title(g: Group) -> (&'static str, &'static str) {
         Group::Rendering => (tr!("dev-toolbox-group-rendering"), tr!("dev-toolbox-group-rendering-hint")),
         Group::Objects => (tr!("dev-toolbox-group-objects"), tr!("dev-toolbox-group-objects-hint")),
         Group::Network => (tr!("dev-toolbox-group-network"), ""),
+        Group::Prompts => (tr!("dev-toolbox-group-prompts"), tr!("dev-toolbox-group-prompts-hint")),
     }
 }
 
@@ -569,8 +592,10 @@ mod tests {
 
     #[test]
     fn development_tools_are_absent_from_a_published_build() {
-        assert!(all_in(true).any(|t| t.id == "T1"));
-        assert!(all_in(false).all(|t| t.id != "T1"));
+        for id in ["T1", "T2"] {
+            assert!(all_in(true).any(|t| t.id == id));
+            assert!(all_in(false).all(|t| t.id != id));
+        }
         assert_eq!(all_in(false).count(), TOOLS.len());
     }
 

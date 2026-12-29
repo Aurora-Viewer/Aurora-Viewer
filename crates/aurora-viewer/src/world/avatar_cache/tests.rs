@@ -287,12 +287,93 @@ fn copies_wait_a_limited_time_and_go_with_the_setting() {
     let t0 = Instant::now();
     world.update_avatar_cache(t0);
     assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    // still listed, still not come: the avatar is not undressed
+    world.update_avatar_cache(t0 + WINDOW * 10);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1, "kept as long as it is listed");
     world.avatar_cache.set_enabled(false);
     world.update_avatar_cache(t0);
     assert!(copies_of(&world, &OTHER).is_empty(), "the setting off takes them away");
     world.avatar_cache.set_enabled(true);
     world.update_avatar_cache(t0 + WINDOW + Duration::from_secs(1));
     assert!(copies_of(&world, &OTHER).is_empty(), "too late: never drawn again");
+}
+
+/// `OTHER` wearing a scarf (920) kept in the cache, listed, not come.
+fn other_with_a_kept_scarf() -> (World, RegionHandle, ObjectUpdate) {
+    let (mut world, handle, me) = setup();
+    let prims = worn(&me, me.local_id, 70_000, 920, 2, None)
+        .iter()
+        .map(|u| file::WornPrim {
+            update_flags: 0,
+            data: aurora_net::objects::encode_compressed(u),
+            overrides: Vec::new(),
+        })
+        .collect();
+    world.avatar_cache.insert_set(
+        OTHER,
+        KeptAvatar {
+            saved_at: unix_now(),
+            objects: vec![WornObject {
+                root_id: Uuid::from_u128(920),
+                item_id: Uuid::nil(),
+                point: 2,
+                prims,
+            }],
+            look: None,
+            motions: Vec::new(),
+        },
+    );
+    world.apply(NetEvent::Appearance(appearance(OTHER, vec![(Uuid::from_u128(920), 2)])));
+    (world, handle, me)
+}
+
+#[test]
+fn a_copy_kept_long_goes_once_its_object_comes() {
+    let (mut world, handle, me) = other_with_a_kept_scarf();
+    let t0 = Instant::now();
+    world.update_avatar_cache(t0);
+    let late = t0 + WINDOW * 4;
+    world.update_avatar_cache(late);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    let other = world
+        .objects
+        .index_of_uuid(&OTHER)
+        .and_then(|i| world.objects.get(i))
+        .expect("other");
+    let local = other.key.local_id;
+    world.apply(NetEvent::ObjectUpdates {
+        handle,
+        objects: worn(&me, local, 80_000, 920, 2, None),
+    });
+    world.update_avatar_cache(late + Duration::from_secs(1));
+    assert_eq!(copies_of(&world, &OTHER).len(), 1, "until the real one is drawn");
+    world.update_avatar_cache(late + Duration::from_secs(1) + HANDOVER);
+    assert!(copies_of(&world, &OTHER).is_empty());
+}
+
+#[test]
+fn a_derendered_object_has_no_copy() {
+    let hide = |world: &mut World| {
+        world.derender(
+            Uuid::from_u128(920),
+            crate::world::derender::Entry {
+                name: "scarf".into(),
+                region: String::new(),
+                kind: crate::world::derender::Kind::Object,
+                date: 0,
+                permanent: false,
+            },
+        )
+    };
+    let (mut world, _, _) = other_with_a_kept_scarf();
+    let t0 = Instant::now();
+    world.update_avatar_cache(t0);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    hide(&mut world);
+    world.update_avatar_cache(t0 + Duration::from_secs(1));
+    assert!(copies_of(&world, &OTHER).is_empty(), "derendered: it never comes");
+    world.update_avatar_cache(t0 + Duration::from_secs(2));
+    assert!(copies_of(&world, &OTHER).is_empty());
 }
 
 #[test]
@@ -639,4 +720,58 @@ fn a_kept_animation_stops_with_its_copy_and_a_blocked_one_never_plays() {
     world.update_avatar_cache(t0);
     assert_eq!(copies_of(&world, &ME).len(), 1);
     assert!(playing(&world, WAG).is_none());
+}
+
+#[test]
+fn a_set_waits_for_the_disk_and_an_older_file_does_not_replace_it() {
+    let (mut world, _, _) = setup();
+    let dir = std::env::temp_dir().join(format!("aurora-avatar-cache-writes-{}", Uuid::new_v4()));
+    world.avatar_cache.set_store(Some(dir.clone()));
+    let set = |saved_at| KeptAvatar {
+        saved_at,
+        objects: Vec::new(),
+        look: None,
+        motions: Vec::new(),
+    };
+    let (now, today) = (Instant::now(), unix_now());
+    // someone gone while their set is written: kept until it is on the disk
+    let gone = Uuid::from_u128(0xF00);
+    world.avatar_cache.insert_set(gone, set(today));
+    world.avatar_cache.saved.insert(gone, (Some(1), now));
+    world.avatar_cache.writing.insert(gone, 2);
+    world.read_worn_sets(now);
+    assert!(world.avatar_cache.sets.contains_key(&gone));
+    let (jobs, _todo) = std::sync::mpsc::channel();
+    let (done, results) = std::sync::mpsc::channel();
+    world.avatar_cache.io = Some(Io {
+        dir,
+        jobs,
+        done: std::sync::Mutex::new(results),
+    });
+    // an earlier write of theirs, over: the last one is still under way
+    done.send(Done::Written((gone, 1), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(world.avatar_cache.sets.contains_key(&gone));
+    // refused: the only copy stays, to be written again when they are back
+    done.send(Done::Written((gone, 2), false)).unwrap();
+    // an avatar here whose set was captured while its file was read, and
+    // one whose file is still awaited
+    world.avatar_cache.insert_set(OTHER, set(today));
+    world.avatar_cache.reading.insert(OTHER, 3);
+    done.send(Done::Read((OTHER, 3), Some(set(today - 60)))).unwrap();
+    world.avatar_cache.sets.insert(ME, None);
+    world.avatar_cache.reading.insert(ME, 5);
+    // (an earlier read of the same file counts no more)
+    done.send(Done::Read((ME, 4), Some(set(today - 90)))).unwrap();
+    done.send(Done::Read((ME, 5), Some(set(today - 60)))).unwrap();
+    world.read_worn_sets(now);
+    let cache = &world.avatar_cache;
+    assert_eq!(cache.saved[&gone].0, None);
+    assert!(cache.sets.contains_key(&gone));
+    assert_eq!(cache.sets[&OTHER].as_ref().unwrap().saved_at, today);
+    assert_eq!(cache.sets[&ME].as_ref().unwrap().saved_at, today - 60);
+    // on the disk at last: let go
+    done.send(Done::Written((gone, 2), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(!world.avatar_cache.sets.contains_key(&gone));
 }

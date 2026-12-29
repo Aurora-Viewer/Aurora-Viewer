@@ -117,6 +117,20 @@ impl UiImageCache {
         }
     }
 
+    /// `image` came from the streamer and can be read again (not a local
+    /// import nor one of the demo's own).
+    pub fn holds(&self, image: &Uuid) -> bool {
+        self.held.contains_key(image)
+    }
+
+    /// `image` was asked for or drawn lately: what eviction would keep for
+    /// its use alone (the refinement of a coarse copy goes on for it).
+    pub fn in_use(&self, image: &Uuid, now: Instant) -> bool {
+        self.held
+            .get(image)
+            .is_some_and(|held| now.saturating_duration_since(held.used) < IDLE)
+    }
+
     /// A frame's shapes, every `LOOK_EVERY` frames: what they draw is used.
     pub fn look(&mut self, frame: u64, shapes: &[ClippedShape], now: Instant) -> bool {
         if !frame.is_multiple_of(LOOK_EVERY) {
@@ -145,6 +159,14 @@ impl UiImageCache {
             let image = *image;
             self.used(&image, now);
         }
+    }
+
+    /// Every image, forgotten here: the next grid can show others under the
+    /// same ids. What cannot be read again is not among them and stays.
+    pub fn take_all(&mut self) -> Vec<Uuid> {
+        self.owners.clear();
+        self.bytes = 0;
+        self.held.drain().map(|(id, _)| id).collect()
     }
 
     /// The images to drop to fit (under memory pressure, the lower limit),
@@ -258,6 +280,20 @@ mod tests {
         assert_eq!(cache.bytes, 2 * PICTURE, "the picture of the same asset stays");
         cache.forget(&id(1), TextureId::User(2));
         cache.forget(&id(1), TextureId::User(3));
+        assert!(cache.held.is_empty() && cache.owners.is_empty());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn another_grid_takes_every_image_that_can_be_read_again() {
+        let ctx = egui::Context::default();
+        let texture = |name: &str| ctx.load_texture(name, egui::ColorImage::filled([4, 4], egui::Color32::RED), Default::default());
+        let mut images = HashMap::new();
+        let mut cache = UiImageCache::default();
+        let (grid, offline) = (id(1), id(2));
+        cache.store_upload(&mut images, grid, texture("a"), true);
+        cache.store_upload(&mut images, offline, texture("b"), false);
+        assert_eq!(cache.take_all(), [grid], "however lately used, and not the only copy of an import");
         assert!(cache.held.is_empty() && cache.owners.is_empty());
         assert_eq!(cache.bytes, 0);
     }

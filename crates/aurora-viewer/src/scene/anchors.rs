@@ -62,7 +62,7 @@
 //!
 //! The CPU still wants to know where these objects are (blended faces to
 //! sort, hover, lights, impostors): their centre is recomputed from the
-//! anchors whenever their anchor changed, a product per object (the
+//! anchors when their own placement or their anchor changed (the
 //! anchors of an impostor that keeps its pose, impostors.rs, do not change
 //! while it stands); a rigged mesh's follows its
 //! skeleton from where its last visit found it, and the lists the CPU still
@@ -74,7 +74,7 @@
 
 use super::anim::{ANCHOR_BASE, ANCHORS, PALETTE_JOINTS};
 use super::animesh::JointBounds;
-use super::avatar::AvatarLibrary;
+use super::avatar::{AttachPoint, AvatarLibrary};
 use super::draw_limits::Fixup;
 use super::meshes::MeshStreamer;
 use super::sync_sets::{IndexSet, MAX_DEPTH};
@@ -193,11 +193,7 @@ pub fn skeleton_model(world: &World, meshes: &MeshStreamer, owner_idx: usize, po
     if let Some(root) = world.objects.get(owner_idx)
         && !root.is_avatar()
         && Scene::wearer_avatar(world, owner_idx).is_none()
-        && let Some(skin) = root
-            .visual_volume()
-            .sculpt
-            .and_then(|s| meshes.meta(&s.texture))
-            .and_then(|m| m.skin)
+        && let Some(skin) = root.visual_volume().sculpt.and_then(|s| meshes.skin(&s.texture))
     {
         if let Some(bind_rot) = unscaled_bind_rotation(skin.bind_shape) {
             rot = (rot * bind_rot).normalize();
@@ -279,6 +275,7 @@ pub fn skeleton_extent(owner: &Object) -> f32 {
 }
 
 /// An attachment point in its wearer's space, as posed.
+#[derive(Clone, Copy)]
 pub struct AttachFrame {
     pub pos: Vec3,
     pub rot: Quat,
@@ -289,8 +286,12 @@ pub struct AttachFrame {
 /// root: on its animated joint when the avatar is posed, at its rest place
 /// otherwise; a HUD point in the HUD's own space (screen aspect applied).
 pub fn attach_frame(world: &World, wearer: &Object, point: u8) -> AttachFrame {
-    let lib = &world.avatar_lib;
-    let ap = lib.attach_points.get(&point).copied();
+    let ap = world.avatar_lib.attach_points.get(&point);
+    point_frame(world, point, ap, || world.avatar_poses.get(&wearer.full_id).map(Vec::as_slice))
+}
+
+#[inline]
+fn point_frame<'a>(world: &World, point: u8, ap: Option<&AttachPoint>, pose: impl FnOnce() -> Option<&'a [Mat4]>) -> AttachFrame {
     let hud = ap.is_some_and(|a| a.hud) || (31..=38).contains(&point);
     let (mut pos, mut rot) = ap.map(|a| (a.position, a.rotation)).unwrap_or((Vec3::ZERO, Quat::IDENTITY));
     if hud {
@@ -298,8 +299,8 @@ pub fn attach_frame(world: &World, wearer: &Object, point: u8) -> AttachFrame {
         return AttachFrame { pos, rot, hud };
     }
     if let Some(a) = ap {
-        let (position, rotation) = a.posed_frame(world.avatar_poses.get(&wearer.full_id).map(Vec::as_slice));
-        pos = position - lib.pelvis;
+        let (position, rotation) = a.posed_frame(pose());
+        pos = position - world.avatar_lib.pelvis;
         rot = rotation;
     }
     AttachFrame { pos, rot, hud }
@@ -351,6 +352,25 @@ pub fn anchored_or_moving(
     matrix_of: impl Fn(&Object, u8) -> Option<u32>,
     mover_of: impl Fn(usize, &Object) -> Option<u32>,
 ) -> Option<(AnchorRef, Vec3, Quat)> {
+    let (owner, slot, pos, rot) = local_to_anchor(world, idx, o)?;
+    let object = if owner == idx { o } else { world.objects.get(owner)? };
+    let matrix = if slot == MOVER {
+        mover_of(owner, object)?
+    } else {
+        matrix_of(object, slot)?
+    };
+    Some((
+        AnchorRef {
+            wearer: owner as u32,
+            slot,
+            matrix,
+        },
+        pos,
+        rot,
+    ))
+}
+
+fn local_to_anchor(world: &World, idx: usize, o: &Object) -> Option<(usize, u8, Vec3, Quat)> {
     if o.is_flexible() {
         return None;
     }
@@ -366,16 +386,7 @@ pub fn anchored_or_moving(
             if !can_move_itself(cur) {
                 return None;
             }
-            let matrix = mover_of(cur_idx, cur)?;
-            return Some((
-                AnchorRef {
-                    wearer: cur_idx as u32,
-                    slot: MOVER,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((cur_idx, MOVER, pos, rot));
         }
         let pidx = world.objects.parent_of(cur)?;
         let parent = world.objects.get(pidx)?;
@@ -392,25 +403,37 @@ pub fn anchored_or_moving(
                 return None;
             }
             let slot = anchor_slot(&world.avatar_lib, cur.attachment_point())?;
-            let matrix = matrix_of(parent, slot)?;
             if slot == 0 {
                 // the wearer's root, in the skeleton's space
                 pos += world.avatar_lib.pelvis;
             }
-            return Some((
-                AnchorRef {
-                    wearer: pidx as u32,
-                    slot,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((pidx, slot, pos, rot));
         }
         cur = parent;
         cur_idx = pidx;
     }
     None
+}
+
+/// The placement of a rigid prim for the edit tools. The GPU subtracts the
+/// eye from the anchor before applying the prim's local offset (eye_model).
+/// Keep that offset through projection, even for a millimetre move at 3 km.
+pub(crate) fn edit_transform(world: &World, idx: usize, now: Instant) -> Option<(glam::DVec3, Quat, bool)> {
+    let o = world.objects.get(idx)?;
+    if enabled()
+        && o.volume.sculpt.is_none()
+        && let Some((owner, slot, pos, rot)) = local_to_anchor(world, idx, o)
+        && slot != MOVER
+        && let Some(&point) = slot.checked_sub(1).and_then(|i| world.avatar_lib.anchor_points.get(i as usize))
+    {
+        let parent = world.objects.get(owner)?;
+        let (p, r, _) = Scene::object_transform(world, owner, now, 0)?;
+        let frame = attach_frame(world, parent, point);
+        let anchor = p + r * frame.pos;
+        let basis = r * frame.rot;
+        return Some((anchor.as_dvec3() + (basis * pos).as_dvec3(), basis * rot, false));
+    }
+    Scene::object_transform(world, idx, now, 0).map(|(p, r, hud)| (p.as_dvec3(), r, hud))
 }
 
 /// An object that moves by itself and the matrix it is written into.
@@ -444,17 +467,30 @@ struct Wearer {
     /// Where it is and the extent of its skeleton (`skeleton_extent`).
     at: Vec3,
     extent: f32,
-    /// Anchors whose matrix changed this frame (bit per slot): what hangs
-    /// from the others keeps its centre.
+    /// Anchors whose objects need fresh centres (bit per slot).
     changed: u64,
-    /// An object was placed from one of its anchors since the last frame,
-    /// or its extent changed: every centre is brought up to date.
-    refresh: bool,
     /// Where its anchors were last written from: place, rotation, first
     /// anchor matrix, anchors in use and an animesh's fixups
     /// (draw_limits.rs). A wearer that kept its pose and its place (an
     /// impostor standing, impostors.rs) has the same anchors.
     written: Option<(Vec3, Quat, usize, u64, Fixup)>,
+}
+
+impl Wearer {
+    /// The first frame with a valid palette (including after a missing
+    /// parent) or a different palette cannot use comparisons against its
+    /// old contents. Rigged CPU bounds also depend on `at` and `extent`
+    /// even if an animesh's fixup kept its skeleton matrix unchanged.
+    fn locate(&mut self, previous: Option<u32>, base: u32, at: Vec3, extent: f32, every_centre: bool) {
+        self.base = Some(base);
+        self.changed = if every_centre || previous != self.base || self.at != at || self.extent != extent {
+            u64::MAX
+        } else {
+            0
+        };
+        self.at = at;
+        self.extent = extent;
+    }
 }
 
 /// The wearer of a run of anchored objects, in `update_anchors`.
@@ -466,7 +502,11 @@ struct Run {
     extent: f32,
     seen: u64,
     changed: u64,
-    refresh: bool,
+}
+
+/// A re-placed object needs a fresh centre even if its anchor is unchanged.
+fn keep_centre(changed: u64, placed: &[bool], idx: usize, slot: u8) -> bool {
+    changed & (1 << slot) == 0 && placed.get(idx) == Some(&false)
 }
 
 /// Joint boxes of the rigged geometries on the GPU (`CullTables::boxes`):
@@ -529,7 +569,9 @@ impl JointBoxes {
 /// The anchors in use and the objects placed from them.
 #[derive(Default)]
 pub struct Anchors {
-    wearers: HashMap<u32, Wearer>,
+    /// Local object indices. The scan visits each wearer once per run
+    /// of attachments, in the order of `members`.
+    wearers: FastMap<u32, Wearer>,
     /// What moves by itself, by object index.
     movers: HashMap<u32, Mover>,
     /// Mover matrices no mover holds.
@@ -541,6 +583,14 @@ pub struct Anchors {
     frame: u64,
     /// Anchored objects (validated at each frame, removed lazily).
     members: IndexSet,
+    /// The anchor of each object's draw records, indexed like the object
+    /// slab. A crowd's unchanged attachments need only this compact table
+    /// when checking which centres still follow their anchor.
+    refs: Vec<Option<AnchorRef>>,
+    /// Objects the sync placed this frame, by object index. A detail
+    /// check can give a rigged mesh a new local centre even when its
+    /// record stays the same. The rest of the outfit keeps its own.
+    placed_centres: Vec<bool>,
     /// AURORA_SYNC_CHECK: centres left as they were, and those of them not
     /// where their anchor puts them (must stay 0).
     pub kept_centres: (u64, u64),
@@ -557,12 +607,32 @@ impl Anchors {
         *self = Anchors::default();
     }
 
+    /// The placement of the records last bound to object `idx`. A mover
+    /// that just stopped still has those records until the next sync,
+    /// even after the centre scan takes the object out of `members`.
+    pub(super) fn of(&self, idx: usize) -> Option<AnchorRef> {
+        self.refs.get(idx).copied().flatten()
+    }
+
+    /// The geometry is unavailable. Leave removal from `members` to the
+    /// centre scan to preserve its swap order for detail level checks.
+    pub(super) fn unbound(&mut self, idx: usize) {
+        if let Some(slot) = self.refs.get_mut(idx) {
+            *slot = None;
+        }
+    }
+
     /// Object `idx` was placed: from `anchor`, or by the sync.
     pub fn placed(&mut self, world: &World, idx: usize, anchor: Option<AnchorRef>) {
         let Some(a) = anchor else {
-            self.members.remove(idx);
+            self.forget(idx);
             return;
         };
+        // The records were placed even if the wearer or mover went away.
+        if self.refs.len() <= idx {
+            self.refs.resize(idx + 1, None);
+        }
+        self.refs[idx] = Some(a);
         if a.slot == MOVER {
             if let Some(m) = self.movers.get_mut(&a.wearer) {
                 self.members.insert(idx);
@@ -574,9 +644,15 @@ impl Anchors {
             return;
         };
         self.members.insert(idx);
+        if self.placed_centres.len() <= idx {
+            self.placed_centres.resize(idx + 1, false);
+        }
+        self.placed_centres[idx] = true;
         let w = self.wearer(a.wearer, wearer.full_id);
         w.used |= 1 << a.slot;
-        w.refresh = true;
+        // Still check the anchors themselves, including any newly used
+        // point or change of a control skeleton's bind shape.
+        w.written = None;
     }
 
     /// The entry of palette owner `idx`, new when another object took the
@@ -591,7 +667,6 @@ impl Anchors {
             at: Vec3::ZERO,
             extent: 0.0,
             changed: 0,
-            refresh: true,
             written: None,
         };
         let w = self.wearers.entry(idx).or_insert_with(new);
@@ -611,6 +686,7 @@ impl Anchors {
 
     /// The object left its slot.
     pub fn forget(&mut self, idx: usize) {
+        self.unbound(idx);
         self.members.remove(idx);
     }
 
@@ -645,10 +721,17 @@ impl Anchors {
     }
 }
 
+/// The slots of movers still to seed once those within `palettes` matrices
+/// were: a slot made in this frame is sized by the next `update_poses`.
+/// Forgotten, it kept what the GPU's buffer held there (after a relog, the
+/// snow of the avatar that had it before). Skeletons are sized immediately.
+fn keep_unseeded(fresh: &mut Vec<usize>, palettes: usize) {
+    fresh.retain(|&slot| (slot + 1) * PALETTE_JOINTS > palettes);
+}
+
 impl Scene {
     /// Anchor matrix index of anchor `slot` of `wearer`, once its palette
-    /// exists on the CPU side (a palette allocated in this frame is sized
-    /// by the next `update_poses`).
+    /// exists on the CPU side.
     pub(super) fn anchor_matrix(palette_slots: &FastMap<Uuid, u32>, palettes: usize, wearer: &Object, slot: u8) -> Option<u32> {
         let base = *palette_slots.get(&wearer.full_id)? as usize * PALETTE_JOINTS;
         (base + PALETTE_JOINTS <= palettes && (slot as usize) < ANCHORS).then_some((base + ANCHOR_BASE + slot as usize) as u32)
@@ -672,11 +755,22 @@ impl Scene {
                     continue;
                 };
                 let (count, free, fresh) = (&mut self.palette_count, &mut self.palette_free, &mut self.palette_fresh);
+                let palettes = &mut self.palettes;
                 let matrix = self.anchors.take_mover_matrix(|| {
                     let slot = free.pop().unwrap_or_else(|| {
                         *count += 1;
                         *count - 1
                     });
+                    // (an avatar's before, perhaps: its snow, or enhanced
+                    // water's wet look, would lie on what moves for good, as
+                    // only the skeletons' entries are written each frame;
+                    // the snow's header and the water's entry cleared, no
+                    // mark)
+                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER] {
+                        if let Some(m) = palettes.get_mut(slot as usize * PALETTE_JOINTS + entry) {
+                            *m = [[0.0; 4]; 4];
+                        }
+                    }
                     fresh.push(slot as usize);
                     slot
                 });
@@ -732,6 +826,57 @@ impl Scene {
         }
     }
 
+    fn retired_headers(palettes: &[[[f32; 4]; 4]], slot: u32) -> [Option<usize>; 2] {
+        [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER].map(|entry| {
+            let index = slot as usize * PALETTE_JOINTS + entry;
+            (palettes.get(index)?[3][3] == aurora_render::AVATAR_SNOW_MARK).then_some(index)
+        })
+    }
+
+    /// The palette owner can leave before the last draw of its faces.
+    /// Keep their weather through a derez and the budgeted removals in
+    /// collect_garbage. Recheck the free list when those draws are gone.
+    fn take_retired_headers(&mut self, slot_for: impl Fn(u32) -> Option<usize>) -> Vec<usize> {
+        if !self.palette_retired || !self.removals.is_empty() {
+            return Vec::new();
+        }
+        self.palette_retired = false;
+        let mut headers: Vec<_> = self
+            .palette_free
+            .iter()
+            .flat_map(|&slot| Self::retired_headers(&self.palettes, slot))
+            .flatten()
+            .collect();
+        if headers.is_empty() {
+            return headers;
+        }
+        // A skeleton can also disappear without a derez. The old records
+        // can still draw during a fade or while an object waits for its
+        // sync budget. Check only on retiring an actual weather marker.
+        let mut live = vec![false; self.palette_count as usize];
+        let current = self.gpu.iter().flat_map(|object| object.faces.iter().map(|face| face.record));
+        for record in current.chain(self.lod_fade.old_records()) {
+            if let Some(slot) = slot_for(record).and_then(|slot| live.get_mut(slot)) {
+                *slot = true;
+            }
+        }
+        headers.retain(|&index| live.get(index / PALETTE_JOINTS) == Some(&false));
+        for &index in &headers {
+            self.palettes[index] = [[0.0; 4]; 4];
+        }
+        headers
+    }
+
+    /// A departed skeleton can keep the whole scene on the wet path
+    /// indefinitely. Clear marked headers only, on both CPU and GPU.
+    pub(super) fn retire_weather(&mut self, renderer: &Renderer) -> Vec<usize> {
+        use aurora_render::flags;
+        self.take_retired_headers(|id| {
+            let [flags, matrix, ..] = renderer.records.get(id)?.flags;
+            (flags & (flags::SKINNED | flags::ANCHORED) != 0).then_some(matrix as usize / PALETTE_JOINTS)
+        })
+    }
+
     /// After the sync placed this frame's objects (`now`: the time it
     /// placed them at): write the anchors in use, upload them with the
     /// palettes posed in this frame, and bring the centre of every anchored
@@ -743,6 +888,7 @@ impl Scene {
         // anchors of the wearers not posed in this frame
         let mut moved: Vec<std::ops::Range<usize>> = Vec::new();
         self.update_movers(world, now, &mut moved);
+        moved.extend(self.retire_weather(renderer).into_iter().map(|i| i..i + 1));
         let (kept_anchors, wrong_anchors) = {
             let k = &mut self.anchors.kept_anchors;
             (&mut k.0, &mut k.1)
@@ -750,11 +896,14 @@ impl Scene {
         // (the seconds of AURORA_IMPOSTOR_POSES=every or alt that pose every
         // impostor are the old way here too)
         let every_centre = every_centre() || super::impostors::pose_every_frame();
+        // The point definitions are shared by all wearers. In the absence
+        // of a pose, so is the point's local frame. Both caches last only
+        // for this pass, including when checking a kept pose.
+        let mut points = [None; ANCHORS];
+        let mut rest = [None; ANCHORS];
         for (&widx, w) in &mut self.anchors.wearers {
             w.seen = 0;
-            w.base = None;
-            w.changed = 0;
-            w.refresh |= every_centre;
+            let previous = w.base.take();
             let Some(wearer) = world.objects.get(widx as usize).filter(|o| o.full_id == w.id) else {
                 continue;
             };
@@ -772,22 +921,19 @@ impl Scene {
             let Some((pp, pr, _)) = xf else {
                 continue;
             };
-            w.base = Some(base as u32);
-            w.at = pp;
-            let extent = skeleton_extent(wearer);
-            w.refresh |= extent != w.extent;
-            w.extent = extent;
+            w.locate(previous, base as u32, pp, skeleton_extent(wearer), every_centre);
             let fixup = world.animesh_fixups.get(&w.id).copied().unwrap_or_default();
             let written = Some((pp, pr, base, w.used, fixup));
             // not posed in this frame and not moved: its anchors are those
             // already written (computed anyway to check them)
-            let kept = !w.refresh && !every_centre && w.written == written && posed.binary_search(&(slot as usize)).is_err();
+            let kept = w.changed == 0 && w.written == written && posed.binary_search(&(slot as usize)).is_err();
             if kept && !verify {
                 continue;
             }
             w.written = written;
             let (mut lo, mut hi) = (ANCHORS, 0);
             let mut bits = w.used;
+            let mut pose = None;
             while bits != 0 {
                 let s = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -796,7 +942,13 @@ impl Scene {
                 };
                 let anchor = match s.checked_sub(1).and_then(|i| lib.anchor_points.get(i)) {
                     Some(&point) => {
-                        let f = attach_frame(world, wearer, point);
+                        let ap = *points[s].get_or_insert_with(|| world.avatar_lib.attach_points.get(&point));
+                        let pose = *pose.get_or_insert_with(|| world.avatar_poses.get(&wearer.full_id).map(Vec::as_slice));
+                        let f = if pose.is_none() {
+                            *rest[s].get_or_insert_with(|| point_frame(world, point, ap, || None))
+                        } else {
+                            point_frame(world, point, ap, || pose)
+                        };
                         Mat4::from_rotation_translation(pr * f.rot, pp + pr * f.pos)
                     }
                     None => skeleton_model(world, &self.meshes, widx as usize, pp, pr, 1.0),
@@ -821,7 +973,7 @@ impl Scene {
             }
         }
         if !self.live_morphs.uploaded {
-            renderer.set_palette_range(&self.palettes, 0..self.live_morphs.matrices.len());
+            moved.push(0..self.live_morphs.matrices.len());
             self.live_morphs.uploaded = true;
         }
         let mut driven = Vec::new();
@@ -840,29 +992,98 @@ impl Scene {
                 moved.push(range);
             }
         }
+        // enhanced water: the avatars wet where they were in the water,
+        // their memory sent as it changes (avatar_wet.rs)
+        let wet_settings = self.avatar_wet.settings;
+        let wet_on = wet_settings.is_some_and(|s| s.enabled && s.wet_avatars);
+        if wet_on || !self.avatar_wet.is_clear() {
+            let settings = wet_settings.unwrap_or_default();
+            // only the own avatar, when others are not to get wet
+            let avatars: Vec<Uuid> = world
+                .objects
+                .avatars()
+                .map(|(_, o)| o.full_id)
+                .filter(|id| settings.wet_others || *id == world.agent_id)
+                .collect();
+            let (sea, ground) = (&self.lists.water_sea, &self.lists.water_ground);
+            let mut wet = std::mem::take(&mut self.avatar_wet);
+            wet.own = world.agent_id;
+            let (clock, eye) = (wet.clock, wet.eye);
+            let slots = &self.palette_slots;
+            let uploads = wet.update(
+                wet_on,
+                clock,
+                &self.palettes,
+                PALETTE_JOINTS,
+                |id| slots.get(id).copied(),
+                &avatars,
+                eye,
+                sea.wind[3],
+                |q| {
+                    let [bed, level] = ground.sample(q)?;
+                    let at = ground.sea_point(q, sea, level - bed);
+                    Some((
+                        aurora_render::water_effects::surface_level(q, clock, settings, sea, level, &at),
+                        level,
+                    ))
+                },
+            );
+            self.avatar_wet = wet;
+            for (block, cells) in uploads {
+                renderer.set_avatar_wet(block, &cells);
+            }
+        }
         // the snow on each skeleton (Aurora Weather, none on animesh), sent
         // whenever it changes: written at the pose, it reached the GPU only
         // with a skeleton posed that frame, and one that was not kept
-        // whatever its entry held
+        // whatever its entry held. None: its header alone is cleared (no
+        // mark, the rest is not read)
         for (id, slot) in &self.palette_slots {
             let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW;
-            let entry = super::avatar_snow::palette_entry(self.avatar_snow.amount(id));
+            let block = self.avatar_snow.block(id);
+            let entries: &[[[f32; 4]; 4]] = match &block {
+                Some(b) => b,
+                None => &[[[0.0; 4]; 4]],
+            };
+            let Some(old) = self.palettes.get_mut(index..index + entries.len()) else {
+                continue;
+            };
+            for (k, (m, new)) in old.iter_mut().zip(entries).enumerate() {
+                if m != new {
+                    *m = *new;
+                    match moved.last_mut() {
+                        Some(last) if last.end == index + k => last.end += 1,
+                        _ => moved.push(index + k..index + k + 1),
+                    }
+                }
+            }
+        }
+        // enhanced water on each skeleton (a worn animesh its wearer's, none
+        // on one standing free), its entry after the snow's, sent whenever it
+        // changes as the snow's. (A worn animesh had none: a tail stayed dry
+        // in the water, the human, 2026-11-29.)
+        for (id, slot) in &self.palette_slots {
+            let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_WATER;
+            let wearer = super::animesh::wearer(&world.objects, id).unwrap_or(*id);
+            let (line, block) = self.avatar_wet.entry(&wearer);
+            let entry = super::avatar_wet::palette_entry(line, block);
             if let Some(m) = self.palettes.get_mut(index)
                 && *m != entry
             {
                 *m = entry;
-                moved.push(index..index + 1);
+                match moved.last_mut() {
+                    Some(last) if last.end == index => last.end += 1,
+                    _ => moved.push(index..index + 1),
+                }
             }
         }
-        renderer.set_palette_slots(&self.palettes, &posed, PALETTE_JOINTS);
-        renderer.set_rt_own_palette(self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32));
-        for range in moved {
-            renderer.set_palette_range(&self.palettes, range);
-        }
-        if !self.palette_fresh.is_empty() {
-            renderer.seed_palette_slots(&self.palettes, &self.palette_fresh, PALETTE_JOINTS);
-            self.palette_fresh.clear();
-        }
+        renderer.set_palette_updates(&self.palettes, &posed, &self.palette_fresh, PALETTE_JOINTS, moved);
+        renderer.set_rt_avatar_palettes(
+            self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32),
+            self.palette_slots.values().copied(),
+            self.live_morphs.parts.iter().flatten().count(),
+        );
+        keep_unseeded(&mut self.palette_fresh, self.palettes.len());
         posed.clear();
         self.posed_slots = posed;
 
@@ -872,12 +1093,14 @@ impl Scene {
             wearers,
             movers,
             members,
+            refs,
+            placed_centres,
             kept_centres,
             mover_placed,
             ..
         } = &mut self.anchors;
         let mut run: Option<Run> = None;
-        let close = |run: Option<Run>, wearers: &mut HashMap<u32, Wearer>| {
+        let close = |run: Option<Run>, wearers: &mut FastMap<u32, Wearer>| {
             if let Some(run) = run
                 && let Some(w) = wearers.get_mut(&run.wearer)
             {
@@ -887,7 +1110,7 @@ impl Scene {
         let mut i = 0;
         while i < members.len() {
             let idx = members.as_slice()[i];
-            let anchor = self.gpu.get(idx).and_then(|g| g.anchor);
+            let anchor = refs.get(idx).copied().flatten();
             if let Some(a) = anchor
                 && a.slot == MOVER
             {
@@ -902,7 +1125,7 @@ impl Scene {
                     // where the GPU puts its first face (mover × relative),
                     // against where the sync would (a rezzed rigged mesh,
                     // whose bind shape is undone in its model, is left out)
-                    let skinned = |g: &super::ObjGpu| matches!(g.geom, Some(GeomKey::Mesh { id, .. }) if self.meshes.meta(&id).is_some_and(|m| m.skin.is_some()));
+                    let skinned = |g: &super::ObjGpu| matches!(g.geom, Some(GeomKey::Mesh { id, .. }) if self.meshes.skin(&id).is_some());
                     if let Some(g) = self.gpu.get(idx).filter(|g| !skinned(g))
                         && let Some(record) = g.faces.first().and_then(|f| renderer.records.get(f.record))
                         && let Some(mat) = self.palettes.get(a.matrix as usize)
@@ -923,7 +1146,7 @@ impl Scene {
                     && let (Some(mat), Some(g)) = (self.palettes.get(a.matrix as usize), self.gpu.get_mut(idx))
                 {
                     g.center = Mat4::from_cols_array_2d(mat).transform_point3(g.local_center);
-                    self.pick.set(idx, hover::PickEntry::of(g));
+                    self.pick.set(idx, hover::PickEntry::with_geometry(g));
                 }
                 continue;
             }
@@ -938,7 +1161,6 @@ impl Scene {
                     extent: w.extent,
                     seen: 0,
                     changed: w.changed,
-                    refresh: w.refresh,
                 });
             }
             let Some((a, run)) = anchor.zip(run.as_mut()) else {
@@ -961,7 +1183,7 @@ impl Scene {
                 self.sets.dirty.insert(idx);
                 continue;
             }
-            if !run.refresh && run.changed & (1 << a.slot) == 0 {
+            if keep_centre(run.changed, placed_centres, idx, a.slot) {
                 // (its anchor did not move: its centre is still right)
                 if verify && let (Some(m), Some(g)) = (self.palettes.get(a.matrix as usize), self.gpu.get(idx)) {
                     let centre = Mat4::from_cols_array_2d(m).transform_point3(g.local_center);
@@ -975,23 +1197,41 @@ impl Scene {
                 }
                 continue;
             }
+            // The moving attachments of one wearer are usually consecutive
+            // here, even when their large ObjGpu entries are scattered.
+            // Ask for the fields a few visits ahead only when recomputing
+            // a centre. This is a hint, not an assumption about the later
+            // object's placement (even its membership can still change).
+            #[cfg(target_arch = "x86_64")]
+            if let Some(&next) = members.as_slice().get(i + 12)
+                && let Some(g) = self.gpu.get(next)
+            {
+                use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                // SAFETY: SSE is available on x86-64. All addresses are
+                // inside the borrowed entry. No values are read or changed.
+                unsafe {
+                    _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(&g.center).cast());
+                    _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(&g.local_center).cast());
+                    _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(&g.posed).cast());
+                }
+            }
             if let (Some(m), Some(g)) = (self.palettes.get(a.matrix as usize), self.gpu.get_mut(idx)) {
                 g.center = Mat4::from_cols_array_2d(m).transform_point3(g.local_center);
                 // a rigged mesh: the CPU's lists test it with its skeleton
                 g.wide = g.posed.map(|_| (run.at, run.extent));
-                self.pick.set(idx, hover::PickEntry::of(g));
+                self.pick.set(idx, hover::PickEntry::with_geometry(g));
             }
         }
         close(run, wearers);
+        // A missing base forces every centre on return. A stale matrix
+        // index above already queued a new placement.
+        placed_centres.fill(false);
         for m in movers.values_mut() {
             m.refresh = false;
         }
         // an anchor nothing hangs from any more is no longer written
         wearers.retain(|_, w| {
             w.used = w.seen | std::mem::take(&mut w.kept);
-            // (one that could not be placed keeps its refresh for the frame
-            // it is)
-            w.refresh &= w.base.is_none();
             w.used != 0
         });
         self.stats.anchored = members.len();
@@ -1003,6 +1243,127 @@ impl Scene {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_detail_check_updates_one_mesh_even_with_a_shared_skeleton_anchor() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        for ev in crate::demo::events() {
+            world.apply(ev);
+        }
+        let wearer = world.objects.index_of_uuid(&crate::demo::DEMO_AGENT).unwrap() as u32;
+        let base = ANCHOR_BASE as u32;
+        let root = AnchorRef {
+            wearer,
+            slot: 0,
+            matrix: base,
+        };
+        let hand = AnchorRef {
+            wearer,
+            slot: 1,
+            matrix: base + 1,
+        };
+        let mut anchors = Anchors::default();
+        for (i, anchor) in [root, root, hand, hand].into_iter().enumerate() {
+            anchors.placed(&world, i, Some(anchor));
+        }
+        let w = anchors.wearers.get_mut(&wearer).unwrap();
+        w.locate(None, base, Vec3::ZERO, 2.5, false);
+        w.written = Some((w.at, Quat::IDENTITY, base as usize, w.used, Fixup::default()));
+        anchors.placed_centres.fill(false);
+
+        // The first mesh gets a new posed bound, the hand moves, and the
+        // second mesh keeps its local centre and its world matrix.
+        anchors.placed(&world, 0, Some(root));
+        let w = anchors.wearers.get_mut(&wearer).unwrap();
+        assert!(w.written.is_none(), "the anchors still have to be checked");
+        let previous = w.base.take();
+        w.locate(previous, base, Vec3::ZERO, 2.5, false);
+        w.changed |= 1 << hand.slot;
+        let keep = |idx, a: AnchorRef| keep_centre(w.changed, &anchors.placed_centres, idx, a.slot);
+        assert!(!keep(0, root));
+        assert!(keep(1, root));
+        assert!(!keep(2, hand));
+        assert!(!keep(3, hand));
+
+        // Releasing and reusing a slab index in the same frame.
+        anchors.forget(1);
+        anchors.placed(&world, 1, Some(root));
+        assert!(!keep_centre(0, &anchors.placed_centres, 1, root.slot));
+    }
+
+    #[test]
+    fn anchor_refs_follow_the_bound_records_and_their_slot() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        for ev in crate::demo::events() {
+            world.apply(ev);
+        }
+        let wearer = world.objects.index_of_uuid(&crate::demo::DEMO_AGENT).unwrap() as u32;
+        let root = AnchorRef {
+            wearer,
+            slot: 0,
+            matrix: ANCHOR_BASE as u32,
+        };
+        let mover = AnchorRef {
+            wearer: 17,
+            slot: MOVER,
+            matrix: PALETTE_JOINTS as u32,
+        };
+        let mut anchors = Anchors::default();
+        assert_eq!(anchors.of(12), None);
+        anchors.placed(&world, 12, Some(root));
+        anchors.placed(&world, 8, Some(root));
+        assert_eq!(anchors.of(12), Some(root));
+        assert_eq!(anchors.of(8), Some(root));
+        assert_eq!(anchors.members(), &[12, 8]);
+
+        // No geometry yet. The centre scan removes this member lazily.
+        anchors.unbound(12);
+        assert_eq!(anchors.of(12), None);
+        assert_eq!(anchors.members(), &[12, 8]);
+        anchors.members.remove(12);
+        anchors.forget(8);
+        assert_eq!(anchors.of(8), None);
+        assert!(anchors.members().is_empty());
+
+        // Reuse before the next frame and replace an anchor even when
+        // the mover has gone. A queued rebuild still sees the record.
+        anchors.placed(&world, 8, Some(root));
+        anchors.placed(&world, 8, Some(mover));
+        assert_eq!(anchors.of(8), Some(mover));
+        anchors.members.remove(8);
+        assert_eq!(anchors.of(8), Some(mover));
+        anchors.placed(&world, 8, None);
+        assert_eq!(anchors.of(8), None);
+
+        let missing = AnchorRef { wearer: u32::MAX, ..root };
+        anchors.placed(&world, 12, Some(missing));
+        assert_eq!(anchors.of(12), Some(missing));
+        assert!(anchors.members().is_empty());
+        anchors.clear();
+        assert_eq!(anchors.of(12), None);
+    }
+
+    #[test]
+    fn centres_refresh_when_a_wearer_returns_moves_or_changes_palette() {
+        let mut anchors = Anchors::default();
+        let w = anchors.wearer(7, Uuid::from_u128(1));
+        let refresh = |w: &mut Wearer, base, at, extent, every| {
+            let previous = w.base.take();
+            w.locate(previous, base, at, extent, every);
+            !keep_centre(w.changed, &[false], 0, 0)
+        };
+        assert!(refresh(w, 10, Vec3::ZERO, 2.5, false));
+        assert!(!refresh(w, 10, Vec3::ZERO, 2.5, false));
+        w.base = None; // parent missing for one frame
+        assert!(refresh(w, 10, Vec3::ZERO, 2.5, false));
+        assert!(refresh(w, 11, Vec3::ZERO, 2.5, false));
+        assert!(refresh(w, 11, Vec3::Z, 2.5, false));
+        assert!(refresh(w, 11, Vec3::Z, 3.0, false));
+        assert!(refresh(w, 11, Vec3::Z, 3.0, true));
+        assert!(!refresh(w, 11, Vec3::Z, 3.0, false));
+        let other = anchors.wearer(7, Uuid::from_u128(2));
+        assert!(refresh(other, 11, Vec3::Z, 3.0, false));
+    }
 
     /// #1694: animation keys can move the attachment point without moving
     /// its bone. Both the GPU anchor and the CPU placement must follow it,
@@ -1321,6 +1682,7 @@ mod tests {
         let key = |lod| GeomKey::Mesh {
             id: Uuid::from_u128(7),
             lod,
+            alt: 0,
         };
         let bounds = |n: u8| -> Vec<JointBounds> {
             (0..n)
@@ -1410,6 +1772,123 @@ mod tests {
         assert!(!after.contains(&root));
         assert!(children.iter().all(|c| !after.contains(c)));
         assert_eq!(after.len(), before.len() - 1 - children.len());
+    }
+
+    #[test]
+    fn retiring_a_slot_finds_just_its_marked_weather_headers() {
+        use super::super::anim::{AVATAR_SNOW, AVATAR_WATER};
+        let mut mats = vec![Mat4::IDENTITY.to_cols_array_2d(); 2 * PALETTE_JOINTS];
+        let snow = PALETTE_JOINTS + AVATAR_SNOW;
+        let water = PALETTE_JOINTS + AVATAR_WATER;
+        for i in [AVATAR_WATER, snow, water] {
+            mats[i][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        }
+        assert_eq!(Scene::retired_headers(&mats, 1), [Some(snow), Some(water)]);
+        assert_eq!(Scene::retired_headers(&mats, 2), [None, None]);
+        assert_eq!(Scene::retired_headers(&mats, 0), [None, Some(AVATAR_WATER)]);
+    }
+
+    #[test]
+    fn retiring_weather_waits_for_the_last_draw_and_skips_a_reused_palette() {
+        use super::super::anim::{AVATAR_SNOW, AVATAR_WATER};
+        use super::super::{ObjGpu, Pass, lod_fade::Fade, tests::test_face};
+        let mut scene = Scene::new(std::path::PathBuf::new(), Arc::new(AvatarLibrary::load()));
+        scene.palette_count = 2;
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); 2 * PALETTE_JOINTS];
+        let snow = AVATAR_SNOW;
+        let water = PALETTE_JOINTS + AVATAR_WATER;
+        for i in [snow, water] {
+            scene.palettes[i][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        }
+        scene.palette_free.extend([0, 1]);
+        scene.palette_retired = true;
+        scene.removals.push_back(4);
+        assert!(scene.take_retired_headers(|_| None).is_empty());
+        assert_eq!(scene.palettes[snow][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+
+        assert_eq!(scene.palette_base(Uuid::from_u128(1)), PALETTE_JOINTS as u32);
+        assert_eq!(scene.palettes[water], [[0.0; 4]; 4]);
+        // The new owner's own mark must survive the old owner's retirement.
+        scene.palettes[water][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        scene.removals.clear();
+        scene.gpu.push(ObjGpu {
+            faces: vec![test_face(Pass::Opaque, false)],
+            ..Default::default()
+        });
+        assert!(scene.take_retired_headers(|_| Some(0)).is_empty());
+        assert_eq!(scene.palettes[snow][3][3], aurora_render::AVATAR_SNOW_MARK);
+        let fade = Fade {
+            old_geom: GeomKey::Tree { species: 3, lod: 1 },
+            old_faces: std::mem::take(&mut scene.gpu.last_mut().unwrap().faces),
+            old_tex: Vec::new(),
+            start_ms: 0,
+            end: Instant::now(),
+        };
+        assert!(scene.lod_fade.start(0, fade).is_none());
+        scene.palette_retired = true;
+        assert!(scene.take_retired_headers(|_| Some(0)).is_empty());
+        assert!(scene.lod_fade.take(0).is_some());
+        // Another sweep after the last reference has gone.
+        scene.palette_retired = true;
+        assert_eq!(scene.take_retired_headers(|_| None), [snow]);
+        assert_eq!(scene.palettes[snow], [[0.0; 4]; 4]);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert!(!scene.palette_retired);
+    }
+
+    /// A palette slot an avatar left is taken for movers with no snow in
+    /// it: they read the slot's snow entry as what is worn does, and the
+    /// snow of the avatar before stayed on what moves (a boat turned white
+    /// the moment it went physical, the weather off).
+    #[test]
+    fn a_mover_takes_no_snow_from_the_avatar_before_it() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        for ev in crate::demo::events() {
+            world.apply(ev);
+        }
+        let idx = (0..world.objects.slots.len())
+            .find(|&i| {
+                world
+                    .objects
+                    .get(i)
+                    .is_some_and(|o| o.parent_id == 0 && !o.is_avatar() && !o.is_flexible())
+            })
+            .expect("a prim");
+        world.objects.get_mut(idx).expect("prim").velocity = Vec3::X;
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.gpu.resize_with(idx + 1, Default::default);
+        scene.sets.own_moving.insert(idx);
+        // the slot of an avatar snowed on, gone since
+        let entry = super::super::anim::AVATAR_SNOW;
+        scene.palette_count = 1;
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        scene.palettes[entry] = super::super::avatar_snow::header(glam::Mat3::IDENTITY, 1.0);
+        assert_eq!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+        let water = super::super::anim::AVATAR_WATER;
+        scene.palettes[water] = super::super::avatar_wet::palette_entry([1.0, 0.0, 0.0, 0.3], 1.0);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+        scene.palette_free.push(0);
+
+        scene.update_movers(&world, Instant::now(), &mut Vec::new());
+        let matrix = scene.anchors.movers.get(&(idx as u32)).expect("a mover").matrix as usize;
+        assert!(matrix < PALETTE_JOINTS, "the mover takes the freed slot");
+        // (uploaded whole this frame, the entry with it)
+        assert_eq!(scene.palette_fresh, [0]);
+        assert_ne!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert_ne!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+    }
+
+    /// A slot of movers the palettes do not hold yet waits for its seed, and
+    /// goes once they do.
+    #[test]
+    fn a_mover_slot_made_this_frame_is_seeded_once_it_is_sized() {
+        let mut fresh = vec![0, 2, 1];
+        keep_unseeded(&mut fresh, 2 * PALETTE_JOINTS);
+        assert_eq!(fresh, [2]);
+        keep_unseeded(&mut fresh, 3 * PALETTE_JOINTS);
+        assert!(fresh.is_empty());
     }
 
     /// An object that moves by itself, on the ground or worn, and what is

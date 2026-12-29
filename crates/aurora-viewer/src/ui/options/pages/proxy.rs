@@ -86,7 +86,11 @@ impl Direct {
             ],
             Direct::Media => [
                 tr!("ui-options-proxy-direct-media-confirm-title"),
-                tr!("ui-options-proxy-direct-media-confirm-text"),
+                if aurora_media::browser_plays_video() {
+                    tr!("ui-options-proxy-direct-browser-media-confirm-text")
+                } else {
+                    tr!("ui-options-proxy-direct-media-confirm-text")
+                },
                 tr!("ui-options-proxy-direct-media-confirm"),
                 "player-play-filled",
             ],
@@ -178,7 +182,7 @@ pub fn group(cx: &mut Cx) {
                 },
             );
             if cx.s.proxy.socks_auth == SocksAuth::UserPass {
-                cx.below().row_with(
+                cx.link_as("proxy.credentials").below().row_with(
                     tr!("ui-options-proxy-credentials"),
                     tr!("ui-options-proxy-credentials-help"),
                     &Nothing,
@@ -236,7 +240,11 @@ pub fn group(cx: &mut Cx) {
             Direct::Media,
             [
                 tr!("ui-options-proxy-direct-media"),
-                tr!("ui-options-proxy-direct-media-help"),
+                if aurora_media::browser_plays_video() {
+                    tr!("ui-options-proxy-direct-browser-media-help")
+                } else {
+                    tr!("ui-options-proxy-direct-media-help")
+                },
                 tr!("ui-options-proxy-direct-media-warning"),
             ],
             &field!(proxy.direct_media),
@@ -405,7 +413,7 @@ fn direct_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
         ui.set_width(380.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);

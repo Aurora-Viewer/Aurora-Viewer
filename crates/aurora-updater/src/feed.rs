@@ -78,10 +78,15 @@ struct Signed {
     policy: Option<Vec<u8>>,
 }
 
-/// How many releases newer than the installed one a check looks at, newest
-/// first, for one whose signatures check out: a release made by hand (or a
-/// Linux archive not uploaded yet) never hides the genuine one below it.
-const CANDIDATES: usize = 3;
+/// The most releases newer than the installed one a check looks at, newest
+/// first, for one whose signatures check out. It is the size of the release
+/// list a request reads (`per_page=100` in [`RELEASES`]), so no signed
+/// release in it is ever out of reach: releases made by hand (anyone with
+/// write access can publish some, with higher numbers than the genuine
+/// ones) never hide it, however many they are. A release with no signature
+/// file costs no download, a forged one two small files, and the check
+/// stops at the first signed release.
+const MAX_INSPECTED: usize = 100;
 
 impl Default for Source {
     fn default() -> Self {
@@ -176,7 +181,10 @@ impl Source {
         Ok(client)
     }
 
-    pub async fn bytes(&self, client: &Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+    /// The small file at `url`, or `None` when it is larger than `limit`:
+    /// no file the Release workflow publishes is, so the release was made
+    /// by hand, and it must be skipped rather than fail the whole check.
+    async fn small_file(&self, client: &Client, url: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         self.validate_url(url)?;
         let mut response = client
             .get(url)
@@ -186,10 +194,12 @@ impl Source {
             .error_for_status()?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            ensure!(bytes.len().saturating_add(chunk.len()) <= limit, "update metadata too large");
+            if bytes.len().saturating_add(chunk.len()) > limit {
+                return Ok(None);
+            }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     /// The release list: the one kept when GitHub says it has not changed
@@ -227,8 +237,13 @@ impl Source {
 
     /// The newest release of `channel` above `current` whose signatures
     /// check out ([`signature`]). A newer one that is not signed, or whose
-    /// signature does not match, is skipped and logged: anyone with write
-    /// access can make a release by hand.
+    /// signature does not match, is skipped and logged, however many there
+    /// are (up to [`MAX_INSPECTED`]): anyone with write access can make
+    /// releases by hand, and a few of them with high numbers must not hide
+    /// the genuine update, nor its signed minimum version. The count of
+    /// skipped releases is logged too, as a warning when nothing signed is
+    /// left to offer. A network error is an error, never a reason to offer
+    /// an older release.
     pub async fn check(&self, current: &str, channel: Channel) -> Result<Option<Release>> {
         let client = self.client()?;
         let releases: Vec<GithubRelease> = serde_json::from_slice(&self.releases(&client).await?)?;
@@ -243,16 +258,28 @@ impl Source {
             .filter(|(v, _)| super::is_newer(&v.to_string(), current))
             .collect();
         newer.sort_by(|a, b| b.0.cmp_precedence(&a.0));
-        for (v, r) in newer.into_iter().take(CANDIDATES) {
+        let found = newer.len();
+        let mut skipped = 0usize;
+        for (v, r) in newer.into_iter().take(MAX_INSPECTED) {
             if let Some(signed) = self.signed(&client, &r).await? {
+                if skipped > 0 {
+                    log::warn!(
+                        "update {}: offered after skipping {skipped} newer release(s) that are not signed with a trusted key",
+                        r.tag_name
+                    );
+                }
                 return self.release(v, r, signed, current).map(Some);
             }
+            skipped += 1;
+        }
+        if skipped > 0 {
+            log::warn!("update: {skipped} newer release(s) skipped ({found} found), none is signed with a trusted key: nothing offered");
         }
         Ok(None)
     }
 
     /// What the signatures of `r` cover, or `None` when a file is missing or
-    /// a signature does not match (logged). A network error is an error:
+    /// too large, or a signature does not match (logged). A network error is an error:
     /// the check is tried again, rather than an older release offered.
     async fn signed(&self, client: &Client, r: &GithubRelease) -> Result<Option<Signed>> {
         if let Ok(kept) = self.signed.lock()
@@ -273,8 +300,12 @@ impl Source {
         let (Some(file), Some(sig)) = (asset(&sidecar), asset(&format!("{sidecar}{}", signature::SUFFIX))) else {
             return refuse(&format!("{sidecar} or its signature is missing"));
         };
-        let file = self.bytes(client, &file.browser_download_url, 1024).await?;
-        let sig = self.bytes(client, &sig.browser_download_url, 1024).await?;
+        let Some(file) = self.small_file(client, &file.browser_download_url, 1024).await? else {
+            return refuse(&format!("{sidecar} is too large"));
+        };
+        let Some(sig) = self.small_file(client, &sig.browser_download_url, 1024).await? else {
+            return refuse(&format!("the signature of {sidecar} is too large"));
+        };
         if let Err(e) = signature::verify(&self.keys, &file, &sig) {
             return refuse(&format!("{sidecar}: {e}"));
         }
@@ -288,8 +319,12 @@ impl Source {
                 let Some(sig) = asset(&format!("{POLICY}{}", signature::SUFFIX)) else {
                     return refuse("the update policy is not signed");
                 };
-                let policy = self.bytes(client, &policy.browser_download_url, 16 * 1024).await?;
-                let sig = self.bytes(client, &sig.browser_download_url, 1024).await?;
+                let Some(policy) = self.small_file(client, &policy.browser_download_url, 16 * 1024).await? else {
+                    return refuse("the update policy is too large");
+                };
+                let Some(sig) = self.small_file(client, &sig.browser_download_url, 1024).await? else {
+                    return refuse("the signature of the update policy is too large");
+                };
                 if let Err(e) = signature::verify(&self.keys, &policy, &sig) {
                     return refuse(&format!("{POLICY}: {e}"));
                 }

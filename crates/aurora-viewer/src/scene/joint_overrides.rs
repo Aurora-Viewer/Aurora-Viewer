@@ -30,6 +30,44 @@ pub(crate) struct JointOverrides {
     pelvis_fixup: Option<(Uuid, f32)>,
 }
 
+/// What remains after all mesh priorities have been resolved. A change
+/// to the wearer's proportions cannot affect these XML-relative winners.
+#[derive(Default)]
+pub(super) struct Resolved {
+    joints: Vec<Adjustment>,
+    pub pelvis_fixup: f32,
+}
+
+struct Adjustment {
+    joint: u16,
+    position: Vec3,
+    lock_scale: bool,
+}
+
+impl Adjustment {
+    fn apply(&self, rig: &Rig, positions: &mut [Vec3], scales: &mut [Vec3]) {
+        let joint = usize::from(self.joint);
+        positions[joint] = self.position;
+        if self.lock_scale {
+            scales[joint] = rig.scale[joint];
+        }
+    }
+}
+
+impl Resolved {
+    pub fn update(&mut self, rig: &Rig, overrides: &JointOverrides) {
+        self.joints.clear();
+        self.joints.extend(overrides.adjustments(rig));
+        self.pelvis_fixup = overrides.pelvis_fixup();
+    }
+
+    pub fn apply(&self, rig: &Rig, positions: &mut [Vec3], scales: &mut [Vec3]) {
+        for change in &self.joints {
+            change.apply(rig, positions, scales);
+        }
+    }
+}
+
 impl JointOverrides {
     pub fn new(rig: &Rig) -> Self {
         Self {
@@ -63,16 +101,23 @@ impl JointOverrides {
         }
     }
 
-    pub fn apply(&self, rig: &Rig, positions: &mut [Vec3], scales: &mut [Vec3]) {
-        for (joint, active) in self.positions.iter().enumerate() {
-            if let Some((_, position)) = active {
+    fn adjustments(&self, rig: &Rig) -> impl Iterator<Item = Adjustment> {
+        self.positions.iter().enumerate().filter_map(|(joint, active)| {
+            // A scale lock always has a position, possibly from another mesh.
+            let (_, position) = (*active)?;
+            Some(Adjustment {
+                joint: u16::try_from(joint).expect("rig fits the joint palette"),
                 // Legacy's pelvis is relative to mRoot, initially zero.
                 // Our matrices use feet-origin skeleton space instead.
-                positions[joint] = *position + if joint == rig.pelvis { rig.local_pos[joint] } else { Vec3::ZERO };
-            }
-            if self.lock_scale[joint] {
-                scales[joint] = rig.scale[joint];
-            }
+                position: position + if joint == rig.pelvis { rig.local_pos[joint] } else { Vec3::ZERO },
+                lock_scale: self.lock_scale[joint],
+            })
+        })
+    }
+
+    pub fn apply(&self, rig: &Rig, positions: &mut [Vec3], scales: &mut [Vec3]) {
+        for change in self.adjustments(rig) {
+            change.apply(rig, positions, scales);
         }
     }
 
@@ -221,6 +266,116 @@ mod tests {
     }
 
     #[test]
+    fn shape_edits_reuse_only_current_mesh_adjustments() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        world.agent_id = owner;
+        let hip = world.avatar_lib.rig.names["mHipLeft"];
+        let first = Vec3::new(0.1, 0.12, -0.1);
+        let second = Vec3::new(-0.2, 0.15, -0.2);
+        for (i, position, lock) in [(10, first, true), (20, second, false)] {
+            mesh(&mut world, 9400 + i as u32, i);
+            scene
+                .meshes
+                .insert_demo_skin(Uuid::from_u128(i), skin(&[("mHipLeft", position)], lock, 0.125));
+        }
+        let start = Instant::now();
+        scene.mark_changed_skeletons(&world);
+        let (base, _) = scene.skeleton_of(&world, owner, wearer, start);
+        assert_eq!(base.local_pos[hip], second);
+        for i in [1, 2, 3, 4] {
+            let now = start + std::time::Duration::from_secs(i);
+            world.preview_shape(Some(world.avatar_lib.shape_params.values_with(&[(33, 1.0 / i as f32)])));
+            let (changed, dz) = scene.skeleton_of(&world, owner, wearer, now);
+            assert!(!Arc::ptr_eq(&changed, &base));
+            let cached = &scene.skeletons[&owner];
+            assert_eq!(changed.local_pos[hip], second);
+            assert_eq!(changed.scale[hip], world.avatar_lib.rig.scale[hip]);
+            assert_eq!(cached.overrides.pelvis_fixup, 0.125);
+            // The verification deadline is independent of every shape edit.
+            if i == 1 {
+                assert_eq!(cached.at, start);
+            } else if i == 4 {
+                assert!(cached.at > start);
+                scene.reset_skeleton(owner, false);
+                let (fresh, fresh_dz) = scene.skeleton_of(&world, owner, wearer, now);
+                assert_eq!(fresh.local_pos, changed.local_pos);
+                assert_eq!(fresh.scale, changed.scale);
+                assert_eq!(fresh_dz.to_bits(), dz.to_bits());
+            }
+        }
+        scene.meshes.remove_local(&Uuid::from_u128(20));
+        scene.mark_changed_skeletons(&world);
+        let (remaining, _) = scene.skeleton_of(&world, owner, wearer, start + std::time::Duration::from_secs(5));
+        assert_eq!(remaining.local_pos[hip], first);
+    }
+
+    #[test]
+    fn a_replaced_skin_can_reuse_its_address_during_a_pending_check() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        let hip = world.avatar_lib.rig.names["mHipLeft"];
+        let id = Uuid::from_u128(10);
+        let attachment = mesh(&mut world, 9400, 10);
+        let first = Vec3::new(0.1, 0.12, -0.1);
+        scene.meshes.insert_demo_skin(id, skin(&[("mHipLeft", first)], true, 0.0));
+        scene.mark_changed_skeletons(&world);
+        let now = Instant::now();
+        let (base, _) = scene.skeleton_of(&world, owner, wearer, now);
+        assert_eq!(base.local_pos[hip], first);
+        world.objects.take_touched(&mut Vec::new());
+        world.objects.touch(attachment);
+        scene.mark_changed_skeletons(&world);
+        assert!(scene.skeletons[&owner].recheck);
+        world.objects.take_touched(&mut Vec::new());
+        // Keep this allocation to make address reuse deterministic.
+        let mut data = scene.meshes.meta(&id).unwrap().skin.unwrap();
+        scene.meshes.remove_local(&id);
+        let second = Vec3::new(-0.3, 0.2, 0.05);
+        *Arc::get_mut(&mut data).unwrap() = skin(&[("mHipLeft", second)], false, 0.0);
+        let header = aurora_assets::MeshHeader {
+            header_size: 0,
+            lods: [None; 4],
+            skin: None,
+            physics_convex: None,
+            physics_mesh: None,
+            version: 1,
+            creator: Uuid::nil(),
+        };
+        scene.meshes.insert_local(id, Arc::default(), header, Some(data));
+        scene.mark_changed_skeletons(&world);
+        scene.mark_changed_skeletons(&world);
+        let (after, _) = scene.skeleton_of(&world, owner, wearer, now);
+        assert_eq!(after.local_pos[hip], second);
+    }
+
+    #[test]
+    fn a_repeated_asset_holds_its_joint_until_the_last_copy_leaves() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        let hip = world.avatar_lib.rig.names["mHipLeft"];
+        let (rest, _) = scene.skeleton_of(&world, owner, wearer, Instant::now());
+        mesh(&mut world, 9400, 10);
+        mesh(&mut world, 9401, 10);
+        let offset = Vec3::new(0.1, 0.12, -0.1);
+        scene
+            .meshes
+            .insert_demo_skin(Uuid::from_u128(10), skin(&[("mHipLeft", offset)], true, 0.0));
+        let handle = world.objects.get(wearer).unwrap().key.region;
+        for local in [9400, 9401] {
+            let (base, _) = scene.skeleton_of(&world, owner, wearer, Instant::now());
+            assert_eq!(base.local_pos[hip], offset);
+            world.apply(NetEvent::ObjectsKilled {
+                handle,
+                local_ids: vec![local],
+            });
+        }
+        let (removed, _) = scene.skeleton_of(&world, owner, wearer, Instant::now());
+        assert_eq!(removed.local_pos, rest.local_pos);
+        assert_eq!(removed.scale, rest.scale);
+    }
+
+    #[test]
     fn attachment_parity_pelvis_translation_and_fixup_follow_standing_and_seated_roots() {
         let (mut scene, mut world, wearer) = fixture();
         let owner = crate::demo::DEMO_AGENT;
@@ -240,6 +395,40 @@ mod tests {
         let (seated, dz) = scene.skeleton_of(&world, owner, wearer, now);
         assert_eq!(seated.local_pos[rig.pelvis], base.local_pos[rig.pelvis]);
         assert_eq!(dz, 0.0, "a seated root has no standing/fixup height correction");
+    }
+
+    /// The pelvis-to-foot `@adjustheight` subtracts keeps a worn mesh's
+    /// leg-joint overrides, like the joints `LLAvatarAppearance::computeBodySize`
+    /// reads (Firestorm): a foot joint moved 1 cm down the leg lengthens it by
+    /// that much (times the ankle scale), where the shape-only value does not
+    /// move. Before a skeleton is built there is no measurement (the caller
+    /// falls back to the shape value).
+    #[test]
+    fn pelvis_to_foot_takes_a_worn_mesh_leg_joint_override() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        let rig = world.avatar_lib.rig.clone();
+        let foot = rig.names["mFootLeft"];
+        let ankle = rig.names["mAnkleLeft"];
+        assert!(scene.pelvis_to_foot(&owner).is_none(), "no skeleton, no measurement");
+        let values = world.visual_params(&owner).unwrap_or(&[]).to_vec();
+        let shape = world.avatar_lib.shape_params.shape(&values, &rig);
+        let (shape_only, _) = shape::body_size(&rig, &shape.local_pos, &shape.scale);
+        mesh(&mut world, 9400, 10);
+        let moved = rig.local_pos[foot] + Vec3::new(0.0, 0.0, -0.01);
+        scene
+            .meshes
+            .insert_demo_skin(Uuid::from_u128(10), skin(&[("mFootLeft", moved)], false, 0.0));
+        let now = Instant::now();
+        let (base, _) = scene.skeleton_of(&world, owner, wearer, now);
+        assert_eq!(base.local_pos[foot], moved);
+        let (measured, _) = shape::body_size(&rig, &base.local_pos, &base.scale);
+        let got = scene.pelvis_to_foot(&owner).expect("the built skeleton measures");
+        assert!((got - measured).abs() < 1e-6, "{got} vs {measured}");
+        assert!(
+            (got - shape_only - 0.01 * shape.scale[ankle].z).abs() < 1e-6,
+            "{got} vs shape-only {shape_only}"
+        );
     }
 
     #[test]

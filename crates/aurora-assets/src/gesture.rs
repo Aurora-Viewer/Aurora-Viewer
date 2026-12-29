@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llmessage/lldatapacker.cpp, llmessage/lldatapacker.h,
 //   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
-//   llcharacter/llmultigesture.cpp, llcharacter/llmultigesture.h
+//   llcharacter/llmultigesture.cpp, llcharacter/llmultigesture.h,
+//   llwindow/llkeyboard.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -157,7 +158,10 @@ impl Gesture {
         if fields.number()?.map(|v| v as i32) != Some(2) {
             return Err(AssetError::Unsupported("gesture version".into()));
         }
-        let key = fields.number()?.map_or(KEY_NONE, |v| v as u8);
+        // A lower-case letter, which earlier Aurora versions saved, is the
+        // upper-case key LLKeyboard::keyFromString stores and a key press
+        // gives: Firestorm never plays such a gesture, Aurora does.
+        let key = fields.number()?.map_or(KEY_NONE, |v| (v as u8).to_ascii_uppercase());
         let mask = fields.unsigned()?;
         let trigger = fields.text()?;
         let replacement = fields.text()?;
@@ -354,5 +358,17 @@ mod tests {
         let wait = |seconds, flags| Step::Wait { seconds, flags };
         assert_eq!(g.steps, [wait(0.0, 1), wait(0.0, 0), wait(2.5, 1)]);
         assert_eq!(Gesture::decode(&g.encode().expect("saved")).expect("read back"), g);
+    }
+
+    /// A lower-case letter, saved by earlier Aurora versions, is read as the
+    /// key LLKeyboard::keyFromString stores, and saved so; other characters
+    /// are kept.
+    #[test]
+    fn lower_case_letter_keys_are_read_as_upper_case() {
+        for (saved, key) in [(b'e', b'E'), (b'E', b'E'), (b'z', b'Z'), (b'`', b'`'), (b'{', b'{'), (b'~', b'~')] {
+            let g = Gesture::decode(format!("2\n{saved}\n0\n\n\n0\n").as_bytes()).expect("key");
+            assert_eq!(g.key, key, "{}", char::from(saved));
+            assert!(g.encode().expect("saved").starts_with(format!("2\n{key}\n").as_bytes()));
+        }
     }
 }

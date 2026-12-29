@@ -251,6 +251,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, st: &m
         state.start();
     }
     state.open = open && !close;
+    if close {
+        crate::ui::widgets::closed_by_user(ctx, &format!("inventory_bulk_permissions_{}", st.ui_id));
+    }
 }
 
 impl InventoryUi {

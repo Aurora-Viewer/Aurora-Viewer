@@ -22,7 +22,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 
 use crate::hrtf::{BLOCK, Binaural, Hrir, Hrtf};
 use crate::reverb::{Reverb, ReverbParams};
@@ -557,6 +557,9 @@ pub(crate) struct WorldVoice {
     /// A first placement by direction, applied when the mixer takes the
     /// voice (where the pool is).
     start_binaural: Option<(f32, [f32; 3])>,
+    /// A placement by direction that found no free slot yet: retried
+    /// each buffer until one frees (the caller does not resend it).
+    pending_binaural: Option<(f32, [f32; 3])>,
     /// Current and target send factors to the reverb.
     send: f32,
     send_target: f32,
@@ -589,6 +592,7 @@ impl WorldVoice {
             blend: 0.0,
             slot: None,
             start_binaural: None,
+            pending_binaural: None,
             send: 0.0,
             send_target: 0.0,
         }
@@ -676,6 +680,8 @@ impl WorldVoice {
     /// New (left, right) gains: panned from now on (crossfading from the
     /// binaural rendering if it was).
     fn set_gain(&mut self, g: (f32, f32)) {
+        // a panned placement supersedes a binaural one still waiting
+        self.pending_binaural = None;
         self.target = (sanitize_volume(g.0), sanitize_volume(g.1));
         if self.binaural && self.fresh {
             // placed by direction, then panned before it played: panned
@@ -687,15 +693,17 @@ impl WorldVoice {
     }
 
     /// New distance gain and direction: rendered binaurally from now on
-    /// (crossfading from the panning if it was). A voice without a state
-    /// (the pool exhausted, which `MAX_WORLD` prevents) stays panned.
-    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) {
+    /// (crossfading from the panning if it was). False when no state is
+    /// free (every slot held, fading voices included): the voice stays
+    /// panned as it was, and a new one must fall back to panned gains
+    /// instead of starting silent at zero.
+    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) -> bool {
         let g = sanitize_volume(gain);
         if self.slot.is_none() {
             self.slot = pool.free.pop();
         }
         let Some(state) = self.slot.and_then(|s| pool.states.get_mut(s)) else {
-            return;
+            return false;
         };
         Hrtf::embedded().lookup(direction, &mut pool.hrir);
         self.binaural_target = g;
@@ -711,6 +719,7 @@ impl WorldVoice {
             state.steer(&pool.hrir);
         }
         self.binaural = true;
+        true
     }
 
     /// Mixes one buffer into `bus`, and into the reverb's mono `send` when
@@ -934,13 +943,18 @@ pub(crate) enum Command {
     Reverb(Option<ReverbParams>),
     /// Fade a world voice out and drop it.
     StopWorld(u64),
+    /// Fade out every looped world voice of this channel whose id is not in
+    /// the (sorted) list: the loops its one producer no longer owns. A
+    /// one-shot ends by itself, and may outlive its producer's record of it
+    /// (start latency, a slowed Doppler rate), so it plays on.
+    RetainWorld(Channel, Box<[u64]>),
     /// The Director's film takes the mix of these channels (record.rs),
     /// or no longer.
     Record(Option<Box<crate::record::RecordSink>>),
 }
 
 /// Upper bound on simultaneous world voices (extra requests are dropped).
-const MAX_WORLD: usize = 48;
+const MAX_WORLD: usize = crate::MAX_WORLD_VOICES;
 
 /// Upper bound on simultaneous one-shot clips (extra requests are dropped).
 const MAX_CLIPS: usize = 64;
@@ -971,6 +985,9 @@ pub(crate) struct Mixer {
     /// and output (master), so that muting the master silences its tail
     /// at once.
     reverb_gains: [GainSmoother; 3],
+    /// World plays dropped at the voice cap, by id: the engine hands them
+    /// to the caller, who must not keep believing those voices play.
+    dropped_tx: Sender<u64>,
     /// The film's own mix, while one records (record.rs).
     record: Option<Box<crate::record::RecordSink>>,
     /// That mix's dry part of a buffer, with the reverb.
@@ -985,7 +1002,7 @@ fn feeds_reverb(bus: usize) -> bool {
 }
 
 impl Mixer {
-    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>) -> Self {
+    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>, dropped_tx: Sender<u64>) -> Self {
         // the filters decoded here, off the audio callback
         Hrtf::embedded();
         let smoothers =
@@ -1008,6 +1025,7 @@ impl Mixer {
             send: Vec::with_capacity(4096),
             wet: Vec::with_capacity(4096),
             reverb_gains,
+            dropped_tx,
             record: None,
             rec_buf: Vec::with_capacity(4096),
         }
@@ -1040,11 +1058,26 @@ impl Mixer {
                         }
                         keep
                     });
-                    if self.world.len() < MAX_WORLD {
-                        if let Some((gain, direction)) = v.start_binaural.take() {
-                            v.set_binaural(gain, direction, &mut self.binaural);
+                    // a voice fading out (stopping) leaves below in this
+                    // same buffer, so it holds no slot against a play
+                    // drained after its stop (a loop restarting at a
+                    // crossing, while the mixer is full)
+                    if self.world.iter().filter(|w| !w.stopping).count() < MAX_WORLD {
+                        if let Some((gain, direction)) = v.start_binaural.take()
+                            && !v.set_binaural(gain, direction, &mut self.binaural)
+                        {
+                            // no spatial slot free (fading voices hold
+                            // theirs this buffer): panned at the distance
+                            // gain, not silent at the binaural start gain 0,
+                            // and the placement retries once a slot frees
+                            v.set_gain((gain, gain));
+                            v.pending_binaural = Some((gain, direction));
                         }
                         self.world.push(v);
+                    } else {
+                        // past the cap the play never sounds: tell the
+                        // caller, who must not keep believing it plays
+                        let _ = self.dropped_tx.try_send(v.id);
                     }
                 }
                 Ok(Command::WorldGain(id, g)) => {
@@ -1054,7 +1087,13 @@ impl Mixer {
                 }
                 Ok(Command::WorldBinaural(id, gain, direction)) => {
                     if let Some(w) = self.world.iter_mut().find(|w| w.id == id) {
-                        w.set_binaural(gain, direction, &mut self.binaural);
+                        if w.set_binaural(gain, direction, &mut self.binaural) {
+                            // the newer placement supersedes any older one
+                            // still waiting for a slot
+                            w.pending_binaural = None;
+                        } else {
+                            w.pending_binaural = Some((gain, direction));
+                        }
                     }
                 }
                 Ok(Command::WorldOcclusion(id, amount)) => {
@@ -1079,7 +1118,28 @@ impl Mixer {
                         w.stopping = true;
                     }
                 }
+                Ok(Command::RetainWorld(channel, keep)) => {
+                    let bus = channel.bus().unwrap_or(0);
+                    for w in self
+                        .world
+                        .iter_mut()
+                        .filter(|w| w.looped && w.bus == bus && keep.binary_search(&w.id).is_err())
+                    {
+                        w.stopping = true;
+                    }
+                }
                 Err(_) => break,
+            }
+        }
+        // binaural placements that found no free slot when drained (the
+        // fading voices held them) retry now that cleanup freed slots
+        for w in &mut self.world {
+            if w.stopping {
+                w.pending_binaural = None;
+            } else if let Some((gain, direction)) = w.pending_binaural.take()
+                && !w.set_binaural(gain, direction, &mut self.binaural)
+            {
+                w.pending_binaural = Some((gain, direction));
             }
         }
 
@@ -1246,7 +1306,8 @@ mod tests {
     fn mixer() -> (Mixer, Arc<SharedParams>, Sender<Command>) {
         let params = Arc::new(SharedParams::new());
         let (tx, rx) = unbounded();
-        (Mixer::new(params.clone(), rx), params, tx)
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(1);
+        (Mixer::new(params.clone(), rx, dropped_tx), params, tx)
     }
 
     fn settle(m: &mut Mixer) {
@@ -1278,6 +1339,52 @@ mod tests {
         let mut combined = vec![0.0; 2_048];
         same.render(&mut combined);
         assert!(combined[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
+    }
+
+    /// Issue #6248: a looped voice its producer no longer owns (its stop
+    /// lost) is faded out by the next retain list of its channel, which
+    /// leaves the voices it names, the one-shots (they end by themselves)
+    /// and the other channels' voices alone.
+    #[test]
+    fn retain_world_stops_only_the_unlisted_loops_of_its_channel() {
+        let (mut m, _p, tx) = mixer();
+        settle(&mut m);
+        let data: Arc<[f32]> = vec![0.5f32; 9_600].into();
+        for id in [1, 2] {
+            tx.send(Command::PlayWorld(WorldVoice::new(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                (1.0, 1.0),
+            )))
+            .unwrap();
+        }
+        tx.send(Command::PlayWorld(WorldVoice::new(
+            3,
+            Channel::Ambient,
+            data.clone(),
+            true,
+            (1.0, 1.0),
+        )))
+        .unwrap();
+        // a 5 s one-shot on the same channel, unlisted
+        let long: Arc<[f32]> = vec![0.5f32; 240_000].into();
+        tx.send(Command::PlayWorld(WorldVoice::new(4, Channel::Sfx, long, false, (1.0, 1.0))))
+            .unwrap();
+        let mut buf = vec![0.0; 48_000];
+        m.render(&mut buf);
+        assert_eq!(m.source_count(), 4);
+        tx.send(Command::RetainWorld(Channel::Sfx, vec![2].into())).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [2, 3, 4], "the orphaned Sfx loop fades out, the others play on");
+        tx.send(Command::RetainWorld(Channel::Sfx, Box::new([]))).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [3, 4]);
     }
 
     #[test]
@@ -2332,5 +2439,134 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(wet.0 - dry.0 < period * 0.05, "reverb {:.0} us of {period:.0}", wet.0 - dry.0);
         }
+    }
+
+    /// A play past the voice cap is reported by id, and a voice fading out
+    /// holds no slot against a play drained after its stop: a loop
+    /// restarting while the mixer is full (a region crossing) still plays.
+    #[test]
+    fn plays_past_the_cap_are_reported_and_stopping_voices_hold_no_slot() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(MAX_WORLD + 2);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        let play = |id: u64| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (0.0, 0.0)));
+        // fill the mixer, then one play too many, drained in one batch
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(play(id)).unwrap();
+        }
+        tx.send(play(999)).unwrap();
+        settle(&mut m);
+        assert_eq!(dropped_rx.try_recv().ok(), Some(999), "the play past the cap is reported");
+        assert!(dropped_rx.try_recv().is_err());
+        // stop one voice and restart a loop in the same batch: the fading
+        // voice frees its slot for the new play
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(play(1000)).unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the restart plays, nothing is reported");
+        assert!(m.world.iter().any(|w| w.id == 1000), "the restarted voice is in the mix");
+        assert!(!m.world.iter().any(|w| w.id == 0), "the stopped voice faded out");
+    }
+
+    /// A binaural play admitted while every spatial slot is held by
+    /// fading voices falls back to panned at its distance gain instead
+    /// of starting silent at the binaural start gain of zero.
+    #[test]
+    fn a_binaural_play_without_a_free_slot_falls_back_to_panned() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        assert!(m.binaural.free.is_empty(), "every spatial slot is held");
+        // one voice fades out in the same batch as a new binaural play:
+        // admitted past the fading voice, but no slot is free for it yet
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the play was admitted, not dropped");
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(!v.binaural && v.slot.is_none(), "it plays panned without a slot");
+        assert!(
+            (v.target.0 - 0.4).abs() < 1e-6 && (v.target.1 - 0.4).abs() < 1e-6,
+            "at its distance gain, not silent: {:?}",
+            v.target
+        );
+        // the fading voice's slot was released when it left: the placement
+        // retries into it without the caller resending
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is still in the mix");
+        assert!(v.binaural && v.slot.is_some(), "the placement retried into the freed slot");
+        assert!(v.pending_binaural.is_none());
+    }
+
+    /// A placement applied by command supersedes an older placement
+    /// still waiting for a slot: the retry must not overwrite it.
+    #[test]
+    fn a_newer_binaural_placement_supersedes_the_pending_one() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        // an older placement waits for a slot (the fading voice holds it)
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(v.pending_binaural.is_some(), "the older placement is waiting");
+        // a slot is free now; a newer placement arrives by command in the
+        // same batch the retry would run in
+        tx.send(Command::WorldBinaural(999, 0.9, [1.0, 0.0, 0.0])).unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the voice is still in the mix");
+        assert!(v.pending_binaural.is_none(), "the newer placement cleared the pending one");
+        assert!(
+            v.binaural && (v.binaural_target - 0.9).abs() < 1e-6,
+            "the newer gain stands: {}",
+            v.binaural_target
+        );
     }
 }

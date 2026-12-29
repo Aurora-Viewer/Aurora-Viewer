@@ -112,13 +112,14 @@ impl App {
             // worn object listed by the simulator that never came
             let net = self.net.stats.snapshot();
             log::info!(
-                "network this session: {} ObjectUpdate blocks not read, {} packets skipped ({} recovered before timeout), {} confirmed lost, {} reliable packets given up",
+                "network this session: {} object update blocks not read, {} packets skipped ({} recovered before timeout), {} confirmed lost, {} reliable packets given up",
                 net.objects_unread,
                 net.seq_gaps,
                 net.seq_late,
                 net.packets_lost,
                 net.dropped_reliable
             );
+            self.log_worn_trace(Instant::now(), true);
             // what the avatars around wear: a missing part shows there
             let names = |id: &Uuid| self.known_object_name(id);
             self.scene.describe_worn(&self.world, renderer, &pending.scope, &names, &ids);

@@ -31,6 +31,7 @@ use crate::world::World;
 use crate::world::inventory::actions as rules;
 use aurora_net::inventory::InvItem;
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 const AT_MATERIAL: i32 = 57;
 
@@ -124,6 +125,21 @@ pub(in crate::build::ui) fn picker_permissions(world: &World, sel: &[Sel], targe
         .filter_map(|s| contents_drop::linkset(world, s.idx))
         .any(|(_, worn)| worn);
     if worn && image(target) { rules::COPY | rules::TRANSFER } else { 0 }
+}
+
+/// Whether the inventory item `item_id` (through a link, its original)
+/// passes the picker filter of `target` for the faces `sel`
+/// (`picker_permissions`), read as the picker reads its rows
+/// (`rules::agent_mask`). A picker choice is checked again with it before it
+/// is applied: what the picker greys out never reaches the faces, whichever
+/// way it was chosen. An id that is no inventory item passes, as in
+/// `admit_item` (a typed id, a built-in button).
+pub(in crate::build::ui) fn picker_takes(world: &World, sel: &[Sel], target: PickTarget, item_id: Uuid) -> bool {
+    let required = picker_permissions(world, sel, target);
+    let inv = &world.inventory;
+    rules::original(inv, item_id)
+        .and_then(|id| inv.items.get(&id))
+        .is_none_or(|item| rules::agent_mask(item, world.agent_id) & required == required)
 }
 
 /// The drop over one slot: the copy cursor and outline while the item held

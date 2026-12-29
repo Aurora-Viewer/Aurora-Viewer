@@ -7,13 +7,30 @@
 //   newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Holy Gavenkrantz (FS:HG, moderator name and text styles),
+//     Kitty Barnett (RLVa:KB, @sendim busy reply lock), Ansariel Hiller
+//     (FS:Ansariel, chat button flashing), Cinder Roxley (chat history format
+//     options), Zi Ree (IM tabs grouped by type) and PanteraPolnocy (FS:PP,
+//     restore open IMs)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (timestamp options)
 //   newview/skins/default/xui/en/panel_preferences_general.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Arrehn Oberlander (sit when away)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Selo Jacobus (FIRE-2434, unnamed objects marked), Tonya
+//     Souther (online notices in chat) after a patch by Peyton Menges, Holy
+//     Gavenkrantz (patch provided, optional gesture completion), Cinder
+//     Roxley (FIRE-3192, name prediction, after Satomi Ahn), PanteraPolnocy
+//     (FS:PP, mention autocomplete, ad-hoc session ignoring), Satomi Ahn
+//     (patch provided, MU* poses and OOC), Kitty Barnett (Catznip viewer,
+//     group chat snooze) and Ansariel Hiller (per-group snooze duration)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,6 +46,7 @@
 
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{COMBO_W, Folder, FolderChoice, parse_uuid_text, path_label, swatch, toggle, uuid_text};
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 
 pub fn page(cx: &mut Cx, tab: usize) {
@@ -59,6 +77,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // FSShowTimestampsNearbyChat (on): the lines and the cards
                 // over the world
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_nearby));
+                // the username beside the display name on the message lines
+                // of the nearby chat and every conversation (off, the
+                // human's decision). An Aurora option: Firestorm's chat header
+                // follows the name tags' NameTagShowUsernames alone, so it
+                // shows them (FSChatHistoryHeader). Greyed
+                // while Avatars › Names shows no username anywhere.
+                cx.greyed(!cx.s.use_display_names || !cx.s.show_usernames);
+                cx.toggle(
+                    tr!("ui-options-chat-usernames"),
+                    tr!("ui-options-chat-usernames-hint"),
+                    &field!(chat_show_usernames),
+                );
+                cx.greyed(false);
                 // FSShowChatChannel: the "/0" chip of the field (off, as in
                 // the Legacy Viewer)
                 cx.toggle(
@@ -84,11 +115,36 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(show_recent_emojis_legacy),
                     );
                 });
+                // what turns the switch above from the fields: a right click
+                // on the emoji button (the default, the human's choice of
+                // 2026-12-03), the arrow before it (as the Legacy Viewer
+                // always draws it), or neither; both chat styles
+                use crate::settings::RecentEmojisToggle;
+                cx.combo(
+                    tr!("ui-options-recent-emojis-toggle"),
+                    tr!("ui-options-recent-emojis-toggle-hint"),
+                    &field!(recent_emojis_toggle),
+                    &[
+                        (RecentEmojisToggle::RightClick, tr!("ui-options-recent-emojis-toggle-right-click")),
+                        (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
+                        (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
+                    ],
+                );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(
                     tr!("ui-options-compact-automated-chat"),
-                    tr!("ui-options-compact-automated-chat-hint"),
+                    tr!("ui-options-compact-automated-chat-quiet-hint"),
                     &field!(compact_automated_chat),
                 );
                 // the conversations' system lines too, off (greyed without
@@ -99,6 +155,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-compact-im-system-lines"),
                         tr!("ui-options-compact-im-system-lines-hint"),
                         &field!(compact_im_system_lines),
+                    );
+                    // #6291: their keywords still alert, off (#741's quiet
+                    // stays the default)
+                    cx.toggle(
+                        tr!("ui-options-compact-keyword-alerts"),
+                        tr!("ui-options-compact-keyword-alerts-hint"),
+                        &field!(compact_keyword_alerts),
                     );
                 });
                 // FSShowMutedChatHistory (off: Hidden); Folded is Aurora's
@@ -242,6 +305,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -298,6 +368,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
@@ -354,6 +441,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-chat-thumbnails-flash"),
                         tr!("ui-options-chat-thumbnails-flash-hint"),
                         &field!(chat_thumbnails_flash),
+                    );
+                });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
                     );
                 });
                 conversation_rows(cx);
@@ -923,9 +1020,9 @@ fn notifications(cx: &mut Cx) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("presence-position"))
                             .width(COMBO_W)
                             .selected_text(s.presence_position.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for at in crate::settings::PresencePosition::ALL {
-                                    changed |= ui.selectable_value(&mut s.presence_position, at, at.label()).changed();
+                                    changed |= crate::ui::widgets::choice_value(ui, &mut s.presence_position, at, at.label()).changed();
                                 }
                             });
                     });
@@ -1008,13 +1105,7 @@ fn notifications(cx: &mut Cx) {
                 |ui, s| threshold(ui, s.notify_money_above, &mut s.notify_money_threshold),
             );
         });
-        // #465: an offer of friendship in the middle of the screen
-        cx.toggle(
-            tr!("ui-options-friend-request-prompt"),
-            tr!("ui-options-friend-request-prompt-hint"),
-            &field!(friend_request_prompt),
-        );
-        // #1404: a message to the whole region there too
+        // #1404: a message to the whole region in the middle of the screen
         cx.toggle(
             tr!("ui-options-region-message-prompt"),
             tr!("ui-options-region-message-prompt-hint"),
@@ -1032,6 +1123,60 @@ fn notifications(cx: &mut Cx) {
             |ui, s| ui.add_enabled_ui(any, |ui| toggle(ui, &p, &mut s.ims_in_notification_center)).inner,
         );
         cx.slider(tr!("ui-options-toast-duration"), "", &field!(im_toast_seconds), 3.0..=60.0, " s");
+    });
+    // what residents offer in the middle of the view (`ui::gift_moment`,
+    // `ui::teleport_moment`, `ui::friend_moment`)
+    cx.group(tr!("ui-options-prompts"), |cx| {
+        use crate::settings::MomentsFrom;
+        cx.toggle(
+            tr!("ui-options-prompts-gifts"),
+            tr!("ui-options-prompts-gifts-hint"),
+            &field!(gift_moment),
+        );
+        let off = !cx.s.gift_moment;
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("ui-options-prompts-colors"),
+                tr!("ui-options-prompts-colors-hint"),
+                &field!(gift_moment_colours),
+            );
+        });
+        cx.toggle(
+            tr!("ui-options-prompts-teleports"),
+            tr!("ui-options-prompts-teleports-hint"),
+            &field!(teleport_moment),
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-requests"),
+            tr!("ui-options-prompts-requests-hint"),
+            &field!(request_moment),
+        );
+        // #465: whoever it comes from: they are not friends yet
+        cx.toggle(
+            tr!("ui-options-prompts-friends"),
+            tr!("ui-options-prompts-friends-hint"),
+            &field!(friend_request_prompt),
+        );
+        cx.combo(
+            tr!("ui-options-prompts-from"),
+            tr!("ui-options-prompts-from-hint"),
+            &field!(moments_from),
+            &[
+                (MomentsFrom::Everyone, tr!("common-everyone")),
+                (MomentsFrom::Friends, tr!("common-friends")),
+                (MomentsFrom::Partner, tr!("ui-profile-partner")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-sent"),
+            tr!("ui-options-prompts-sent-hint"),
+            &field!(moment_sent),
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-light"),
+            tr!("ui-options-prompts-light-hint"),
+            &field!(moment_light),
+        );
     });
     // ScriptDialogLimitations, the Legacy Viewer's User Interface › 2D
     // Overlay › "Script Dialogs per Object" (panel_preferences_UI.xml)
@@ -1239,7 +1384,7 @@ fn history(cx: &mut Cx) {
     cx.group(tr!("ui-options-folder"), |cx| {
         cx.note(tr!("ui-options-chat-logs-note"));
         let p = cx.p;
-        cx.below().row_with(
+        cx.link_as("chat.logs_folder").below().row_with(
             tr!("ui-options-chat-logs-folder"),
             tr!("ui-options-chat-logs-folder-help"),
             &Nothing,
@@ -1492,8 +1637,7 @@ fn away_and_replies(cx: &mut Cx) {
     fn text(cx: &mut Cx, label: &str, f: &super::super::cx::F<String>) {
         let get = f.get_mut;
         cx.below().row(label, "", f, |ui, s| {
-            ui.add(egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY))
-                .changed()
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY)).changed()
         });
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {

@@ -9,6 +9,7 @@
 //   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by AmyLynnLaville (FS:Amy, favorite wearables folders)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,7 +30,10 @@
 use super::{Action, AppearanceUi, items, selection};
 use crate::{
     theme::Palette,
-    ui::{icons, inventory, menu, widgets, widgets::reorder},
+    ui::{
+        icons, inventory, menu,
+        widgets::{self, ChoiceList as _, reorder},
+    },
     world::{World, inventory::Inventory, wearable_favorites as model},
 };
 use aurora_net::inventory::{InvItem, operations::Mutation};
@@ -292,12 +296,12 @@ fn folder_bar(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Appearan
             egui::ComboBox::from_id_salt("wearable_favorites_folder")
                 .width(width)
                 .selected_text(current)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(fav.shown.is_none(), all).clicked() {
+                .show_choices(ui, |ui| {
+                    if widgets::choice_label(ui, fav.shown.is_none(), all).clicked() {
                         fav.shown = None;
                     }
                     for (id, name) in folders {
-                        if ui.selectable_label(fav.shown == Some(*id), name).clicked() {
+                        if widgets::choice_label(ui, fav.shown == Some(*id), name).clicked() {
                             fav.shown = Some(*id);
                         }
                     }
@@ -500,7 +504,7 @@ fn list_area(
         .and_then(|to| inventory::drag::carried_ids(ui.ctx()).map(|ids| model::droppable(inv, &ids, to)))
         .unwrap_or_default();
     let now = ui.input(|i| i.time);
-    let area = egui::ScrollArea::vertical()
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wearable_favorites_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

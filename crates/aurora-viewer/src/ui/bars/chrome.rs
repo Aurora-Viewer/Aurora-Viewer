@@ -44,6 +44,9 @@ struct Metrics {
     /// is raised by. The dock says so (`raise_chat`), for the side bars
     /// (`side_room`).
     chat_raised: Option<(egui::Rangef, f32)>,
+    /// The place island's natural width (`place::natural_width`), 0 while
+    /// the address is hidden.
+    place_natural: f32,
 }
 
 #[derive(Clone)]
@@ -122,6 +125,11 @@ fn system_item(command: &str) -> Option<islands::Item> {
 pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSettings, editing: bool) {
     let shown = ToolbarUi::layout_configuration(ui.ctx());
     let settings = shown.as_deref().unwrap_or(settings);
+    let place_natural = if settings.address_visible.unwrap_or(true) {
+        super::place::natural_width(ui, st)
+    } else {
+        0.0
+    };
     // Side toolbars follow LLToolBarEnums::getOrientation (indra/llui/lltoolbar.cpp).
     // Extending that orientation to conversation icons is a human-requested improvement.
     let mut widths = [
@@ -143,7 +151,7 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
         islands::system_part_width(ui, st, islands::Item::MediaButton),
         islands::system_part_width(ui, st, islands::Item::Music),
         islands::system_part_width(ui, st, islands::Item::Volume),
-        super::dock::default_chat_width(ui.ctx().content_rect()),
+        super::dock::default_chat_width(crate::ui::bar_scale::screen(ui.ctx())),
     ];
     let conversations_vertical = settings
         .left
@@ -163,8 +171,9 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
                 settings,
             )
         });
-    let screen = ui.ctx().content_rect();
-    let conversation_extent = crate::ui::chat::thumbnails::top_width(
+    let screen = crate::ui::bar_scale::screen(ui.ctx());
+    let conversation_extent = crate::ui::chat::thumbnails::top_room(
+        st.conversation_thumbnails_scroll,
         st.conversation_thumbnails,
         islands::SLOT,
         islands::PAD,
@@ -192,11 +201,18 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
                 chat_field: false,
                 chat_lift: None,
                 chat_raised: None,
+                place_natural,
             },
         );
         data.insert_temp(slots_id(), Vec::<Slot>::new());
         data.remove_temp::<f32>(Id::unique("bars_favorites_row_bottom"));
     });
+}
+
+/// The place island's natural width, for the navigation block (#5338).
+pub fn place_natural(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| data.get_temp::<Metrics>(metrics_id()))
+        .map_or(0.0, |metrics| metrics.place_natural)
 }
 
 pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
@@ -269,6 +285,15 @@ pub fn register(ui: &mut egui::Ui, button: &ToolButton, row: &super::Row, size: 
     Some(rect)
 }
 
+fn top_layer_id() -> Id {
+    Id::unique("toolbar_chrome_top_layer")
+}
+
+/// The layer the customised top bar is drawn on, for the blocks it holds.
+pub(super) fn set_top_layer(ui: &egui::Ui) {
+    ui.ctx().data_mut(|data| data.insert_temp(top_layer_id(), ui.layer_id()));
+}
+
 pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, rect: Rect) {
     let placeholder = index(&button.command).is_some_and(|i| {
         ui.ctx()
@@ -293,7 +318,7 @@ pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, 
 /// Chat shares the same slots and edit interception as all native controls,
 /// while its outgoing message still follows the existing local-chat handler.
 pub fn prepare_chat(ctx: &egui::Context, chat: &crate::ui::chat::ChatUi, width: f32) {
-    let width = super::chat_bar::width(ctx.content_rect(), width);
+    let width = super::chat_bar::width(crate::ui::bar_scale::screen(ctx), width);
     // the row comes and goes with the field (`dock::chat_island`), which
     // the interface's edit mode does not draw
     let field = chat.bar_shown() && !ToolbarUi::intercepting(ctx);
@@ -417,7 +442,9 @@ pub fn show_chat(
         };
         let drawn = lifted(slot.rect, slot.bar, lift.unwrap_or(0.0));
         let place = ChatPlace {
-            rect: drawn,
+            // on the screen: the chat lines over the world are at the
+            // windows' scale
+            rect: crate::ui::bar_scale::to_screen(ui.ctx(), drawn),
             bar: slot.bar,
             floating: slot.floating,
             frame: ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
@@ -514,9 +541,10 @@ fn show_lifted_chat(
     };
     if lift > 0.0 {
         // (the windows keep their title clear of it, as of the islands)
-        crate::ui::layout::island_drawn(ctx, over);
+        crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, over));
     }
     let (out, layer) = egui::Area::new(Id::unique("bars_chat_lift"))
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(over.min)
         .constrain(false)
@@ -533,9 +561,9 @@ fn show_lifted_chat(
         })
         .inner;
     // (the block's own reading looks at one layer: it stands on two)
-    chat.bar_hovered = ctx
-        .pointer_interact_pos()
-        .is_some_and(|pos| rect.contains(pos) && ctx.layer_id_at(pos).is_some_and(|at| at == layer || at == slot.layer));
+    chat.bar_hovered = crate::ui::bar_scale::pointer(ctx).is_some_and(|pos| {
+        rect.contains(pos) && crate::ui::bar_scale::layer_at(ctx, pos).is_some_and(|at| at == layer || at == slot.layer)
+    });
     out
 }
 
@@ -561,7 +589,15 @@ pub fn show(
     let tip_id = Id::unique("toolbar_system_tip_control");
     let previous_tip = ui.ctx().data(|data| data.get_temp::<String>(tip_id)).unwrap_or_default();
     let mut tip = None;
+    let usual = p;
+    let tinted = usual.top_bar();
+    let top_layer = ui.ctx().data(|data| data.get_temp::<egui::LayerId>(top_layer_id()));
     for slot in slots {
+        // green in god mode, with the top bar it stands in; the favourites'
+        // row under it left as it is (a drawer's or a floating row lies as
+        // the top bar does, on a layer of its own)
+        let top = slot.bar == Bar::Top && top_layer == Some(slot.layer);
+        let p = if top { &tinted } else { usual };
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("toolbar_chrome", &slot.button.command))
@@ -635,11 +671,9 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (favorites, next) = super::favorites::row(child.ctx(), p, icons, st.favorites, rect);
+                    let (favorites, next) = super::favorites::row(child.ctx(), usual, icons, st.favorites, rect);
                     if slot.bar == Bar::Top {
-                        child
-                            .ctx()
-                            .data_mut(|data| data.insert_temp(Id::unique("bars_favorites_row_bottom"), favorites.bottom()));
+                        super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
                     }
                     if let Some(next) = next {
                         action = next;
@@ -694,15 +728,23 @@ pub fn show(
                 } else {
                     crate::ui::notifications::bell(&mut bell_ui, p, icons, bell.unread, notif.open, bell.dnd, true)
                 };
-                notif.anchor = Some(egui::pos2(response.rect.left(), slot.rect.bottom()));
-                notif.bell = Some(response.rect);
+                // (on the screen: the notification centre is at the windows' scale)
+                notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(
+                    child.ctx(),
+                    egui::pos2(response.rect.left(), slot.rect.bottom()),
+                ));
+                notif.bell = Some(crate::ui::bar_scale::to_screen(child.ctx(), response.rect));
+                // the centre's column, on the screen and at the windows' scale:
+                // its width the centre's, its right end and its band the bar's
+                let to_screen = |coord: f32| crate::ui::bar_scale::to_screen_coord(child.ctx(), coord);
+                let bars = crate::ui::bar_scale::screen(child.ctx());
                 let screen = child.ctx().content_rect();
                 let inset = islands::MARGIN.min(screen.width().max(0.0) * 0.5);
                 let width = crate::ui::notification_center::WIDTH.min((screen.width() - inset * 2.0).max(0.0));
-                let right = slot.rect.right().clamp(screen.left() + inset + width, screen.right() - inset);
+                let right = to_screen(slot.rect.right()).clamp(screen.left() + inset + width, screen.right() - inset);
                 notif.column = Some(Rect::from_min_max(
-                    egui::pos2(right - width, screen.top() + islands::MARGIN),
-                    egui::pos2(right, screen.top() + islands::MARGIN + islands::HEIGHT),
+                    egui::pos2(right - width, to_screen(bars.top() + islands::MARGIN)),
+                    egui::pos2(right, to_screen(bars.top() + islands::MARGIN + islands::HEIGHT)),
                 ));
                 if response.clicked() {
                     notif.open = !notif.open;
@@ -718,6 +760,7 @@ pub fn show(
                 slot.layer,
                 slot.clip,
                 slot.bar.vertical(),
+                top,
             ),
             "aurora_menu" => {
                 let response = super::top::native_styled(
@@ -737,7 +780,7 @@ pub fn show(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::BOTTOM_START, 10.0)),
                     |ui| {
-                        crate::ui::menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                        crate::ui::menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                     },
                 );
             }
@@ -769,7 +812,8 @@ pub fn show(
             let also = child
                 .ctx()
                 .input(|input| input.pointer.secondary_clicked().then_some(input.pointer.interact_pos()).flatten())
-                .is_some_and(|pos| slot.rect.contains(pos) && child.ctx().layer_id_at(pos) == Some(slot.layer));
+                .map(|pos| crate::ui::bar_scale::local_pos(child.ctx(), pos))
+                .is_some_and(|pos| slot.rect.contains(pos) && crate::ui::bar_scale::layer_at(child.ctx(), pos) == Some(slot.layer));
             crate::ui::menu::context_menu_also(&response, p, also, |_| {});
         }
         if intercepting {

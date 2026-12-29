@@ -1,25 +1,39 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
-//   newview/fsfloatercontactsetconfiguration.cpp,
-//   newview/fspanelcontactsets.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
+//     newview/fsfloateraddtocontactset.h,
+//     newview/fsfloatercontactsetconfiguration.cpp,
+//     newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//   [Firestorm] newview/fsradarmenu.cpp, newview/fsradarmenu.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp
+//   [Firestorm] newview/lggcontactsets.cpp
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
-//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
-//   newview/llavataractions.h, newview/llviewermenu.cpp,
-//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//     newview/llavataractions.cpp, newview/llavataractions.h,
+//     newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//     newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//     with changes by Cinder Roxley (FS:CR, own attachments with RLVa) and
+//     Ansariel Hiller (FS:Ansariel, derender of an object and of an avatar)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/menu_attachment_other.xml,
+//     newview/skins/default/xui/en/menu_attachment_self.xml,
+//     newview/skins/default/xui/en/menu_avatar_other.xml,
+//     newview/skins/default/xui/en/menu_avatar_self.xml,
+//     newview/skins/default/xui/en/menu_fs_radar.xml,
+//     newview/skins/default/xui/en/menu_inspect_avatar_gear.xml,
+//     newview/skins/default/xui/en/menu_land.xml,
+//     newview/skins/default/xui/en/menu_object.xml,
+//     newview/skins/default/xui/en/menu_pie_avatar_self.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,7 +245,7 @@ pub(super) fn draw_list(ui: &mut egui::Ui, p: &crate::theme::Palette, entries: &
 #[allow(clippy::too_many_arguments)]
 fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3, point: Vec3) {
     let o = &f.object;
-    ui.item_if("click-filled", touch_label(o), o.touch, CtxAction::Touch(key.local_id));
+    ui.item_if("click-filled", touch_label(o), o.touch, CtxAction::Touch(key));
     ui.item_if("pencil-filled", aurora_i18n::tr!("common-edit"), f.object.edit, CtxAction::Edit(id));
     ui.item_if(
         "paint-filled",
@@ -344,7 +358,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             o.blocked,
             true,
             CtxAction::ToggleBlockObject { id, name: o.name.clone() },
@@ -551,12 +565,7 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         );
         ui.separator();
     }
-    ui.item_if(
-        "click-filled",
-        touch_label(&f.object),
-        f.object.touch,
-        CtxAction::Touch(key.local_id),
-    );
+    ui.item_if("click-filled", touch_label(&f.object), f.object.touch, CtxAction::Touch(key));
     ui.item_if(
         "briefcase-filled",
         aurora_i18n::tr!("ui-context-show-in-inventory"),
@@ -908,32 +917,50 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         // indra/newview/llviewermenu.cpp).
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             f.blocked,
             !f.name_hidden,
             CtxAction::ToggleBlock(id),
         );
-        // Local mute of their nearby/call voice only (flagVoiceChat), same as
-        // People › Block voice and the menu volume row — not land moderation.
-        // An Aurora entry: it files the resident in the same block list, so
-        // it follows the same rule (stricter than the Legacy Viewer, whose
-        // menu has no such entry).
+        // Their voice only, the mute of People › Block voice and of the voice
+        // row's microphone (LLAvatarActions::toggleMuteVoice and
+        // isVoiceMuted, indra/newview/llavataractions.cpp). Greyed for a
+        // Linden (canBlock) and, like Ignore, while `@shownames` hides the
+        // resident.
         ui.check(
             "microphone-off",
             aurora_i18n::tr!("ui-people-block-voice"),
-            f.voice_blocked,
-            f.can_block_voice && !f.name_hidden,
+            f.voice_muted,
+            !f.name_hidden && !f.voice_mute_refused,
             CtxAction::ToggleVoiceMute(id),
         );
         ui.separator();
-        if let Some(object) = attachment {
-            // Derender on a clicked attachment has always targeted that
-            // object, not its wearer. Make that distinction explicit.
-            ui.submenu("box", aurora_i18n::tr!("ui-context-clicked-object"), true, |ui| {
-                derender_items(ui, object, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
-            });
-        } else {
-            derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
+        match attachment {
+            // A click on the avatar itself: Firestorm's menu_avatar_other.xml
+            // (Object.Derender, derenderObject on the selection's root, the
+            // avatar here; indra/newview/llviewermenu.cpp).
+            None => derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true),
+            Some(object) => {
+                // The wearer of the clicked object: an Aurora addition.
+                // Firestorm's menu_attachment_other.xml only derenders the
+                // clicked attachment and Alchemy offers no derender there,
+                // so on a mesh avatar, where nearly every click lands on
+                // something worn, the resident could only be derendered
+                // piece by piece, or from the radar (Avatar.Derender of
+                // menu_fs_radar.xml, LLAvatarActions::derender,
+                // indra/newview/llavataractions.cpp). One submenu deeper
+                // than on a bare avatar, and named: a slip must not derender
+                // a whole resident where only the clicked piece was meant.
+                ui.submenu("user-filled", aurora_i18n::tr!("ui-context-wearer"), true, |ui| {
+                    derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
+                });
+                // Firestorm's rows on a clicked attachment: that object
+                // alone, not its wearer (menu_attachment_other.xml,
+                // Object.Derender, derenderObject).
+                ui.submenu("box", aurora_i18n::tr!("ui-context-clicked-object"), true, |ui| {
+                    derender_items(ui, object, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
+                });
+            }
         }
         ui.check(
             "sparkles-filled",
@@ -1037,7 +1064,7 @@ fn derender_items(ui: &mut Builder, id: Uuid, temporary: &str, enabled: bool) {
     );
 }
 
-/// "Save as" (Export Menu) on the prim `id`: Collada and OBJ open the
+/// "Save as" (Export Menu) on the prim `id`: Collada, OBJ and glTF open the
 /// export window, which shows what the rights let through
 /// (Object.EnableExport only asks for a selection). Backup waits for its
 /// own task.
@@ -1051,6 +1078,7 @@ fn save_as_submenu(ui: &mut Builder, id: Uuid) {
             CtxAction::SaveAs(id, Format::Collada),
         );
         ui.item("box", aurora_i18n::tr!("ui-context-save-obj"), CtxAction::SaveAs(id, Format::Obj));
+        ui.item("box", aurora_i18n::tr!("ui-context-save-gltf"), CtxAction::SaveAs(id, Format::Gltf));
     });
 }
 
@@ -1518,19 +1546,84 @@ mod tests {
             let Kind::Submenu(children) = disturbance.kind else {
                 panic!("submenu")
             };
-            let actions = rows(children);
-            let expected = if matches!(target, Target::Avatar { attachment: None, .. }) {
-                avatar
-            } else {
-                object
+            let derenders = |entries: &[Entry]| -> Vec<(Uuid, bool)> {
+                entries
+                    .iter()
+                    .filter_map(|e| match e.kind {
+                        Kind::Action(CtxAction::Derender { id, permanent }) => Some((id, permanent)),
+                        _ => None,
+                    })
+                    .collect()
             };
-            for permanent in [false, true] {
-                assert!(
-                    actions.iter().any(
-                        |e| matches!(e.kind, Kind::Action(CtxAction::Derender { id, permanent: p }) if id == expected && p == permanent)
-                    )
+            // the two submenus of a resident's worn object, in the group's
+            // order: (label, the two rows' target)
+            let submenus: Vec<(&str, Vec<(Uuid, bool)>)> = children
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    Kind::Submenu(rows) if !derenders(rows).is_empty() => {
+                        assert_eq!(rows.len(), 2, "{}", e.label);
+                        Some((e.label.as_str(), derenders(rows)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if matches!(target, Target::Avatar { attachment: Some(_), .. }) {
+                // no row of the group itself: a slip must derender neither
+                // the resident nor the object. "Avatar" is the wearer,
+                // "Clicked object" that object alone.
+                assert_eq!(derenders(&children), [], "{target:?}");
+                let (wearer, clicked) = (aurora_i18n::tr!("ui-context-wearer"), aurora_i18n::tr!("ui-context-clicked-object"));
+                assert_eq!(
+                    submenus,
+                    [
+                        (wearer, vec![(avatar, false), (avatar, true)]),
+                        (clicked, vec![(object, false), (object, true)]),
+                    ]
                 );
+            } else {
+                // the group's own rows: the avatar or the object clicked
+                let direct = if matches!(target, Target::Avatar { .. }) { avatar } else { object };
+                assert_eq!(derenders(&children), [(direct, false), (direct, true)], "{target:?}");
+                assert!(submenus.is_empty(), "{target:?}");
             }
+        }
+    }
+
+    /// The customisable menu names a row by its parent and its action
+    /// (ui/context/customize.rs): the wearer's rows and the clicked
+    /// object's, both `Derender`, sit under different submenus, each with
+    /// its own icon, so a customised menu tells the four apart.
+    #[test]
+    fn wearer_and_clicked_object_derender_rows_keep_distinct_menu_ids() {
+        use super::super::customize::Catalog;
+        let (avatar, object) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let ids = |attachment: Option<Uuid>| -> Vec<(String, String)> {
+            let target = Target::Avatar {
+                id: avatar,
+                own: false,
+                attachment,
+            };
+            let catalog = Catalog::new(&world_menu(&target, &Facts::default(), Vec3::ZERO));
+            let derender = [
+                aurora_i18n::tr!("ui-context-derender-temporarily"),
+                aurora_i18n::tr!("ui-context-derender-blacklist"),
+            ];
+            catalog
+                .entries
+                .iter()
+                .filter(|e| derender.iter().any(|label| e.label == *label))
+                .map(|e| (e.id.clone(), e.label.clone()))
+                .collect()
+        };
+        let bare = ids(None);
+        let worn = ids(Some(object));
+        assert_eq!(bare.len(), 2);
+        assert_eq!(worn.len(), 4);
+        let unique: std::collections::BTreeSet<&String> = worn.iter().map(|(id, _)| id).collect();
+        assert_eq!(unique.len(), 4, "{worn:?}");
+        // one submenu deeper than the bare avatar's rows
+        for row in &bare {
+            assert!(!worn.contains(row), "{row:?} in {worn:?}");
         }
     }
 
@@ -1833,14 +1926,24 @@ mod tests {
             let e = find(world_menu(&on_avatar, &wearing, Vec3::ZERO), key, permanent);
             assert!(e.enabled);
             assert!(matches!(e.kind, Kind::Action(CtxAction::Derender { id, permanent: p }) if id == avatar && p == permanent));
-            // on a worn object: that object, not its wearer
+            // on a worn object: the wearer under "Avatar", always enabled,
+            // and under "Clicked object" that object alone
             let on_worn = Target::Avatar {
                 id: avatar,
                 own: false,
                 attachment: Some(worn),
             };
-            let e = find(world_menu(&on_worn, &wearing, Vec3::ZERO), key, permanent);
-            assert!(matches!(e.kind, Kind::Action(CtxAction::Derender { id, .. }) if id == worn));
+            let targets: Vec<(Uuid, bool)> = rows(world_menu(&on_worn, &wearing, Vec3::ZERO))
+                .into_iter()
+                .filter(|e| e.label == aurora_i18n::text(key))
+                .filter_map(|e| match e.kind {
+                    Kind::Action(CtxAction::Derender { id, permanent: p }) if p == permanent => Some((id, e.enabled)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(targets.len(), 2);
+            assert!(targets.contains(&(avatar, true)));
+            assert!(targets.contains(&(worn, true)));
         }
         // our own worn object: greyed until its prim is known
         let key = ObjKey { region: 1, local_id: 3 };
@@ -2066,7 +2169,7 @@ mod tests {
     }
 
     #[test]
-    fn save_as_opens_the_collada_and_obj_export_of_the_prim() {
+    fn save_as_opens_the_collada_obj_and_gltf_export_of_the_prim() {
         use crate::build::export::Format;
         let f = Facts::default();
         let menu = || world_menu(&object_target(), &f, Vec3::ZERO);
@@ -2074,6 +2177,8 @@ mod tests {
         assert!(collada.enabled && matches!(collada.kind, Kind::Action(CtxAction::SaveAs(id, Format::Collada)) if id == ID));
         let obj = row(menu(), "ui-context-save-obj");
         assert!(obj.enabled && matches!(obj.kind, Kind::Action(CtxAction::SaveAs(id, Format::Obj)) if id == ID));
+        let gltf = row(menu(), "ui-context-save-gltf");
+        assert!(gltf.enabled && matches!(gltf.kind, Kind::Action(CtxAction::SaveAs(id, Format::Gltf)) if id == ID));
     }
 
     #[test]
@@ -2169,7 +2274,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|e| e.label == "Ring the bell" && matches!(e.kind, Kind::Action(CtxAction::Touch(42))))
+                .any(|e| e.label == "Ring the bell" && matches!(e.kind, Kind::Action(CtxAction::Touch(ObjKey { region: 1, local_id: 42 }))))
         );
         assert!(
             entries
@@ -2268,18 +2373,8 @@ mod tests {
             }
             // blocking would file their real name in the block list
             // (enable_object_mute, LLObjectMute)
-            let voice = Facts {
-                can_block_voice: true,
-                ..open.clone()
-            };
-            let hidden_voice = Facts {
-                name_hidden: true,
-                ..voice.clone()
-            };
-            for key in ["common-ignore", "ui-people-block-voice"] {
-                assert!(find(world_menu(&target, &voice, Vec3::ZERO), key).enabled, "{key}");
-                assert!(!find(world_menu(&target, &hidden_voice, Vec3::ZERO), key).enabled, "{key}");
-            }
+            assert!(find(world_menu(&target, &open, Vec3::ZERO), "common-block").enabled);
+            assert!(!find(world_menu(&target, &hidden, Vec3::ZERO), "common-block").enabled);
             // @startim and @shownames each grey IM and Call on their own
             let startim = Facts {
                 im_blocked: true,
@@ -2288,12 +2383,52 @@ mod tests {
             for key in ["ui-context-send-im", "common-voice-call"] {
                 assert!(!find(world_menu(&target, &startim, Vec3::ZERO), key).enabled, "{key}");
             }
-            // a friend is never offered "Become friends"
+            // a friend is never offered "Add friend"
             let friend = Facts {
                 friend: true,
                 ..open.clone()
             };
             assert!(!find(world_menu(&target, &friend, Vec3::ZERO), "common-become-friends").enabled);
+        }
+    }
+
+    /// Disturbance › Block voice, on the avatar and on what they wear: the
+    /// voice mute alone (LLAvatarActions::toggleMuteVoice), checked while it
+    /// is set, greyed for a Linden (canBlock) and while `@shownames` hides
+    /// the resident, as Ignore is.
+    #[test]
+    fn the_disturbance_menu_blocks_a_residents_voice_alone() {
+        let id = Uuid::from_u128(7);
+        let block_voice = |target: &Target, f: &Facts| row(world_menu(target, f, Vec3::ZERO), "ui-people-block-voice");
+        for attachment in [None, Some(Uuid::from_u128(8))] {
+            let target = Target::Avatar {
+                id,
+                own: false,
+                attachment,
+            };
+            let heard = block_voice(&target, &Facts::default());
+            assert!(heard.enabled);
+            assert_eq!(heard.checked, Some(false));
+            assert!(matches!(heard.kind, Kind::Action(CtxAction::ToggleVoiceMute(who)) if who == id));
+            let muted = Facts {
+                voice_muted: true,
+                ..Facts::default()
+            };
+            let entry = block_voice(&target, &muted);
+            assert!(entry.enabled);
+            assert_eq!(entry.checked, Some(true));
+            // a full block is another row: muting the voice leaves Block unchecked
+            assert_eq!(row(world_menu(&target, &muted, Vec3::ZERO), "common-block").checked, Some(false));
+            let linden = Facts {
+                voice_mute_refused: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &linden).enabled);
+            let hidden = Facts {
+                name_hidden: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &hidden).enabled);
         }
     }
 
@@ -2338,7 +2473,7 @@ mod tests {
             let invite = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-invite-to-group");
             assert!(invite.enabled);
             assert!(matches!(invite.kind, Kind::Action(CtxAction::InviteToGroup(i)) if i == id));
-            // "Give my calling card": enabled, OfferCallingCard to them
+            // "Give calling card": enabled, OfferCallingCard to them
             let card = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-give-my-calling-card");
             assert!(card.enabled);
             assert!(matches!(card.kind, Kind::Action(CtxAction::GiveCallingCard(i)) if i == id));
@@ -2381,18 +2516,6 @@ mod tests {
             assert!(row.enabled);
             assert_eq!(row.checked, Some(blocked));
             assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleOwnerParticleFilter(i)) if i == id));
-        }
-        // Disturbance › Block voice: mute list voice flag, greyed for Lindens
-        for (voice_blocked, can_block_voice) in [(false, true), (true, true), (false, false)] {
-            let f = Facts {
-                voice_blocked,
-                can_block_voice,
-                ..Facts::default()
-            };
-            let row = find(world_menu(&target, &f, Vec3::ZERO), "ui-people-block-voice");
-            assert_eq!(row.enabled, can_block_voice);
-            assert_eq!(row.checked, Some(voice_blocked));
-            assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleVoiceMute(i)) if i == id));
         }
     }
 }

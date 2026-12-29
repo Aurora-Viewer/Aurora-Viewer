@@ -210,6 +210,17 @@ impl TextMenu {
         self.open.is_some()
     }
 
+    /// A Paste chosen outside this menu (the script editor's own menus and
+    /// toolbar) runs like this menu's: `field` takes the focus back, the
+    /// clipboard is read before the next frame and played there as the
+    /// Event::Paste of Ctrl+V. Read during the click, Windows often gives
+    /// nothing for text copied outside the viewer (#5040).
+    pub fn paste_into(&mut self, ctx: &Context, field: Id) {
+        ctx.memory_mut(|m| m.request_focus(field));
+        self.paste = None;
+        self.pending = Some((field, Pending::Entry(Entry::Paste)));
+    }
+
     pub fn dismiss(&mut self) {
         self.open = None;
     }
@@ -302,7 +313,8 @@ impl TextMenu {
         let demo = std::mem::take(&mut self.demo_open)
             .then(|| {
                 let field = Id::unique("nearby_chat_input");
-                ctx.read_response(field).map(|r| (field, r.rect.center()))
+                ctx.read_response(field)
+                    .map(|r| (field, crate::ui::bar_scale::layer_rect_on_screen(ctx, r.layer_id, r.rect).center()))
             })
             .flatten();
         let target = match (clicked, focused) {
@@ -431,7 +443,9 @@ fn replace(ctx: &Context, input: &mut Vec<Event>, field: Id, word: &Misspelled, 
 fn field_at(ctx: &Context, field: Id, pos: Pos2) -> Option<Field> {
     let state = TextEditState::load(ctx, field)?;
     let response = ctx.read_response(field)?;
-    if !response.interact_rect.contains(pos) || ctx.layer_id_at(pos) != Some(response.layer_id) {
+    // (a field of the bars is laid out at their scale)
+    let shown = crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.interact_rect);
+    if !shown.contains(pos) || ctx.layer_id_at(pos) != Some(response.layer_id) {
         return None;
     }
     // the field's own right-click menu (`menu::context_menu`)

@@ -34,11 +34,13 @@ pub mod avatar_render_settings;
 pub mod avatar_welcome;
 pub mod backdrop;
 pub mod balance_gains;
+pub mod bar_scale;
 pub mod bars;
 pub mod bidi;
 pub mod blacklist;
 pub mod board;
 pub mod bumps;
+pub(crate) mod command_search;
 pub mod sound_explorer;
 pub mod voice_controls;
 // Bug report form (disabled, see main.rs):
@@ -81,6 +83,7 @@ pub mod environment;
 pub mod exit;
 pub mod experience_profile;
 pub mod experiences;
+pub mod far_regions;
 pub mod find_shortcut;
 mod floating_text;
 pub mod fly_override;
@@ -88,8 +91,9 @@ pub mod follow;
 pub mod fonts;
 #[cfg(test)]
 mod frame_output_guard;
-pub mod friend_prompt;
+pub mod friend_moment;
 pub mod gestures;
+pub mod gift_moment;
 pub(crate) mod give_drop;
 pub mod grid_status;
 pub mod grids;
@@ -119,6 +123,7 @@ pub mod media_filter;
 pub mod media_pack;
 pub mod menu;
 pub mod minimap;
+pub mod moment;
 pub mod money_tracker;
 pub mod monitor;
 pub mod mouselook_combat;
@@ -137,6 +142,7 @@ pub mod options;
 pub mod owned_land;
 pub mod panorama;
 pub mod parcel_icons;
+pub mod password_ime;
 pub mod pay;
 pub mod people;
 pub mod perf;
@@ -162,8 +168,10 @@ pub mod rlva;
 pub mod rlva_selftest;
 pub mod script_queue;
 pub mod scripts;
+pub mod scroll_area;
 pub mod search;
 pub mod second_camera;
+pub mod shader_notice;
 pub mod shape;
 pub mod sheet;
 pub mod signup;
@@ -179,6 +187,7 @@ pub mod staff;
 pub mod stand_fly;
 pub mod stream_title;
 pub mod surface_opacity;
+pub mod teleport_moment;
 pub(crate) mod text_menu;
 pub mod texture_library;
 pub mod texture_picker;
@@ -187,6 +196,7 @@ mod theme_guard;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;
+pub mod vehicle_hud;
 pub mod viewfinder;
 pub mod voice_tag;
 pub mod wearable;
@@ -222,6 +232,8 @@ pub struct Panels {
     pub snapshot_pano: bool,
     /// The World filters window (`ui/world_look.rs`).
     pub world_look: bool,
+    /// The far terrain's Saved regions window (`ui/far_regions.rs`).
+    pub far_regions: bool,
     pub people: bool,
     pub minimap: bool,
     /// World map (Ctrl+M).
@@ -297,6 +309,10 @@ pub struct Panels {
     /// The second camera (View › Second camera, toolbar `second_camera`):
     /// our avatar seen by a camera of its own (ui/second_camera.rs).
     pub second_camera: bool,
+    /// The window of the studio lights (toolbar `studio_lights`), in the world
+    /// or in the Avatar Studio, whichever is on screen; the photo mode has a
+    /// page for them.
+    pub studio_lights: bool,
     /// "Voice controls" (toolbar): who is in the voice channel and who speaks.
     pub voice_controls: bool,
     /// The pose stand (toolbar `pose_stand`).
@@ -328,6 +344,15 @@ pub struct Panels {
 }
 
 impl Panels {
+    /// Leave the scene clear on demo startup, even with a saved layout.
+    /// Window gestures need their targets before the first frame. Other
+    /// scenarios (People, Conversations, UI…) open their own windows later.
+    pub fn prepare_demo(&mut self, snap: bool, minimized: bool, resize: Option<&str>) {
+        let target = resize.map(|value| value.split_once(',').map_or("conversations", |(_, window)| window.trim()));
+        self.people = snap || target == Some("people");
+        self.chat = snap || minimized || target == Some("conversations");
+    }
+
     /// The panels of a new session: those the settings recorded at the last
     /// exit, or, without a settings file, the first-launch layout of
     /// `Settings::default` (the radar, the mini-map and Conversations).
@@ -345,6 +370,7 @@ impl Panels {
             snapshot: false,
             snapshot_pano: false,
             world_look: false,
+            far_regions: false,
             people: settings.show_people,
             minimap: settings.show_minimap,
             world_map: false,
@@ -395,6 +421,7 @@ impl Panels {
             quick_prefs: false,
             director: false,
             second_camera: false,
+            studio_lights: false,
             voice_controls: false,
             pose_stand: false,
             omnifilter: false,
@@ -469,6 +496,22 @@ mod tests {
         .into_iter()
         .filter_map(|(name, open)| open.then_some(name))
         .collect()
+    }
+
+    #[test]
+    fn demo_starts_with_people_and_conversations_closed_unless_needed_for_a_gesture() {
+        let settings = Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        panels.prepare_demo(false, false, None);
+        assert_eq!(open(&panels), ["minimap"]);
+        panels.prepare_demo(false, true, None);
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(false, false, Some("drag, people"));
+        assert_eq!(open(&panels), ["people", "minimap"]);
+        panels.prepare_demo(false, false, Some("edge"));
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(true, false, None);
+        assert_eq!(open(&panels), ["chat", "people", "minimap"]);
     }
 
     #[test]
