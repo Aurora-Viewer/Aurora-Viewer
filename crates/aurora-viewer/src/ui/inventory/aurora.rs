@@ -186,6 +186,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-compact"
             | "aurora-groups"
             | "aurora-folder-previews"
+            | "aurora-folder-previews-tiles"
             | "aurora-tiles"
             | "aurora-received-filing"
             | "aurora-received-unread"
@@ -1274,7 +1275,7 @@ mod tests {
     #[test]
     fn a_folders_tile_asks_for_its_items_pictures_by_the_tiles_size() {
         let folder = Uuid::from_u128(8000);
-        for (side, wanted) in [(96, 0), (128, 1), (192, 4)] {
+        for (side, wanted) in [(96, 0), (128, 4), (192, 4)] {
             let mut h = Harness::new(WIDE_SIZE);
             crate::world::inventory::demo::seed_gallery(&mut h.inv);
             h.prefs.explorer.view = view::ExplorerView::Gallery;
@@ -1290,6 +1291,71 @@ mod tests {
                 assert_eq!(asked, 0);
             }
         }
+        // "Show contents on folders" off: the plain icon, nothing asked for
+        for view in [view::ExplorerView::Gallery, view::ExplorerView::Tiles] {
+            for shown in [true, false] {
+                let mut h = Harness::new(WIDE_SIZE);
+                crate::world::inventory::demo::seed_gallery(&mut h.inv);
+                h.prefs.explorer.view = view;
+                h.prefs.explorer.folder_contents = shown;
+                h.st.demo_reveal(folder);
+                h.frames(6);
+                assert!(rows::tests::drawn(&h.ctx, folder).is_some());
+                let first = thumbnail::folder_preview(&h.inv, folder, 1);
+                assert_eq!(h.st.wanted_images.contains(&first[0]), shown, "{view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_folders_own_picture_fills_its_tile() {
+        let folder = Uuid::from_u128(8000);
+        let mut h = Harness::new(WIDE_SIZE);
+        h.icons = Icons::load(&h.ctx, None);
+        crate::world::inventory::demo::seed_gallery(&mut h.inv);
+        h.prefs.explorer.view = view::ExplorerView::Gallery;
+        h.st.demo_reveal(folder);
+        let previews = thumbnail::folder_preview(&h.inv, folder, 4);
+        assert_eq!(previews.len(), 4);
+        let borrowed: Vec<_> = previews.iter().map(|asset| h.load(*asset)).collect();
+        let on_tile = |h: &Harness| -> Vec<(egui::TextureId, Rect)> {
+            let tile = h.row(8000);
+            h.painted.iter().filter(|(_, rect)| tile.contains_rect(*rect)).copied().collect()
+        };
+        let boxes =
+            |h: &Harness| -> Vec<(egui::TextureId, Rect)> { on_tile(h).into_iter().filter(|(id, _)| borrowed.contains(id)).collect() };
+        h.frames(6);
+        let all = boxes(&h);
+        assert_eq!(all.len(), 4, "each borrowed picture once");
+        assert!(all.iter().all(|(_, rect)| rect.width() < gallery::DEFAULT_SIDE / 3.0), "{all:?}");
+        let icon = |h: &Harness| {
+            on_tile(h)
+                .into_iter()
+                .filter(|(id, _)| !borrowed.contains(id))
+                .map(|(_, rect)| rect.width())
+                .fold(0.0, f32::max)
+        };
+        let large = icon(&h);
+        assert!(large > gallery::DEFAULT_SIDE * 0.3, "the folder's icon, large: {large}");
+        // a picture that never comes: no box for it, the others in their place
+        h.images.remove(&previews[1]);
+        h.frames(2);
+        assert_eq!(boxes(&h), [all[0], all[2], all[3]]);
+        // switched off: the same icon alone
+        h.prefs.explorer.folder_contents = false;
+        h.frames(2);
+        assert!(boxes(&h).is_empty());
+        assert_eq!(icon(&h), large);
+        // its own picture fills the tile, with no box over it
+        h.prefs.explorer.folder_contents = true;
+        let own = Uuid::from_u128(0x0b0c);
+        let texture = h.load(own);
+        h.inv.folders.get_mut(&folder).expect("the folder").info.thumbnail = own;
+        h.inv.generation += 1;
+        h.frames(3);
+        assert!(boxes(&h).is_empty());
+        let shown = on_tile(&h).into_iter().find(|(id, _)| *id == texture).expect("its own picture");
+        assert_eq!(shown.1.width(), gallery::DEFAULT_SIDE);
     }
 
     /// Aurora's window `width` wide in a headless context.
@@ -1303,6 +1369,11 @@ mod tests {
         frame: u64,
         actions: Vec<InvAction>,
         modifiers: egui::Modifiers,
+        icons: Icons,
+        /// The pictures loaded, by asset.
+        images: std::collections::HashMap<Uuid, egui::TextureHandle>,
+        /// What the last frame painted with a texture, and where.
+        painted: Vec<(egui::TextureId, Rect)>,
     }
 
     impl Harness {
@@ -1321,7 +1392,19 @@ mod tests {
                 frame: 0,
                 actions: Vec::new(),
                 modifiers: Default::default(),
+                icons: Icons::default(),
+                images: Default::default(),
+                painted: Vec::new(),
             }
+        }
+
+        /// Loads a square picture for `asset`.
+        fn load(&mut self, asset: Uuid) -> egui::TextureId {
+            let image = egui::ColorImage::filled([64, 64], egui::Color32::GRAY);
+            let texture = self.ctx.load_texture(asset.to_string(), image, Default::default());
+            let id = texture.id();
+            self.images.insert(asset, texture);
+            id
         }
 
         fn run(&mut self, events: Vec<egui::Event>) {
@@ -1329,15 +1412,17 @@ mod tests {
             // as `show` does: a copied folder waiting for its row is selected
             self.st.take_visible();
             let palette = crate::theme::Theme::default().palette();
-            let (inv, st, prefs, facts, actions, width) = (
+            let (inv, st, prefs, facts, icons, images, actions, width) = (
                 &mut self.inv,
                 &mut self.st,
                 &mut self.prefs,
                 &self.facts,
+                &self.icons,
+                &self.images,
                 &mut self.actions,
                 self.width,
             );
-            drop(headless_output(
+            let output = headless_output(
                 self.ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
@@ -1356,11 +1441,17 @@ mod tests {
                         )
                         .silent()
                         .show(ui.ctx(), &palette, &mut true, |ui| {
-                            contents(ui, &palette, &Icons::default(), inv, st, prefs, facts, &Default::default(), actions);
+                            contents(ui, &palette, icons, inv, st, prefs, facts, images, actions);
                         });
                     },
                 ),
-            ));
+            );
+            self.painted = output
+                .shapes
+                .iter()
+                .filter(|clipped| clipped.shape.texture_id() != egui::TextureId::default())
+                .map(|clipped| (clipped.shape.texture_id(), clipped.shape.visual_bounding_rect()))
+                .collect();
         }
 
         fn frames(&mut self, n: usize) {

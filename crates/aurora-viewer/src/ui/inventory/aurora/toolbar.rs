@@ -140,6 +140,16 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
                 prefs.explorer.tile_size = if size == 128 { 0 } else { size };
             }
         }
+        menu::separator(ui, p);
+        // the gallery's folders and the Tiles view's
+        menu::toggle_tip(
+            ui,
+            p,
+            "box-multiple-filled",
+            aurora_i18n::tr!("inventory-folder-contents"),
+            &mut prefs.explorer.folder_contents,
+            aurora_i18n::tr!("inventory-folder-contents-tip"),
+        );
     });
 }
 

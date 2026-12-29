@@ -4994,7 +4994,8 @@ pub fn show(
 }
 
 /// The picture of something given to us: its own, or the one its folder
-/// borrows from what it holds, as the gallery shows them.
+/// borrows from what it holds, shown whole: nobody has to tell here which of
+/// the two it is, as in the gallery.
 pub fn given_picture(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     thumbnail::shown(inv, id).or_else(|| thumbnail::folder_preview(inv, id, 1).first().copied())
 }

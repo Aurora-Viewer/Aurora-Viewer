@@ -510,15 +510,10 @@ pub(super) fn folder_preview(inv: &Inventory, id: Uuid, max: usize) -> Vec<Uuid>
 }
 
 /// How many pictures a folder's tile of `side` points borrows: none on
-/// small tiles, one on medium ones, four from the large ones up.
+/// small tiles, where four boxes would be too small to tell apart (a card
+/// of the Tiles view asks for one, whatever its size).
 pub(super) fn preview_count(side: f32) -> usize {
-    if side < 112.0 {
-        0
-    } else if side < 176.0 {
-        1
-    } else {
-        4
-    }
+    if side < 112.0 { 0 } else { 4 }
 }
 
 /// The picture of an entry's tile. RLVa's @viewtexture leaves it
@@ -763,7 +758,7 @@ mod tests {
         inv.rlva_preview_mask = 0;
         inv.folders.get_mut(&folder).unwrap().state = FetchState::Unknown;
         assert!(folder_preview(&inv, folder, 4).is_empty(), "never fetched for it");
-        assert_eq!((preview_count(96.0), preview_count(128.0), preview_count(192.0)), (0, 1, 4));
+        assert_eq!((preview_count(96.0), preview_count(112.0), preview_count(192.0)), (0, 4, 4));
     }
 
     #[test]

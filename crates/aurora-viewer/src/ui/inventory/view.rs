@@ -624,6 +624,9 @@ pub struct ExplorerPreferences {
     pub gallery_height: u16,
     /// The Details list's groups (`groups.rs`); none by default.
     pub group_by: super::groups::GroupBy,
+    /// A folder without a picture of its own shows some of its items' in
+    /// small boxes by its icon.
+    pub folder_contents: bool,
 }
 
 impl Default for ExplorerPreferences {
@@ -635,6 +638,7 @@ impl Default for ExplorerPreferences {
             tile_size: 0,
             gallery_height: 0,
             group_by: super::groups::GroupBy::None,
+            folder_contents: true,
         }
     }
 }
@@ -656,6 +660,7 @@ struct SavedExplorer {
     tile_size: u16,
     gallery_height: u16,
     group_by: super::groups::GroupBy,
+    folder_contents: bool,
 }
 
 impl Default for SavedExplorer {
@@ -674,6 +679,7 @@ impl Default for SavedExplorer {
             tile_size: now.tile_size,
             gallery_height: now.gallery_height,
             group_by: now.group_by,
+            folder_contents: now.folder_contents,
         }
     }
 }
@@ -700,6 +706,7 @@ impl From<SavedExplorer> for ExplorerPreferences {
             tile_size: saved.tile_size,
             gallery_height: saved.gallery_height,
             group_by: saved.group_by,
+            folder_contents: saved.folder_contents,
         }
     }
 }
@@ -3442,6 +3449,19 @@ mod tests {
         let back: InventoryPreferences = serde_json::from_str(&saved).unwrap();
         assert_eq!(back.folder_views, prefs.folder_views);
         assert!(back.view_per_folder);
+    }
+
+    #[test]
+    fn folders_show_their_contents_until_switched_off() {
+        // settings saved before the switch
+        let old: ExplorerPreferences = serde_json::from_str("{\"tile_size\":192}").unwrap();
+        assert!(old.folder_contents);
+        let off = ExplorerPreferences {
+            folder_contents: false,
+            ..old
+        };
+        let back: ExplorerPreferences = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(back, off);
     }
 
     #[test]
