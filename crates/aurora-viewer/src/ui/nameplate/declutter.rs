@@ -306,9 +306,9 @@ mod tests {
         let off = solve(&items, SCREEN, &OPTIONS);
         let r = placed(&items, &off);
         assert!(cover(r[0], r[1]) < 1.0, "still overlapping: {r:?}");
-        // the far one goes up, the near one down, each by a share
-        assert!(off[0].y < 0.0 && off[1].y > 0.0, "{off:?}");
-        assert!(off[0].y.abs() > off[0].x.abs() && off[1].y.abs() > off[1].x.abs(), "{off:?}");
+        // the far one goes up, the near one stays
+        assert!(off[0].y < 0.0 && off[1] == Vec2::ZERO, "{off:?}");
+        assert!(off[0].y.abs() > off[0].x.abs(), "{off:?}");
     }
 
     #[test]
@@ -329,7 +329,7 @@ mod tests {
         let off = solve(&items, SCREEN, &OPTIONS);
         let r = placed(&items, &off);
         assert!(cover(r[0], r[1]) < 1.0, "{r:?}");
-        assert!(off[0].y < 0.0 && off[1].y > 0.0, "{off:?}");
+        assert!(off[0].y < 0.0 && off[1] == Vec2::ZERO, "{off:?}");
     }
 
     #[test]
@@ -384,13 +384,13 @@ mod tests {
         assert_eq!(d.update(&items, SCREEN, &OPTIONS, eye, 0.0), vec![Vec2::ZERO; 2]);
         let target = solve(&items, SCREEN, &OPTIONS);
         let half = d.update(&items, SCREEN, &OPTIONS, eye, 0.2);
-        assert!((half[1] - target[1] * 0.5).length() < 1e-3, "{half:?} {target:?}");
+        assert!((half[0] - target[0] * 0.5).length() < 1e-3, "{half:?} {target:?}");
         // a metre in a tenth of a second: the tags keep their places
         let held = d.update(&items, SCREEN, &OPTIONS, Vec3::X, 0.3);
         assert_eq!(held, half);
         // still again: they go on
         let on = d.update(&items, SCREEN, &OPTIONS, Vec3::X, 0.5);
-        assert!(on[1].y > half[1].y, "{on:?} {half:?}");
+        assert!(on[0].y < half[0].y, "{on:?} {half:?}");
     }
 
     #[test]
