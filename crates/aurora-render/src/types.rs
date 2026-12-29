@@ -3449,6 +3449,9 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// This draw submitted the traced mask. Unlike `gpu_traced` this
+    /// needs no timestamp and belongs to this frame.
+    pub traced: bool,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,

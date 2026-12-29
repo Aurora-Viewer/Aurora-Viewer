@@ -5915,7 +5915,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SATIN=1\|room` | Satin PBR metal from a roughness of 0.15 to 0.55 and a frame of thin dark bars (blurred ray-traced reflections); `room`: inside the closed room of `AURORA_DEMO_PROBE_ROOM` |
 | `AURORA_DEMO_PBR_EMISSIVE=1\|sided` | Emissive PBR spheres or transparent single-/double-sided faces |
 | `AURORA_DEMO_RT_WALK=1` | Our avatar, heavy and in a hat, walks: its ray-traced shadow follows it |
-| `AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]` | Ray tracing turned on at these frames, as Preferences would: no long frame |
+| `AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]` or `stress` | Turn ray tracing on in steps or alternate it with shadow maps |
 | `AURORA_DEMO_PBR_MIXED=1` | One cube with white PBR metal on every face but 4, which keeps a red legacy texture (#4467) |
 | `AURORA_DEMO_BOUNCE=1` | A white floor and box between a red and a green wall (GTAO's indirect light) |
 | `AURORA_DEMO_STAINED_GLASS=sun\|lamp` | Red, green and blue panes over a white slab: the traced light they let through is coloured |
@@ -6524,6 +6524,16 @@ both open states and the selection count. Capture at frame 620.
   start in another order (`AURORA_BLEND_ORDER=0`) and add
   `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
   `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new one for each run.
+- **`AURORA_DEMO_RT_SWITCH=stress`**: on a ray tracing card, leave
+  `AURORA_RT_SHADOWS` unset. From frame 600 the demo waits for 30 consecutive
+  frames in each mode before switching, six times on and off. Give the
+  worker time to finish. With `AURORA_DEMO_CROWD=24,2,16000`,
+  `AURORA_DEMO_ANIMESH=1` and `AURORA_PROFILE=1`, look for
+  `6 cycles complete` with `traced=true`, followed by ordinary shadow
+  maps and the retired levels draining. Repeat with `AURORA_FRAME_PACING=0`
+  and with `AURORA_GPU_OOM_BLAS=3,1` separately. A run without six
+  completed cycles is inconclusive. There should be no invalid level,
+  device loss or lasting freeze.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -7951,8 +7961,10 @@ both open states and the selection count. Capture at frame 620.
   is refused before it is made. The frames go on drawing: the faces whose
   levels were refused are not traced (they cast no traced shadow), and
   they come back as the levels are made
-  again once the time is over, the first try 2 s after a refusal, then
-  twice as long each time up to 30 s. `AURORA_GPU_OOM_BLAS=10,5` refuses
+  again once the time is over. If the first scene level is refused, the
+  frame uses shadow maps until that level is ready. An existing scene
+  keeps working if its replacement is refused. The first retry is 2 s
+  after a refusal, then twice as long each time up to 30 s. `AURORA_GPU_OOM_BLAS=10,5` refuses
   them from 5 s to 15 s, while avatars move and the region fills. The log
   says `ray tracing: rt shadows face refused (out of video memory
   (AURORA_GPU_OOM_BLAS)): what it holds is not traced until it is made`
@@ -7960,9 +7972,9 @@ both open states and the selection count. Capture at frame 620.
   10 s, and no `is used before it is built` error follows. Before, one
   refused level voided the build of all those made with it, and every
   submit after it was rejected for good: the window kept its last image
-  (#4845). A frame rejected for a level never built or invalid, whatever
-  the cause, now makes all the levels again (`ray tracing: a frame was rejected for a
-  level never built`).
+  (#4845). A rejected traced draw invalidates its builds. The scene
+  retries after the same delay, with shadow maps in the meantime. A
+  failed upload alone does not invalidate a successful draw.
 - **`AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]`** (demo or grid): every
   allocation of `mb` megabytes or more made through
   `aurora-render/src/gpu_alloc.rs` fails as if video memory were full
