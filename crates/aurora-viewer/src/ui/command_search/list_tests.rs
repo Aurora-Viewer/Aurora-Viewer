@@ -1156,7 +1156,7 @@ fn a_command_is_called_without_what_its_menu_writes_behind_it() {
 fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
     let mut b = Bench::new();
     b.idle(60);
-    b.type_in(in_language("fps", "valeurs", "地図"));
+    b.type_in(in_language("slopes", "valeurs", "地図"));
     assert!(!b.search.list.names().is_empty(), "it is listed");
     assert_eq!(b.search.lit(), None);
     let before = saved(&b);

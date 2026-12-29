@@ -705,8 +705,8 @@ impl List {
 
     /// Whether the first row is lit by what is typed. Not one that hides part
     /// of the world (`Entry::hides`), nor one that changes something at once
-    /// and has nothing of what is typed in its name: "fps" lists Limit frame
-    /// rate for its help, and Enter would turn it off unseen.
+    /// and has nothing of what is typed in its name: "slopes" lists Use Aurora
+    /// foot placement for its help, and Enter would flip it unseen.
     fn lights_first(&self) -> bool {
         let query = Query::new(&self.query);
         match self.hits.first() {
