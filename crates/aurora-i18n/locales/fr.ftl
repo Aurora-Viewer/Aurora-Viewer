@@ -18805,6 +18805,7 @@ import-li-reason-download = Fixé par le téléchargement : les données que les
 import-li-reason-physics = Fixé par la physique : sa forme de collision est lourde à simuler.
 import-li-levels-head = D’où vient le poids du téléchargement
 command-search-title = Recherche éclair
+command-search-former-name = Recherche de commandes
 command-search-enable = Activer la recherche éclair
 command-search-enable-hint = Son raccourci ouvre la recherche éclair. Un bouton Recherche éclair placé sur une barre d’outils l’ouvre encore quand ceci est désactivé.
 command-search-menus = Afficher les menus tant que rien n’est saisi

@@ -18468,6 +18468,7 @@ import-li-reason-download = ダウンロードの重さで決まっています�
 import-li-reason-physics = 物理の重さで決まっています：衝突形状のシミュレーションが重くなっています。
 import-li-levels-head = ダウンロードの重さの内訳
 command-search-title = スピード検索
+command-search-former-name = コマンド検索
 command-search-enable = スピード検索を有効にする
 command-search-enable-hint = ショートカットでスピード検索を開きます。オフでも、ツールバーに置いたスピード検索ボタンからは開けます。
 command-search-menus = 何も入力していないときにメニューを表示する

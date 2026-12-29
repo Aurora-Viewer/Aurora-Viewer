@@ -2534,6 +2534,9 @@ when unfocused") is ignored during a screenshot.
   The toolbar command `command_search` (Customize interface, "Quick
   Find") opens the palette without a keyboard; a click on it while the
   palette is open only closes it, and so does a key given to that button.
+  Preferences' search finds its settings and its shortcut by its former name
+  too: `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four
+  rows, all called Quick Find.
   "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`

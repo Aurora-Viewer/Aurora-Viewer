@@ -18790,6 +18790,8 @@ import-li-reason-download = Set by the download: the data viewers stream to show
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
 command-search-title = Quick Find
+# Its former name: never shown, only words the search of Preferences finds it by
+command-search-former-name = Command Search
 command-search-enable = Enable Quick Find
 command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button placed on a toolbar still opens it when this is off.
 command-search-menus = Show the menus while nothing is typed
