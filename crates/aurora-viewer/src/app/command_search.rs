@@ -4,10 +4,10 @@ use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
-/// Whether a key pressed in the open palette dismisses it: Escape, but not
+/// Whether a key pressed in the open palette is its Escape, but not
 /// the Escape that cancels an input method's composition (winit reports it
 /// as `Process`; egui keeps the field's text for it).
-fn dismisses(code: KeyCode, logical: &Key) -> bool {
+pub(super) fn dismisses(code: KeyCode, logical: &Key) -> bool {
     code == KeyCode::Escape && !matches!(logical, Key::Named(NamedKey::Process))
 }
 
@@ -124,10 +124,9 @@ impl App {
                 if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
                     self.gesture_state.manager.release(Some(key));
                 }
-                // (from a control of the list, back to its field first:
-                // `List::step_back`)
-                if pressed && dismisses(code, &event.logical_key) && !self.command_search.steps_back() {
-                    self.command_search.dismiss(&self.egui_ctx);
+                // (held down, it takes one step)
+                if pressed && !event.repeat && dismisses(code, &event.logical_key) {
+                    self.command_search.escape(&self.egui_ctx);
                     self.egui_ctx.request_repaint();
                 }
             }

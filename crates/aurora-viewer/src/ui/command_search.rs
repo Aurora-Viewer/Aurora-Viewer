@@ -224,10 +224,20 @@ impl CommandSearch {
         self.usage.clear();
     }
 
-    /// Escape comes back to the field from a control of the list, before it
-    /// closes the palette.
+    /// The keyboard is in a control of the list: Escape comes back to the
+    /// field from it.
+    #[cfg(test)]
     pub(crate) fn steps_back(&self) -> bool {
         self.open && self.list.inside()
+    }
+
+    /// Escape as the app hears it, before the interface, which does not get
+    /// it then: it ends the question of a row, or comes back to the field
+    /// from a control of the list, before it closes the palette.
+    pub(crate) fn escape(&mut self, ctx: &egui::Context) {
+        if !(self.open && self.list.step_back(ctx)) {
+            self.dismiss(ctx);
+        }
     }
 
     /// A setting the grid keeps for the account is looked at: its value is
@@ -292,7 +302,7 @@ impl CommandSearch {
         let pos = egui::pos2(screen.center().x - width / 2.0, (screen.top() + screen.height() * 0.2).round());
         let room = (screen.bottom() - pos.y - BELOW).max(120.0);
         let (list, saved, usage) = (&mut self.list, &mut self.saved, &mut self.usage);
-        list.step_back(ctx);
+        list.take_escape(ctx);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             // (the frame of a menu is around it)
             ui.set_width((width - 10.0).max(1.0));

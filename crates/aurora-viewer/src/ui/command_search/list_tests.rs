@@ -1509,6 +1509,38 @@ fn escape_an_arrow_and_typing_take_the_question_back() {
     assert_eq!(b.buttons_pressed(), Vec::<String>::new());
 }
 
+/// A real Escape is heard by the app first (`App::command_search_input`) and
+/// never comes to the interface: what it does is decided in `escape`.
+#[test]
+fn the_escape_the_app_hears_takes_one_step_at_a_time() {
+    let (mut b, question) = asking();
+    b.wait();
+    let ctx = b.ctx.clone();
+    b.search.escape(&ctx);
+    b.idle(4);
+    assert!(b.search.is_open(), "it ends the question only");
+    assert!(b.text_at(question).is_none());
+    assert_eq!(b.lit(), tr!("ui-options-all-colors"));
+    b.press(Key::Enter);
+    assert!(b.text_at(question).is_some(), "the field kept the keyboard: asked again");
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new());
+    // two before the next frame
+    b.search.escape(&ctx);
+    b.search.escape(&ctx);
+    assert!(!b.search.is_open(), "the next one closes it");
+
+    let mut b = Bench::new();
+    let ctx = b.ctx.clone();
+    b.type_in(tr!("common-draw-distance"));
+    b.press(Key::Enter);
+    assert!(b.search.steps_back(), "the keyboard is on the slider");
+    b.search.escape(&ctx);
+    b.idle(4);
+    assert!(b.search.is_open() && !b.search.steps_back(), "in the field again");
+    b.search.escape(&ctx);
+    assert!(!b.search.is_open());
+}
+
 /// Neither Enter held down nor a double one is the second.
 #[test]
 fn only_a_new_press_answers_the_question() {

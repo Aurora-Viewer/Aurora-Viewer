@@ -214,6 +214,7 @@ pub(super) struct List {
 }
 
 impl List {
+    #[cfg(test)]
     pub(super) fn inside(&self) -> bool {
         self.inside
     }
@@ -367,14 +368,24 @@ impl List {
         ctx.memory(|m| m.area_rect(open))
     }
 
-    /// Escape while the keyboard is in a control: back to the field, and
-    /// the palette stays. Before the palette is drawn, which closes on
-    /// Escape.
-    pub(super) fn step_back(&mut self, ctx: &egui::Context) {
-        if self.asked.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.asked = None;
+    /// An Escape that came to the interface (a demo's; the app keeps a real
+    /// one, `CommandSearch::escape`): before the palette is drawn, which
+    /// closes on it.
+    pub(super) fn take_escape(&mut self, ctx: &egui::Context) {
+        if (self.asked.is_some() || self.inside) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.step_back(ctx);
         }
-        if self.inside && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    }
+
+    /// Escape while a row asks: the question ends. Else, while the keyboard
+    /// is in a control: back to the field. The palette stays. False when
+    /// there is neither.
+    pub(super) fn step_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.asked.take().is_some() {
+            return true;
+        }
+        let inside = self.inside;
+        if inside {
             egui::Popup::close_all(ctx);
             for part in &self.parts {
                 widgets::close_color_picker(ctx, *part);
@@ -384,6 +395,7 @@ impl List {
                 ctx.memory_mut(|m| m.request_focus(field));
             }
         }
+        inside
     }
 
     /// `browse` draws the menus shown while nothing is typed, under what is
