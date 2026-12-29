@@ -12562,7 +12562,8 @@ impl Backend {
     /// and the GPU done with the few frames sent, which hold it until then.
     /// Waited for here, for [`ROOM_WAIT`] at most: without it the next set
     /// finds no room, and the world is gone until the next try, 2 s later.
-    /// A DLSS set aside goes with them: it holds the targets it read.
+    /// A DLSS set aside goes with them: it holds the targets it read. So do
+    /// the ray tracing levels no frame reads any more (rt_retirement.rs).
     fn let_targets_go(&mut self) {
         let device = self.device.clone();
         self.dlss_aside = None;
@@ -12573,6 +12574,10 @@ impl Backend {
             timeout: Some(ROOM_WAIT),
         };
         let _ = self.lost.poll_with(&device, wait);
+        // (the levels of a ray tracer that just went aside are let go over
+        // the next frames otherwise, and the set asked for now would find
+        // their room still taken)
+        self.rt_retired.collect_all();
         self.oom.alone = true;
     }
 
