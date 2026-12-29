@@ -133,7 +133,7 @@ fn cs_upsample_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let sh = f32(shadow);
     var mask = sh;
-    if (sh < 0.5 && params.mode.y > 0.5) {
+    if (sh < 1.0 && params.mode.y > 0.5) {
         mask = max(mask, textureLoad(contact_tex, pixel, 0).r);
     }
     textureStore(out_glass, pixel, vec4<f32>(1.0));

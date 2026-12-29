@@ -78,10 +78,16 @@ fn pick_half_block(base: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
     return vec3<f32>(depth, f32(ox), f32(oy));
 }
 
+// Every representative in a 2x2 block shares the same history, including
+// fallback pixels and the partial blocks at an odd viewport edge.
+fn history_block(uv: vec2<f32>, size: vec2<i32>) -> vec2<i32> {
+    let pixel = min(vec2<i32>(uv * vec2<f32>(size)), size - 1);
+    return pixel / 2;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_reproject_sharp_half(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(params.screen.xy);
-    let half_size = (size + vec2<i32>(1)) >> vec2<u32>(1u);
     let parity = (i32(params.checker.y + 0.5) ^ 1) & 1;
     let hp = vec2<i32>(i32(id.x) * 2 + ((i32(id.y) + parity) & 1), i32(id.y));
     let base = hp * 2;
@@ -121,13 +127,7 @@ fn cs_reproject_sharp_half(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         if (static_surface && expected_d > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv < vec2<f32>(1.0))) {
-            // Half-res block `k` is usually sampled at full pixel `2k`, i.e. `k + 0.25`
-            // in half-res coords; `+ 0.25` centers rounding around that sample.
-            let prev_hp = clamp(
-                vec2<i32>(floor(prev_uv * vec2<f32>(half_size) + vec2<f32>(0.25))),
-                vec2<i32>(0),
-                half_size - 1,
-            );
+            let prev_hp = history_block(prev_uv, size);
             let pm = textureLoad(prev_meta_tex, prev_hp, 0);
             let pm_age = abs(pm.w) - 1.0;
             if (pm.x > 0.0 && pm.w != 0.0 && pm_age < 1.5) {
