@@ -2709,9 +2709,9 @@ fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut 
     }
 }
 
-/// Underline a problem line in segments: one run under each stretch of
-/// non-whitespace, so the leading tabs (the indentation) and the spaces
-/// between words stay unmarked.
+/// Squiggle a problem line in segments: one wavy run under each stretch
+/// of non-whitespace, so the leading tabs (the indentation) and the
+/// spaces between words stay unmarked.
 fn paint_problem_line(painter: &egui::Painter, output: &egui::text_edit::TextEditOutput, shown: &str, line: usize, color: egui::Color32) {
     let Some(text) = shown.split('\n').nth(line) else { return };
     let text = text.trim_end_matches('\r');
@@ -2720,13 +2720,20 @@ fn paint_problem_line(painter: &egui::Painter, output: &egui::text_edit::TextEdi
         let a = editing::line_cursor(shown, line, from);
         let b = editing::line_cursor(shown, line, to);
         for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, a..b) {
-            painter.line_segment(
-                [
-                    egui::pos2(rect.left(), rect.bottom() - 1.0),
-                    egui::pos2(rect.right(), rect.bottom() - 1.0),
-                ],
-                egui::Stroke::new(1.0, color),
-            );
+            // A squiggle, as an IDE draws it: a sine wave along the
+            // segment, one crest every few points.
+            let baseline = rect.bottom() - 2.0;
+            let wave = |x: f32| baseline + ((x - rect.left()) * std::f32::consts::TAU / 6.0).sin() * 1.3;
+            let mut points = Vec::new();
+            let mut x = rect.left();
+            while x < rect.right() {
+                points.push(egui::pos2(x, wave(x)));
+                x += 1.5;
+            }
+            points.push(egui::pos2(rect.right(), wave(rect.right())));
+            if points.len() > 1 {
+                painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, color)));
+            }
         }
     };
     for (i, c) in text.chars().enumerate() {
@@ -3208,34 +3215,101 @@ fn console_panel(
                     if state.problems {
                         let mut jump = None;
                         let mut compiler_jump = None;
+                        // The same table as Output, with the place in the
+                        // time column: a severity bar (red for a compiler
+                        // message, amber for a local finding), the muted
+                        // location, then the wrapping message. A row click
+                        // jumps to it, as an Output row opens its script.
+                        enum ProblemJump {
+                            Compiler(usize),
+                            Live(usize, usize),
+                        }
+                        let mut rows: Vec<(String, String, egui::Color32, ProblemJump)> = Vec::new();
+                        for (index, error) in e.errors.iter().enumerate() {
+                            let (place, message) = match editing::error_location(error) {
+                                Some((line, column)) => {
+                                    let place = aurora_i18n::tr!("script-top-diag-location", line = line as i64, column = column as i64)
+                                        .to_string();
+                                    let message = error
+                                        .trim()
+                                        .strip_prefix('(')
+                                        .and_then(|rest| rest.split_once(')'))
+                                        .map_or_else(|| error.clone(), |(_, rest)| rest.trim().to_owned());
+                                    (place, message)
+                                }
+                                None => (String::new(), error.clone()),
+                            };
+                            rows.push((place, message, p.danger, ProblemJump::Compiler(index)));
+                        }
+                        if e.tools.live_diagnostics.matches(
+                            if e.tools.processed { &e.tools.processed_source } else { &e.source },
+                            e.lua(),
+                            e.tools.processed,
+                        ) {
+                            for diagnostic in &e.tools.live_diagnostics.diagnostics {
+                                let place = aurora_i18n::tr!(
+                                    "script-top-diag-location",
+                                    line = (diagnostic.line + e.first_line()) as i64,
+                                    column = (diagnostic.column + e.first_line()) as i64
+                                )
+                                .to_string();
+                                rows.push((
+                                    place,
+                                    live_problem_message(diagnostic),
+                                    p.warn,
+                                    ProblemJump::Live(diagnostic.line, diagnostic.column),
+                                ));
+                            }
+                        }
                         crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("script_problems")
+                            .auto_shrink([false, false])
                             .min_scrolled_height(0.0)
                             .max_height((inner_h - (ui.cursor().top() - inner_top)).max(0.0))
                             .show(ui, |ui| {
-                                for (index, error) in e.errors.iter().enumerate() {
-                                    if ui
-                                        .add(egui::Button::new(RichText::new(error).small().color(p.danger)).frame(false))
-                                        .clicked()
-                                    {
-                                        compiler_jump = Some(index);
+                                for (place, message_text, bar, target) in &rows {
+                                    let width = ui.available_width();
+                                    let place_width = 104.0;
+                                    let message_x = 8.0 + place_width + 8.0;
+                                    let font = egui::TextStyle::Small.resolve(ui.style());
+                                    let message =
+                                        ui.painter()
+                                            .layout(message_text.clone(), font.clone(), p.ink, (width - message_x).max(1.0));
+                                    let row_height = (message.size().y + 4.0).max(18.0);
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::click());
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{place}: {message_text}"))
+                                    });
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            ui.visuals().widgets.inactive.corner_radius,
+                                            p.raised.gamma_multiply(0.25),
+                                        );
                                     }
-                                }
-                                for diagnostic in &e.tools.live_diagnostics.diagnostics {
-                                    let message = live_problem_message(diagnostic);
-                                    let place = aurora_i18n::tr!(
-                                        "script-top-diag-location",
-                                        line = (diagnostic.line + e.first_line()) as i64,
-                                        column = (diagnostic.column + e.first_line()) as i64
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0, rect.bottom())),
+                                        0.0,
+                                        *bar,
                                     );
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new(format!("{message} — {place}")).small().color(p.warn))
-                                                .frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        jump = Some((diagnostic.line, diagnostic.column));
+                                    // Every row's content starts past the
+                                    // severity bar's gutter, bar or not, so
+                                    // the places line up (as Output's times do).
+                                    let place_galley = ui.painter().layout_no_wrap(place.clone(), font.clone(), p.muted);
+                                    crate::ui::widgets::paint_row_text(
+                                        ui.painter(),
+                                        place_galley,
+                                        rect.left() + 8.0,
+                                        rect.top() + 9.0,
+                                        p.muted,
+                                    );
+                                    ui.painter()
+                                        .galley(egui::pos2(rect.left() + message_x, rect.top() + 2.0), message, p.ink);
+                                    if resp.clicked() {
+                                        match target {
+                                            ProblemJump::Compiler(index) => compiler_jump = Some(*index),
+                                            ProblemJump::Live(line, column) => jump = Some((*line, *column)),
+                                        }
                                     }
                                 }
                             });
