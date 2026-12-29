@@ -14992,6 +14992,8 @@ impl App {
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.lens_lights = self.lens_draws_discs();
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
+                let glows = self.placed_glows();
+                self.scene.add_bokeh_lights(&mut gfx.renderer, &cull, &glows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
                 self.ik_editor

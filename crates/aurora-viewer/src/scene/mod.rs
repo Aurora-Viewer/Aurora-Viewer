@@ -71,6 +71,7 @@ pub mod banlines;
 pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
+mod bokeh_lights;
 pub mod build_hologram;
 pub mod complexity;
 pub mod creation_preview;
@@ -1488,6 +1489,8 @@ pub struct Scene {
     /// Avatars still loading (clouds).
     loading: loading::Loading,
     loading_logos: loading_logo::LoadingLogos,
+    /// The points of the studio's bokeh lights.
+    bokeh_lights: bokeh_lights::BokehLights,
     /// The rez effect of objects and avatars appearing (rez.rs).
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
@@ -2686,6 +2689,7 @@ impl Scene {
             picture_check: (0, 0, None),
             loading: Default::default(),
             loading_logos: Default::default(),
+            bokeh_lights: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
             lod_hold: lod_hold::LodHold::new(),
@@ -3787,6 +3791,7 @@ impl Scene {
         self.water.clear(renderer);
         self.studio_stage.clear(renderer);
         self.loading_logos.clear(renderer);
+        self.bokeh_lights.clear(renderer);
         // (their meshes and records are this renderer's: a recovery or a
         // relog makes them again)
         self.tumbleweeds.clear(renderer);
@@ -8420,6 +8425,12 @@ impl Scene {
             self.textures.recompute_wants();
         }
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
+    }
+
+    /// Add the points of the studio's bokeh lights to the lists of the frame
+    /// (after `build_lists`).
+    pub fn add_bokeh_lights(&mut self, renderer: &mut Renderer, view: &CullView, glows: &[crate::snapshot::placed_lights::cloud::Glow]) {
+        self.bokeh_lights.append(renderer, &mut self.lists, view, glows, self.lens_lights);
     }
 
     /// While the 3D drawing is paused, in place of `build_lists`' texture
