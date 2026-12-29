@@ -1482,6 +1482,40 @@ mod tests {
         }
     }
 
+    /// OpenSim / Kitely contents buys at 0 L$ (sale type 3) still send ObjectBuy.
+    #[test]
+    fn confirms_zero_price_contents_buy_to_inventory_root() {
+        let w = world();
+        let idx = w.objects.index_of_uuid(&crate::demo::action_id(974)).unwrap();
+        let mut state = Interactions::default();
+        let t = target(&w, idx, &state.props).unwrap();
+        state.open(t);
+        state.on_properties(&[ObjectProps {
+            object_id: t.root,
+            sale_type: 3,
+            sale_price: 0,
+            ..Default::default()
+        }]);
+        state.on_purchase_inventory(
+            t.root,
+            &Ok(vec![TaskItem {
+                asset_type: 6,
+                owner_mask: perm::COPY | perm::TRANSFER,
+                ..Default::default()
+            }]),
+        );
+        assert!(matches!(
+            state.confirm(&w, None),
+            Some(NetCommand::BuyObject {
+                local_id: 971,
+                price: 0,
+                sale_type: 3,
+                folder,
+                ..
+            }) if folder == w.inventory.root
+        ));
+    }
+
     /// packAgentGroupAndCatID sends gAgent.getGroupID() when the purchase is
     /// confirmed: the bought object takes the active group of that moment,
     /// one chosen while the dialog was open included, and none without one

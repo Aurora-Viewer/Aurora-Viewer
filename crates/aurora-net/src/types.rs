@@ -1459,6 +1459,10 @@ pub enum NetEvent {
         sources: Vec<Uuid>,
     },
     InventoryContents(Vec<crate::inventory::FolderContents>),
+    /// Complete UDP InventoryDescendents snapshot. Distinct from
+    /// [`Self::InventoryContents`] so stale rejection applies while a folder
+    /// refetch is in flight, without gating HTTP refetches.
+    InventoryUdpContents(Vec<crate::inventory::FolderContents>),
     /// Unsolicited server changes, distinct from snapshots fetched by the client.
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,
@@ -1467,6 +1471,15 @@ pub enum NetEvent {
         /// unpack, whose folders the viewer reads at once so they sort by
         /// their contents (#3025). Every other server change leaves it false.
         bulk: bool,
+    },
+    /// OpenSim InventoryDescendents listing (bought contents and similar).
+    /// Carries the listed folder and version so a delayed older listing is
+    /// rejected before any folder or item records are applied.
+    InventoryDescendents {
+        folder_id: Uuid,
+        version: i32,
+        folders: Vec<crate::inventory::InvFolder>,
+        items: Vec<crate::inventory::InvItem>,
     },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
@@ -1592,6 +1605,8 @@ pub enum NetEvent {
     },
     /// SaveAssetIntoInventory confirms that a detached object's asset is saved.
     AttachmentAssetSaved(Uuid),
+    /// An inventory server confirmed creation of this outfit folder.
+    OutfitFolderCreated(crate::inventory::InvFolder),
     OutfitUpdated {
         request: Uuid,
         result: Result<Vec<crate::inventory::FolderContents>, String>,
@@ -1729,6 +1744,23 @@ pub enum NetEvent {
     HoverParcel {
         handle: RegionHandle,
         parcel: std::sync::Arc<ParcelInfo>,
+    },
+    /// A bake reassembled from the simulator's UDP image packets
+    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`, or
+    /// packets that never added up to the size announced, given up after a
+    /// few tries.
+    HostImage {
+        id: Uuid,
+        region: u64,
+        generation: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A bake answered `None` above whose region is on another circuit now:
+    /// that one may have it.
+    HostImageReopened {
+        id: Uuid,
+        region: u64,
+        generation: u64,
     },
 }
 
@@ -2841,6 +2873,9 @@ pub enum NetCommand {
     DummyWearablesUpdate,
     /// Forget the in-memory object caches (the files are deleted by the viewer).
     ClearObjectCache,
+    /// Bakes to fetch from the simulator that holds them (`image_udp`).
+    /// The set replaces the previous one; an empty set cancels what was in flight.
+    SyncHostImages(Vec<crate::image_udp::Want>),
     /// Build tools: selection, moves, new prims, links, terraforming.
     Build(crate::build::BuildCmd),
 }

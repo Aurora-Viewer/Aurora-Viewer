@@ -63,7 +63,12 @@
 //!   faster for a few frames instead of jumping. Once a wait ends on the
 //!   news, the queue has drained and the waits are bounded no more: that
 //!   pace is the GPU's or vsync's, which the GPU's own time would not tell
-//!   apart (a 5 ms GPU frame under a 16.7 ms vsync).
+//!   apart (a 5 ms GPU frame under a 16.7 ms vsync). Nor is it taken for
+//!   less than the last few frames lasted, the middle one of five: it is
+//!   learnt slowly, and right after the viewer's quick first frames it was
+//!   a fraction of a slow card's. (Those frames and not the GPU's time,
+//!   which a large window on a small integrated card measured at three
+//!   quarters of them.)
 //!
 //! The Legacy Viewer reads the input, draws and swaps on one thread
 //! (`LLAppViewer::mainLoop`, indra/newview/llappviewer.cpp): only the
@@ -215,6 +220,8 @@ pub(crate) struct Gate {
     /// GPU (ms, smoothed): the pace of the stage that sets it, the GPU,
     /// vsync or a thread.
     period: Option<f32>,
+    /// The last few of those times, as they were (ms).
+    recent: [f32; Gate::RECENT],
     /// Frames left in which the queue left from the gate being off drains
     /// ([`Gate::period_cap`]); 0 once it has.
     draining: u32,
@@ -241,6 +248,10 @@ impl Gate {
     /// drained (a pace that changed as the gate turned) is waited for at
     /// once, as before.
     const DRAIN_FRAMES: u32 = 30;
+    /// The frames whose middle time is the least the pace is taken for as
+    /// the gate turns on: a hitch among them does not count, nor do the two
+    /// quick frames after it, which come while the queue fills again.
+    const RECENT: usize = 5;
 
     pub fn new(always: bool) -> Gate {
         Gate { always, ..Gate::default() }
@@ -283,6 +294,14 @@ impl Gate {
                 self.turning = None;
                 // on: the frames queued meanwhile drain
                 self.draining = if wanted { Self::DRAIN_FRAMES } else { 0 };
+                if wanted {
+                    // (a pace still learnt from quicker frames, the viewer's
+                    // first, ended the waits before the queue had drained,
+                    // and it was waited for at once after DRAIN_FRAMES)
+                    let mut recent = self.recent;
+                    recent.sort_by(f32::total_cmp);
+                    self.period = self.period.map(|p| p.max(recent[Self::RECENT / 2]));
+                }
             }
         }
         self.on
@@ -293,6 +312,8 @@ impl Gate {
     /// as twice the pace at most.)
     pub fn unpaced_period(&mut self, ms: f32) {
         let ms = ms.max(0.0);
+        self.recent.rotate_left(1);
+        self.recent[Self::RECENT - 1] = ms;
         self.period = Some(match self.period {
             Some(p) => p + (ms.min(p.max(1.0) * 2.0) - p) * Self::SMOOTHING,
             None => ms,
@@ -580,6 +601,78 @@ mod tests {
             let drained = input_steps(build, render, gpu, Some(cap));
             assert!(worst(&drained) <= cap + 0.01, "{drained:?}");
             assert!(drained.iter().rev().take(10).all(|s| (s - gpu).abs() < 0.01), "{drained:?}");
+        }
+    }
+
+    /// The steps between the inputs once the gate is on, on a card that takes
+    /// `gpu` ms a frame after a few quick frames (the viewer's first, with
+    /// next to nothing to draw), its time measured as `measured` of that.
+    /// `disturbed`: what the main thread takes more in a frame, and the least
+    /// the frame limiter lets it last. The steps of the frames that take more
+    /// are left out, those of the limited frames are kept.
+    fn steps_after_quick_frames(gpu: f32, measured: f32, disturbed: impl Fn(usize) -> (f32, f32)) -> Vec<f32> {
+        let (build, render) = (3.0, 2.0);
+        let mut gate = Gate::default();
+        let start = Instant::now();
+        let mut p = Pipeline::new(build, render, 1.0);
+        let mut last: Option<(f32, bool)> = None;
+        let mut steps = Vec::new();
+        for i in 0..200 {
+            p.gpu = if i < 8 { 1.0 } else { gpu };
+            match last {
+                Some((input, false)) => gate.unpaced_period(p.now - input),
+                Some((input, true)) if disturbed(i - 1).0 == 0.0 => steps.push(p.now - input),
+                _ => {}
+            }
+            let (more, limit) = disturbed(i);
+            p.build = build + more;
+            let on = gate.update(p.build, render, Some(p.gpu * measured), at(start, p.now));
+            last = Some((p.now, on));
+            let (input, ..) = p.frame(on, gate.period_cap().map(ms));
+            p.now = p.now.max(input + limit);
+        }
+        steps
+    }
+
+    #[test]
+    fn the_queue_of_a_slow_card_drains_after_quick_first_frames() {
+        // a small integrated card, default and high graphics (2026-12-28):
+        // the pace learnt from the quick frames was a fraction of the
+        // card's, each wait ended before it began, and after DRAIN_FRAMES
+        // the whole queue was waited for in one frame. In a large window the
+        // time measured on the card was three quarters of its real pace.
+        for (gpu, measured) in [(36.5, 1.0), (70.0, 1.0), (43.0, 0.74), (63.0, 0.74)] {
+            let steps = steps_after_quick_frames(gpu, measured, |_| (0.0, 0.0));
+            let worst = steps.iter().copied().fold(0.0, f32::max);
+            assert!(worst < 1.5 * gpu, "{worst} on a {gpu} ms card: {steps:?}");
+            // the queue has drained: the card's pace
+            assert!(steps.iter().rev().take(10).all(|s| (s - gpu).abs() < 0.01), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_hitch_or_a_frame_limit_as_the_waits_begin_leaves_the_drain_smooth() {
+        // whichever frame it falls on. After a hitch the next frames come
+        // quickly, as the queue has emptied: they are not the card's pace.
+        for (gpu, measured) in [(36.5, 1.0), (43.0, 0.74), (63.0, 0.74), (70.0, 1.0)] {
+            let smooth = |what: &str, disturbed: &dyn Fn(usize) -> (f32, f32)| {
+                let steps = steps_after_quick_frames(gpu, measured, disturbed);
+                let worst = steps.iter().copied().fold(0.0, f32::max);
+                assert!(!steps.is_empty(), "{what}: no paced step on a {gpu} ms card");
+                // (a limited frame lasts 1.5 times the card's by itself)
+                assert!(worst <= 1.5 * gpu + 0.01, "{what}: {worst} on a {gpu} ms card: {steps:?}");
+            };
+            for frame in 4..60 {
+                for hitch in [gpu, 100.0, 300.0] {
+                    let more = |i| (if i == frame { hitch } else { 0.0 }, 0.0);
+                    smooth(&format!("{hitch} ms more in frame {frame}"), &more);
+                }
+                let limit = 1.5 * gpu;
+                let until = |i| (0.0, if i < frame { limit } else { 0.0 });
+                smooth(&format!("limited until frame {frame}"), &until);
+                let from = |i| (0.0, if i >= frame { limit } else { 0.0 });
+                smooth(&format!("limited from frame {frame}"), &from);
+            }
         }
     }
 
