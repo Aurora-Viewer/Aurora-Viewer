@@ -88,7 +88,9 @@ type Writes = [(&'static CStr, String); 3];
 /// then the zygote's own namespaces and `chroot`), in a child process that
 /// ends at once. The child borrows the viewer's memory, as `posix_spawn`'s
 /// does: a fork would copy the page tables of a viewer of several GB, a slow
-/// frame (67 ms at 4 GB).
+/// frame (67 ms at 4 GB). It shares the viewer's open files too: with a copy
+/// of its own it would close them all as it ends, and closing the file of an
+/// AMD card waits for the frames the card still draws.
 fn try_namespaces() -> bool {
     // SAFETY: getuid and getgid have no precondition.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -103,6 +105,8 @@ fn try_namespaces() -> bool {
     // so `stack` and `writes` outlive it; the child runs on `stack` (it grows
     // down from its end, 16-byte aligned) and calls only async-signal-safe
     // functions; no signal handler runs in it, all being blocked meanwhile.
+    // In the table of open files it shares with the running threads
+    // (CLONE_FILES) it closes only what it opened there itself.
     unsafe {
         let mut all: libc::sigset_t = std::mem::zeroed();
         let mut before: libc::sigset_t = std::mem::zeroed();
@@ -111,7 +115,7 @@ fn try_namespaces() -> bool {
         let child = libc::clone(
             take_steps,
             stack.as_mut_ptr_range().end.cast(),
-            libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD,
+            libc::CLONE_VM | libc::CLONE_VFORK | libc::CLONE_FILES | libc::SIGCHLD,
             (&raw mut writes).cast(),
         );
         libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
@@ -397,6 +401,8 @@ fn without_filter(helpers: &[Helper], before: &[(u32, Instant)], bare: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
 
     const RENDERER: &[u8] = b"/pack/dullahan_host --type=renderer --lang=en\0";
 
@@ -515,6 +521,48 @@ mod tests {
         assert!(!is_setuid_root(&helper.metadata().unwrap()));
         assert_eq!(ready(&dir), namespaces_work(), "a file of ours does not count");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A connection whose other end is closed is over at once, unless the
+    /// check's process holds a copy of that end. In a test process of its
+    /// own: a program another test starts holds copies for a moment too.
+    #[test]
+    fn the_check_takes_no_copy_of_the_open_files() {
+        const ALONE: &str = "AURORA_TEST_SANDBOX_FILES_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "sandbox::tests::the_check_takes_no_copy_of_the_open_files",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            return;
+        }
+        let (mut tried, mut held) = (0, 0);
+        std::thread::scope(|scope| {
+            let checks = scope.spawn(|| {
+                for _ in 0..200 {
+                    try_namespaces();
+                }
+            });
+            while !checks.is_finished() {
+                let (mut reader, writer) = UnixStream::pair().unwrap();
+                reader.set_nonblocking(true).unwrap();
+                drop(writer);
+                tried += 1;
+                held += u32::from(reader.read(&mut [0]).is_err());
+            }
+        });
+        assert_eq!(held, 0, "of {tried}");
     }
 
     #[test]
