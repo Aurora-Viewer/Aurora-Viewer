@@ -52,6 +52,14 @@
 
 // Tonemapping (Khronos PBR Neutral or ACES), optional FXAA, output encoding.
 
+// Default portable precision; `renderer.rs::f16_shader_source` switches these
+// aliases to native `f16` (with `enable f16;`) when `SHADER_F16` is enabled.
+// Tonemapping, sRGB curves, bloom extraction and dithering remain `f32`.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 @group(0) @binding(1) var hdr_sampler: sampler;
 
@@ -208,18 +216,24 @@ fn srgb_to_linear_post(c: vec3<f32>) -> vec3<f32> {
 
 // legacyGamma (postDeferredTonemap.glsl, postDeferredGammaCorrect.glsl,
 // CASF.glsl with LEGACY_GAMMA): 1 - (1 - c)^gamma on the sRGB-encoded
-// color, after linear_to_srgb, with the sky's raw gamma. Our pipeline
-// stays linear until the output, hence the round trip.
+// color, after linear_to_srgb, with the sky's raw gamma.
+fn legacy_gamma_srgb(srgb: vec3<f32>) -> vec3<f32> {
+    if (abs(post.legacy_gamma - 1.0) < 1e-4) {
+        return srgb;
+    }
+    let c = vec3<f32>(1.0) - clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma));
+}
+
 fn legacy_gamma(m: vec3<f32>) -> vec3<f32> {
     if (abs(post.legacy_gamma - 1.0) < 1e-4) {
         return m;
     }
-    let c = vec3<f32>(1.0) - clamp(linear_to_srgb(m), vec3<f32>(0.0), vec3<f32>(1.0));
-    return srgb_to_linear_post(vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma)));
+    return srgb_to_linear_post(legacy_gamma_srgb(linear_to_srgb(m)));
 }
 
-fn luma(c: vec3<f32>) -> f32 {
-    return dot(sqrt(c), vec3<f32>(0.299, 0.587, 0.114));
+fn luma(c: h3) -> h1 {
+    return dot(sqrt(max(c, h3(0.0))), h3(0.299, 0.587, 0.114));
 }
 
 // The part of a scene color the bloom spreads: what goes over the
@@ -311,34 +325,34 @@ fn tap(uv: vec2<f32>) -> vec3<f32> {
 // FXAA (Lottes, "FXAA 2" PC variant) on tonemapped color.
 fn fxaa(uv: vec2<f32>) -> vec3<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
-    let rgb_m = tap(uv);
-    let l_nw = luma(tap(uv + vec2<f32>(-1.0, -1.0) * texel));
-    let l_ne = luma(tap(uv + vec2<f32>(1.0, -1.0) * texel));
-    let l_sw = luma(tap(uv + vec2<f32>(-1.0, 1.0) * texel));
-    let l_se = luma(tap(uv + vec2<f32>(1.0, 1.0) * texel));
+    let rgb_m = h3(tap(uv));
+    let l_nw = luma(h3(tap(uv + vec2<f32>(-1.0, -1.0) * texel)));
+    let l_ne = luma(h3(tap(uv + vec2<f32>(1.0, -1.0) * texel)));
+    let l_sw = luma(h3(tap(uv + vec2<f32>(-1.0, 1.0) * texel)));
+    let l_se = luma(h3(tap(uv + vec2<f32>(1.0, 1.0) * texel)));
     let l_m = luma(rgb_m);
     let l_min = min(l_m, min(min(l_nw, l_ne), min(l_sw, l_se)));
     let l_max = max(l_m, max(max(l_nw, l_ne), max(l_sw, l_se)));
-    if (l_max - l_min < max(0.0312, l_max * 0.125)) {
-        return rgb_m;
+    if (l_max - l_min < max(h1(0.0312), l_max * h1(0.125))) {
+        return vec3<f32>(rgb_m);
     }
-    var dir = vec2<f32>(-((l_nw + l_ne) - (l_sw + l_se)), (l_nw + l_sw) - (l_ne + l_se));
-    let reduce = max((l_nw + l_ne + l_sw + l_se) * (0.25 / 8.0), 1.0 / 128.0);
+    var dir = vec2<f32>(-f32((l_nw + l_ne) - (l_sw + l_se)), f32((l_nw + l_sw) - (l_ne + l_se)));
+    let reduce = max(f32(l_nw + l_ne + l_sw + l_se) * (0.25 / 8.0), 1.0 / 128.0);
     let rcp_min = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
     dir = clamp(dir * rcp_min, vec2<f32>(-8.0), vec2<f32>(8.0)) * texel;
-    let rgb_a = 0.5 * (tap(uv + dir * (1.0 / 3.0 - 0.5)) + tap(uv + dir * (2.0 / 3.0 - 0.5)));
-    let rgb_b = rgb_a * 0.5 + 0.25 * (tap(uv + dir * -0.5) + tap(uv + dir * 0.5));
+    let rgb_a = h1(0.5) * (h3(tap(uv + dir * (1.0 / 3.0 - 0.5))) + h3(tap(uv + dir * (2.0 / 3.0 - 0.5))));
+    let rgb_b = rgb_a * h1(0.5) + h1(0.25) * (h3(tap(uv + dir * -0.5)) + h3(tap(uv + dir * 0.5)));
     let l_b = luma(rgb_b);
     if (l_b < l_min || l_b > l_max) {
-        return rgb_a;
+        return vec3<f32>(rgb_a);
     }
-    return rgb_b;
+    return vec3<f32>(rgb_b);
 }
 
 // AMD FidelityFX CAS, no-scaling path with the diagonals (CASF.glsl, as
 // Firestorm's RenderCASSharpness), in display (sRGB) space.
-fn cas_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
-    return linear_to_srgb(tap_linear(uv + o * texel));
+fn cas_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> h3 {
+    return h3(linear_to_srgb(tap_linear(uv + o * texel)));
 }
 
 // A photo drawn at twice its size is reduced afterwards, each of its pixels
@@ -365,13 +379,13 @@ fn cas(uv: vec2<f32>) -> vec3<f32> {
     let mx2 = max(mx, max(max(a, c), max(g, i)));
     mx = mx + mx2;
     // smooth minimum distance to the signal limit divided by the maximum
-    var amp = clamp(min(mn, vec3<f32>(2.0) - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0));
+    var amp = clamp(min(mn, h3(2.0) - mx) / max(mx, h3(1e-4)), h3(0.0), h3(1.0));
     amp = sqrt(amp);
     // CasSetup: peak = -1 / lerp(8, 5, sharpness)
-    let peak = -1.0 / mix(8.0, 5.0, clamp(post.sharpen, 0.0, 1.0));
+    let peak = h1(-1.0 / mix(8.0, 5.0, clamp(post.sharpen, 0.0, 1.0)));
     let w = amp * peak;
-    let rcp_w = 1.0 / (vec3<f32>(1.0) + 4.0 * w);
-    return clamp((b * w + d * w + f * w + h * w + e) * rcp_w, vec3<f32>(0.0), vec3<f32>(1.0));
+    let rcp_w = h1(1.0) / (h3(1.0) + h1(4.0) * w);
+    return vec3<f32>(clamp((b * w + d * w + f * w + h * w + e) * rcp_w, h3(0.0), h3(1.0)));
 }
 
 // Interleaved gradient noise (Jimenez 2014), 0 to 1, the same at a pixel on
@@ -428,14 +442,14 @@ fn fs_glow_extract(in: Out) -> @location(0) vec4<f32> {
     let part = post.photo_part;
     let uv = (in.uv - part.xy) / part.zw;
     let foot = vec2<f32>(1.0 / 512.0) / part.zw;
-    var acc = vec4<f32>(0.0);
+    var acc = h4(0.0);
     for (var i = 0; i < 4; i++) {
         let o = vec2<f32>(f32(i & 1) - 0.5, f32(i >> 1u) - 0.5) * 0.5 * foot;
         let c = textureSampleLevel(hdr, hdr_sampler, uv + o, 0.0);
-        let a = clamp(c.a, 0.0, 1.0);
-        acc += vec4<f32>(linear_to_srgb(legacy_gamma(tonemap(c.rgb))) * a, a * a);
+        let a = h1(clamp(c.a, 0.0, 1.0));
+        acc += h4(h3(legacy_gamma_srgb(linear_to_srgb(tonemap(c.rgb)))) * a, a * a);
     }
-    return acc * 0.25;
+    return vec4<f32>(acc * h1(0.25));
 }
 
 fn bloom_box(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
@@ -446,30 +460,39 @@ fn bloom_box(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> vec4<f32
     return vec4<f32>(m * w, w);
 }
 
+fn bloom_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
+    // an infinite pixel held at the largest value of the format, a NaN
+    // (also what filtering gives next to an infinite one) as black: the
+    // bloom chain would spread either over the whole image (#1380)
+    let s = textureSampleLevel(hdr, hdr_sampler, uv + o * texel, 0.0).rgb;
+    return bloom_extract(select(min(s, vec3<f32>(65504.0)), vec3<f32>(0.0), s != s));
+}
+
 // First bloom level (half resolution): the light over the threshold,
 // downsampled with the 13 taps of bloom.wgsl and the Karis average.
+// Written as plain locals (matching bloom.wgsl): dynamically indexing a
+// 13-element var array spills to thread-private memory on Apple GPUs.
 @fragment
 fn fs_bloom_prefilter(in: Out) -> @location(0) vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
-    var t: array<vec3<f32>, 13>;
-    let offs = array<vec2<f32>, 13>(
-        vec2<f32>(-2.0, -2.0), vec2<f32>(0.0, -2.0), vec2<f32>(2.0, -2.0),
-        vec2<f32>(-2.0, 0.0), vec2<f32>(0.0, 0.0), vec2<f32>(2.0, 0.0),
-        vec2<f32>(-2.0, 2.0), vec2<f32>(0.0, 2.0), vec2<f32>(2.0, 2.0),
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0),
-    );
-    for (var i = 0; i < 13; i++) {
-        // an infinite pixel held at the largest value of the format, a NaN
-        // (also what filtering gives next to an infinite one) as black: the
-        // bloom chain would spread either over the whole image (#1380)
-        let s = textureSampleLevel(hdr, hdr_sampler, in.uv + offs[i] * texel, 0.0).rgb;
-        t[i] = bloom_extract(select(min(s, vec3<f32>(65504.0)), vec3<f32>(0.0), s != s));
-    }
-    var acc = bloom_box(t[9], t[10], t[11], t[12]) * 0.5;
-    acc += bloom_box(t[0], t[1], t[3], t[4]) * 0.125;
-    acc += bloom_box(t[1], t[2], t[4], t[5]) * 0.125;
-    acc += bloom_box(t[3], t[4], t[6], t[7]) * 0.125;
-    acc += bloom_box(t[4], t[5], t[7], t[8]) * 0.125;
+    let t0 = bloom_tap(in.uv, vec2<f32>(-2.0, -2.0), texel);
+    let t1 = bloom_tap(in.uv, vec2<f32>(0.0, -2.0), texel);
+    let t2 = bloom_tap(in.uv, vec2<f32>(2.0, -2.0), texel);
+    let t3 = bloom_tap(in.uv, vec2<f32>(-2.0, 0.0), texel);
+    let t4 = bloom_tap(in.uv, vec2<f32>(0.0, 0.0), texel);
+    let t5 = bloom_tap(in.uv, vec2<f32>(2.0, 0.0), texel);
+    let t6 = bloom_tap(in.uv, vec2<f32>(-2.0, 2.0), texel);
+    let t7 = bloom_tap(in.uv, vec2<f32>(0.0, 2.0), texel);
+    let t8 = bloom_tap(in.uv, vec2<f32>(2.0, 2.0), texel);
+    let t9 = bloom_tap(in.uv, vec2<f32>(-1.0, -1.0), texel);
+    let t10 = bloom_tap(in.uv, vec2<f32>(1.0, -1.0), texel);
+    let t11 = bloom_tap(in.uv, vec2<f32>(-1.0, 1.0), texel);
+    let t12 = bloom_tap(in.uv, vec2<f32>(1.0, 1.0), texel);
+    var acc = bloom_box(t9, t10, t11, t12) * 0.5;
+    acc += bloom_box(t0, t1, t3, t4) * 0.125;
+    acc += bloom_box(t1, t2, t4, t5) * 0.125;
+    acc += bloom_box(t3, t4, t6, t7) * 0.125;
+    acc += bloom_box(t4, t5, t7, t8) * 0.125;
     return vec4<f32>(acc.rgb / max(acc.a, 1e-5), 1.0);
 }
 
@@ -502,27 +525,45 @@ fn fs_post(screen: Out) -> @location(0) vec4<f32> {
     var in = screen;
     let wave = rippled(in.uv);
     in.uv = wave.xy;
+    // Track whether `m` is currently display-encoded (sRGB) or linear so that
+    // CAS, legacy_gamma, glow combine, and dithering share one sRGB stage
+    // without redundant srgb <-> linear pow() round trips at full output res.
     var m: vec3<f32>;
+    var in_srgb = false;
     if (post.fxaa > 0.5) {
         m = fxaa(in.uv);
     } else if (post.sharpen > 0.001) {
         // CASF.glsl: sharpening, then linear_to_srgb and legacyGamma
-        m = legacy_gamma(srgb_to_linear_post(cas(in.uv)));
+        m = legacy_gamma_srgb(cas(in.uv));
+        in_srgb = true;
     } else {
-        m = tap(in.uv);
+        m = tap_linear(in.uv);
+        if (abs(post.legacy_gamma - 1.0) >= 1e-4) {
+            m = legacy_gamma_srgb(linear_to_srgb(m));
+            in_srgb = true;
+        }
     }
     if (post.glow > 0.5) {
         // glowcombineF.glsl: added in display space, then clamped by the 8-bit target
+        if (!in_srgb) {
+            m = linear_to_srgb(m);
+            in_srgb = true;
+        }
         let g = textureSampleLevel(glow_tex, hdr_sampler, post.photo_part.xy + in.uv * post.photo_part.zw, 0.0).rgb;
-        m = srgb_to_linear_post(min(linear_to_srgb(m) + g, vec3<f32>(1.0)));
+        m = min(m + g, vec3<f32>(1.0));
     }
-    // (the light it carries, barely there)
-    m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
-    if (post.debug_glow > 0.5) {
-        // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
-        let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;
-        let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
-        m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
+    if (wave.z != 0.0 || post.debug_glow > 0.5 || post.cutout > 0.5) {
+        if (in_srgb) {
+            m = srgb_to_linear_post(m);
+            in_srgb = false;
+        }
+        m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
+        if (post.debug_glow > 0.5) {
+            // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
+            let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;
+            let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
+            m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
+        }
     }
     var alpha = 1.0;
     if (post.cutout > 2.5) {
@@ -540,15 +581,21 @@ fn fs_post(screen: Out) -> @location(0) vec4<f32> {
     }
     // (the debug view is read by its numbers: no noise on it)
     let steps = select(post.dither, 0.0, post.debug_glow > 0.5);
+    if (steps > 0.0) {
+        if (!in_srgb) {
+            m = linear_to_srgb(m);
+            in_srgb = true;
+        }
+        m = dithered(m, in.clip.xy);
+    }
     if (post.output_srgb < 0.5) {
         // target is not an sRGB format: encode manually
-        m = linear_to_srgb(m);
-        if (steps > 0.0) {
-            m = dithered(m, in.clip.xy);
+        if (!in_srgb) {
+            m = linear_to_srgb(m);
         }
-    } else if (steps > 0.0) {
-        // (the target encodes: its steps are the encoded color's)
-        m = srgb_to_linear_post(dithered(linear_to_srgb(m), in.clip.xy));
+    } else if (in_srgb) {
+        // target encodes in hardware: convert back to linear once
+        m = srgb_to_linear_post(m);
     }
     return vec4<f32>(m, alpha);
 }
@@ -610,14 +657,14 @@ fn fs_shafts_mask(in: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_shafts_blur(in: Out) -> @location(0) vec4<f32> {
     let offset = in.uv - shafts.sun.xy;
-    var sum = vec3<f32>(0.0);
+    var sum = h3(0.0);
     for (var i = 0u; i < SHAFT_TAPS; i++) {
         let uv = shafts.sun.xy + offset * exp(-shafts.sun.w * f32(i) / f32(SHAFT_TAPS));
         let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-        let s = textureSampleLevel(shafts_src, hdr_sampler, uv, 0.0).rgb;
-        sum += select(vec3<f32>(0.0), s, inside);
+        let s = h3(textureSampleLevel(shafts_src, hdr_sampler, uv, 0.0).rgb);
+        sum += select(h3(0.0), s, inside);
     }
-    return vec4<f32>(sum / f32(SHAFT_TAPS), 1.0);
+    return vec4<f32>(vec3<f32>(sum / h1(f32(SHAFT_TAPS))), 1.0);
 }
 
 // The image with the shafts added (back in scene units), its alpha (the

@@ -472,6 +472,20 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
     }
 }
 
+const F32_ALIASES: &str = "alias h1 = f32;\nalias h2 = vec2<f32>;\nalias h3 = vec3<f32>;\nalias h4 = vec4<f32>;";
+const F16_ALIASES: &str = "alias h1 = f16;\nalias h2 = vec2<f16>;\nalias h3 = vec3<f16>;\nalias h4 = vec4<f16>;";
+
+/// Switches a shader's portable `h1..h4` `f32` aliases to native `f16` when
+/// `f16` is true (`wgpu::Features::SHADER_F16`).
+pub(crate) fn f16_shader_source(raw: &'static str, f16: bool) -> std::borrow::Cow<'static, str> {
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(normalized.contains(F32_ALIASES), "shader missing f16 alias block");
+    std::borrow::Cow::Owned(format!("enable f16;\n{}", normalized.replacen(F32_ALIASES, F16_ALIASES, 1)))
+}
+
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
 
@@ -621,7 +635,10 @@ impl Smaa {
         let blend = make_pipeline(device, &module, &pl, desc("smaa blend", "vs_smaa", "fs_smaa_blend", surface_format));
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post ldr"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(
+                include_str!("shaders/post.wgsl"),
+                device.features().contains(wgpu::Features::SHADER_F16),
+            )),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post ldr"),
@@ -956,9 +973,10 @@ impl Glow {
             polygon_line: false,
             unclipped_depth: false,
         };
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow extract"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glow extract"),
@@ -968,7 +986,7 @@ impl Glow {
         let extract = make_pipeline(device, &post_module, &post_pl, desc("glow extract", "vs_post", "fs_glow_extract"));
         let blur_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow blur"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glow.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/glow.wgsl"), f16)),
         });
         let blur_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glow blur"),
@@ -11967,7 +11985,10 @@ impl Backend {
         );
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(
+                include_str!("shaders/post.wgsl"),
+                device.features().contains(wgpu::Features::SHADER_F16),
+            )),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post"),
@@ -31819,6 +31840,44 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // one of them the bright half's)
         let fresh = resolve(&current, true);
         assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
+    }
+
+    #[test]
+    fn post_and_glow_f32_and_f16_shaders_validate_and_emit_msl() {
+        for (name, raw, check_ep) in [
+            ("glow", include_str!("shaders/glow.wgsl"), "fs_glow_blur"),
+            ("post", include_str!("shaders/post.wgsl"), "fs_post"),
+        ] {
+            for (f16, caps) in [
+                (false, naga::valid::Capabilities::empty()),
+                (true, naga::valid::Capabilities::SHADER_FLOAT16),
+            ] {
+                let src = f16_shader_source(raw, f16);
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{name} (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+                let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+                let info = validator
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{name} (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+                let options = naga::back::msl::Options {
+                    lang_version: (2, 4),
+                    ..Default::default()
+                };
+                let mut saw_half = false;
+                for ep in &module.entry_points {
+                    let pipeline = naga::back::msl::PipelineOptions {
+                        entry_point: Some((ep.stage, ep.name.clone())),
+                        ..Default::default()
+                    };
+                    let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                        .unwrap_or_else(|e| panic!("{name} (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                    if ep.name == check_ep {
+                        saw_half = msl.contains("half");
+                    }
+                }
+                assert_eq!(saw_half, f16, "{name} (f16={f16}) half usage mismatch in {check_ep}");
+            }
+        }
     }
 
     #[test]

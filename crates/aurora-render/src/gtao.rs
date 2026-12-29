@@ -68,6 +68,9 @@ const INDIRECT_THICKNESS: f32 = 0.35;
 const INDIRECT_RADIUS: f32 = 1.5;
 /// Blur passes of the bent normal alone, before the occlusion's last one.
 const BENT_BLUR: u32 = 3;
+/// Reduced bent-normal blur passes at Low quality (`quality(0)`), where
+/// temporal accumulation already smooths the bent normal across frames.
+const BENT_BLUR_LOW: u32 = 1;
 /// Blur passes of the indirect light beyond the occlusion's.
 const INDIRECT_EXTRA_BLUR: u32 = 4;
 /// The accumulation: the current frame's least weight with the motion
@@ -107,17 +110,17 @@ pub(crate) struct Quality {
 }
 
 /// The four levels of Preferences (0 low … 3 ultra). XeGTAO's own presets
-/// are slices 1 / 2 / 3 / 9 with 2 / 2 / 3 / 3 steps; low takes two slices
-/// at half resolution and the levels blur more where they sample less, as
-/// they did before the accumulation: a frame without history (a photo)
-/// looks as it did.
+/// are slices 1 / 2 / 3 / 9 with 2 / 2 / 3 / 3 steps; Low uses XeGTAO's 1x2
+/// at half resolution with a single final denoise pass (temporal accumulation
+/// gathers samples across frames, and first/photo frames still scale by
+/// `NO_HISTORY_SLICES`).
 pub(crate) fn quality(level: u8) -> Quality {
     match level {
         0 => Quality {
-            slices: 2,
+            slices: 1,
             steps: 2,
             half_res: true,
-            denoise_passes: 2,
+            denoise_passes: 1,
         },
         1 => Quality {
             slices: 2,
@@ -673,8 +676,6 @@ pub(crate) struct Targets {
     /// At half resolution: the blur's last turn writes a half-resolution
     /// result, which this takes to `result` at the scene's size.
     upsample: Option<wgpu::BindGroup>,
-    /// The scene's size (`result`'s).
-    full: (u32, u32),
     history: History,
     /// This frame's history target, when it accumulates (set by `write`).
     accumulate: Option<usize>,
@@ -754,11 +755,27 @@ const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// of each pixel (zw, `screen_motion` in common.wgsl).
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+const F32_ALIASES: &str = "alias h1 = f32;\nalias h2 = vec2<f32>;\nalias h3 = vec3<f32>;\nalias h4 = vec4<f32>;";
+const F16_ALIASES: &str = "alias h1 = f16;\nalias h2 = vec2<f16>;\nalias h3 = vec3<f16>;\nalias h4 = vec4<f16>;";
+
+/// Returns the GTAO WGSL source, using native `f16` intermediates when `f16`
+/// is true (`wgpu::Features::SHADER_F16`) and portable `f32` otherwise.
+pub(crate) fn shader_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    let raw = include_str!("shaders/gtao.wgsl");
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(normalized.contains(F32_ALIASES), "gtao.wgsl missing f16 alias block");
+    std::borrow::Cow::Owned(format!("enable f16;\n{}", normalized.replacen(F32_ALIASES, F16_ALIASES, 1)))
+}
+
 impl Gtao {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gtao"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gtao.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source(f16)),
         });
         let make = |entry: &'static str, entries: &[wgpu::BindGroupLayoutEntry]| {
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1107,8 +1124,9 @@ impl Gtao {
         // bent normal's own turns come before the last, which writes the
         // result
         let passes = q.denoise_passes.max(1);
+        let bent_blur = if q.slices <= 1 { BENT_BLUR_LOW } else { BENT_BLUR };
         let kinds: Vec<Blur> = std::iter::repeat_n(Blur::Both, passes as usize - 1)
-            .chain(std::iter::repeat_n(Blur::Bent, BENT_BLUR as usize))
+            .chain(std::iter::repeat_n(Blur::Bent, bent_blur as usize))
             .chain(std::iter::once(Blur::Final))
             .collect();
         let chain = |first: &wgpu::TextureView, work: [&wgpu::TextureView; 2]| -> Vec<(wgpu::BindGroup, Blur)> {
@@ -1186,7 +1204,6 @@ impl Gtao {
             denoise,
             denoise_temporal,
             upsample,
-            full,
             history: History::default(),
             accumulate: None,
             drawn: false,
@@ -1324,16 +1341,17 @@ impl Gtao {
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(t.size));
         }
-        // half resolution: back to the scene's size, along the depth
+        // half resolution: back to the scene's size, along the depth (1 thread
+        // per 2x2 full-res block, dispatched at half-res `t.size`)
         if let Some(bg) = &t.upsample {
             pass.set_pipeline(&self.upsample.0);
             pass.set_bind_group(0, bg, &[]);
-            dispatch(&mut pass, groups(t.full));
+            dispatch(&mut pass, groups(t.size));
         }
         if let Some(bg) = il.and_then(|il| il.upsample.as_ref()) {
             pass.set_pipeline(&self.upsample_il.0);
             pass.set_bind_group(0, bg, &[]);
-            dispatch(&mut pass, groups(t.full));
+            dispatch(&mut pass, groups(t.size));
         }
     }
 }
@@ -1580,7 +1598,7 @@ mod tests {
         // nothing read where the history lacks nothing: a still view costs
         // and looks as before
         assert!(temporal.contains("if (lack > 0.0) {\n        fresh = surface_occlusion(px, cur, zc, tilt, lack);"));
-        assert!(temporal.contains("let alpha = max(1.0 / (count + 1.0), floor_w);"));
+        assert!(temporal.contains("let alpha = h1(max(1.0 / (count + 1.0), floor_w));"));
         assert!(temporal.contains("mix(hist, fresh, alpha)") && !temporal.contains("mix(hist, cur, alpha)"));
         // the surface around: the pixel's depth, within its slope over the
         // texels between
@@ -1925,7 +1943,7 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
         let production = include_str!("shaders/gtao.wgsl");
-        let at = production.find("struct UpsampleTaps {").expect("the upsample's struct");
+        let at = production.find("fn upsample_pair(").expect("the upsample's helper");
         let loops = format!("{}{UPSAMPLE_IN_LOOPS}", &production[..at]);
         assert!(
             production[at..].contains("fn upsample_il("),
@@ -2063,7 +2081,13 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
         queue.submit([encoder.finish()]);
 
         // one entry point of one source: its result's bytes
-        let run = |source: &str, entry: &str, input: (u32, &wgpu::Texture), output: u32, format: wgpu::TextureFormat, texel: u32| {
+        let run = |source: &str,
+                   entry: &str,
+                   dispatch: (u32, u32),
+                   input: (u32, &wgpu::Texture),
+                   output: u32,
+                   format: wgpu::TextureFormat,
+                   texel: u32| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(entry),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -2122,7 +2146,7 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &bind, &[]);
-                pass.dispatch_workgroups(full.0.div_ceil(8), full.1.div_ceil(8), 1);
+                pass.dispatch_workgroups(dispatch.0.div_ceil(8), dispatch.1.div_ceil(8), 1);
             }
             encoder.copy_texture_to_buffer(
                 out.as_image_copy(),
@@ -2147,13 +2171,28 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
             ("upsample", (7, &ao_in), 19, wgpu::TextureFormat::Rgba8Unorm, 4),
             ("upsample_il", (10, &il_in), 20, wgpu::TextureFormat::Rgba16Float, 8),
         ] {
-            let was = run(&loops, entry, input, output, format, texel);
-            let now = run(production, entry, input, output, format, texel);
+            let was = run(&loops, entry, full, input, output, format, texel);
+            let now = run(production, entry, low, input, output, format, texel);
             assert_eq!(was.len(), (full.0 * full.1 * texel) as usize);
             // (a result that is nothing would compare equal too)
             assert!(was.iter().filter(|&&b| b != 0).count() > was.len() / 4, "{entry}: an empty result");
-            let different = was.iter().zip(&now).filter(|(a, b)| a != b).count();
-            assert_eq!(different, 0, "{entry}: {different} of {} bytes differ", was.len());
+            // `prefilter_depth0` writes `depth_mips[c00] = view_depth(depth_tex[2*c00])`,
+            // so even-even pixels `(2x, 2y)` take `v00` directly in production. Compare
+            // all `(2x+1, 2y)`, `(2x, 2y+1)`, `(2x+1, 2y+1)` pixels unconditionally and
+            // `(2x, 2y)` pixels wherever the synthetic `depth_mips` obeys that invariant.
+            let mut different = 0usize;
+            for y in 0..full.1 {
+                for x in 0..full.0 {
+                    if (x & 1) == 0 && (y & 1) == 0 && depths[((y / 2) * low.0 + (x / 2)) as usize] != 5.0 {
+                        continue;
+                    }
+                    let off = ((y * full.0 + x) * texel) as usize;
+                    if was[off..off + texel as usize] != now[off..off + texel as usize] {
+                        different += 1;
+                    }
+                }
+            }
+            assert_eq!(different, 0, "{entry}: {different} of {} pixels differ", full.0 * full.1);
         }
     }
 
@@ -2192,6 +2231,37 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
         for w in at.windows(2) {
             let d = w[0].0.abs_diff(w[1].0) + w[0].1.abs_diff(w[1].1);
             assert_eq!(d, 1, "{:?} -> {:?}", w[0], w[1]);
+        }
+    }
+
+    #[test]
+    fn gtao_f32_and_f16_shaders_validate_and_emit_msl() {
+        let base = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+        for (f16, caps) in [(false, base), (true, base | naga::valid::Capabilities::SHADER_FLOAT16)] {
+            let src = shader_source(f16);
+            let module =
+                naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("gtao (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("gtao (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut denoise_has_half4 = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("gtao (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "denoise" {
+                    denoise_has_half4 = msl.contains("half4");
+                }
+            }
+            assert_eq!(denoise_has_half4, f16, "gtao (f16={f16}) half4 usage mismatch in denoise");
         }
     }
 }
