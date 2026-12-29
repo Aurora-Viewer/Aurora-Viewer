@@ -154,6 +154,11 @@ impl DestinationsUi {
         open && self.web.focused && self.web.running()
     }
 
+    /// The window's page, for its volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        std::iter::once(&mut self.web)
+    }
+
     pub fn focused_web(&mut self, open: bool) -> Option<&mut WebView> {
         (self.web_has_focus(open) && self.web.running()).then_some(&mut self.web)
     }

@@ -91,12 +91,29 @@ struct PostParams {
     photo_part: vec4<f32>,
     // the key color of a cut-out live view (FrameParams::cutout_key), linear
     cutout_key: vec4<f32>,
+    // the wave in the air around who a gift reaches (gift_light.rs `ripple`):
+    // its middle (uv), how far it is and how wide (heights of the image)
+    ripple: vec4<f32>,
+    // how much it bends the view (heights; 0: no wave), the image's width
+    // over its height, seconds since it left, what is left of it (0 to 1)
+    ripple_look: vec4<f32>,
+    // x: the pixels between the sharpening's taps, 1, or as many as a photo
+    // is drawn times its size before it is reduced (FrameParams::photo_reduced)
+    sharpen_step: vec4<f32>,
+    // the local exposure (`local_gain`): x 1 while on, y its strength, z the
+    // strength of what it gives the shadows back
+    local_exposure: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> post: PostParams;
 // Blurred glow (512x512, display space), see glow.wgsl.
 @group(0) @binding(3) var glow_tex: texture_2d<f32>;
 // The bloom levels added up (half resolution, scene units), see bloom.wgsl.
 @group(1) @binding(0) var bloom_tex: texture_2d<f32>;
+// The local exposure's grid (sum, count) and its wide blur (the tiles' level,
+// the frame's, the stops the exposure took, the level of white), see
+// local_exposure.wgsl.
+@group(1) @binding(1) var le_grid: texture_3d<f32>;
+@group(1) @binding(2) var le_wide: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -216,6 +233,39 @@ fn bloom_extract(c: vec3<f32>) -> vec3<f32> {
     return lit * (max(soft, b - post.bloom_threshold) / max(b, 1e-5));
 }
 
+// The range of brightness of the grid (log2), as local_exposure.wgsl's.
+const LE_LOW: f32 = -10.0;
+const LE_HIGH: f32 = 6.0;
+// How much of a part's own level counts, against that of what is around it.
+const LE_NEAR: f32 = 0.4;
+// The stops under and over the frame's level left as they are, and how much
+// of the rest is lifted and cut, a stop at most.
+const LE_SHADOW_BAND: f32 = 1.5;
+const LE_SHADOW: f32 = 0.45;
+const LE_BRIGHT_BAND: f32 = 1.5;
+const LE_BRIGHT: f32 = 0.4;
+const LE_MOST: f32 = 1.0;
+
+// What the local exposure multiplies the scene color `c` at `uv` by.
+// Aurora's own (local_exposure.rs). The lift stays under what the automatic
+// exposure took from the view (`w.b`): a dim room seen alone, at its highest
+// exposure already, is not lifted, and its walls keep one brightness as a
+// bright doorway comes into view.
+fn local_gain(uv: vec2<f32>, c: vec3<f32>) -> f32 {
+    if (post.local_exposure.x < 0.5) {
+        return 1.0;
+    }
+    let whole = post.photo_part.xy + uv * post.photo_part.zw;
+    let w = textureSampleLevel(le_wide, hdr_sampler, whole, 0.0);
+    let l = clamp(log2(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9)), LE_LOW, w.a);
+    let g = textureSampleLevel(le_grid, hdr_sampler, vec3<f32>(whole, (l - LE_LOW) / (LE_HIGH - LE_LOW)), 0.0);
+    let near = select(w.r, g.r / max(g.g, 1e-6), g.g > 1e-3);
+    let d = mix(w.r, near, LE_NEAR) - w.g;
+    let lift = min(LE_SHADOW * max(-d - LE_SHADOW_BAND, 0.0), w.b) * post.local_exposure.z;
+    let cut = LE_BRIGHT * max(d - LE_BRIGHT_BAND, 0.0);
+    return exp2(clamp((lift - cut) * post.local_exposure.y, -LE_MOST, LE_MOST));
+}
+
 // The scene color with the bloom: the share `bloom` of the light over the
 // threshold leaves the pixel and comes back spread by the levels (brighter
 // by bloom.rs GAIN, folded into bloom_norm): bright spots keep their
@@ -226,7 +276,12 @@ fn scene(uv: vec2<f32>) -> vec3<f32> {
     var lit = c;
     if (post.bloom > 0.0) {
         let spread = textureSampleLevel(bloom_tex, hdr_sampler, uv, 0.0).rgb * post.bloom_norm;
-        lit = c + post.bloom * (spread - bloom_extract(c));
+        let leaves = bloom_extract(c);
+        lit = c + post.bloom * (spread - leaves);
+        // (the bloom that comes back is the bright parts', at their level)
+        lit += (local_gain(uv, c) - 1.0) * (c - post.bloom * leaves);
+    } else {
+        lit = c * local_gain(uv, c);
     }
     if (post.cutout > 0.5) {
         // drawn over black: premultiplied by the coverage, tone mapped as
@@ -286,8 +341,13 @@ fn cas_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
     return linear_to_srgb(tap_linear(uv + o * texel));
 }
 
+// A photo drawn at twice its size is reduced afterwards, each of its pixels
+// the mean of four: the taps are then two pixels apart, on the neighbours of
+// the reduced photo. The mean of what this gives is the sharpening of the
+// mean. One pixel apart, it sharpened what the reduction then averaged away,
+// and the photo came out softer than its viewfinder.
 fn cas(uv: vec2<f32>) -> vec3<f32> {
-    let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
+    let texel = max(post.sharpen_step.x, 1.0) / vec2<f32>(textureDimensions(hdr));
     let a = cas_tap(uv, vec2<f32>(-1.0, -1.0), texel);
     let b = cas_tap(uv, vec2<f32>(0.0, -1.0), texel);
     let c = cas_tap(uv, vec2<f32>(1.0, -1.0), texel);
@@ -413,8 +473,35 @@ fn fs_bloom_prefilter(in: Out) -> @location(0) vec4<f32> {
     return vec4<f32>(acc.rgb / max(acc.a, 1e-5), 1.0);
 }
 
+// Where the view is read for the place `uv`, and how much of the wave's
+// crest is there: a soft swell of the air, uneven all around, that leaves a
+// little haze behind it.
+fn rippled(uv: vec2<f32>) -> vec3<f32> {
+    let look = post.ripple_look;
+    if (look.x <= 0.0) {
+        return vec3<f32>(uv, 0.0);
+    }
+    let from_middle = (uv - post.ripple.xy) * vec2<f32>(look.y, 1.0);
+    let far = max(length(from_middle), 1e-4);
+    let way = from_middle / far;
+    let uneven = sin(way.x * 3.1 + way.y * 2.3 + look.z * 1.9) * 0.55
+        + sin(way.x * 5.7 - way.y * 4.9 - look.z * 2.7 + 1.0) * 0.3;
+    let wide = post.ripple.w;
+    let x = (far - post.ripple.z - uneven * wide * 0.45) / wide;
+    let crest = exp(-x * x);
+    // the haze: the air it went through, still moving
+    let inside = (1.0 - smoothstep(-1.6, 0.2, x)) * 0.16;
+    let q = from_middle * (2.6 / wide);
+    let haze = vec2<f32>(sin(q.y * 2.1 + look.z * 5.0 + sin(q.x * 1.3)), cos(q.x * 1.9 - look.z * 4.3 + sin(q.y * 1.6)));
+    let bend = (way * (x * crest * 2.3 * (0.8 + 0.3 * uneven)) + haze * inside) * look.x;
+    return vec3<f32>(clamp(uv - bend / vec2<f32>(look.y, 1.0), vec2<f32>(0.0), vec2<f32>(1.0)), crest * look.w);
+}
+
 @fragment
-fn fs_post(in: Out) -> @location(0) vec4<f32> {
+fn fs_post(screen: Out) -> @location(0) vec4<f32> {
+    var in = screen;
+    let wave = rippled(in.uv);
+    in.uv = wave.xy;
     var m: vec3<f32>;
     if (post.fxaa > 0.5) {
         m = fxaa(in.uv);
@@ -429,6 +516,8 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         let g = textureSampleLevel(glow_tex, hdr_sampler, post.photo_part.xy + in.uv * post.photo_part.zw, 0.0).rgb;
         m = srgb_to_linear_post(min(linear_to_srgb(m) + g, vec3<f32>(1.0)));
     }
+    // (the light it carries, barely there)
+    m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
     if (post.debug_glow > 0.5) {
         // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
         let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;

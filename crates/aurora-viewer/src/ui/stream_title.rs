@@ -202,6 +202,7 @@ impl StreamTitleUi {
                 }
                 if menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
                     *open = false;
+                    widgets::closed_by_user(ui.ctx(), WINDOW);
                 }
             });
         });
@@ -463,5 +464,50 @@ mod tests {
                 ui.show(ctx, p, titles, audio, &mut true, &mut false);
             },
         );
+    }
+
+    /// "Close" in the text's menu closes the stream title, which was a window
+    /// outside before it was a text: it opens inside the next time.
+    #[test]
+    fn closed_from_the_text_s_menu_it_opens_inside_the_next_time() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let ctx = frames.ctx.clone();
+        let id = egui::Id::unique(WINDOW);
+        crate::outside::want(&ctx, id, true);
+        let mut ui = StreamTitleUi::default();
+        let (mut open, mut history) = (true, false);
+        let mut draw = |frames: &mut Frames, events, open: &mut bool| {
+            frames.run(events, |root| {
+                ui.text_only(root.ctx(), &p, "Aurora", true, 0.0, open, &mut history);
+            })
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = draw(&mut frames, Vec::new(), &mut open);
+        }
+        let mut click = |frames: &mut Frames, texts: &[crate::ui::widgets::elide_tests::Text], source: &str, button, open: &mut bool| {
+            let pos = painted(texts, source).rect.center();
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                draw(frames, vec![egui::Event::PointerMoved(pos), event], open);
+            }
+            draw(frames, Vec::new(), open);
+            draw(frames, Vec::new(), open)
+        };
+        let texts = click(&mut frames, &texts, "Aurora", egui::PointerButton::Secondary, &mut open);
+        assert!(open && crate::outside::wanted(&ctx, id));
+        let close = aurora_i18n::tr!("common-close");
+        click(&mut frames, &texts, close, egui::PointerButton::Primary, &mut open);
+        assert!(!open);
+        assert!(!crate::outside::wanted(&ctx, id));
     }
 }

@@ -35,19 +35,23 @@ pub enum Mode {
     Still,
     Off,
     Classic,
+    Rock,
 }
 
 pub fn mode() -> Option<Mode> {
     static MODE: std::sync::OnceLock<Option<Mode>> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| {
-        let value = std::env::var("AURORA_DEMO_PHYSICS").ok()?;
-        Some(match value.trim() {
-            "still" => Mode::Still,
-            "off" => Mode::Off,
-            "classic" => Mode::Classic,
-            _ => Mode::Hop,
-        })
-    })
+    *MODE.get_or_init(|| Some(mode_of(&std::env::var("AURORA_DEMO_PHYSICS").ok()?)))
+}
+
+/// `AURORA_DEMO_PHYSICS`'s value.
+fn mode_of(value: &str) -> Mode {
+    match value.trim() {
+        "still" => Mode::Still,
+        "off" => Mode::Off,
+        "classic" => Mode::Classic,
+        "rock" => Mode::Rock,
+        _ => Mode::Hop,
+    }
 }
 
 /// The avatars of the scenario, by local id.
@@ -95,9 +99,17 @@ pub const LAYER: [(i32, f32); 33] = [
 /// Two hops in two seconds, the pelvis rising 9 cm and landing at once,
 /// while the chest rolls one way then the other; the body turned a quarter
 /// turn, its side to the camera behind the avatar. `Still`: the same turn
-/// only.
+/// only. `Rock`: the same turn, then the body rolls 20 degrees to each side
+/// and back in two seconds, without the hops: faces that turn on their own,
+/// for the histories of the traced light.
 pub fn animation(mode: Mode) -> Animation {
-    let amplitude = if mode == Mode::Still { 0.0 } else { 1.0 };
+    let amplitude = if matches!(mode, Mode::Still | Mode::Rock) { 0.0 } else { 1.0 };
+    let turned = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let rolls: &[(f32, f32)] = if mode == Mode::Rock {
+        &[(0.0, 0.0), (0.5, 20.0), (1.0, 0.0), (1.5, -20.0), (2.0, 0.0)]
+    } else {
+        &[(0.0, 0.0)]
+    };
     let hop = [
         (0.0, 0.0),
         (0.15, 0.06),
@@ -126,10 +138,13 @@ pub fn animation(mode: Mode) -> Animation {
             JointMotion {
                 joint_name: "mPelvis".into(),
                 priority: 4,
-                rot_keys: vec![RotKey {
-                    time: 0.0,
-                    rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
-                }],
+                rot_keys: rolls
+                    .iter()
+                    .map(|&(time, degrees)| RotKey {
+                        time,
+                        rotation: turned * Quat::from_rotation_x(degrees.to_radians()),
+                    })
+                    .collect(),
                 pos_keys: hop
                     .into_iter()
                     .map(|(time, z)| PosKey {
@@ -234,6 +249,33 @@ pub fn animation_events(frame: u64) -> Vec<NetEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rock_rolls_the_body_without_a_hop() {
+        assert_eq!(
+            [mode_of(" rock "), mode_of("still"), mode_of("1")],
+            [Mode::Rock, Mode::Still, Mode::Hop]
+        );
+        let rock = animation(Mode::Rock);
+        let (pelvis, chest) = (&rock.joints[0], &rock.joints[1]);
+        assert!(pelvis.pos_keys.iter().all(|k| k.position == Vec3::ZERO));
+        assert!(chest.rot_keys.iter().all(|k| k.rotation == Quat::IDENTITY));
+        // 20 degrees to each side of the quarter turn, half a second each way
+        let turned = pelvis.rot_keys[0].rotation;
+        let rolls: Vec<f32> = pelvis
+            .rot_keys
+            .iter()
+            .map(|k| turned.angle_between(k.rotation).to_degrees().round())
+            .collect();
+        assert_eq!(rolls, [0.0, 20.0, 0.0, 20.0, 0.0]);
+        assert!(pelvis.rot_keys[1].rotation.angle_between(pelvis.rot_keys[3].rotation).to_degrees() > 39.0);
+        assert_eq!(
+            pelvis.rot_keys.iter().map(|k| k.time).collect::<Vec<_>>(),
+            [0.0, 0.5, 1.0, 1.5, 2.0]
+        );
+        // the hops keep the one turn
+        assert_eq!(animation(Mode::Hop).joints[0].rot_keys.len(), 1);
+    }
 
     #[test]
     fn the_layer_gives_both_avatars_physics() {

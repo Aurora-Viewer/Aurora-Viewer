@@ -151,6 +151,19 @@ impl Group {
             })
             .map(|(_, path)| path)
     }
+    /// The files `build_slots` reads for one slot.
+    pub fn slot_paths(&self, slot: usize) -> Vec<PathBuf> {
+        let of = |roles: &[Role]| roles.iter().filter_map(|role| self.map(*role)).cloned().collect();
+        match slot {
+            0 => of(&[Role::Base]),
+            1 => self.normal().map(|(path, _)| path.clone()).into_iter().collect(),
+            2 => match self.packed() {
+                Some((_, role)) => of(&[role, Role::Occlusion]),
+                None => of(&[Role::Occlusion, Role::Roughness, Role::Metallic]),
+            },
+            _ => of(&[Role::Emissive]),
+        }
+    }
 }
 
 const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "tga", "bmp"];
@@ -299,13 +312,25 @@ pub(super) fn build_slots(group: &Group, options: import_texture::Options, wante
 }
 
 /// Splits `paths` into the materials they make and the files left to load
-/// one by one. A material that cannot be read gives its files back.
-pub(super) fn extract(paths: &[PathBuf], options: import_texture::Options) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
+/// one by one. A material that cannot be read gives its files back. Past the
+/// budget, a material lets go of its maps before the next one is decoded.
+/// `scanned` is the folder the paths were found in (`Entry::scanned`).
+pub(super) fn extract_within(
+    paths: &[PathBuf],
+    scanned: Option<&Arc<Path>>,
+    options: import_texture::Options,
+    budget: &mut Budget,
+) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
     let mut materials = Vec::new();
     let mut consumed = HashSet::new();
     for group in group(paths) {
-        match build(&group, options) {
-            Ok(entry) => {
+        let started = std::time::SystemTime::now();
+        let (built, before) = recording(|| build(&group, options));
+        match built {
+            Ok(mut entry) => {
+                stamp_read(&mut entry, &before, started);
+                entry.scanned = scanned.cloned();
+                budget.admit(&mut entry);
                 consumed.extend(group.paths().cloned());
                 let first = group.paths().min().cloned().unwrap_or_default();
                 materials.push((first, entry));
@@ -314,4 +339,9 @@ pub(super) fn extract(paths: &[PathBuf], options: import_texture::Options) -> (V
         }
     }
     (materials, consumed)
+}
+
+#[cfg(test)]
+fn extract(paths: &[PathBuf], options: import_texture::Options) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
+    extract_within(paths, None, options, &mut Budget::default())
 }

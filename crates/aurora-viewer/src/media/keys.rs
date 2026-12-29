@@ -275,6 +275,13 @@ fn command_sent(cmd: EditCommand, repeat: bool, cuts: bool) -> bool {
     (!repeat || edit_repeats(cmd)) && sent(cmd, cuts)
 }
 
+/// Whether the page gets an Edit command on this system, by the rule of the
+/// shortcuts (`sent` with `page_cuts`): its right-click menu
+/// (`ui/web_view.rs`) greys out what the page would not get.
+pub fn page_runs(cmd: EditCommand) -> bool {
+    sent(cmd, page_cuts())
+}
+
 /// Whether a shortcut's command goes to the page: Cut and Copy only where
 /// the page cuts (`page_cuts`); elsewhere the key does nothing, as the
 /// plugin drops a printable key with Control held.

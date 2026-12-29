@@ -178,6 +178,8 @@ ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of 
 
 ui-options-colored-sky-ambient = Coloured sky ambient
 
+ui-options-pbr-rendering-hint = Turn this off to save video memory. Aurora keeps the base colour and transparency (alpha) of objects and terrain and skips the secondary PBR texture maps.
+
 ui-options-colored-sky-ambient-help = Light with the sky’s ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer.
 
 ui-options-planet-curvature-help = Draw the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimetres; it shows on the far sea. Differs from the Legacy Viewer.
@@ -317,8 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Let other residents know your favourite places in Second Life.
-
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
 common-favorites = Favourites
@@ -336,6 +336,12 @@ ui-options-interface-colors = Interface colours
 ui-options-interface-colors-high-contrast = High contrast is on: it keeps its own colours. These come back when it is disabled.
 
 ui-options-accent-color = Accent colour
+
+ui-options-teal-color = Highlight colour
+
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colours, on the Colours tab.
+
+ui-options-interface-colors-teal-adjusted = The highlight colour was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 
 ui-options-all-interface-colors = Every interface colour
 
@@ -424,8 +430,6 @@ ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from gr
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
 
-ui-profile-delete-this-favorite = Delete this favourite?
-
 common-remove-from-favorites = Remove from favourites
 
 ui-emoji-favorites = Favourites
@@ -462,11 +466,21 @@ ui-options-color-vision = Colour vision
 
 session-object-actions-inventory-transfer-canceled-by-the-simulator = Inventory transfer cancelled by the server.
 
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
+login-camera-limits-stays-above-ground-again = The camera stays above ground and a little away from objects again, and stops in front of walls. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
 
 build-ui-floaters-unit-meters = Unit (metres)
 
 demo-teleport-access-neighbour = Adult neighbour (demo)
+
+photo-placed-color = Colour
+
+photo-placed-color-tip = Choose any colour
+
+photo-placed-cloud-mix = Colour mix
+
+photo-placed-cloud-mix-tip = How far the points’ colours may be from the light’s own. At 0% they are all of that colour, at 100% of every colour.
+
+studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
 
 photo-look-colors-1970 = 1970s colours
 
@@ -602,8 +616,6 @@ script-color-hint = Possible colour: click to open the colour picker.
 radar-opt-color-names = Colour names by distance
 
 ui-options-reset-windows-text = Every window is reset to its default place and size, and a minimised window opens expanded. Your settings are kept. You can still undo for a few seconds.
-
-ui-options-aurora-profiles-help = A header with an image, badges and actions, with content in cards, or Legacy Viewer-style windows with tabs such as Second Life, Feed and Favourites. Both styles apply to avatars and groups.
 
 ui-options-aurora-rez-effect-help = An object or avatar appearing while you watch: a glowing grid while it loads, then a line of light that reveals it. Or grey until it has loaded, like the Legacy Viewer. Off with Reduce animations.
 
@@ -813,6 +825,10 @@ inventory-folder-colors = Folder colours
 
 inventory-folder-colors-help = Add “Folder colour…” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
 
+inventory-folder-colors-inherit = New folders take their parent's colour
+
+inventory-folder-colors-inherit-help = A folder you create inside a coloured folder gets the same colour.
+
 inventory-folder-color = Folder colour…
 
 inventory-folder-color-title = Folder colour
@@ -822,6 +838,8 @@ inventory-folder-color-custom = Custom colour
 inventory-folder-color-private = Only you see these colours.
 
 inventory-folder-color-none = Select a folder to colour it.
+
+inventory-folder-color-subfolders = Also colour subfolders ({ $count })
 
 ui-weather-northern-lights-colours = Colours
 
@@ -932,3 +950,13 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+ui-options-camera-ots-height-tip = How far above your avatar's centre the camera sits when you look straight ahead. It turns with your aim.
+ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
+ui-options-prompts-colors = Match item colours
+ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
+ui-options-prompts-teleports-hint = Teleport offers appear in the centre of the screen, with a picture of the place, instead of as a toast.
+ui-options-prompts-requests-hint = Requests to join you appear in the centre of the screen instead of as a toast.
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
+
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.

@@ -79,7 +79,7 @@ fn leaves_build_mode(edit_before: bool, edit_now: bool) -> bool {
 /// RlvUtil::notifyBlockedViewXXX (rlvcommon.h): what is said of a preview
 /// RLVa keeps closed, by asset type (7 a notecard, 10 a script, else a
 /// texture).
-fn view_blocked_notice(asset_type: i32) -> String {
+pub(super) fn view_blocked_notice(asset_type: i32) -> String {
     match asset_type {
         7 => aurora_i18n::tr!("rlva-blocked-view-notecard").into(),
         10 => aurora_i18n::tr!("rlva-blocked-view-script").into(),
@@ -368,8 +368,11 @@ impl App {
         // (LLToolMgr::leaveBuildMode); the tools may open again after, as
         // far as RlvActions::canBuild allows.
         let edit = self.world.rlva.has("edit");
-        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) && self.build.open {
-            self.build.close(&mut self.world, &mut self.settings.build);
+        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) {
+            self.snapshots.edit.forget();
+            if self.build.open {
+                self.build.close(&mut self.world, &mut self.settings.build);
+            }
         }
         if self
             .interactions
@@ -401,9 +404,6 @@ impl App {
             self.build.drop_selected(&self.world, &invalid);
         }
         let locked_hud = self.world.rlva_has_locked_hud();
-        if locked_hud {
-            self.settings.show_huds = true;
-        }
         self.world.rlva_limit_hud_zoom(locked_hud);
         if self.world.rlva.has("viewwireframe") || locked_hud {
             self.settings.debug.wireframe = false;
@@ -1105,7 +1105,8 @@ impl App {
             self.camera.read_rlva(&self.world.rlva);
             self.reset_camera_view();
         }
-        if self.world.rlva.track_fov_limits(&mut self.settings.camera.fov) && !self.demo {
+        // RLVa remembers the ordinary preference, not the temporary photo lens.
+        if self.world.rlva.track_fov_limits(self.settings.own_fov()) && !self.demo {
             self.settings.save();
         }
     }

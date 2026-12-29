@@ -58,9 +58,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mut Pre
                 egui::ComboBox::from_id_salt("import_source_root")
                     .selected_text(&editor.source)
                     .width(130.0)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for source in sources {
-                            if ui.selectable_value(&mut editor.source, source.clone(), source).changed() {
+                            if crate::ui::widgets::choice_value(ui, &mut editor.source, source.clone(), source).changed() {
                                 editor.applied.clear();
                             }
                         }
