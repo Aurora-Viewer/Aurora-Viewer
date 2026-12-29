@@ -18,6 +18,9 @@ const TILE: u32 = 4;
 /// The largest, in a photo of many more pixels: a tile of 64 of its pixels,
 /// which the parts of a photo start on (TILE_ALIGN in the viewer's snapshot).
 const LARGEST_TILE: u32 = 32;
+/// How far around a point it is looked whether it stands out: half pixels of the
+/// window (AROUND in bokeh.wgsl).
+const AROUND: f32 = 100.0;
 /// How much more a bright point counts with the highlights at their most: one
 /// half pixel is then most of a disc of 60 pixels across.
 const MOST: f32 = 4096.0;
@@ -57,10 +60,12 @@ pub(crate) fn tile(pixel: f32) -> u32 {
 }
 
 /// How far, in pixels of the image, the discs of circles of `max_coc` pixels
-/// at most read the image around a pixel: a disc's radius, its whole tile, and
-/// around that what tells whether it stands out of its own blur.
-pub(crate) fn reach(max_coc: f32) -> u32 {
-    2 * max_coc.ceil().max(1.0) as u32 + 2 * 2 * LARGEST_TILE
+/// at most read an image of `pixel` pixels for each of the window's around
+/// each one: a disc's radius, its tile and those beside it, and around these what
+/// tells whether it stands out.
+pub(crate) fn reach(max_coc: f32, pixel: f32) -> u32 {
+    let look = (max_coc + 2.0 * AROUND * pixel.max(1.0)).ceil() as u32;
+    look + 2 * 2 * 2 * tile(pixel)
 }
 
 #[repr(C)]
@@ -838,6 +843,32 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!((with.at(MIDDLE + 90.0, 90.0) - 0.3).abs() < 0.02);
     }
 
+    /// The outline of a bright subject in focus is antialiased: a row of pixels
+    /// of its light, as far as what is behind it. It is no row of lamps.
+    #[test]
+    fn a_bright_outline_is_no_row_of_lamps() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        for left in [120.0, 121.0] {
+            let mut squares: Vec<Square> = (0..100).map(|y| lamp(left - 1.0, 60.0 + y as f32, 1.0)).collect();
+            squares.push(Square {
+                x: left,
+                y: 60.0,
+                size: 100.0,
+                light: 1.0,
+                circle: 0.0,
+            });
+            let scene = whole(0.02, &squares);
+            let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));
+            for x in [92.0, 100.0, 110.0] {
+                let (a, b) = (plain.at(x, 110.0), with.at(x, 110.0));
+                assert!((a - b).abs() < 0.02, "{a} then {b} at {x}");
+            }
+        }
+    }
+
     /// A lamp that moves goes from tile to tile: its disc keeps its light, or
     /// it would flicker as the camera turns.
     #[test]
@@ -869,23 +900,24 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         let Some(gpu) = crate::test_gpu::device() else {
             return;
         };
-        let lamps = [lamp(121.0, 100.0, 5.0), lamp(140.0, 141.0, 3.0), lamp(96.0, 150.0, 9.0)];
+        let lamps = [lamp(403.0, 410.0, 5.0), lamp(440.0, 450.0, 3.0), lamp(380.0, 470.0, 9.0)];
+        // the lower right corner of the photo, and what it reads around it
+        let (kept, side) = (SIDE * 3, SIDE * 4);
         let whole = drawn(
             &gpu,
             &Scene {
-                scale: 4,
-                part: (0, SIDE * 4),
+                scale: 2,
+                part: (0, side),
                 ..whole(0.02, &lamps)
             },
             &discs(6, 0.3),
         );
-        // the lower right quarter, and what it reads around it
-        let (kept, side) = (SIDE * 2, SIDE * 4);
-        let from = (kept - crate::dof::tile_reach(FAR * 4.0, true).min(kept)) / 64 * 64;
+        let from = (kept - crate::dof::tile_reach(FAR * 2.0, 2.0, true).min(kept)) / 64 * 64;
+        assert!(from > 0, "a part");
         let part = drawn(
             &gpu,
             &Scene {
-                scale: 4,
+                scale: 2,
                 part: (from, side - from),
                 ..self::whole(0.02, &lamps)
             },
@@ -907,6 +939,14 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     fn the_tiles_grow_with_the_photo() {
         let tiles = [1.0, 1.9, 2.0, 3.0, 4.0, 8.0, 40.0, f32::NAN].map(tile);
         assert_eq!(tiles, [4, 4, 8, 8, 16, 32, 32, 4]);
+    }
+
+    #[test]
+    fn a_part_of_a_photo_has_around_it_what_its_discs_read() {
+        assert!(include_str!("shaders/bokeh.wgsl").contains(&format!("const AROUND: f32 = {AROUND:.1};")));
+        // the disc, two tiles, and the two hundred pixels around
+        assert_eq!(reach(10.0, 1.0), 10 + 200 + 32);
+        assert_eq!(reach(40.0, 4.0), 40 + 800 + 128);
     }
 
     #[test]

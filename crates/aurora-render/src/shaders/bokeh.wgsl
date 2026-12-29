@@ -18,8 +18,8 @@
 // misses a lamp of a few pixels in most of its disc, which comes out as grain,
 // so each point is drawn as a disc of its own, at half resolution, over the
 // blurred image. Four steps:
-//   fs_points   the points of each tile of half pixels: what stands out of its
-//               own blur, summed up as one point (its light, middle, circle)
+//   fs_points   the points of each tile of half pixels: what stands out of what
+//               is around it, summed up as one point (its light, middle, circle)
 //   vs_far, vs_near, fs_disc   one disc per tile that has one, added up
 //   fs_far, fs_near   the sum laid over the blurred fields
 // The composite (dof.wgsl) then reads these fields in place of the blurred ones.
@@ -42,8 +42,11 @@ struct Bokeh {
 // The light a disc takes: none under the first, all of it from the second, and
 // a glint counts no more over the third.
 const DIM: f32 = 0.08;
-const LIT: f32 = 0.25;
+const LIT: f32 = 0.5;
 const BRIGHT: f32 = 8.0;
+// How far around a point it is looked whether it stands out (half pixels of the
+// window): farther than its own blur, whose grain would show in the disc.
+const AROUND: f32 = 100.0;
 // How much a disc hides what is behind it at most (`through`): 1 - e^-3.
 const FULL: f32 = 3.0;
 
@@ -64,8 +67,40 @@ struct Points {
     @location(1) place: vec4<f32>,
 };
 
-// t_a: the half-resolution image and its circles, t_b and t_c: its far and near
-// fields once blurred. t_full: the image itself.
+// How much of the highlights' gain what is a light by `much` (0 to 1) has: the
+// gain of as much less highlights. A share of the gain itself is still hundreds
+// of times the light: a strip of sky between two houses was a bright blob.
+fn share(much: f32) -> f32 {
+    return (pow(1.0 + bokeh.look.x, much) - 1.0) / bokeh.look.x;
+}
+
+// Whether the half pixel `px`, of circle `own` behind the focus, touches
+// something well in front of it.
+fn beside_nearer(px: vec2<i32>, own: f32) -> bool {
+    let last = vec2<i32>(textureDimensions(t_a)) - 1;
+    var nearest = own;
+    for (var i = 0; i < 4; i++) {
+        let way = select(vec2<i32>(0, 1), vec2<i32>(1, 0), i < 2) * (2 * (i & 1) - 1);
+        nearest = max(nearest, textureLoad(t_a, clamp(px + way, vec2<i32>(0), last), 0).a);
+    }
+    return nearest > 0.6 * own;
+}
+
+// How bright it is around the half pixel `at`, blurred (t_b).
+fn bright_around(at: vec2<f32>) -> f32 {
+    let last = vec2<i32>(textureDimensions(t_b)) - 1;
+    var sum = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let a = f32(i) * 2.39996323;
+        let r = sqrt((f32(i) + 0.5) / 16.0) * AROUND * bokeh.look.w;
+        let px = clamp(vec2<i32>(at + vec2<f32>(cos(a), sin(a)) * r), vec2<i32>(0), last);
+        sum += clamp(largest(textureLoad(t_b, px, 0).rgb), 0.0, BRIGHT);
+    }
+    return max(sum / 16.0, 1e-4);
+}
+
+// t_a: the half-resolution image and its circles, t_b: its far field once
+// blurred. t_full: the image itself.
 @fragment
 fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     let tile = i32(bokeh.look.z);
@@ -78,6 +113,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     var place: array<vec3<f32>, 2>;
     var light: array<f32, 2>;
     var most: array<f32, 2>;
+    var around = 0.0;
     for (var i = 0; i < tile * tile; i++) {
         let at = vec2<i32>(i % tile, i / tile);
         let px = base + at;
@@ -91,11 +127,18 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             continue;
         }
         let side = select(0, 1, s.a > 0.0);
-        let near = textureLoad(t_c, px, 0);
-        let around = select(textureLoad(t_b, px, 0).rgb, near.rgb / max(near.a, 1e-3), side == 1);
-        // A point is what stands out of its own blur: a white wall or a bright
-        // sky is as bright once blurred, and stays as it is.
-        let behind = max(largest(around), 1e-4);
+        // The pixels right past the outline of what is in front hold some of its
+        // colour (antialiased) with the distance of what is behind it: a bright
+        // hair or shoulder had a row of discs behind it.
+        if (s.a < 0.0 && beside_nearer(px, s.a)) {
+            continue;
+        }
+        // A light is much brighter than what is around it: a white wall, a
+        // lit front or the sky over the roofs is not, and stays as it is. The
+        // sky seen between leaves is.
+        if (around == 0.0) {
+            around = bright_around(vec2<f32>(base) + 0.5 * bokeh.look.z);
+        }
         let blurred = smoothstep(1.5, 4.0, circle);
         // Its pixels of the image: a lamp of two or three is lost in the mean of
         // four, more or less as it falls between them.
@@ -107,7 +150,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             }
             // (its light, not how bright it is: a lamp between pixels has as much)
             let lit = min(peak, BRIGHT);
-            let w = 0.25 * lit * smoothstep(1.5, 3.0, peak / behind) * smoothstep(DIM, LIT, peak) * blurred;
+            let w = 0.25 * lit * blurred * share(smoothstep(2.5, 5.0, lit / around) * smoothstep(DIM, LIT, peak));
             color[side] += c * (w / peak);
             place[side] += vec3<f32>(vec2<f32>(at) + 0.5, s.a) * w;
             light[side] += w;
@@ -132,8 +175,9 @@ struct Disc {
     // from the disc's middle (half pixels)
     @location(0) at: vec2<f32>,
     @location(1) @interpolate(flat) light: vec4<f32>,
-    // its radius (half pixels), and its circle as the image has it
-    @location(2) @interpolate(flat) size: vec2<f32>,
+    // its radius (half pixels), its circle as the image has it, and how much
+    // of the lens's bright rim it shows
+    @location(2) @interpolate(flat) size: vec3<f32>,
 };
 
 // t_a and t_b: the points and their places. t_c: the half-resolution image.
@@ -156,14 +200,21 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     // and its disc must not change as it goes from one to the next.
     var around = 0.0;
     var most = 0.0;
+    var apart = 0.0;
     for (var i = 0; i < 9; i++) {
         let other = tile + vec2<i32>(i % 3, i / 3) - 1;
-        if (all(other >= vec2<i32>(0)) && all(other < vec2<i32>(tiles))
-            && textureLoad(t_b, other, 0).z * side > 0.0) {
-            let light = textureLoad(t_a, other, 0);
-            around += light.a;
-            most = max(most, largest(light.rgb));
+        if (any(other < vec2<i32>(0)) || any(other >= vec2<i32>(tiles))) {
+            continue;
         }
+        let at = textureLoad(t_b, other, 0);
+        if (at.z * side <= 0.0) {
+            continue;
+        }
+        let light = textureLoad(t_a, other, 0);
+        let way = vec2<f32>(other - tile) * bokeh.look.z + at.xy - place.xy;
+        around += light.a;
+        apart += light.a * dot(way, way);
+        most = max(most, largest(light.rgb));
     }
     let spread = bokeh.look.x / area;
     let amount = spread * color.a * FULL / (spread * around + FULL);
@@ -176,7 +227,10 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     // (as bright as the lamp it holds an edge of; another one is no twice as
     // bright, or a dim lamp beside a strong one would be as strong)
     o.light = vec4<f32>(color.rgb * min(most / largest(color.rgb), 2.0), amount);
-    o.size = vec2<f32>(radius, place.z);
+    // A lamp nearly as large as its disc is many of them side by side: its rim
+    // is lost in their middle, where each had drawn its own.
+    let large = sqrt(apart / max(around, 1e-6)) / radius;
+    o.size = vec3<f32>(radius, place.z, 1.0 - smoothstep(0.12, 0.35, large));
     return o;
 }
 
@@ -214,7 +268,7 @@ fn fs_disc(in: Disc) -> @location(0) vec4<f32> {
     // a soft edge lets what is behind through; a bright one is a ring of light
     // on an even disc, a little darker inside
     let soft = mix(1.0, 1.0 - u * u, max(-rim, 0.0));
-    let ring = 1.0 + max(rim, 0.0) * (1.6 * smoothstep(0.78, 0.96, u) - 0.5);
+    let ring = 1.0 + max(rim, 0.0) * in.size.z * (1.6 * smoothstep(0.78, 0.96, u) - 0.5);
     let own = textureLoad(t_c, vec2<i32>(in.clip.xy), 0).a;
     let a = in.light.a * inside * soft * seen(own, in.size.y);
     return vec4<f32>(in.light.rgb * (ring * a), a);

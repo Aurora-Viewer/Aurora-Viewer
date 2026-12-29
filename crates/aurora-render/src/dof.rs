@@ -51,10 +51,15 @@ fn tiles_around(max_coc: f32) -> u32 {
 /// away at most (the dilated map, smoothed), always farther than its disk,
 /// with the taps of the setup and the composite. A photo drawn in tiles
 /// draws this much around each one. `highlights`: with the lens's discs,
-/// which read farther (`DepthOfField::highlights` over 0).
-pub fn tile_reach(max_coc: f32, highlights: bool) -> u32 {
+/// which read farther (`DepthOfField::highlights` over 0), in an image of
+/// `pixel` pixels for each of the window's.
+pub fn tile_reach(max_coc: f32, pixel: f32, highlights: bool) -> u32 {
     let blur = (tiles_around(max_coc) + 1) * 2 * TILE + TILE + 6;
-    if highlights { blur.max(bokeh::reach(max_coc) + 6) } else { blur }
+    if highlights {
+        blur.max(bokeh::reach(max_coc, pixel) + 6)
+    } else {
+        blur
+    }
 }
 
 #[repr(C)]
@@ -1138,12 +1143,9 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         for largest in [1.0, 10.0, 16.0, 17.0, 48.0, 192.0, 768.0] {
             let map = (tiles_around(largest) + 1) * 2 * TILE + TILE;
             let read = map.max(largest as u32);
-            assert!(
-                tile_reach(largest, false) >= read,
-                "{largest}: {} of {read}",
-                tile_reach(largest, false)
-            );
-            assert!(tile_reach(largest, true) >= read);
+            let reach = |highlights| tile_reach(largest, 3.0, highlights);
+            assert!(reach(false) >= read, "{largest}: {} of {read}", reach(false));
+            assert!(reach(true) >= read);
         }
     }
 }

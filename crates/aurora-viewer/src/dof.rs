@@ -8,7 +8,7 @@
 //     Dean (the focus lock feature Beq's follows) and Hecklezz (crosshair
 //     hidden without depth of field)
 //   [Alchemy] newview/app_settings/settings_alchemy.xml, the bokeh's options
-//     Copyright (C) Alchemy Viewer Project.
+//     no copyright line in its header
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Zanibar (the bokeh's settings and their defaults)
 //   [Black Dragon] newview/skins/default/xui/en/panel_machinima.xml (its

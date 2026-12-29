@@ -1304,11 +1304,12 @@ message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
 and the window says "Email sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
-`dof[:<f-number>[:<largest blur>[:<quality>]]]` opens the window with its
+`dof[:<f-number>[:<largest blur>[:<quality>[:<bokeh>]]]]` opens the window with its
 depth of field on (f/1.4 by default, focused by hand at 3.3 m, the own
 avatar; the largest blur in pixels and the quality are Preferences' unless
 given: compare `dof:0.7:10` with `dof:0.7:48`, the same aperture, the
-background far more blurred in the second), its settings scrolled to the
+background far more blurred in the second; the bokeh as in
+`AURORA_DEMO_DOF`: `dof:1.4:48:0.7:60,6,30`), its settings scrolled to the
 depth of field, `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while
 Preferences › Graphics › Depth of field stays off. `prefs-dof` turns
@@ -5915,7 +5916,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
-| `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:debug]` | Depth of field at this aperture and focus distance, and with this largest blur |
+| `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
 | `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
@@ -6316,7 +6317,7 @@ both open states and the selection count. Capture at frame 620.
   missing groups do not match, and exceptions do not extend automatic discovery.
   Parcel isolation is local rendering; it does not stop simulator object updates.
 
-- **`AURORA_DEMO_DOF=<f-number>:<distance>[:<largest blur>][:debug]`**: the
+- **`AURORA_DEMO_DOF=<f-number>:<distance>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]`**: the
   depth of field on whatever Preferences say, at that aperture, focused at
   that distance (m, along the view axis, no transition), its largest blur
   (pixels of the window, 1 to 64) Preferences' unless given. At frame 600
@@ -6337,6 +6338,14 @@ both open states and the selection count. Capture at frame 620.
   the holes of the green one are as soft below the horizon as above it.
   `AURORA_DEMO_CAM=0,0.45,1.6` brings the avatar closer. `:debug` paints the
   circle of confusion: near red, far blue, sharp grey.
+  `:bokeh=<highlights 0..100>[,<sides 0 or 5..9>[,<rim -100..100>]]` is the
+  photo mode's Bokeh, on the view. With `AURORA_DEMO_LIGHT_PILLARS=street`
+  and `AURORA_LIGHT_PILLARS=off`, compare `1.4:4:48` (the far lamps are lost,
+  the near ones dim smudges) with `1.4:4:48:bokeh=80` (each one an even disc
+  with a clean edge, the crossing ones brighter), `bokeh=80,6` (hexagons, a
+  corner up) and `bokeh=80,0,60` (a bright ring), `bokeh=80,0,-100` (no edge).
+  The houses and the sky are those of the plain blur: no disc on what is
+  evenly bright. By day (`day`) nothing changes but around the lamps.
 - **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:
