@@ -106,10 +106,16 @@ pub fn authority(input: &str) -> Option<String> {
 
 /// Whether two addresses name the same discovery service: the whole address
 /// but its scheme, so that a path or a port tells two grids on one host
-/// apart, and `https://` corrected to `http://` is still the same grid.
+/// apart, and `https://` corrected to `http://` is still the same grid. The
+/// ports are those really used (`https://host:80` is `http://host`), except
+/// that two addresses without one differ by their scheme only.
 pub fn same_service(a: &str, b: &str) -> bool {
-    let key = |uri: &str| service(uri).ok()?.split_once("://").map(|(_, rest)| rest.to_owned());
-    key(a).is_some() && key(a) == key(b)
+    let url = |uri: &str| web_url(&service(uri).ok()?);
+    let (Some(a), Some(b)) = (url(a), url(b)) else {
+        return false;
+    };
+    let ports = a.port_or_known_default() == b.port_or_known_default() || (a.port().is_none() && b.port().is_none());
+    a.host_str() == b.host_str() && ports && a.path() == b.path()
 }
 
 fn protected(uri: &str) -> bool {

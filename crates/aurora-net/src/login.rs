@@ -541,6 +541,14 @@ pub fn unencrypted_server(uri: &str) -> Option<String> {
     if loopback { None } else { login_authority(uri) }
 }
 
+tokio::task_local! {
+    /// Whether the client followed a redirect of its own during the login
+    /// request being sent ([`redirect_policy`]). A failure on a later hop
+    /// still carries the address first asked: reqwest updates it from a
+    /// successful response only.
+    static REDIRECTED: std::cell::Cell<bool>;
+}
+
 /// The HTTP redirects of the login request: followed by the client only
 /// when `next_server` follows them on its own; the others come back to
 /// `login`, which asks or refuses (a 307 / 308 resends the request).
@@ -553,7 +561,13 @@ pub fn redirect_policy() -> reqwest::redirect::Policy {
             .previous()
             .last()
             .is_some_and(|from| next_server(from.as_str(), attempt.url().as_str(), &[]) == NextServer::Follow);
-        if follow { attempt.follow() } else { attempt.stop() }
+        if follow {
+            // (absent for the other requests made with this policy)
+            let _ = REDIRECTED.try_with(|redirected| redirected.set(true));
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
     })
 }
 
@@ -729,10 +743,13 @@ fn read_failure(error: &http_body::BodyError, limit: usize) -> String {
 /// certificate or a proxy failure. A cause that repeats the text before it
 /// is left out, and addresses keep only their host (`fetch::redact_urls`).
 ///
-/// A plain-http answer to the TLS hello is told as [`LoginError::NotHttps`]
-/// only when it is certain that nothing was sent: the login's first request
-/// (`first`: no login-level redirect before it), failing at the `https://`
-/// address asked (no redirect of the client's own before it either). A
+/// A plain-text answer to the TLS hello, an HTTP error page or another
+/// service's banner, is told as [`LoginError::NotHttps`] only when it is
+/// certain that nothing was sent: the login's first request (`first`: no
+/// redirect before it, the login's or the client's own), failing at the
+/// `https://` address asked. rustls does not tell which service answered:
+/// the message says only that the port does not use https, and to take the
+/// login URI as the grid gives it. A
 /// connection dropped or reset during the hello is not told that way: a
 /// firewall or a TLS server can do it too, so its cause is shown like any
 /// other failure's.
@@ -753,10 +770,10 @@ fn transport_error(uri: &str, first: bool, e: reqwest::Error) -> LoginError {
     let at_asked = first && e.is_connect() && asked.is_some() && e.url() == asked.as_ref();
     let e = e.without_url();
     let mut text = e.to_string();
-    let mut plain_http = false;
+    let mut plain_text = false;
     let mut source = std::error::Error::source(&e);
     while let Some(cause) = source {
-        plain_http |= answered_in_plain_http(cause);
+        plain_text |= answered_in_plain_text(cause);
         let cause_text = cause.to_string();
         if !text.ends_with(&cause_text) {
             text.push_str(": ");
@@ -765,16 +782,16 @@ fn transport_error(uri: &str, first: bool, e: reqwest::Error) -> LoginError {
         source = cause.source();
     }
     let text = crate::fetch::redact_urls(&text);
-    if plain_http && at_asked {
-        log::warn!("login: the server answered the TLS hello in plain http, nothing sent ({text})");
+    if plain_text && at_asked {
+        log::warn!("login: the server answered the TLS hello in plain text, nothing sent ({text})");
         return LoginError::NotHttps;
     }
     LoginError::Http(text)
 }
 
 /// rustls' error when the first bytes back are not a TLS record (an HTTP
-/// reply, `HTTP/1.1 400`): `InvalidContentType`.
-fn answered_in_plain_http(cause: &(dyn std::error::Error + 'static)) -> bool {
+/// reply, `HTTP/1.1 400`, or any other service's): `InvalidContentType`.
+fn answered_in_plain_text(cause: &(dyn std::error::Error + 'static)) -> bool {
     matches!(
         wrapped::<rustls::Error>(cause),
         Some(rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType))
@@ -830,9 +847,13 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
         // as CURLOPT_TIMEOUT does; only the login request has it, not the
         // other clients built like `login_http`.
         let exchange = async {
-            let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
-                .await
-                .map_err(|e| transport_error(&uri, first, e))?;
+            let (sent, redirected) = REDIRECTED
+                .scope(std::cell::Cell::new(false), async {
+                    let sent = crate::caps::send_timed(req, crate::caps::GridReply::Login).await;
+                    (sent, REDIRECTED.with(std::cell::Cell::get))
+                })
+                .await;
+            let resp = sent.map_err(|e| transport_error(&uri, first && !redirected, e))?;
             let status = resp.status();
             // where the client's own redirects (same server) ended
             let at = resp.url().clone();
@@ -1381,10 +1402,9 @@ mod tests {
         assert!(!text.contains(&grid), "the address stays out: {text}");
     }
 
-    /// A plain-http port asked with https://: it reads the TLS hello, then
-    /// answers with an HTTP error page and waits (`answer`), or drops the
-    /// connection at once.
-    async fn plain_http_port(answer: bool) -> u16 {
+    /// A port without TLS asked with https://: it reads the TLS hello, then
+    /// answers with `answer` and waits, or drops the connection at once.
+    async fn plain_port(answer: Option<&'static [u8]>) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("port");
         let port = listener.local_addr().expect("address").port();
         tokio::spawn(async move {
@@ -1392,8 +1412,8 @@ mod tests {
             if let Ok((mut socket, _)) = listener.accept().await {
                 let mut hello = [0u8; 512];
                 let _ = socket.read(&mut hello).await;
-                if answer {
-                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+                if let Some(answer) = answer {
+                    let _ = socket.write_all(answer).await;
                     // until the client gives up
                     while matches!(socket.read(&mut hello).await, Ok(n) if n > 0) {}
                 }
@@ -1409,10 +1429,17 @@ mod tests {
             .redirect(redirect_policy())
             .build()
             .expect("client");
-        for answer in [true, false] {
-            let port = plain_http_port(answer).await;
+        // an HTTP server, another service (the message holds for it too: the
+        // port does not use https), and a dropped connection
+        let answers: [Option<&[u8]>; 3] = [
+            Some(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"),
+            Some(b"SSH-2.0-OpenSSH_9.9\r\n"),
+            None,
+        ];
+        for answer in answers {
+            let port = plain_port(answer).await;
             let failed = login(&http, &synthetic_request(&format!("https://127.0.0.1:{port}/"), &[])).await;
-            if answer {
+            if answer.is_some() {
                 assert!(matches!(failed, Err(LoginError::NotHttps)), "{failed:?}");
             } else {
                 // a dropped hello may be a firewall or a TLS server: its cause
@@ -1425,9 +1452,11 @@ mod tests {
         }
     }
 
-    /// A TLS server that completes the handshake, reads the login, then
-    /// answers in plain text. Tells whether the login reached it.
-    fn plain_text_after_tls() -> (u16, std::thread::JoinHandle<bool>) {
+    /// A TLS server that completes the handshake and reads the login, then
+    /// answers in plain text; with `redirect`, it sends the login on to
+    /// another page of its own instead, and answers that connection's TLS
+    /// hello in plain text. Tells whether the login reached it.
+    fn plain_text_after_tls(redirect: bool) -> (u16, std::thread::JoinHandle<bool>) {
         use std::io::{Read, Write};
         let key = rcgen::KeyPair::generate().expect("key");
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
@@ -1446,7 +1475,16 @@ mod tests {
             let (mut socket, _) = listener.accept().expect("connection");
             let mut tls = rustls::ServerConnection::new(config.into()).expect("session");
             let mut request = [0u8; 4096];
-            let read = rustls::Stream::new(&mut tls, &mut socket).read(&mut request).unwrap_or(0);
+            let mut stream = rustls::Stream::new(&mut tls, &mut socket);
+            let read = stream.read(&mut request).unwrap_or(0);
+            if redirect {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                tls.send_close_notify();
+                let _ = tls.write_tls(&mut socket);
+                socket = listener.accept().expect("the redirected connection").0;
+                let _ = socket.read(&mut request);
+            }
             let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
             // until the client gives up
             while matches!(socket.read(&mut request), Ok(n) if n > 0) {}
@@ -1463,13 +1501,17 @@ mod tests {
             .danger_accept_invalid_certs(true)
             .build()
             .expect("client");
-        let (port, server) = plain_text_after_tls();
-        let failed = login(&http, &synthetic_request(&format!("https://localhost:{port}/"), &[])).await;
-        let Err(LoginError::Http(text)) = &failed else {
-            panic!("{failed:?}")
-        };
-        assert!(text.contains("InvalidContentType"), "the same rustls error: {text}");
-        assert!(server.join().expect("server"), "the login was sent");
+        // at once, or on the page the client's own redirect went on to: the
+        // error then names the first address all the same
+        for redirect in [false, true] {
+            let (port, server) = plain_text_after_tls(redirect);
+            let failed = login(&http, &synthetic_request(&format!("https://localhost:{port}/"), &[])).await;
+            let Err(LoginError::Http(text)) = &failed else {
+                panic!("redirect {redirect}: {failed:?}")
+            };
+            assert!(text.contains("InvalidContentType"), "the same rustls error: {text}");
+            assert!(server.join().expect("server"), "the login was sent");
+        }
     }
 
     #[test]

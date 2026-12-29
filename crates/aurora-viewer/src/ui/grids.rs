@@ -125,6 +125,8 @@ impl Manager {
         };
         self.previous = None;
         self.source = None;
+        // a Retrieve still running is for the grid shown before
+        self.result = None;
         self.error = None;
         self.tab = 0;
         self.open = true;
@@ -535,6 +537,43 @@ mod tests {
         // only the scheme changed: the same grid
         let kept = answered(draft, Some("https://grid.example/service-b/"), b);
         assert_eq!(kept.search, "http://grid.example/a/search");
+    }
+
+    #[test]
+    fn the_scheme_corrected_on_an_explicit_default_port_is_the_same_grid() {
+        for (saved, corrected) in [
+            ("https://grid.example:80", "http://grid.example:80"),
+            ("http://grid.example:443", "https://grid.example:443"),
+            ("https://grid.example", "http://grid.example"),
+            ("https://grid.example:8002", "http://grid.example:8002/"),
+        ] {
+            assert!(grids::same_service(saved, corrected), "{saved} {corrected}");
+            let mut draft = Grid::manual(corrected).expect("grid");
+            draft.search = "https://grid.example/find".into();
+            let kept = answered(draft, Some(saved), Grid::manual(corrected).expect("grid"));
+            assert_eq!(kept.search, "https://grid.example/find", "{saved} {corrected}");
+        }
+        for (one, other) in [
+            ("https://grid.example:80", "https://grid.example"),
+            ("http://grid.example:443", "http://grid.example"),
+            ("http://grid.example:8002", "http://grid.example"),
+            ("http://grid.example", "http://other.example"),
+            ("not an address", "not an address"),
+        ] {
+            assert!(!grids::same_service(one, other), "{one} {other}");
+        }
+    }
+
+    #[test]
+    fn a_late_answer_does_not_reach_the_grid_opened_after() {
+        let (answer, result) = crossbeam_channel::bounded(1);
+        let mut manager = Manager {
+            result: Some(result),
+            ..Default::default()
+        };
+        manager.open_new("grid.example.org:8002");
+        assert!(manager.result.is_none(), "editable at once");
+        assert!(answer.send(Ok(Grid::default())).is_err(), "the answer goes nowhere");
     }
 
     #[test]
