@@ -1243,9 +1243,9 @@ impl MediaHost {
 
 /// Whether the browser plays video and sound, not a video plugin: always on
 /// Windows, whose media plugins pack has no LibVLC from version 5 on. The
-/// Legacy Viewer plays them with LibVLC, and with the system's GStreamer on
-/// Linux: Aurora still does on macOS and on Linux, where
-/// `AURORA_BROWSER_PLAYER=1` tries the browser.
+/// Second Life viewer and Firestorm play them with LibVLC, and with the
+/// system's GStreamer on Linux: Aurora still does on macOS and on Linux,
+/// where `AURORA_BROWSER_PLAYER=1` tries the browser.
 pub fn browser_plays_video() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(windows) || *ASKED.get_or_init(|| std::env::var_os("AURORA_BROWSER_PLAYER").is_some_and(|v| v == "1"))

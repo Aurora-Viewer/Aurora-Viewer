@@ -1605,6 +1605,7 @@ fn place_link(
         super::colors::text(k.chat_slurl),
         None,
         emphasis,
+        false,
     );
     place_menu(&r, p, u, &place);
     // TooltipTeleportUrl / TooltipSLURL; a place opens its
@@ -3119,6 +3120,7 @@ fn chat_text_all(
                         super::colors::c(k.mention_text),
                         Some(super::colors::c(bg)),
                         emphasis,
+                        super::context::name_has_menu(world, scope, id),
                     );
                     name_menu(&r, p, world, id, scope);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -3209,6 +3211,7 @@ fn agent_link(
         super::colors::text(k.chat_slurl),
         None,
         emphasis,
+        super::context::name_has_menu(world, scope, id),
     );
     name_menu(&r, p, world, id, scope);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand)
