@@ -4171,6 +4171,9 @@ struct DenoiseU {
 /// The denoiser of a traced pass's history (shaders/rt_denoise.wgsl):
 /// SVGF's variance, then its à-trous wavelet.
 struct Denoise {
+    label: &'static str,
+    variance_entry: Option<&'static str>,
+    atrous_entry: &'static str,
     layout: wgpu::BindGroupLayout,
     /// None for the shares (`Denoise::shares`), which need none: their
     /// pass marks the tiles itself.
@@ -4803,8 +4806,12 @@ pub(crate) struct RtShadows {
     pipeline_reproject_half: wgpu::ComputePipeline,
     upsample_layout: wgpu::BindGroupLayout,
     pipeline_upsample: wgpu::ComputePipeline,
-    /// Low RT quality (`LampQuality::LOW`), updated each frame by [`Self::write`].
-    low_quality: bool,
+    /// Whether `pipeline_upsample` and the denoisers currently use native `f16`.
+    shader_f16: bool,
+    /// Half-resolution sharp sun trace, updated each frame by [`Self::write`].
+    half_res_shadows: bool,
+    /// Staggered skeleton BLAS pacing, updated each frame by [`Self::write`].
+    skeleton_pacing: bool,
     /// History for 2-frame checkerboard half-res sharp sun trace.
     prev_half_unjittered: glam::Mat4,
     prev_half_camera: glam::Vec3,
@@ -5262,7 +5269,13 @@ impl RtShadows {
     /// `options` ([`traced`], with the sun's shadows). Its pipelines are
     /// the driver's to compile, seconds the first time on a PC: the
     /// renderer makes it on a worker thread.
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &wgpu::BindGroupLayout,
+        options: crate::RayTracing,
+        shader_f16: bool,
+    ) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
         // (a renderer made again, after a device lost, measures its card
@@ -5455,7 +5468,7 @@ impl RtShadows {
             compilation_options: Default::default(),
             cache: None,
         });
-        let upsample_f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let upsample_f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows upsample"),
             source: wgpu::ShaderSource::Wgsl(upsample_source(upsample_f16)),
@@ -5529,7 +5542,9 @@ impl RtShadows {
             pipeline_reproject_half,
             upsample_layout,
             pipeline_upsample,
-            low_quality: false,
+            shader_f16: upsample_f16,
+            half_res_shadows: false,
+            skeleton_pacing: false,
             prev_half_unjittered: glam::Mat4::IDENTITY,
             prev_half_camera: glam::Vec3::ZERO,
             prev_half_light: glam::Vec3::Z,
@@ -5581,9 +5596,13 @@ impl RtShadows {
             timer: Timer::pacing(device, queue, 4),
             paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
-            reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
-            gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
-            lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights)),
+            reflect: options
+                .reflections
+                .then(|| Reflect::new(device, queue, &scene_layout, textures, upsample_f16)),
+            gi: options
+                .indirect
+                .then(|| Gi::new(device, queue, &scene_layout, textures, upsample_f16)),
+            lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights, upsample_f16)),
             noise: crate::rt_noise::asked().then(|| crate::rt_noise::NoiseMeter::new(device)),
             posed_live: false,
             scene_layout,
@@ -6717,11 +6736,16 @@ fn upsample_source(f16: bool) -> std::borrow::Cow<'static, str> {
     ))
 }
 
-/// `AURORA_RT_CHECKER=0`: disable 2-frame checkerboard temporal reuse on
-/// half-res Low sharp RT sun shadows (enabled by default).
-fn checker_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_RT_CHECKER").ok().as_deref().map(str::trim) != Some("0"))
+/// 2-frame checkerboard temporal reuse on half-res sharp RT sun shadows:
+/// returns `setting` unless `AURORA_RT_CHECKER=0|1` overrides it for this launch.
+pub(crate) fn checker_wanted(setting: bool) -> bool {
+    static ENV: OnceLock<Option<bool>> = OnceLock::new();
+    let env = *ENV.get_or_init(|| match std::env::var("AURORA_RT_CHECKER").ok().as_deref().map(str::trim) {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    });
+    env.unwrap_or(setting)
 }
 
 impl RtShadows {
@@ -6766,21 +6790,25 @@ impl RtShadows {
         draw_distance: f32,
         tuning: crate::RtTuning,
     ) {
-        let low = is_low_quality(tuning);
-        self.low_quality = low;
+        let half_res = tuning.half_res_shadows;
+        self.half_res_shadows = half_res;
+        self.skeleton_pacing = tuning.skeleton_pacing;
+        if !half_res {
+            self.prev_half_serial = None;
+        }
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let light_dir = light.normalize_or(glam::Vec3::Z);
-        let glass_mode = if low && tuning.sun_softness <= 0.0 && self.glass.forced == GlassForced::Chosen {
+        let glass_mode = if half_res && tuning.sun_softness <= 0.0 && self.glass.forced == GlassForced::Chosen {
             -1.0
         } else {
             f32::from(self.glass.sun_apart())
         };
-        let hist_ok = low
+        let hist_ok = half_res
             && tuning.sun_softness <= 0.0
             && light_up
             && has_normals
             && self.glass.forced == GlassForced::Chosen
-            && checker_enabled()
+            && checker_wanted(tuning.checkerboard)
             && self.prev_half_serial == Some(t.serial)
             && self.prev_half_light.dot(light_dir) > 0.9999
             && self.prev_half_camera.distance_squared(camera) < 100.0;
@@ -6905,7 +6933,7 @@ impl RtShadows {
                 let paced = std::mem::replace(&mut self.paced, Paced::new(started));
                 let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-                let share = if self.low_quality {
+                let share = if self.skeleton_pacing {
                     pose_share().min(LOW_POSE_SHARE)
                 } else {
                     pose_share()
@@ -7490,7 +7518,7 @@ impl RtShadows {
     ) {
         // after the build: the posed records' buffer may have grown
         let direct = self.sun_direct(t);
-        let half_sharp = direct && self.low_quality && !round.still() && self.glass.forced == GlassForced::Chosen;
+        let half_sharp = direct && self.half_res_shadows && !round.still() && self.glass.forced == GlassForced::Chosen;
         let checker_now = half_sharp && self.sun.checker[0] > 0.5 && normals.is_some();
         let cur_meta = (self.half_frame & 1) as usize;
         let prev_meta = cur_meta ^ 1;
@@ -7772,7 +7800,13 @@ pub(crate) fn tlas_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Reflect {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_layout: &wgpu::BindGroupLayout,
+        textures: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> Self {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt reflections"),
             source: wgpu::ShaderSource::Wgsl(reflect_source().into()),
@@ -7932,7 +7966,7 @@ impl Reflect {
             buffer,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_REFLECTIONS),
-                ..Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false)
+                ..Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false, shader_f16)
             },
             timer: Timer::new(device, queue, 5),
             last: 0,
@@ -8417,7 +8451,7 @@ impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
     /// tint beside that takes the first's weights.
-    fn new(device: &wgpu::Device, label: &'static str, floor: f32, pair: bool) -> Self {
+    fn new(device: &wgpu::Device, label: &'static str, floor: f32, pair: bool, shader_f16: bool) -> Self {
         let variance = if pair { "cs_variance_pair" } else { "cs_variance" };
         Self::with(
             device,
@@ -8427,6 +8461,7 @@ impl Denoise {
             Some(variance),
             if pair { "cs_atrous_pair" } else { "cs_atrous" },
             ATROUS_PASSES,
+            shader_f16,
         )
     }
 
@@ -8439,10 +8474,10 @@ impl Denoise {
     /// and handed on unpooled it showed as grain and blotches on skin while
     /// the view moved (on the grid, 2026-12-05: clean again with
     /// `AURORA_RT_RAW=0`, the same build and place).
-    fn shares(device: &wgpu::Device, label: &'static str) -> Self {
+    fn shares(device: &wgpu::Device, label: &'static str, shader_f16: bool) -> Self {
         Denoise {
             kept_under_rr: Some(&KEEP_GI),
-            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES, shader_f16)
         }
     }
 
@@ -8454,8 +8489,9 @@ impl Denoise {
         variance: Option<&'static str>,
         atrous: &'static str,
         passes: usize,
+        shader_f16: bool,
     ) -> Self {
-        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
@@ -8501,6 +8537,9 @@ impl Denoise {
             })
             .collect();
         Denoise {
+            label,
+            variance_entry: variance,
+            atrous_entry: atrous,
             variance: variance.map(&pipeline),
             atrous: pipeline(atrous),
             layout,
@@ -8511,6 +8550,33 @@ impl Denoise {
             passes,
             kept_under_rr: None,
         }
+    }
+
+    /// Rebuilds the variance and à-trous compute pipelines in place when
+    /// `RenderSettings::shader_f16` changes, preserving the bind group layout.
+    fn rebuild_pipelines(&mut self, device: &wgpu::Device, shader_f16: bool) {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some(self.label),
+            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(self.label),
+            bind_group_layouts: &[Some(&self.layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &'static str| {
+            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(self.label),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        self.variance = self.variance_entry.map(&pipeline);
+        self.atrous = pipeline(self.atrous_entry);
     }
 
     /// The passes' constants for images of `size`, written before the
@@ -8666,7 +8732,13 @@ fn calm_held(k: usize, kept: bool) -> (bool, bool) {
 }
 
 impl Gi {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_layout: &wgpu::BindGroupLayout,
+        textures: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> Self {
         let diag = GiDiag::from_env();
         let counts = (diag.asked == Some(GI_DIAG_COUNT)).then(|| crate::rt_gi_counts::GiCounts::new(device));
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -8835,9 +8907,9 @@ impl Gi {
             buffer,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_GI),
-                ..Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false)
+                ..Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false, shader_f16)
             },
-            shares: Denoise::shares(device, "rt gi shares"),
+            shares: Denoise::shares(device, "rt gi shares", shader_f16),
             // the trace, the reuse, the denoiser, the sky, its shares'
             // pooling, the upsample
             timer: Timer::new(device, queue, 7),
@@ -8891,6 +8963,7 @@ impl Lights {
         scene_layout: &wgpu::BindGroupLayout,
         textures: &wgpu::BindGroupLayout,
         points: bool,
+        shader_f16: bool,
     ) -> Self {
         let noted = lights_diag().is_some();
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -9085,7 +9158,7 @@ impl Lights {
             sun_list,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
-                ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
+                ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true, shader_f16)
             },
             listed: Vec::new(),
             casters: lamp_list(device, "rt lights casters"),
@@ -9368,6 +9441,43 @@ impl RtShadows {
         }
     }
 
+    /// Rebuilds the `f16`-capable pipelines (`pipeline_upsample` and all active
+    /// `Denoise` passes) in place when `RenderSettings::shader_f16` changes.
+    pub(crate) fn set_shader_f16(&mut self, device: &wgpu::Device, shader_f16: bool) {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        if f16 == self.shader_f16 {
+            return;
+        }
+        let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt shadows upsample"),
+            source: wgpu::ShaderSource::Wgsl(upsample_source(f16)),
+        });
+        let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rt shadows upsample"),
+            bind_group_layouts: &[Some(&self.upsample_layout)],
+            immediate_size: 0,
+        });
+        self.pipeline_upsample = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows upsample"),
+            layout: Some(&upsample_pipeline_layout),
+            module: &upsample_module,
+            entry_point: Some("cs_upsample_sharp"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(r) = &mut self.reflect {
+            r.denoise.rebuild_pipelines(device, f16);
+        }
+        if let Some(g) = &mut self.gi {
+            g.denoise.rebuild_pipelines(device, f16);
+            g.shares.rebuild_pipelines(device, f16);
+        }
+        if let Some(l) = &mut self.lights {
+            l.denoise.rebuild_pipelines(device, f16);
+        }
+        self.shader_f16 = f16;
+    }
+
     /// What makes, on a worker thread, the parts `options` asks for and it
     /// lacks; None when it lacks none.
     pub(crate) fn parts_maker(
@@ -9376,6 +9486,7 @@ impl RtShadows {
         queue: &wgpu::Queue,
         textures: &wgpu::BindGroupLayout,
         options: crate::RayTracing,
+        shader_f16: bool,
     ) -> Option<impl FnOnce() -> Parts + Send + 'static> {
         let reflect = options.reflections && self.reflect.is_none();
         let gi = options.indirect && self.gi.is_none();
@@ -9384,8 +9495,8 @@ impl RtShadows {
         }
         let (device, queue, scene, textures) = (device.clone(), queue.clone(), self.scene_layout.clone(), textures.clone());
         Some(move || Parts {
-            reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures)),
-            gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures)),
+            reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures, shader_f16)),
+            gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures, shader_f16)),
         })
     }
 
@@ -15372,7 +15483,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let marks: Vec<u32> = (0..tiles_wide * h.div_ceil(8))
             .map(|t| u32::from(t % tiles_wide < 14 || t / tiles_wide < 8))
             .collect();
-        let mut shares = Denoise::shares(&device, "test shares");
+        let mut shares = Denoise::shares(&device, "test shares", true);
         // kept under Ray Reconstruction as GI's own filter is
         assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());

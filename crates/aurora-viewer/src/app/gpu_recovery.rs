@@ -160,6 +160,7 @@ impl App {
         self.options_ui.metalfx = renderer.info.metalfx;
         self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
         self.options_ui.direct_present = renderer.info.direct_present;
+        self.options_ui.shader_f16 = Some(renderer.info.shader_f16);
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {

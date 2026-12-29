@@ -2829,6 +2829,7 @@ pub(crate) mod tests {
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
             direct_present: false,
+            shader_f16: false,
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

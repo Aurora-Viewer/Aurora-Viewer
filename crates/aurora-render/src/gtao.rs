@@ -771,8 +771,8 @@ pub(crate) fn shader_source(f16: bool) -> std::borrow::Cow<'static, str> {
 }
 
 impl Gtao {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
+    pub(crate) fn new(device: &wgpu::Device, shader_f16: bool) -> Self {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gtao"),
             source: wgpu::ShaderSource::Wgsl(shader_source(f16)),
@@ -936,6 +936,43 @@ impl Gtao {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default()),
         }
+    }
+
+    /// Rebuilds the GTAO compute pipelines in place when `RenderSettings::shader_f16`
+    /// changes, keeping all bind group layouts and existing targets intact.
+    pub(crate) fn rebuild_pipelines(&mut self, device: &wgpu::Device, shader_f16: bool) {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gtao"),
+            source: wgpu::ShaderSource::Wgsl(shader_source(f16)),
+        });
+        let rebuild = |entry: &'static str, slot: &mut (wgpu::ComputePipeline, wgpu::BindGroupLayout)| {
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(entry),
+                bind_group_layouts: &[Some(&slot.1)],
+                immediate_size: 0,
+            });
+            slot.0 = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        };
+        rebuild("prefilter_depth0", &mut self.prefilter0);
+        rebuild("prefilter_depth", &mut self.prefilter);
+        rebuild("main", &mut self.main);
+        rebuild("temporal", &mut self.temporal);
+        rebuild("denoise", &mut self.denoise);
+        rebuild("denoise_final", &mut self.denoise_final);
+        rebuild("denoise_bent", &mut self.denoise_bent);
+        rebuild("main_bitmask", &mut self.main_bitmask);
+        rebuild("denoise_il", &mut self.denoise_il);
+        rebuild("denoise_il_final", &mut self.denoise_il_final);
+        rebuild("upsample", &mut self.upsample);
+        rebuild("upsample_il", &mut self.upsample_il);
     }
 
     /// Keeps the depth levels `t` just computed, the whole photo's drawn

@@ -2314,6 +2314,54 @@ fn the_ray_tracing_group_says_why_the_card_cannot_trace() {
     assert_eq!(counts(&mut s, "").modified(Page::Graphics), 1);
 }
 
+#[test]
+fn hardware_and_rt_optimization_toggles_are_switchable_and_reset_on_graphics_page() {
+    let paths = collected();
+    for path in [
+        "rt_half_res_shadows",
+        "rt_checkerboard",
+        "rt_translucent_shadows",
+        "rt_skeleton_pacing",
+        "rt_csm_cache",
+        "shader_f16",
+        "hover_pick_throttle",
+    ] {
+        assert!(
+            paths.contains(&(Page::Graphics, path.to_owned())),
+            "{path} must be declared on Preferences > Graphics"
+        );
+    }
+    let mut s = Settings {
+        rt_half_res_shadows: true,
+        rt_checkerboard: false,
+        rt_translucent_shadows: false,
+        rt_skeleton_pacing: true,
+        rt_csm_cache: false,
+        shader_f16: false,
+        hover_pick_throttle: false,
+        ..Settings::default()
+    };
+    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 7);
+    assert!(counts(&mut s, "checkerboard").hits(Page::Graphics) >= 1);
+    assert!(counts(&mut s, "f16").hits(Page::Graphics) >= 1);
+    assert!(counts(&mut s, "hover pick").hits(Page::Graphics) >= 1);
+    reset_page_settings(Page::Graphics, &mut s);
+    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 0);
+
+    // Unsupported shader_f16 shows its note on the Smoothness tab (tab 5).
+    let unsupported = aurora_i18n::tr!("ui-options-shader-f16-unsupported").to_string();
+    for (cap, expect_note) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        st.shader_f16 = cap;
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, 5, Vec::new());
+        }
+        assert_eq!(texts.iter().any(|t| t.source == unsupported), expect_note, "shader_f16={cap:?}");
+    }
+}
+
 /// Deluxe (RT) is out of reach, with the Ray tracing tab's reason, where the
 /// card cannot trace; elsewhere it can be chosen.
 #[test]

@@ -2493,6 +2493,31 @@ pub struct Settings {
     /// (aurora-render `LampQuality` and `RtTuning::with_gi_quality`). Apart
     /// from the graphics levels, like the softness.
     pub rt_quality: u8,
+    /// Trace sharp sun-only ray-traced shadows at half resolution (skipping
+    /// colored glass transmission) and reconstruct full resolution with a
+    /// depth/normal bilateral upsample. Saved photos stay full resolution.
+    pub rt_half_res_shadows: bool,
+    /// Use 2-frame checkerboard temporal reuse for half-resolution sharp sun
+    /// shadows (`AURORA_RT_CHECKER=0|1` overrides for a launch).
+    pub rt_checkerboard: bool,
+    /// Run the separate translucent-layer ray-traced direct-light and 3-pass
+    /// occlusion-depth passes. Off collapses occlusion depth to a single pass
+    /// plus blit while keeping solid/cutout blended receivers.
+    pub rt_translucent_shadows: bool,
+    /// Stagger already-built skeleton BLAS rebuilds across frames (up to 3
+    /// paced skeletons per frame for moderate pose drift, capped at 6% of
+    /// frame time).
+    pub rt_skeleton_pacing: bool,
+    /// Cache the 3 fallback CSM cascades across nearby frames while hardware
+    /// ray-traced shadows are active.
+    pub rt_csm_cache: bool,
+    /// Use native 16-bit half-precision shader floats (`SHADER_F16`) in GTAO,
+    /// ray-traced denoise/upsample, glow, post-processing, and sun shafts when
+    /// the GPU supports them.
+    pub shader_f16: bool,
+    /// Throttle background GPU hover pick readbacks (250 ms while moving, up
+    /// to 1 s while stationary; clicks stay immediate).
+    pub hover_pick_throttle: bool,
     /// Anisotropic filtering: 1 (off), 2, 4, 8, 16.
     pub anisotropy: u16,
     /// Disk cache size (MB) for textures, meshes, animations, objects and inventory.
@@ -3679,6 +3704,13 @@ impl Default for Settings {
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
             rt_quality: RT_QUALITY_HIGH,
+            rt_half_res_shadows: false,
+            rt_checkerboard: true,
+            rt_translucent_shadows: true,
+            rt_skeleton_pacing: false,
+            rt_csm_cache: true,
+            shader_f16: true,
+            hover_pick_throttle: true,
             // an opt-in: the Legacy Viewer sorts its blended faces, and the
             // method's targets take video memory while it is on
             anisotropy: saved.quality.anisotropy,
@@ -5408,6 +5440,11 @@ impl Settings {
             },
             // (no setting: lamp light is counted once)
             larger_bounce: aurora_render::RtTuning::larger_bounce_from_env().unwrap_or(true),
+            half_res_shadows: self.rt_half_res_shadows,
+            checkerboard: self.rt_checkerboard,
+            translucent_shadows: self.rt_translucent_shadows,
+            skeleton_pacing: self.rt_skeleton_pacing,
+            csm_cache: self.rt_csm_cache,
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -5552,6 +5589,7 @@ impl Settings {
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
             // the photo window's (`snapshot::light::render_settings`)
             photo_paths: false,
+            shader_f16: self.shader_f16,
         }
     }
 
@@ -6441,6 +6479,55 @@ mod tests {
             level.apply(&mut s);
             assert_eq!(s.normal_precision, NORMAL_PRECISION_HIGH, "{level:?}");
         }
+    }
+
+    #[test]
+    fn performance_optimization_settings_round_trip_and_forward_to_renderer() {
+        use super::Settings;
+        let def = Settings::default();
+        assert!(!def.rt_half_res_shadows);
+        assert!(def.rt_checkerboard);
+        assert!(def.rt_translucent_shadows);
+        assert!(!def.rt_skeleton_pacing);
+        assert!(def.rt_csm_cache);
+        assert!(def.shader_f16);
+        assert!(def.hover_pick_throttle);
+
+        // Older settings files without these keys inherit safe defaults.
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(
+            (
+                old.rt_half_res_shadows,
+                old.rt_checkerboard,
+                old.rt_translucent_shadows,
+                old.rt_skeleton_pacing,
+                old.rt_csm_cache,
+                old.shader_f16,
+                old.hover_pick_throttle,
+            ),
+            (false, true, true, false, true, true, true)
+        );
+
+        let custom: Settings = serde_json::from_str(
+            r#"{
+                "rt_half_res_shadows": true,
+                "rt_checkerboard": false,
+                "rt_translucent_shadows": false,
+                "rt_skeleton_pacing": true,
+                "rt_csm_cache": false,
+                "shader_f16": false,
+                "hover_pick_throttle": false
+            }"#,
+        )
+        .expect("custom preferences");
+        let rs = custom.render_settings();
+        assert!(rs.rt_tuning.half_res_shadows);
+        assert!(!rs.rt_tuning.checkerboard);
+        assert!(!rs.rt_tuning.translucent_shadows);
+        assert!(rs.rt_tuning.skeleton_pacing);
+        assert!(!rs.rt_tuning.csm_cache);
+        assert!(!rs.shader_f16);
+        assert!(!custom.hover_pick_throttle);
     }
 
     #[test]

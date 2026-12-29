@@ -112,6 +112,9 @@ pub struct GpuInfo {
     /// Whether direct presentation is offered on this card (Preferences ›
     /// Graphics › Smoothness; `present::direct_offered`).
     pub direct_present: bool,
+    /// Whether this graphics device supports native 16-bit shader floats
+    /// (`wgpu::Features::SHADER_F16`).
+    pub shader_f16: bool,
 }
 
 impl GpuInfo {
@@ -1062,6 +1065,7 @@ impl Renderer {
             metalfx: crate::metalfx::support_on(&device),
             metalfx_fg: crate::metalfx_fg::support_on(&device),
             direct_present: crate::present::direct_offered(ainfo.vendor),
+            shader_f16: device.features().contains(wgpu::Features::SHADER_F16),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -2736,7 +2740,7 @@ impl Renderer {
                     rt_far,
                     rt_shifted,
                     crate::rt_shadows::posed_ceiling(&self.device.limits()),
-                    !whole_poses && crate::rt_shadows::is_low_quality(self.settings.rt_tuning),
+                    !whole_poses && self.settings.rt_tuning.skeleton_pacing,
                     whole_poses,
                     &mut self.rt_poses,
                     &mut faces,

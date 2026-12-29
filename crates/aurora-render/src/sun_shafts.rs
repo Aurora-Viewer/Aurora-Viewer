@@ -179,7 +179,7 @@ fn tex(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLay
 impl SunShafts {
     /// `post_layout`: group 0 of the post pass (the scene image, its
     /// sampler and parameters), which the passes read the image through.
-    pub(crate) fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, hdr: wgpu::TextureFormat) -> SunShafts {
+    pub(crate) fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, hdr: wgpu::TextureFormat, shader_f16: bool) -> SunShafts {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sun shafts"),
             entries: &[
@@ -207,7 +207,7 @@ impl SunShafts {
                 })
             })
             .collect();
-        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sun shafts"),
             source: wgpu::ShaderSource::Wgsl(crate::renderer::f16_shader_source(include_str!("shaders/post.wgsl"), f16)),

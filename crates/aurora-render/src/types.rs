@@ -1720,6 +1720,24 @@ pub struct RtTuning {
     /// The neighbours whose picks the indirect light's reuse weighs
     /// (rt_gi.wgsl `NEIGHBOURS`, 1 or 2): one shadow ray each.
     pub gi_neighbours: u32,
+    /// Trace sharp sun-only ray-traced shadows at half resolution (skipping
+    /// colored glass transmission) and reconstruct full resolution with a
+    /// depth/normal bilateral upsample. Saved photos stay full resolution.
+    pub half_res_shadows: bool,
+    /// Use 2-frame checkerboard temporal reuse for half-resolution sharp sun
+    /// shadows (overridden by `AURORA_RT_CHECKER=0|1`).
+    pub checkerboard: bool,
+    /// Run the separate translucent-layer ray-traced direct-light and 3-pass
+    /// occlusion-depth passes. Turning this off collapses occlusion depth to a
+    /// single pass plus blit while keeping solid/cutout blended receivers.
+    pub translucent_shadows: bool,
+    /// Stagger already-built skeleton BLAS rebuilds across frames (up to 3
+    /// paced skeletons per frame for moderate pose drift, capped at 6% of
+    /// frame time). Unbuilt and fast-moving skeletons still build immediately.
+    pub skeleton_pacing: bool,
+    /// Cache the 3 fallback CSM cascades across nearby frames while hardware
+    /// ray-traced shadows are active (redrawn on sun/camera/scene changes).
+    pub csm_cache: bool,
 }
 
 impl Default for RtTuning {
@@ -1738,6 +1756,11 @@ impl Default for RtTuning {
             gi_step: 2,
             gi_probe_updates: crate::gi::BUDGET,
             gi_neighbours: 2,
+            half_res_shadows: false,
+            checkerboard: true,
+            translucent_shadows: true,
+            skeleton_pacing: false,
+            csm_cache: true,
         }
     }
 }
@@ -2220,6 +2243,10 @@ pub struct RenderSettings {
     /// (`ShaderPaths::kept_for_photo`), in the window's own renderer (not the
     /// second camera's nor the VR eyes'). It changes nothing drawn.
     pub photo_paths: bool,
+    /// Use native 16-bit half-precision floating-point math (`SHADER_F16`) in
+    /// GTAO, ray-traced denoise/upsample, glow, post-processing, and sun
+    /// shafts when the graphics device supports it.
+    pub shader_f16: bool,
 }
 
 impl RenderSettings {
@@ -2315,6 +2342,7 @@ impl Default for RenderSettings {
             occlusion: true,
             oit: false,
             photo_paths: false,
+            shader_f16: true,
         }
     }
 }

@@ -538,6 +538,7 @@ impl Smaa {
         queue: &wgpu::Queue,
         post_layouts: [&wgpu::BindGroupLayout; 2],
         surface_format: wgpu::TextureFormat,
+        shader_f16: bool,
     ) -> Smaa {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let (area_t, area) = make_view(device, "smaa area", 160, 560, wgpu::TextureFormat::Rg8Unorm, 1, usage);
@@ -633,19 +634,7 @@ impl Smaa {
         );
         let weights = make_pipeline(device, &module, &pl, desc("smaa weights", "vs_smaa", "fs_smaa_weights", Self::LDR));
         let blend = make_pipeline(device, &module, &pl, desc("smaa blend", "vs_smaa", "fs_smaa_blend", surface_format));
-        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post ldr"),
-            source: wgpu::ShaderSource::Wgsl(f16_shader_source(
-                include_str!("shaders/post.wgsl"),
-                device.features().contains(wgpu::Features::SHADER_F16),
-            )),
-        });
-        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post ldr"),
-            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
-            immediate_size: 0,
-        });
-        let post_ldr = make_pipeline(device, &post_module, &post_pl, desc("post ldr", "vs_post", "fs_post", Self::LDR));
+        let post_ldr = Self::make_post_ldr(device, post_layouts, shader_f16);
         Smaa {
             layout,
             post_ldr,
@@ -657,6 +646,50 @@ impl Smaa {
             sampler,
             buffer,
         }
+    }
+
+    fn make_post_ldr(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], shader_f16: bool) -> wgpu::RenderPipeline {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post ldr"),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post ldr"),
+            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
+            immediate_size: 0,
+        });
+        make_pipeline(
+            device,
+            &post_module,
+            &post_pl,
+            PipeDesc {
+                label: "post ldr",
+                vs: "vs_post",
+                fs: Some("fs_post"),
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                a2c: false,
+                samples: 1,
+                format: Some(Self::LDR),
+                gbuf: None,
+                albedo: false,
+                range: None,
+                depth_format: None,
+                depth_bias: Default::default(),
+                constants: &[],
+                polygon_line: false,
+                unclipped_depth: false,
+            },
+        )
+    }
+
+    fn rebuild_post_ldr(&mut self, device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], shader_f16: bool) {
+        self.post_ldr = Self::make_post_ldr(device, post_layouts, shader_f16);
     }
 
     fn make_targets(
@@ -884,6 +917,7 @@ fn rain_shelter_matrix(camera: Vec3, map_px: u32) -> Mat4 {
 struct Glow {
     /// [0] / [1] blur ping-pong (the result ends in [1]), [2] extraction.
     views: [wgpu::TextureView; 3],
+    layout: wgpu::BindGroupLayout,
     extract: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     /// Blur sources: ([2], h), ([0], v), ([1], h); passes use 0, 1, 2, 1.
@@ -897,7 +931,7 @@ impl Glow {
     /// RenderGlowStrength.
     const STRENGTH: f32 = 0.325;
 
-    fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout) -> Glow {
+    fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, shader_f16: bool) -> Glow {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let fmt = wgpu::TextureFormat::Rgba8Unorm;
         let views = [0, 1, 2].map(|i| make_view(device, &format!("glow {i}"), Self::SIZE, Self::SIZE, fmt, 1, usage).1);
@@ -951,6 +985,23 @@ impl Glow {
             })
         };
         let blur_bgs = [bg(&views[2], &h), bg(&views[0], &v), bg(&views[1], &h)];
+        let (extract, blur) = Self::make_pipes(device, post_layout, &layout, shader_f16);
+        Glow {
+            views,
+            layout,
+            extract,
+            blur,
+            blur_bgs,
+        }
+    }
+
+    fn make_pipes(
+        device: &wgpu::Device,
+        post_layout: &wgpu::BindGroupLayout,
+        layout: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
         let desc = |label: &'static str, vs: &'static str, fs: &'static str| PipeDesc {
             label,
             vs,
@@ -973,7 +1024,7 @@ impl Glow {
             polygon_line: false,
             unclipped_depth: false,
         };
-        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow extract"),
             source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
@@ -990,16 +1041,15 @@ impl Glow {
         });
         let blur_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glow blur"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(layout)],
             immediate_size: 0,
         });
         let blur = make_pipeline(device, &blur_module, &blur_pl, desc("glow blur", "vs_glow", "fs_glow_blur"));
-        Glow {
-            views,
-            extract,
-            blur,
-            blur_bgs,
-        }
+        (extract, blur)
+    }
+
+    fn rebuild_pipelines(&mut self, device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, shader_f16: bool) {
+        (self.extract, self.blur) = Self::make_pipes(device, post_layout, &self.layout, shader_f16);
     }
 
     /// Extraction from the scene image (`post_bg`), then the blur passes.
@@ -2056,6 +2106,7 @@ enum FallbackCsmAction {
 #[derive(Clone, Copy, Debug)]
 struct FallbackCsmQuery {
     rt_active: bool,
+    csm_cache: bool,
     rt_low: bool,
     rt_still: bool,
     shelter: bool,
@@ -2073,7 +2124,7 @@ struct FallbackCsmQuery {
 /// Decides whether the 3 fallback CSM sun cascades need to be rasterized this
 /// frame when shadows are enabled.
 fn fallback_csm_action(query: &FallbackCsmQuery, cache: Option<&FallbackCsmCache>) -> FallbackCsmAction {
-    if !query.rt_active || query.rt_still || query.shelter || query.immediate_consumer {
+    if !query.rt_active || !query.csm_cache || query.rt_still || query.shelter || query.immediate_consumer {
         return FallbackCsmAction::Draw;
     }
     if !query.has_fallback_consumer {
@@ -4040,6 +4091,9 @@ pub(crate) struct Backend {
     st_init: StInit,
     ssao: Ssao,
     gtao: crate::gtao::Gtao,
+    /// Whether `gtao`, `glow`, `smaa`, `post`, `sun_shafts`, and `rt` currently
+    /// use native 16-bit shader floats (`wgpu::Features::SHADER_F16`).
+    shader_f16: bool,
     water_effects: crate::water_effects::WaterGpu,
     /// The planar water reflection's gate (water_gate.rs).
     water_gate: crate::water_gate::WaterGate,
@@ -7317,8 +7371,9 @@ fn shafts_targets(
     post: &crate::dof::PostInputs,
     size: (u32, u32),
     lost: bool,
+    shader_f16: bool,
 ) -> bool {
-    let s = shafts.get_or_insert_with(|| crate::sun_shafts::SunShafts::new(device, post.layout, HDR_FORMAT));
+    let s = shafts.get_or_insert_with(|| crate::sun_shafts::SunShafts::new(device, post.layout, HDR_FORMAT, shader_f16));
     if s.has_targets(size) {
         return true;
     }
@@ -9319,6 +9374,7 @@ impl Backend {
         // (asking starts DLSS, which the main thread's stack may not hold)
         let rr =
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
+        let shader_f16 = start.shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let impostor_layout = Impostors::layout(&device);
         let water_gate = crate::water_gate::WaterGate::new(&device);
         let make = |paths| {
@@ -9338,6 +9394,7 @@ impl Backend {
                 gbuf_drawn(gbuf_pipelines, rr),
                 rr,
                 paths,
+                shader_f16,
                 schedule,
             )
             .ok_or_else(|| RenderError::Device("the renderer is not wanted any more".into()))
@@ -9355,15 +9412,15 @@ impl Backend {
             (pipelines, impostor_pipelines) = make(shader_paths)?;
         }
         let ssao = Self::make_ssao(&device);
-        let gtao = crate::gtao::Gtao::new(&device);
+        let gtao = crate::gtao::Gtao::new(&device, shader_f16);
         lost_at_start(&lost, &surface)?;
         let water_effects = crate::water_effects::WaterGpu::new(&device, 1, false);
         let contact = crate::contact_shadows::ContactShadows::new(&device, &adapter.get_info());
         // (made when the settings turn ray tracing on: `follow_ray_tracing`)
         let rt = None;
         lost_at_start(&lost, &surface)?;
-        let glow = Glow::new(&device, &post_layout);
-        let smaa = Smaa::new(&device, &queue, [&post_layout, &bloom.post_layout], format);
+        let glow = Glow::new(&device, &post_layout, shader_f16);
+        let smaa = Smaa::new(&device, &queue, [&post_layout, &bloom.post_layout], format, shader_f16);
         let refuse = crate::gpu_alloc::targets_refused();
         let ((targets, rr_refused), refused) = crate::gpu_alloc::scoped(&device, || {
             Self::make_targets(
@@ -9603,6 +9660,7 @@ impl Backend {
             st_init,
             ssao,
             gtao,
+            shader_f16,
             water_effects,
             water_gate,
             stars,
@@ -10240,6 +10298,51 @@ impl Backend {
         })
     }
 
+    fn make_post_pipeline(
+        device: &wgpu::Device,
+        post_layouts: [&wgpu::BindGroupLayout; 2],
+        surface_format: wgpu::TextureFormat,
+        shader_f16: bool,
+    ) -> wgpu::RenderPipeline {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post"),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post"),
+            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
+            immediate_size: 0,
+        });
+        make_pipeline(
+            device,
+            &post_module,
+            &post_pl,
+            PipeDesc {
+                label: "post",
+                vs: "vs_post",
+                fs: Some("fs_post"),
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                a2c: false,
+                samples: 1,
+                format: Some(surface_format),
+                gbuf: None,
+                albedo: false,
+                range: None,
+                depth_format: None,
+                depth_bias: Default::default(),
+                constants: &[],
+                polygon_line: false,
+                unclipped_depth: false,
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_pipelines(
         device: &wgpu::Device,
@@ -10257,6 +10360,7 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
+        shader_f16: bool,
         schedule: pipeline_batch::Schedule<'_>,
     ) -> Option<(Pipelines, ImpostorPipelines)> {
         if schedule.cancelled() {
@@ -12144,7 +12248,7 @@ impl Backend {
             label: Some("post"),
             source: wgpu::ShaderSource::Wgsl(f16_shader_source(
                 include_str!("shaders/post.wgsl"),
-                device.features().contains(wgpu::Features::SHADER_F16),
+                shader_f16 && device.features().contains(wgpu::Features::SHADER_F16),
             )),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -13788,6 +13892,7 @@ impl Backend {
             gbuf,
             false,
             paths,
+            self.shader_f16,
             pipeline_batch::Schedule::Immediate,
         )
         .expect("immediate pipelines cannot be cancelled");
@@ -14578,6 +14683,7 @@ impl Backend {
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
+                    self.shader_f16,
                     pipeline_batch::Schedule::Immediate,
                 )
                 .expect("immediate pipelines cannot be cancelled");
@@ -14640,6 +14746,7 @@ impl Backend {
             self.dummies.rain_ring_layout.clone(),
         ];
         let format = self.config.format;
+        let shader_f16 = self.shader_f16;
         // this renderer's cache, kept by the worker: one that outlives it (a
         // lost device, `Backend::drop`) never takes the next renderer's (#5387)
         let cache = crate::pipeline_cache::capture(&device);
@@ -14667,6 +14774,7 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
+                shader_f16,
                 schedule,
             ) else {
                 return;
@@ -14819,6 +14927,7 @@ impl Backend {
             self.dummies.rain_ring_layout.clone(),
         ];
         let format = self.config.format;
+        let shader_f16 = self.shader_f16;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
         // (this renderer's own, `start_pipeline_build`)
         let cache = crate::pipeline_cache::capture(&device);
@@ -14875,6 +14984,7 @@ impl Backend {
                             drawn,
                             albedo,
                             paths,
+                            shader_f16,
                             pipeline_batch::Schedule::Immediate,
                         )
                         .expect("immediate pipelines cannot be cancelled");
@@ -15027,6 +15137,32 @@ impl Backend {
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
         let rr_model_changed = s.dlss_rr_model != self.settings.dlss_rr_model;
+        let f16 = s.shader_f16 && self.device.features().contains(wgpu::Features::SHADER_F16);
+        if f16 != self.shader_f16 {
+            self.shader_f16 = f16;
+            self.gtao.rebuild_pipelines(&self.device, f16);
+            self.glow.rebuild_pipelines(&self.device, &self.post_layout, f16);
+            self.smaa
+                .rebuild_post_ldr(&self.device, [&self.post_layout, &self.bloom.post_layout], f16);
+            self.pipelines.post =
+                Self::make_post_pipeline(&self.device, [&self.post_layout, &self.bloom.post_layout], self.config.format, f16);
+            self.sun_shafts = None;
+            if let Some(rt) = &mut self.rt {
+                rt.set_shader_f16(&self.device, f16);
+            }
+        } else if pipelines_dirty {
+            // Ensure an in-flight pipeline build that started before a `shader_f16`
+            // flip uses the current `post` precision.
+            self.pipelines.post = Self::make_post_pipeline(
+                &self.device,
+                [&self.post_layout, &self.bloom.post_layout],
+                self.config.format,
+                self.shader_f16,
+            );
+        }
+        if !s.rt_tuning.csm_cache {
+            self.fallback_csm = None;
+        }
         self.settings = s;
         self.previews.set_anti_aliasing(self.settings.aa);
         self.follow_ray_tracing();
@@ -15220,12 +15356,17 @@ impl Backend {
         if self.rt_build.is_some() || self.rt_failed {
             return;
         }
+        let shader_f16 = self.shader_f16;
         let make: Box<dyn FnOnce() -> RtMade + Send> = match &self.rt {
             None => {
                 let (device, queue, textures) = (self.device.clone(), self.queue.clone(), self.tex_layout.clone());
-                Box::new(move || RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(&device, &queue, &textures, options))))
+                Box::new(move || {
+                    RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(
+                        &device, &queue, &textures, options, shader_f16,
+                    )))
+                })
             }
-            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options) {
+            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options, shader_f16) {
                 Some(parts) => Box::new(move || RtMade::Parts(Box::new(parts()))),
                 None => return,
             },
@@ -15266,14 +15407,16 @@ impl Backend {
     /// What was made for ray tracing, in `spent` ms, takes its place.
     fn take_ray_tracing(&mut self, made: RtMade, spent: u128) {
         match made {
-            RtMade::Tracer(rt) => {
+            RtMade::Tracer(mut rt) => {
                 log::info!("ray tracer made in {spent} ms on a worker");
+                rt.set_shader_f16(&self.device, self.shader_f16);
                 self.rt = Some(*rt);
             }
             RtMade::Parts(parts) => {
                 log::info!("ray tracer: the effects turned on made in {spent} ms on a worker");
                 if let Some(rt) = &mut self.rt {
                     rt.take(*parts);
+                    rt.set_shader_f16(&self.device, self.shader_f16);
                 }
             }
         }
@@ -19706,6 +19849,7 @@ impl Backend {
                 || (f.rain_look.deep_snow && snow_about && !f.cutout);
             let query = FallbackCsmQuery {
                 rt_active: self.rt_now,
+                csm_cache: self.settings.rt_tuning.csm_cache,
                 rt_low: crate::rt_shadows::is_low_quality(self.settings.rt_tuning),
                 rt_still,
                 shelter,
@@ -19722,7 +19866,7 @@ impl Backend {
             match fallback_csm_action(&query, self.fallback_csm.as_ref()) {
                 FallbackCsmAction::Draw => {
                     let (c, s) = self.cascade_matrices(f);
-                    if rt_still {
+                    if rt_still || !self.settings.rt_tuning.csm_cache {
                         self.fallback_csm = None;
                     } else {
                         self.fallback_csm = Some(FallbackCsmCache {
@@ -20004,8 +20148,7 @@ impl Backend {
         // while keeping `ao_depth` & smooth normals matched for solid blended
         // faces (`rt_blend_receiver`).
         let rt_blend_receiver = self.rt_now && self.blend_ao_depth && (!self.contact_now || contact_blend);
-        let rt_low = crate::rt_shadows::is_low_quality(self.settings.rt_tuning);
-        let rt_layer_direct = rt_blend_receiver && !rt_low;
+        let rt_layer_direct = rt_blend_receiver && self.settings.rt_tuning.translucent_shadows;
         if rt_blend_receiver {
             main.contact[1] = 1.0;
         }
@@ -22899,7 +23042,8 @@ impl Backend {
                 tex.as_image_copy(),
                 self.targets.depth_ss_tex.size(),
             );
-            let fast_occlusion = self.rt_now && rt_low && !self.contact_now && !self.soft_now && !rt_layer_direct;
+            let fast_occlusion =
+                self.rt_now && !self.settings.rt_tuning.translucent_shadows && !self.contact_now && !self.soft_now && !rt_layer_direct;
             if blend_in_ao_depth {
                 if let (true, Some((solid_tex, _)), true) = (fast_occlusion, &self.targets.solid_depth, normals.is_some()) {
                     // At Low RT quality without screen-space contact/soft
@@ -26477,7 +26621,15 @@ impl Backend {
                 buffer: &self.post_buffer,
                 glow: &self.glow.views[1],
             };
-            let ready = shafts_targets(&mut self.oom, &mut self.sun_shafts, &self.device, &post, post_size, self.lost.get());
+            let ready = shafts_targets(
+                &mut self.oom,
+                &mut self.sun_shafts,
+                &self.device,
+                &post,
+                post_size,
+                self.lost.get(),
+                self.shader_f16,
+            );
             let forward = crate::light_tiles::view_forward(f.view);
             // (over a picture seen through a lens: as its middle sees them)
             let image_vp = match f.lens.map(|what| what.step) {
@@ -32251,6 +32403,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let base = FallbackCsmQuery {
             rt_active: true,
+            csm_cache: true,
             rt_low: false,
             rt_still: false,
             shelter: false,
@@ -32280,6 +32433,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // Non-RT, still photo, shelter map, or immediate consumer (mirror/debug/fog): draw.
         for q in [
             FallbackCsmQuery { rt_active: false, ..base },
+            FallbackCsmQuery { csm_cache: false, ..base },
             FallbackCsmQuery { rt_still: true, ..base },
             FallbackCsmQuery { shelter: true, ..base },
             FallbackCsmQuery {

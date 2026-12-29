@@ -960,6 +960,8 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+ui-options-rt-half-res-shadows-help = Trace sharp ray-traced sun shadows at half resolution (skipping coloured glass transmission) and reconstruct full resolution from depth and normal edges. Applies when sun shadow softness is 0 and local light shadows are off; saved photos stay full resolution.
+ui-options-hardware-optimizations = Hardware optimisations
 
 command-search-asks-colors = Press Enter again to reset all colours
 command-search-asks-interface-colors = Press Enter again to reset all interface colours

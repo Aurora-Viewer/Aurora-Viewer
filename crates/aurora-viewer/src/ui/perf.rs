@@ -991,6 +991,7 @@ mod tests {
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
             direct_present: false,
+            shader_f16: true,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {
