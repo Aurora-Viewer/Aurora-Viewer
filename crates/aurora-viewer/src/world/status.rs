@@ -857,7 +857,8 @@ mod tests {
             message: "Join us".into(),
             offline: false,
             from_group: true,
-            binary_bucket: Vec::new(),
+            // invite_bucket_t: no fee, no role
+            binary_bucket: vec![0; 20],
             timestamp: 0,
         };
         let shown = |world: &World| world.notifications.list.len();

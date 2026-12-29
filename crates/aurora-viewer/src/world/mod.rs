@@ -74,7 +74,8 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations, Legacy Bake), Cinder Roxley (FS:CR, offline IM conversations, script
+//     invitations, no flash for a malformed one, Legacy Bake), Cinder
+//     Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
 //     nearby chat, object IMs and friends' online lines after a patch by
@@ -6684,12 +6685,14 @@ impl World {
             d::GROUP_INVITATION => {
                 // invite_bucket_t: the membership fee, shown with the
                 // invitation and confirmed on Accept (send_join_group_response).
-                // A bucket of another size is dropped there; kept here with
-                // no fee, as before.
-                let fee = notifications::group_invite_fee(&im.binary_bucket).unwrap_or_else(|| {
-                    log::info!("group invitation without its fee ({}-byte bucket)", im.binary_bucket.len());
-                    0
-                });
+                // Without it nothing could name the cost of joining: a bucket
+                // of another size is dropped, as in the reference viewers
+                // (LLIMProcessing::processNewMessage), and before the window
+                // flashes, as in Firestorm.
+                let Some(fee) = notifications::group_invite_fee(&im.binary_bucket) else {
+                    log::warn!("malformed group invitation dropped ({}-byte bucket)", im.binary_bucket.len());
+                    return true;
+                };
                 let body = if fee > 0 {
                     format!("{}\n{}", im.message.trim_end(), notifications::group_fee_line(fee))
                 } else {
