@@ -369,30 +369,39 @@ fn product_start(info: u32, j: vec4<u32>) -> u32 {
 }
 
 fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // With one full weight the normalized matrix is the joint itself.
+    if (w.x == 1.0 && all(w.yzw == vec3<f32>(0.0))) {
+        return avatar_data.products[base + j.x];
+    }
+    // Preserve the sum's order even with holes in the weights.
+    let a = avatar_data.products[base + j.x] * w.x;
+    let b = avatar_data.products[base + j.y] * w.y;
+    if (w.z == 0.0 && w.w == 0.0) {
+        if (w.y > 0.0) { return (a + b) * (1.0 / ws); }
+        return a * (1.0 / ws);
+    }
+    let c = avatar_data.products[base + j.z] * w.z;
+    let d = avatar_data.products[base + j.w] * w.w;
+    var product = a;
+    if (w.y > 0.0) { product += b; }
+    if (w.z > 0.0) { product += c; }
+    if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}
+
+// Selected for Vulkan in object_shader_source. Metal also skips the rigid
+// case above but keeps the original arithmetic for mixed weights.
+fn weighted_products_sparse(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
     let first = avatar_data.products[base + j.x];
     // A vertex entirely attached to the first joint is already normalized.
     if (w.x == 1.0 && all(w.yzw == vec3<f32>(0.0))) {
         return first;
     }
-    // Preserve the sum's order even with holes in the weights. Keep the
-    // multiply in its own statement, as in the original Metal shader.
-    // Inlining it into the addition can change rounding on macOS.
+    // Preserve the sum's order even with holes in the weights.
     var product = first * w.x;
-    if (w.y > 0.0) {
-        let previous = product;
-        let b = avatar_data.products[base + j.y] * w.y;
-        product = previous + b;
-    }
-    if (w.z > 0.0) {
-        let previous = product;
-        let c = avatar_data.products[base + j.z] * w.z;
-        product = previous + c;
-    }
-    if (w.w > 0.0) {
-        let previous = product;
-        let d = avatar_data.products[base + j.w] * w.w;
-        product = previous + d;
-    }
+    if (w.y > 0.0) { product += avatar_data.products[base + j.y] * w.y; }
+    if (w.z > 0.0) { product += avatar_data.products[base + j.z] * w.z; }
+    if (w.w > 0.0) { product += avatar_data.products[base + j.w] * w.w; }
     return product * (1.0 / ws);
 }
 

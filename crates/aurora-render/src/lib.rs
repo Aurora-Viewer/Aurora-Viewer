@@ -623,6 +623,19 @@ fn two_lamp_walks(source: &str) -> String {
     source.replace(ONE_LAMP_WALK, TWO_LAMP_WALKS)
 }
 
+/// Both paths skip the blend for a rigid vertex. Metal keeps the original
+/// arithmetic for mixed weights: the sparse path differed for (0, 14, 0,
+/// 65521) / 65535. Select both poses together, including on shader reload.
+fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if BACKENDS == wgpu::Backends::VULKAN {
+        source
+            .replace("return weighted_products(", "return weighted_products_sparse(")
+            .into()
+    } else {
+        source
+    }
+}
+
 /// object.wgsl as the device takes it: without the attributes of the early
 /// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
 /// the texels the depth would have ruled out, and writes the same) where
@@ -632,7 +645,7 @@ fn two_lamp_walks(source: &str) -> String {
 /// takes it from here (#3751). With two walks of the lamps on a Mac
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let mut source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }

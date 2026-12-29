@@ -386,6 +386,24 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    fn product_function() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "weighted_products"
+        } else {
+            "weighted_products_sparse"
+        }
+    }
+
+    #[test]
+    fn both_poses_use_the_platform_joint_products() {
+        let shader = crate::object_shader_source(wgpu::Features::empty());
+        let call = format!("return {}(", product_function());
+        for pose in ["skin_matrix", "prev_skin_matrix"] {
+            let code = crate::blend_tests::shader_function(&shader, pose, &[]);
+            assert!(code.contains(&call), "{pose} must use {call}");
+        }
+    }
+
     // The merge queue has Metal on macOS and WARP on Windows. The
     // headless Linux job has no guaranteed adapter. There the harness
     // reports this test as ignored unless explicitly requested.
@@ -410,7 +428,9 @@ mod tests {
     if (w.w > 0.0) { product += d; }
     return product * (1.0 / ws);
 }";
-        let current = shader_function(crate::object_wgsl(), "weighted_products", &[]);
+        let object = crate::object_shader_source(wgpu::Features::empty());
+        let function = product_function();
+        let current = shader_function(&object, function, &[]);
         let source = format!(
             "{original}
 {current}
@@ -428,7 +448,7 @@ fn compare(v: vec4<f32>, edge: f32) -> f32 {{
     let j = vec4<u32>(2u, 3u, 1u, 0u);
     let sum = max(v.x + v.y + v.z + v.w, 1e-4);
     let reference = original(1u, j, v, sum);
-    let candidate = weighted_products(1u, j, v, sum);
+    let candidate = {function}(1u, j, v, sum);
     var result = 1.0;
     for (var k = 0u; k < 4u; k++) {{
         let bits = bitcast<vec4<u32>>(candidate[k]);
