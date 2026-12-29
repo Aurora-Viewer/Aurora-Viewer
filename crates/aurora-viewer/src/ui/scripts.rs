@@ -613,6 +613,21 @@ impl Editors {
         self.active_window
     }
 
+    /// The active window's id, taken before windows are removed so
+    /// the active window can be found again afterwards by identity,
+    /// not by the index it happened to have.
+    fn active_window_id(&self) -> Option<String> {
+        self.windows.get(self.active_window).map(|w| w.id.clone())
+    }
+
+    fn repair_active_after_removal(&mut self, active_id: Option<String>) {
+        if let Some(pos) = active_id.and_then(|id| self.windows.iter().position(|w| w.id == id)) {
+            self.active_window = pos;
+        } else if self.active_window >= self.windows.len() {
+            self.active_window = self.windows.len().saturating_sub(1);
+        }
+    }
+
     /// The tab that takes `target`'s place within its window once
     /// it is gone: its right neighbour in that window, else its
     /// left one.
@@ -938,6 +953,12 @@ impl Editors {
             return;
         }
         let d = self.drag_tab.take().expect("drag checked above");
+        // The window list may have shifted under the drag (a window
+        // reaped, or the mode toggled): a stale source index drops
+        // the drag rather than indexing a different window.
+        if self.windows.get(d.from_window).is_none() {
+            return;
+        }
         let Some(pointer) = pointer else {
             return;
         };
@@ -1116,10 +1137,9 @@ impl Editors {
                 w.tabs.retain(|t| !closed.contains(t));
             }
             // A window whose last tab closed goes away with it.
+            let active_id = self.active_window_id();
             self.windows.retain(|w| !w.tabs.is_empty());
-            if self.active_window >= self.windows.len() {
-                self.active_window = self.windows.len().saturating_sub(1);
-            }
+            self.repair_active_after_removal(active_id);
         }
         self.repair_selection();
     }
@@ -1214,10 +1234,9 @@ impl Editors {
             w.close_keep = None;
             w.tabs.retain(|t| self.documents.iter().any(|e| e.target == *t));
         }
+        let active_id = self.active_window_id();
         self.windows.retain(|w| !w.tabs.is_empty());
-        if self.active_window >= self.windows.len() {
-            self.active_window = self.windows.len().saturating_sub(1);
-        }
+        self.repair_active_after_removal(active_id);
         self.repair_selection();
         for e in &mut self.documents {
             e.colors.cancel(&mut e.source);
@@ -1656,10 +1675,9 @@ impl Editors {
                 }
                 self.windows[wi].tabs.retain(|t| *t != target);
                 if self.windows[wi].tabs.is_empty() {
+                    let active_id = self.active_window_id();
                     self.windows.remove(wi);
-                    if self.active_window >= self.windows.len() {
-                        self.active_window = self.windows.len().saturating_sub(1);
-                    }
+                    self.repair_active_after_removal(active_id);
                 }
             }
         } else if self.separate_selected == Some(target) {
@@ -2060,6 +2078,8 @@ impl Editors {
             for e in &mut self.documents {
                 e.close_prompt = false;
             }
+            // The window list was rebuilt: a drag's source index is stale.
+            self.drag_tab = None;
         }
         self.reap_closed(ctx);
         self.repair_selection();
@@ -2248,6 +2268,11 @@ impl Editors {
                     egui::LayerId::new(egui::Order::Middle, egui::Id::unique(self.windows[wi].id.clone())),
                     source_id,
                 );
+                // Working in a window (not only switching its tab) makes
+                // it the active one, for where the next tab opens.
+                if ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed"))) {
+                    self.active_window = wi;
+                }
                 self.refresh_tab_infos(wi);
                 let mut open = true;
                 let mut tab_pick = None;
@@ -2361,8 +2386,10 @@ impl Editors {
                     view::paint_tab_drag_preview(ctx, p, d, panel_fill);
                 }
             }
-            // The unsaved-changes prompt: one tab at a time. Cancel also
-            // stops the close operation of that tab's window.
+            // The unsaved-changes prompt: one tab at a time. Cancel stops
+            // the close operation everywhere: prepare_exit (and Close
+            // others) arms every window, so clearing only the prompted
+            // window would let the others close over their clean tabs.
             let mut stop_close = false;
             let mut prompt_window: Option<usize> = None;
             if let Some(index) = self.documents.iter().position(|e| e.close_prompt && !e.closed) {
@@ -2373,9 +2400,13 @@ impl Editors {
                     .unwrap_or_else(|| format!("{WINDOW_ID}_close"));
                 stop_close = Self::close_prompt_dialog(ctx, p, &mut self.documents[index], &mut actions, &floater_id);
             }
-            if stop_close && let Some(wi) = prompt_window {
-                self.windows[wi].closing = false;
-                if let Some(keep) = self.windows[wi].close_keep.take() {
+            if stop_close {
+                let keep = prompt_window.and_then(|wi| self.windows[wi].close_keep.take());
+                for w in &mut self.windows {
+                    w.closing = false;
+                    w.close_keep = None;
+                }
+                if let Some(keep) = keep {
                     self.select_tab(keep);
                 }
             }
@@ -6187,6 +6218,70 @@ print(\"bye\")"
         assert!(doc(&editors, beta).dirty());
         assert_eq!(doc(&editors, beta).status, "offline", "its error banner word");
         assert!(!editors.windows[0].closing, "the close operation aborted");
+    }
+
+    #[test]
+    fn cancelling_an_exit_prompt_stops_every_window_close() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(113);
+        let beta = target(114);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        editors.detach_tab(&ctx, beta, None);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 2, "Beta has its own window");
+        doc_mut(&mut editors, alpha).source.push_str("// alpha draft\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(!editors.prepare_exit());
+        assert!(editors.windows.iter().all(|w| w.closing), "the exit arms every window");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let out = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        click_at(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            text_center(&out, aurora_i18n::tr!("common-cancel")),
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.windows.iter().all(|w| !w.closing), "cancel stops every window's close");
+        assert_eq!(editors.windows.len(), 2, "no window closed over its clean tabs");
+        assert_eq!(
+            editors.windows[1].tabs,
+            [beta],
+            "the clean detached tab survived the cancelled exit"
+        );
+        assert!(doc(&editors, alpha).dirty(), "the prompted draft is still open");
+    }
+
+    #[test]
+    fn a_drag_from_a_reaped_window_drops_instead_of_panicking() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(115);
+        let beta = target(116);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.drag_tab = Some(view::TabDrag {
+            target: beta,
+            grab_dx: 0.0,
+            grab_dy: 0.0,
+            width: 80.0,
+            from: 0,
+            from_window: 99,
+            insert_at: 0,
+            torn_off: false,
+            over_window: None,
+            name: "Beta".into(),
+            dirty: false,
+            object: false,
+        });
+        editors.resolve_tab_drop(&ctx);
+        assert!(editors.drag_tab.is_none(), "the stale drag is dropped");
+        assert_eq!(editors.windows[0].tabs, [alpha, beta], "the tabs did not move");
     }
 
     #[test]
