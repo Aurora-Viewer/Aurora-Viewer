@@ -630,6 +630,45 @@ fn the_demo_order_is_shown_for_the_launch_and_never_saved() {
     assert!(actions.iter().all(|a| !matches!(a, SearchAction::SettingsChanged)));
 }
 
+/// The arrows go on from a section to the one drawn below it, in the user's
+/// order (the default one has Classifieds after Groups).
+#[test]
+fn the_arrows_follow_the_order_of_the_sections() {
+    let mut world = world();
+    let mut w = Window::new("aurora");
+    w.st.aurora_launch_order("groups,people");
+    let requests = w.st.aurora_requests(&w.settings);
+    apply(&mut world, requests.into_iter().map(SearchAction::Find).collect());
+    w.settle(&mut world);
+    let shown = |world: &World, tab| -> Vec<(Key, String)> {
+        let list = world.search.list(tab).expect("a list");
+        list.sorted().iter().take(3).map(|r| (r.key, r.name.clone())).collect()
+    };
+    let (last, name) = shown(&world, Tab::Groups).pop().expect("a group");
+    let (first, _) = shown(&world, Tab::People)[0].clone();
+    let actions = w.click(&mut world, &name);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, SearchAction::Select(Tab::Groups, k) if *k == last))
+    );
+    w.settle(&mut world);
+    let down = egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    let actions = w.frame(&world, vec![down]).1;
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, SearchAction::Select(Tab::People, k) if *k == first)),
+        "the first person comes after the last group"
+    );
+}
+
 /// The right click's "Reset the order" on the chip `label`; its actions.
 fn reset_order(w: &mut Window, world: &mut World, label: &str) -> Vec<SearchAction> {
     let texts = w.settle(world);

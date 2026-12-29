@@ -887,15 +887,18 @@ impl SearchUi {
         let mut asks = 0;
         let mut goto = None;
         // the arrows move the selection through the rows shown, those of
-        // every section in "All", like a click (#5902)
+        // every section in "All", in the order of the chips, like a click
+        // (#5902)
         let keys_id = ui.scope_id().with(("aurora-search-keys", kind as usize));
         // built only on a key press: the lists are sorted again for the rows
         let order = || -> Vec<(Tab, Key)> {
             match kind {
-                Kind::All => SECTIONS
-                    .iter()
-                    .filter(|t| self.aurora_shows(**t))
-                    .filter_map(|t| world.search.list(*t).map(|l| (*t, l)))
+                Kind::All => self
+                    .aurora
+                    .order
+                    .into_iter()
+                    .filter(|t| self.aurora_shows(*t))
+                    .filter_map(|t| world.search.list(t).map(|l| (t, l)))
                     .flat_map(|(t, l)| l.sorted().into_iter().take(SECTION_ROWS).map(move |r| (t, r.key)))
                     .collect(),
                 kind => kind
