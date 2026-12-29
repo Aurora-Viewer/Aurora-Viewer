@@ -42,7 +42,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<()> {
     spawn_waited(command, |_| ()).map(|_| ())
 }
 
-/// Starts a link's launcher (`xdg-open`, `open`) without waiting for it. One
+/// Starts a link's launcher (`xdg-open`, `open`, a browser) without waiting for it. One
 /// that starts, then fails (no default browser set) is only known by its
 /// exit status: the log says so, without the link.
 #[cfg(unix)]
@@ -200,7 +200,7 @@ fn launch_url(url: &str) -> std::io::Result<()> {
             let mut command = Command::new(program);
             command.args(args);
             if !wait {
-                return spawn(&mut command);
+                return spawn_launcher(&mut command);
             }
             let status = aurora_child::status(&mut command)?;
             if status.success() {
