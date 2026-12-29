@@ -415,6 +415,11 @@ pub struct Renderer {
     motion_cut: bool,
     /// `FrameParams::exposure_cut` of a frame not sent, kept for the next.
     exposure_cut: bool,
+    /// Sent with the next frame ([`Self::ray_tracing_sooner`]).
+    rt_sooner: bool,
+    /// A film of the live view is being recorded: ray tracing put aside for
+    /// want of video memory does not come back in the middle of it.
+    pub ray_tracing_held: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
     /// `rebase_world` was called since the last frame.
@@ -1165,6 +1170,8 @@ impl Renderer {
             prev_palette_buffer,
             motion_cut: false,
             exposure_cut: false,
+            rt_sooner: false,
+            ray_tracing_held: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
             rt_gathered: false,
@@ -1804,6 +1811,13 @@ impl Renderer {
         self.probe_set_seen
     }
 
+    /// The user made room in the video memory: ray tracing put aside for
+    /// want of it ([`RenderStats::ray_tracing_aside`]) comes back as soon as a
+    /// reading of the memory has its room, with no more wait (rt_aside.rs).
+    pub fn ray_tracing_sooner(&mut self) {
+        self.rt_sooner = true;
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -2303,8 +2317,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
-                blend_exact_refused: self.last_stats.blend_exact_refused,
-                ..Default::default()
+                ..memory_said(&self.last_stats)
             };
         }
         // the back-pressure: the frame before still in the render thread's
@@ -2439,7 +2452,8 @@ impl Renderer {
         // worker makes it (renderer.rs `RtBuild`). The levels a frame's
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
-        let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        let rt_asked = crate::rt_shadows::traced(&self.device, false, &self.settings).shadows;
+        let rt_on = rt_asked && self.rt_made != 0;
         // and on the frames that draw the sun shadows: not those of the
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
@@ -2491,6 +2505,8 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        // (at each frame, as none there means that the memory cannot be read)
+        let memory_reported = rt_asked.then(|| self.video_memory.free_reported()).flatten();
         params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
@@ -2520,6 +2536,9 @@ impl Renderer {
             capture_under_way,
             film_begins,
             memory_free,
+            memory_reported,
+            rt_sooner: std::mem::take(&mut self.rt_sooner),
+            rt_held: self.ray_tracing_held,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2631,6 +2650,8 @@ impl Renderer {
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
                 blend_exact_refused: self.last_stats.blend_exact_refused,
+                ray_tracing_aside: self.last_stats.ray_tracing_aside,
+                traced: self.last_stats.traced,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
@@ -3537,9 +3558,42 @@ fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
     !scene_paused && std::mem::take(pending)
 }
 
+/// What a frame not built repeats of the last one finished: what the video
+/// memory has no room for. All of it: ray tracing aside alone says that the
+/// world is drawn, which one without room for the world did not say.
+fn memory_said(last: &RenderStats) -> RenderStats {
+    RenderStats {
+        video_memory_full: last.video_memory_full,
+        blend_exact_refused: last.blend_exact_refused,
+        ray_tracing_aside: last.ray_tracing_aside,
+        traced: last.traced,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame not built while the GPU stalls said that ray tracing was
+    /// aside, but not that the world had no room either.
+    #[test]
+    fn a_frame_not_built_repeats_all_that_the_memory_has_no_room_for() {
+        let said = |s: &RenderStats| (s.video_memory_full, s.ray_tracing_aside, s.blend_exact_refused, s.traced);
+        for (full, aside) in [(false, false), (true, false), (false, true), (true, true)] {
+            let last = RenderStats {
+                video_memory_full: full,
+                ray_tracing_aside: aside,
+                blend_exact_refused: aside,
+                traced: !aside,
+                gpu_ms: Some(8.0),
+                ..Default::default()
+            };
+            let kept = memory_said(&last);
+            assert_eq!(said(&kept), said(&last));
+            assert_eq!(kept.gpu_ms, None, "no new measure");
+        }
+    }
 
     #[test]
     fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {
