@@ -2,7 +2,7 @@
 
 All the `AURORA_*` environment variables of the viewer: demo mode,
 screenshots, test scenarios, forced settings and profiling. The command-line
-arguments are in the [README](../README.md#command-line).
+arguments are in [Command line](COMMAND_LINE.md).
 
 **Demo mode** simulates a server locally (a plaza, avatars, objects, chat,
 notifications…): no connection, no account. It has its own settings and its
@@ -7142,8 +7142,12 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass` or `lamps` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass`, `lamps` or `colours` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
+| `AURORA_DEMO_NEON_MIRROR=1\|tilted` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections); `tilted`: turned and leant a few degrees |
+| `AURORA_DEMO_NEON_STAND=<x>,<y>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar starts, metres east and north of the room's middle, at least 0.5 m from its walls; anything else: the room's own start |
+| `AURORA_DEMO_NEON_PROBE=0` | With `AURORA_DEMO_NEON_ROOM`: the room without its reflection probe |
+| `AURORA_DEMO_NEON_LIFT=<metres>` | With `AURORA_DEMO_NEON_ROOM`: the room that much higher, 0 to 4000 (a skybox) |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -12710,7 +12714,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   or no card); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
   "Keep the safe graphics" drops them); `asked` is the same card after a
-  start with `--safe` (README, *Command line*), which says so; `older` is
+  start with `--safe` ([Command line](COMMAND_LINE.md)), which says so; `older` is
   the same card when the safe graphics forced (`--safe`, a second GPU loss)
   could not keep the current settings aside over older ones, which stay:
   it says Restore gives back those older settings, at the next starts too
@@ -16391,16 +16395,17 @@ What the inventory must show with these scenarios:
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini` or `links` | Media on a prim; `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page |
+| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini` or `links` | Media on a prim (a page, or a film by its address); `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page |
 | `AURORA_DEMO_PARCEL_MEDIA=<url>` or `1` | Parcel media |
 | `AURORA_DEMO_MEDIA_CLICK="x,y[,x2,y2][,edit\|paste]"` | Clicks on the media |
 | `AURORA_DEMO_MEDIA_CLICK_FRAME=<n>` | Starting frame of these clicks |
 | `AURORA_DEMO_MEDIA_PACK=consent`, `declined`, `downloading`, `installing` or `failed` | The download's consent card, or a fixed state of the media plugins download |
+| `AURORA_BROWSER_PLAYER=1` | macOS and Linux: video and sound play in the built-in browser, as on Windows, instead of LibVLC or GStreamer |
 | `AURORA_MEDIA_PACK_FEED=http://127.0.0.1:<port>/` | Media plugins pack taken from a local test server |
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
-| `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
+| `AURORA_DEMO_SOUND=1`, `ui`, `hud`, `wolf` or `parcel-open\|parcel-local\|parcel-source` | World/HUD/worn chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
@@ -16767,9 +16772,15 @@ What the inventory must show with these scenarios:
   what the other residents' plates show.
 - **`AURORA_DEMO_MEDIA=mini`**: the same screen as `1`, with Mini controls.
   The bar keeps back, forward, home, reload, volume and close, and shows
-  no address. A video or a sound file hides the address only once the
-  time plugin is the one playing it, so that case is the grid check:
-  this page is HTML and keeps its address.
+  no address. A video or a sound file hides the address only once it
+  plays as one (see the next point); this page is HTML and keeps its
+  address.
+- **`AURORA_DEMO_MEDIA=<https URL of a film>`** (and
+  `AURORA_DEMO_PARCEL_MEDIA`): the demo asks no server what an address leads
+  to, so an address that ends like a video or a sound (`.mp4`, `.webm`,
+  `.m3u8`, `.mp3`, `.ogg`...) is played as one, with pause and play, and any
+  other is a web page. The film comes from the network. On Windows, one
+  served by this PC does not play: the browser refuses it.
 - **`AURORA_DEMO_MEDIA_CLICK`**: focus click at frame 700 by default,
   second click 60 frames after, optional click on the field 120 frames
   after, then "aurora" is typed. With `edit`, Ctrl+A, Ctrl+X and Ctrl+V
@@ -16794,9 +16805,10 @@ What the inventory must show with these scenarios:
   the reproduction of #3518 (a `secondlife://` link of a media-on-a-prim
   page did nothing).
 - **Media plugins.** The media scenarios need Aurora's media plugins pack
-  (SLPlugin, CEF, LibVLC; on Linux GStreamer instead of LibVLC, from the
-  system). A viewer that finds no plugins asks first (the card "Download
-  web and media support?", answered once per settings file, the demo's
+  (SLPlugin and CEF; for video, LibVLC on macOS and the system's GStreamer on
+  Linux: on Windows the browser plays it, `aurora-media`'s `player.rs`). A
+  viewer that finds no plugins asks first (the card "Download web and media
+  support?", answered once per settings file, the demo's
   included; a PC that already has a pack is not asked), then downloads it
   once from the Aurora release `media-plugins-<n>` into
   `%LOCALAPPDATA%\Aurora\AuroraViewer\data\media-plugins\<n>`; every later
@@ -16946,7 +16958,7 @@ What the inventory must show with these scenarios:
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
   stream playing", the history kept. No sound is played.
-- **`AURORA_DEMO_SOUND=1|ui|hud|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
+- **`AURORA_DEMO_SOUND=1|ui|hud|wolf|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
   sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief
   tick per sound). Without it the media play muted too: the viewer sends
@@ -16956,6 +16968,12 @@ What the inventory must show with these scenarios:
   objects. Move the camera away or turn it: the chime stays centered at the
   same volume. Effects volume and mute still control it; hiding the HUDs
   does not stop their sounds.
+  With `wolf`, the chime loops on the violet hat of Violet Wolf (the grey
+  avatar a few metres ahead, tagged "Orion Example"), sent by an
+  AttachedSound packet alone (its owner only in the packet, like a worn
+  music player): right-click the wolf, **Block worn sounds**, and the chime
+  stops and stays silent; untick it and the chime comes back (issue #6689).
+  Untick it before closing: blocks are saved like any other.
   The `parcel-*` scenarios place a looping cube just west of the x=128 m
   boundary and our avatar on the northeastern parcel (x=132, y=132).
   `parcel-open`: the neighbour's chime is audible. `parcel-local`: our
@@ -19280,6 +19298,33 @@ What the inventory must show with these scenarios:
   of the two faces does not run into each other in blocks along the edge
   (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
   from the traced pixels of the same facing as well as the same depth).
+- **`AURORA_DEMO_NEON_MIRROR=1`** (with `AURORA_DEMO_NEON_ROOM`): a flat
+  metal panel 2.4 m a side on the room's south wall, metallic 1 and
+  roughness 0 (`tilted`: a few degrees off the wall, so that the G-buffer
+  rounds its normal). Best seen with
+  `AURORA_DEMO_NEON_ROOM=colours` (walled up and without its neons, a red
+  globe lamp and a blue one before the east wall),
+  `AURORA_DEMO_NEON_LOOK=335`, `AURORA_DEMO_SKY=midday`,
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_GI=1
+  AURORA_RT_REFLECTIONS=1 AURORA_AO=gtao:2` and the shadows and the
+  reflections on. In the mirror: the room's own colours, as light as they
+  are around it; the dark strip at its top black, with nothing of the sky
+  and the clouds outside over it; and no paler or darker shape on the
+  reflected wall and floor where our avatar, the pale box or a globe hides
+  them from the camera (the places the reflections light themselves,
+  rt_reflect.wgsl `beside`). `AURORA_RT_REFLECT_OWN=1` lights every place
+  that way: the mirror must hardly change.
+  A body in the mirror: add `AURORA_DEMO_MESH_BODY=1`,
+  `AURORA_DEMO_NEON_STAND=0.6,-1.4` and `AURORA_DEMO_NEON_LOOK=290`. The
+  reflected body is one smooth surface and its stockings are whole: no skin
+  over their tops, no grid of light and dark on its side (the second also with
+  `AURORA_RT_REFLECT_OWN=1`).
+- **`AURORA_DEMO_NEON_PROBE=0`** and **`AURORA_DEMO_NEON_LIFT=<metres>`**
+  (with `AURORA_DEMO_NEON_ROOM`): the room as a resident may have built it,
+  without a reflection probe of its own, or up in a skybox (0 to 4000 m,
+  anything else is ignored), where a region position is rounded to a quarter
+  of a millimetre. A mirror there must show no pale line or dash that
+  changes from one frame to the next.
 - **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
   the room's south wall, four panels 0.9 m wide with a grain normal map
   (128 texels a side, each tilted its own way up to 40°, repeated so that
@@ -21382,9 +21427,10 @@ What the inventory must show with these scenarios:
   ("Limit when unfocused") is ignored: a window without focus is still
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
-  one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame), and on a card with timestamps between passes one
-  `gpu outside` line per frame measured (see Profiling). A frame that
+  one `gpu profile` line per frame measured (renderer steps and GPU time per
+  element of each frame; the GPU's come back a frame or more later, so
+  the two lines are not of the same frame), and on a card with timestamps
+  between passes one `gpu outside` line per frame measured (see Profiling). A frame that
   captured a reflection probe face ends its `gpu profile` line with
   `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
   `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
@@ -21768,7 +21814,14 @@ parts, against the scene without weather. `--scenes` picks some,
     frame, and `ui_vertices_max`, the largest number of vertices of a frame
     of the second: a peak of `r_tessellate` without a peak of vertices is
     not extra work;
-  - the GPU time per element (`g_*`). On a Mac, Apple GPUs time only the
+  - the GPU time: `gpu`, the average over the frames whose times came back
+    in that second, each counted once; `gpu_frames`, how many they are (they
+    come back a frame or more after they were drawn, so a second can
+    hold a few more or fewer than its frames); `gpu_missed`, the frames
+    drawn that gave no time (every readback still waiting for the GPU, a
+    frame the card refused, or timestamps that made no sense), which are in
+    no average;
+  - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the
     `Aurora-Viewer/wgpu` fork's Metal backend), and those inside a pass go

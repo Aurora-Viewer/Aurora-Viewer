@@ -3125,6 +3125,10 @@ pub(crate) struct ReflectTargets {
     /// history takes its light from it.
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
+    /// What the view shows beside each mirror hit, at half resolution
+    /// (rt_reflect.wgsl `beside_packed`): its search and its smoothing write
+    /// them in turn, the second last.
+    beside: [wgpu::TextureView; 2],
 }
 
 /// The traced point lights' share (two: one read while the other is
@@ -4477,6 +4481,11 @@ struct Reflect {
     layout: wgpu::BindGroupLayout,
     gloss_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
+    smooth_layout: wgpu::BindGroupLayout,
+    /// What the view shows beside the mirror hits, then its smoothing, the
+    /// widest pass first (rt_reflect.wgsl `cs_beside`).
+    beside: wgpu::ComputePipeline,
+    smooth: [wgpu::ComputePipeline; 3],
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
     /// `pipeline` and `gloss` with the lying snow, once it shows.
@@ -5804,6 +5813,7 @@ impl Targets {
                 cover: pair("rt reflections cover", REFLECT_COVER_FORMAT),
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
+                beside: pair("rt reflections beside", MID_FORMAT),
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
@@ -6922,6 +6932,10 @@ impl Reflect {
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
                 texture_entry(26, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6947,6 +6961,20 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
+            ],
+        });
+        let smooth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt reflections beside smoothing"),
+            entries: &[
+                uniform_entry::<ReflectU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(8, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6980,6 +7008,13 @@ impl Reflect {
         // (group 3: the traced probes' sight of the sky at the hits, or
         // `empty_gi` without them)
         let gi_layout = crate::gi::sample_layout(device);
+        let beside = pipeline(
+            "rt reflections beside",
+            &[Some(&layout), Some(scene_layout), Some(textures)],
+            "cs_beside",
+        );
+        let smooth = ["cs_beside_far", "cs_beside_mid", "cs_beside_near"]
+            .map(|entry| pipeline("rt reflections beside smoothing", &[Some(&smooth_layout)], entry));
         let trace = pipeline(
             "rt reflections",
             &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
@@ -7021,6 +7056,9 @@ impl Reflect {
             layout,
             gloss_layout,
             filter_layout,
+            smooth_layout,
+            beside,
+            smooth,
             pipeline: trace,
             gloss,
             snow,
@@ -9461,6 +9499,7 @@ impl RtShadows {
         normals: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene_copy: &wgpu::TextureView,
+        ao: Option<&wgpu::TextureView>,
         scene: &crate::packet::SceneGpu,
         probes: &crate::probes::Probes,
         still: bool,
@@ -9509,6 +9548,9 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        // (the targets can come before the pass that fills them, built in the
+        // background: nothing to read until then, as for the view's own pixels)
+        let shown_light = self.gi.as_ref().and(t.gi.as_ref()).map(|g| &g.result);
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
@@ -9564,7 +9606,12 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, if light.larger_bounce { 1.0 } else { 0.0 }, 0.0, 0.0],
+            indirect: [
+                light.indirect_strength,
+                if light.larger_bounce { 1.0 } else { 0.0 },
+                if ao.is_some() { 1.0 } else { 0.0 },
+                if shown_light.is_some() { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -9620,6 +9667,10 @@ impl RtShadows {
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
                 view(26, &rt.sharp[read]),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(29, &rt.beside[0]),
+                view(30, &rt.beside[1]),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9646,16 +9697,54 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(30, &rt.beside[1]),
             ],
         });
         let timer = r.timer.as_ref();
         let snowing = crate::rt_hit_light::snowing(&light.snow);
+        let searched = ao.is_some() || shown_light.is_some();
+        if searched {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt reflections beside"),
+                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                    query_set: &timer.queries,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+            });
+            let (across, down) = (rt.half.0.div_ceil(8), rt.half.1.div_ceil(8));
+            pass.set_pipeline(&r.beside);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(across, down, 1);
+            for (step, pipeline) in r.smooth.iter().enumerate() {
+                let (from, to) = (step % 2, 1 - step % 2);
+                let smooth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt reflections beside smoothing"),
+                    layout: &r.smooth_layout,
+                    entries: &[
+                        params.clone(),
+                        view(1, depth),
+                        view(2, gbuf),
+                        view(8, motion),
+                        view(29, &rt.beside[to]),
+                        view(30, &rt.beside[from]),
+                    ],
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &smooth_group, &[]);
+                pass.dispatch_workgroups(across, down, 1);
+            }
+        }
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt reflections"),
-                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                timestamp_writes: timer.filter(|_| !searched).map(|timer| wgpu::ComputePassTimestampWrites {
                     query_set: &timer.queries,
                     beginning_of_pass_write_index: Some(0),
                     end_of_pass_write_index: None,
@@ -11462,7 +11551,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // (as its callers give it, for the three models: a reflection weighs
         // it against the probes' with its share taken, as the view does)
         assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
-        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("(occlusion * params.indirect.x * bounced_share(params.lit));"));
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("bounce * (occlusion * bounced_share(params.lit));"));
         // the indirect light's hits and the probes': the sky's ambient that
         // arrives
         let hit = norm(include_str!("shaders/gi_hit.wgsl"));
@@ -11507,7 +11596,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         );
         // a reflection's hit: as the view shows the face
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
-        assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
+        assert!(reflect.contains("var sky = gi_sky_share(r);"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
         assert!(reflect.contains("ambient.rgb * open, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
@@ -11713,7 +11803,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
         // the composite's cover is the hit, not the distance kept with it
         let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
-        assert!(ssr.contains("let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);"));
+        assert!(ssr.contains("let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);"));
         let rust = include_str!("rt_shadows.rs");
         for line in [
             "texture_entry(26, unfiltered),",
@@ -11727,6 +11817,51 @@ fn rule(v: vec4<f32>) -> f32 {{
         let renderer = include_str!("renderer.rs");
         assert!(renderer.contains("traced.map_or(black, |t| &t.sharp[which]),"));
         assert!(renderer.contains("self.rt.as_ref().map_or(0, |rt| rt.mirror_written())"));
+    }
+
+    /// A hit the view does not show takes the light and the occlusion the
+    /// view gives the same face beside it: shaded by the volume alone, it
+    /// drew the outline of what hides it on the wall a mirror shows. Both
+    /// passes of the reflections are given the two images.
+    #[test]
+    fn a_hidden_hit_is_lit_as_the_same_face_in_view_beside_it() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "@group(0) @binding(27) var shown_light: texture_2d<f32>;",
+            "@group(0) @binding(28) var shown_ao: texture_2d<f32>;",
+            "shown_there = beside_at(pixel, hit, s.normal);",
+            "shown_there = beside(hit, s.normal, noise, BESIDE_GLOSS_TAPS);",
+            "bounce = mix(bounce, shown.light.rgb, lit_there);",
+            "sky = mix(sky, shown.light.a, lit_there);",
+            "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",
+            // on a round face too: by how far a hit is off its neighbour's
+            // plane, not by the two planes' distances from the eye
+            "abs(dot(from_eye, b.normal) - b.plane) < 0.02 + 0.004 * abs(b.plane)",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        let rust = include_str!("rt_shadows.rs");
+        let rust = &rust[..rust.find("mod tests {").expect("the tests")];
+        for line in ["view(27, shown_light.unwrap_or(black)),", "view(28, ao.unwrap_or(black)),"] {
+            assert_eq!(rust.matches(line).count(), 2, "{line}");
+        }
+        // a mirror seen in a mirror is as whole as the first one
+        assert!(shader.contains("let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);"));
+    }
+
+    /// A mirror takes a hit's colour from the screen only where the view
+    /// shows that side of the face: the other side of a leg, a few
+    /// centimetres behind, gave skin where the stocking is.
+    #[test]
+    fn a_mirror_takes_no_colour_from_the_other_side_of_a_limb() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "let facing = -dot(n, to_p / dist);\n    if (facing <= 0.0) {\n        return vec4<f32>(0.0);",
+            "let near = 0.01 + 0.002 * dist + 3.0 * slope;",
+            "let aside = abs(dot(shown - p, n));",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
     }
 
     // The traced shaders read a draw record as plain vec4s, each part by its
