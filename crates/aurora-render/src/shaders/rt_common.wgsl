@@ -49,8 +49,13 @@ const PASS_OPAQUE_2S: u32 = 2u;
 const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
+const AVATAR_SOFT_DEFORM: u32 = 277u;
+const AVATAR_SOFT_MARK: f32 = -3.0;
+const AVATAR_HAIR_PHYSICS: u32 = 288u;
+const AVATAR_HAIR_MARK: f32 = -4.0;
+const PALETTE_STRIDE: u32 = 373u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
-const RECORD_VEC4S: u32 = 19u;
+const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
 const RECORD_EMISSIVE: u32 = 5u;
 const RECORD_UV_ST: u32 = 6u;
@@ -63,6 +68,7 @@ const RECORD_LEGACY: u32 = 12u;
 const RECORD_SPEC_COLOR: u32 = 13u;
 const RECORD_ANIM: u32 = 14u;
 const RECORD_ANIM_XF: u32 = 15u;
+const RECORD_HAIR: u32 = 19u;
 // u32 words of an arena vertex and of a skin vertex (types.rs)
 const VERTEX_WORDS: u32 = 6u;
 const SKIN_WORDS: u32 = 3u;
@@ -256,6 +262,318 @@ fn two_sided(record: u32) -> bool {
 // whatever light falls on it.
 fn is_fullbright(record: u32) -> bool {
     return (record_vec(record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;
+}
+
+fn rt_soft_ramp(u: f32, eps: f32) -> f32 {
+    if (u <= -eps) { return 0.0; }
+    if (u < eps) {
+        let t = u + eps;
+        return (t * t) / (4.0 * eps);
+    }
+    return u;
+}
+
+fn rt_soft_max(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
+
+fn rt_soft_rim(s: f32) -> f32 {
+    if (s <= 0.0 || s >= 4.0) { return 0.0; }
+    return s * s * exp(2.0 * (1.0 - s)) * (1.0 - smoothstep(2.6, 4.0, s));
+}
+
+fn rt_soft_dome(q: f32, inv_r: f32) -> f32 {
+    if (inv_r <= 0.0 || q >= 1.0) { return 0.0; }
+    return 1.0 - smoothstep(0.15, 1.0, q);
+}
+
+fn rt_trunk_joint_allowed(m3: mat4x4<f32>, j: u32) -> bool {
+    if (j >= 208u) { return false; }
+    let bucket = j / 24u;
+    let lane = bucket & 3u;
+    var v = m3[0];
+    if (bucket >= 8u) {
+        v = m3[2];
+    } else if (bucket >= 4u) {
+        v = m3[1];
+    }
+    let word_f = select(select(v.x, v.y, lane == 1u), select(v.z, v.w, lane == 3u), lane >= 2u);
+    return ((u32(word_f) >> (j % 24u)) & 1u) != 0u;
+}
+
+// Trunk and proximal-thigh eligibility are separate. Only the cheek field
+// may cross the pelvis/leg weight transition at the gluteal fold.
+fn soft_skin_factors(bind_base: u32, mask: mat4x4<f32>, joints: vec4<u32>, weights: vec4<f32>) -> vec2<f32> {
+    var eligible = vec2<f32>(0.0);
+    let ws = max(dot(weights, vec4<f32>(1.0)), 1e-4);
+    for (var i = 0u; i < 4u; i++) {
+        if (weights[i] > 0.0) {
+            let joint = skin_binds[bind_base + joints[i]].joint.x;
+            let trunk = rt_trunk_joint_allowed(mask, joint);
+            let hip = any(mask[3] == vec4<f32>(f32(joint)));
+            eligible += weights[i] * vec2<f32>(select(0.0, 1.0, trunk), select(0.0, 1.0, trunk || hip));
+        }
+    }
+    return smoothstep(vec2<f32>(0.35), vec2<f32>(0.85), eligible / ws);
+}
+
+// Pelvis-local lobes follow the posed hips, including in a seated pose.
+// A smooth midline blend joins the two spring offsets without a mesh seam.
+fn cheek_weights(frame: mat4x4<f32>, pos: vec3<f32>, skin: f32) -> vec2<f32> {
+    let d = (pos - frame[2].xyz) / max(frame[0].w, 1e-4);
+    let y = dot(d, frame[0].xyz);
+    let z = dot(d, frame[1].xyz);
+    let x = dot(d, cross(frame[0].xyz, frame[1].xyz));
+    let lobe = vec3<f32>(1.55 * x, 1.26 * (sqrt(y*y + 0.025*0.025) - 0.34), 1.16 * z);
+    let weight = skin * (1.0 - smoothstep(0.32, 1.0, length(lobe))) * (1.0 - smoothstep(0.24, 0.56, x));
+    let left = smoothstep(-0.24, 0.24, y);
+    return weight * vec2<f32>(left, 1.0 - left);
+}
+
+fn cheek_displacement(frame: mat4x4<f32>, lobes: vec2<f32>) -> vec3<f32> {
+    let yz = frame[3].xy * lobes.x + frame[3].zw * lobes.y;
+    return frame[0].xyz * yz.x + frame[1].xyz * yz.y;
+}
+
+// For a loaded broad surface, reduce variation in depth across the contact
+// patch. Spread displaced tissue in the tangent plane with a rounded shoulder.
+fn breast_press_offset(delta: vec3<f32>, normal: vec3<f32>, gap: f32, width: f32,
+                       limit: f32, load: f32, rim: f32) -> vec3<f32> {
+    let tangent = (delta - normal * dot(delta, normal)) / width;
+    let edge = tangent * exp(0.5 * (1.0 - dot(tangent, tangent)));
+    let band = exp(-pow(max(gap, 0.0) / 0.065, 2.0));
+    let flatten = 0.70 * rt_soft_ramp(-gap, 0.016) + min(0.34 * load, 0.54 * limit) * band;
+    let knee = 0.36 * limit;
+    let lift = min(flatten, limit) + knee * tanh(max(flatten - limit, 0.0) / max(knee, 1e-5));
+    let spread = min(0.60 * limit, 0.18 * load + 1.15 * rim) * band;
+    return normal * lift + edge * spread;
+}
+
+fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>, p_skel: vec3<f32>) -> vec3<f32> {
+    let idx = flags.y + AVATAR_SOFT_DEFORM;
+    let m0 = palettes[idx];
+    if (m0[3][3] != AVATAR_SOFT_MARK) {
+        return vec3<f32>(0.0);
+    }
+    let m3 = palettes[idx + 3u];
+    let factors = soft_skin_factors(flags.z, m3, joints, weights);
+    if (factors.y <= 1e-4) { return vec3<f32>(0.0); }
+    let m1 = palettes[idx + 1u];
+    let frame = palettes[idx + 10u];
+    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
+    let stride = cheek_displacement(frame, lobes);
+    if (m1[3].y == 0.0) {
+        return stride;
+    }
+    let m2 = palettes[idx + 2u];
+
+    let w0 = rt_soft_dome(length(p_skel - m0[0].xyz) * m0[0].w, m0[0].w);
+    let w1 = rt_soft_dome(length(p_skel - m0[1].xyz) * m0[1].w, m0[1].w);
+    let w2 = rt_soft_dome(length(p_skel - m0[2].xyz) * m0[2].w, m0[2].w);
+    let w3 = rt_soft_dome(length(p_skel - m0[3].xyz) * m1[3].x, m1[3].x);
+
+    let g_chest = smoothstep(m2[0].w, m2[0].w + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
+    let g_torso = smoothstep(m2[1].w, m2[1].w + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
+    let g_butt = smoothstep(m2[2].w, m2[2].w + 0.090, dot(p_skel - m1[2].xyz, m2[2].xyz));
+
+    let part_gain = vec4<f32>(1.0) - m3[2].yyzw;
+    var comp = vec4<f32>(w0 * g_chest, w1 * g_chest, w2 * g_torso, w3 * g_butt) * (m1[3].z * factors.x) * part_gain;
+    comp.w = max(comp.w, (lobes.x + lobes.y) * m1[3].z * part_gain.w * select(0.0, 1.0, m1[3].x > 0.0));
+
+    if (max(max(comp.x, comp.y), max(comp.z, comp.w)) <= 1e-4) {
+        return stride;
+    }
+    let max_d_region = max(
+        max(comp.x * m1[0].w, comp.y * m1[0].w),
+        max(comp.z * m1[1].w, comp.w * m1[2].w),
+    );
+    let count = min(u32(m1[3].y), 6u);
+    var total = vec3<f32>(0.0);
+    var support = 0.0;
+    var firm_room = 0.0;
+    for (var k = 0u; k < count; k++) {
+        let mc = palettes[idx + 4u + k];
+        let masked = clamp(comp * mc[2], vec4<f32>(0.0), vec4<f32>(1.0));
+        let om = vec4<f32>(1.0) - masked;
+        let c = 1.0 - om.x * om.y * om.z * om.w;
+        if (c <= 1e-4) { continue; }
+        let bulge_amp = mc[3].x;
+        let inv_rim = min(mc[3].y, 24.0);
+        let eps = 0.018;
+        let mass = max(dot(masked, vec4<f32>(1.0)), 1e-6);
+        let slider = dot(masked, m2[3]) / mass;
+        let surface_gain = 0.42 * slider / (0.65 + 0.45 * slider);
+        let load = mc[3].w * slider;
+        let limit = dot(masked, vec4<f32>(m1[0].w, m1[0].w, m1[1].w, m1[2].w)) / mass;
+        let body_out = normalize(
+            (m2[0].xyz * (masked.x + masked.y) + m2[1].xyz * masked.z + m2[2].xyz * masked.w) / mass
+            + vec3<f32>(1e-6, 0.0, 0.0)
+        );
+        var raw_offset = vec3<f32>(0.0);
+        var w_k = 0.0;
+        var surface_n = vec3<f32>(0.0);
+        var surface_gap = 0.0;
+        var firm = mc[3].z * min(slider, 1.0);
+        if (mc[1].w < 1.5) {
+            let p0 = mc[0].xyz;
+            let patch_r = mc[0].w;
+            let n_c = mc[1].xyz;
+            let rel = p_skel - p0;
+            let z_n = dot(rel, n_c);
+            let depth_w = smoothstep(-0.26, -0.13, z_n);
+            let tan_v = rel - n_c * z_n;
+            let r_tan2 = dot(tan_v, tan_v);
+            let r_tan = sqrt(r_tan2);
+            let r_over = max(r_tan - patch_r, 0.0);
+            let patch_w = exp(-(r_over * r_over) / (0.068 * 0.068));
+            if (patch_w <= 1e-3) { continue; }
+            let gap = max(z_n, 0.0) / 0.072;
+            let carried = load * exp(-gap * gap);
+            let direct = surface_gain * min(rt_soft_ramp(-z_n, max(eps, 0.032)), 0.055);
+            let pressure = rt_soft_max(carried, direct, 0.010) * depth_w * patch_w;
+            let pen = limit * tanh(pressure / max(limit, 1e-5));
+            let t_smooth = tan_v * inverseSqrt(r_tan2 + 0.038 * 0.038);
+            let push_p = normalize(n_c * 0.78 - body_out * 0.28);
+            let spread = 0.09 * pen;
+            var rim = vec3<f32>(0.0);
+            if (z_n > 0.0 && bulge_amp > 0.0) {
+                let env = rt_soft_rim(z_n * inv_rim) * patch_w;
+                rim = (t_smooth * 0.55 + body_out * 0.25) * (bulge_amp * env);
+            }
+            w_k = c * patch_w * smoothstep(-0.28, -0.15, z_n) * (1.0 - smoothstep(0.030, 0.18, z_n));
+            raw_offset = push_p * pen + t_smooth * spread + rim;
+            if (masked.x + masked.y > 0.0) {
+                raw_offset -= n_c * min(dot(raw_offset, n_c), 0.0);
+            }
+            surface_n = n_c;
+            surface_gap = z_n;
+        } else {
+            let seg_a = mc[0].xyz;
+            let r_col = mc[0].w;
+            let breast_sphere = mc[1].w == 3.0;
+            let seg_b = select(mc[1].xyz, seg_a, breast_sphere);
+            let ab = seg_b - seg_a;
+            let ab_len2 = dot(ab, ab);
+            let t_seg = select(0.0, clamp(dot(p_skel - seg_a, ab) / max(ab_len2, 1e-8), 0.0, 1.0), ab_len2 > 1e-8);
+            let c_pt = seg_a + ab * t_seg;
+            let diff = p_skel - c_pt;
+            let dist = length(diff);
+            let signed_d = dist - r_col;
+
+            // A grazing external sphere loads the tissue along its contact normal.
+            // The ordinary anterior contact and limb dimple retain their axes.
+            var out_axis = body_out;
+            if (breast_sphere) {
+                let surface_out = -mc[1].xyz;
+                out_axis = normalize(mix(surface_out, body_out, smoothstep(0.10, 0.85, dot(surface_out, body_out))));
+            }
+            let z_b = dot(diff, out_axis);
+            let tan_v = diff - out_axis * z_b;
+            let r_tan2 = dot(tan_v, tan_v);
+
+            let fine = 1.0 - smoothstep(0.010, 0.032, r_col);
+            let core_r = clamp(0.45 * r_col + 0.024, 0.026, 0.055);
+            let t_smooth = tan_v * inverseSqrt(r_tan2 + core_r * core_r);
+            let broad_dir = normalize(-out_axis * 0.82 + t_smooth * 0.42);
+            let fine_dir = normalize(-out_axis + t_smooth * 0.15);
+            let push_dir = normalize(mix(broad_dir, fine_dir, fine));
+
+            let broad_eps = max(eps, 0.032);
+            let depth_w_broad = smoothstep(-0.28, -0.16, signed_d);
+            let gap_broad = max(signed_d, 0.0) / 0.072;
+            let carried_broad = load * exp(-gap_broad * gap_broad);
+            let direct_broad = surface_gain * min(rt_soft_ramp(-signed_d, broad_eps), 0.055);
+            let press_broad = rt_soft_max(carried_broad, direct_broad, 0.010) * depth_w_broad;
+
+            let dimple_sigma = clamp(1.80 * r_col + 0.016, 0.028, 0.050);
+            let bell_r = exp(-r_tan2 / (dimple_sigma * dimple_sigma));
+            let z_pen = rt_soft_ramp(z_b + r_col, 0.028);
+            let z_gate_fine = smoothstep(-r_col - 0.065, -r_col - 0.005, z_b)
+                * (1.0 - smoothstep(0.028, 0.095, z_b));
+            let fine_gain = 0.36 * slider / (0.65 + 0.45 * slider);
+            let press_fine = min(rt_soft_max(load * 0.92, fine_gain * z_pen, 0.008), 0.022)
+                * bell_r * z_gate_fine;
+
+            let pressure = mix(press_broad, press_fine, fine);
+            let fine_cap = clamp(0.80 * r_col + 0.008, 0.014, 0.035);
+            let local_limit = mix(limit, min(limit, fine_cap), fine);
+            let pen = local_limit * tanh(pressure / max(local_limit, 1e-5));
+
+            var rim = vec3<f32>(0.0);
+            let r_over_col = max(sqrt(r_tan2) - r_col, 0.0);
+            let rim_dist = mix(signed_d, r_over_col, fine);
+            if (rim_dist > 0.0 && bulge_amp > 0.0) {
+                let z_rim_gate = mix(1.0, 1.0 - smoothstep(0.028, 0.085, abs(z_b)), fine);
+                let env = rt_soft_rim(rim_dist * min(inv_rim, 18.0)) * z_rim_gate;
+                let rim_dir = normalize(0.70 * out_axis + 0.45 * t_smooth);
+                rim = rim_dir * (bulge_amp * env);
+            }
+            let cov_hi = clamp(3.2 * r_col + 0.065, 0.085, 0.18);
+            let cov_lo = 0.20 * cov_hi;
+            let cov_d = mix(signed_d, r_over_col, fine);
+            w_k = c * smoothstep(-0.28, -0.16, signed_d) * (1.0 - smoothstep(cov_lo, cov_hi, cov_d));
+            raw_offset = push_dir * pen + rim;
+            if (breast_sphere) {
+                let radial = diff / max(dist, 1e-5);
+                raw_offset -= radial * min(dot(raw_offset, radial), 0.0) * smoothstep(0.30 * r_col, 0.75 * r_col, dist);
+            }
+            if (firm > 0.0) {
+                surface_n = diff / max(dist, 1e-5);
+                surface_gap = signed_d;
+                // At the center of a sphere its radial direction is undefined.
+                firm *= smoothstep(0.25 * r_col, 0.75 * r_col, dist);
+            }
+        }
+        if (firm > 0.0) {
+            let breast = select(m0[1], m0[0], mc[2].x > mc[2].y);
+            let width = clamp(0.42 / max(breast.w, 1e-4), 0.055, 0.10);
+            let cushion = breast_press_offset(p_skel - breast.xyz, surface_n, surface_gap, width, limit, load, bulge_amp);
+            raw_offset = mix(raw_offset, cushion, firm);
+            firm_room = max(firm_room, 0.36 * limit * firm * w_k);
+        }
+        total += raw_offset * w_k;
+        support += w_k;
+    }
+    total /= rt_soft_max(support, 1.0, 0.25);
+    let len = length(total);
+    if (len <= 1e-6 || max_d_region <= 1e-6) {
+        return stride;
+    }
+    return stride + total * min(1.0, (max_d_region + firm_room) / len);
+}
+
+fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
+    let flags = record_vec(record, RECORD_FLAGS);
+    let ident = record_vec(record, RECORD_HAIR);
+    let p = attached_world_pos(record, v, flags, ident);
+    return p;
+}
+
+fn attached_world_pos(record: u32, v: u32, flags: vec4<u32>, ident: vec4<u32>) -> vec4<f32> {
+    let vp = vec4<f32>(vertex_pos(v) + live_delta(record, v), 1.0);
+    if (ident.w != 1u && (flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+        && palettes[flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
+        let s = v * SKIN_WORDS;
+        let jw = skin[s];
+        let joints = vec4<u32>(jw & 0xffu, (jw >> 8u) & 0xffu, (jw >> 16u) & 0xffu, jw >> 24u);
+        let weights = vec4<f32>(
+            f32(skin[s + 1u] & 0xffffu),
+            f32(skin[s + 1u] >> 16u),
+            f32(skin[s + 2u] & 0xffffu),
+            f32(skin[s + 2u] >> 16u),
+        ) / 65535.0;
+        let ws = max(weights.x + weights.y + weights.z + weights.w, 1e-4);
+        var sm = joint_matrix(flags, joints.x) * weights.x;
+        if (weights.y > 0.0) { sm += joint_matrix(flags, joints.y) * weights.y; }
+        if (weights.z > 0.0) { sm += joint_matrix(flags, joints.z) * weights.z; }
+        if (weights.w > 0.0) { sm += joint_matrix(flags, joints.w) * weights.w; }
+        sm = sm * (1.0 / ws);
+        let p_skel = sm * vp;
+        let d_skel = avatar_soft_offset_rt(flags, joints, weights, p_skel.xyz);
+        return palettes[flags.y + SKELETON_ANCHOR] * (p_skel + vec4<f32>(d_skel * p_skel.w, 0.0));
+    }
+    return placed_matrix(record, v) * vp;
 }
 
 // The surface under a hit.

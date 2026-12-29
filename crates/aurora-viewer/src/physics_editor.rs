@@ -98,6 +98,17 @@ pub const PARAMS: [Param; 33] = [
 ];
 
 impl Param {
+    /// Keep the standard catalogue and old files intact. In Enhanced mode
+    /// a full slider writes 1.0 (85/255), the complete driven range of
+    /// SL's belly and butt and a conservative limit on the three chest axes.
+    pub fn slider_max(&self, enhanced: bool) -> f32 {
+        if enhanced && matches!(self.id, 10003 | 10007 | 10014 | 10021 | 10025 | 10029) {
+            1.0
+        } else {
+            self.max
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self.id {
             10000 => aurora_i18n::tr!("physics-breast-mass"),
@@ -401,7 +412,10 @@ impl State {
             return None;
         }
         let name = copy_name.as_deref().unwrap_or(&current.name);
-        let Ok(data) = draft.edited.encode(name) else {
+        // Only standard physics parameters belong in the shared asset.
+        let mut wearable = draft.edited.clone();
+        wearable.params = physics_weights(&draft.edited);
+        let Ok(data) = wearable.encode(name) else {
             self.message = aurora_i18n::tr!("physics-error").into();
             return None;
         };
@@ -713,6 +727,33 @@ pub(crate) mod tests {
             .shape_params
             .weights(world.visual_params(&world.agent_id).expect("preview"))[&33];
         assert_eq!(height, world.avatar_lib.shape_params.weights(&before)[&33]);
+    }
+
+    #[test]
+    fn enhanced_edits_save_standard_limits_without_changing_untouched_weights() {
+        let (world, mut state, _) = fixture();
+        let draft = state.draft.as_mut().unwrap();
+        let mut limited = 0;
+        for p in &PARAMS {
+            assert_eq!(p.slider_max(false), p.max);
+            if p.slider_max(true) < p.max {
+                assert_eq!(p.slider_max(true), 1.0);
+                limited += 1;
+                set(draft, p, p.slider_max(true));
+            }
+        }
+        assert_eq!(limited, 6);
+        draft.edited.params.insert(10007, 2.25);
+        draft.edited.params.insert(30001, 1.5);
+        let Some(NetCommand::SaveWearable { data, .. }) = state.save(&world, None) else {
+            panic!("save")
+        };
+        let layer = Wearable::parse(&data).unwrap();
+        assert_eq!(layer.params.len(), PARAMS.len());
+        assert_eq!(layer.params[&10007], 2.25);
+        assert_eq!(layer.params[&10021], 1.0);
+        assert_eq!(layer.params[&10025], 1.0);
+        assert!(layer.params.keys().all(|id| param_by_id(*id).is_some()));
     }
 
     #[test]

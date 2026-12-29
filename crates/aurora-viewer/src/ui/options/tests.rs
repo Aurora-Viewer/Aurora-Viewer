@@ -1861,7 +1861,22 @@ fn the_cog_shows_the_rows_behind_it() {
     // window's scroll area. Keep the physics detail row in the viewport.
     frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let mode = aurora_i18n::tr!("ui-options-avatar-physics-mode");
+    let apply_to = aurora_i18n::tr!("ui-options-avatar-physics-apply-to");
+    let strength = aurora_i18n::tr!("ui-options-avatar-physics-strength");
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
+    let rows = [
+        mode,
+        apply_to,
+        strength,
+        detail,
+        aurora_i18n::tr!("ui-options-avatar-physics-breasts"),
+        aurora_i18n::tr!("ui-options-avatar-physics-butt"),
+        aurora_i18n::tr!("ui-options-avatar-physics-belly"),
+        aurora_i18n::tr!("ui-options-avatar-physics-tail"),
+        aurora_i18n::tr!("ui-options-avatar-physics-ears"),
+    ];
+    let count = rows.len().to_string();
     let mut texts = Vec::new();
     for _ in 0..3 {
         texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, 0, Vec::new());
@@ -1875,7 +1890,7 @@ fn the_cog_shows_the_rows_behind_it() {
         .rect;
     let cog = texts
         .iter()
-        .find(|t| t.source == "1" && (t.rect.center().y - row.center().y).abs() < 6.0 && t.rect.left() > row.right())
+        .find(|t| t.source == count && (t.rect.center().y - row.center().y).abs() < 6.0 && t.rect.left() > row.right())
         .expect("its cog")
         .rect;
     for events in click(cog.center() - egui::vec2(6.0, 0.0)) {
@@ -1884,7 +1899,9 @@ fn the_cog_shows_the_rows_behind_it() {
     for _ in 0..2 {
         texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, 0, Vec::new());
     }
-    assert!(texts.iter().any(|t| t.source == detail), "shown once the cog is open");
+    for expected in rows {
+        assert!(texts.iter().any(|t| t.source == expected), "shown once the cog is open: {expected}");
+    }
 }
 
 #[test]

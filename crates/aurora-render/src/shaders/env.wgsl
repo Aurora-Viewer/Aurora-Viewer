@@ -725,7 +725,7 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: TerrainOut;
     out.clip = eye_clip(rec, in, model, ep);
     // (lighting, shadows and fog keep region coordinates)
@@ -745,7 +745,7 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: TerrainPbrOut;
     out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;

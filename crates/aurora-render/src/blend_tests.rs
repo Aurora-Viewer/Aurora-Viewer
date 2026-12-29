@@ -1991,9 +1991,23 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // (the rule measures the face's turn from the surface behind it: a
     // vertex stage that leaves the normal out hands it none, and no texel
     // then lies)
-    for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+    // Read the normal only after the vertex has cached its deformation.
+    assert!(body(&object, "eye_normal").contains("let n = attached_eye_normal(rec, in, model, n_local);"));
+    assert!(body(&object, "attached_eye_normal").contains("return normal_matrix(rec, model) * n_local;"));
+    for stage in [
+        "vs_main",
+        "vs_depth_normal",
+        "vs_depth_mask_normal",
+        "vs_fiber_depth",
+        "vs_fiber_depth_normal",
+        "thin_vertex",
+    ] {
+        let source = body(&object, stage);
+        let (_, after_position) = source
+            .split_once("let ep = eye_vertex(rec, in, model, rest);")
+            .expect("posed vertex");
         assert!(
-            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
+            after_position.contains("out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }
