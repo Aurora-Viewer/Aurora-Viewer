@@ -16,7 +16,7 @@ use crate::snapshot::gobos;
 use crate::snapshot::placed_lights::cloud;
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Space, Stage, Stays, Tint};
 use crate::theme::Palette;
-use crate::ui::snapshot::{chip, level_row, level_switch, tall_level_row};
+use crate::ui::snapshot::{chip, chip_width, level_row, level_switch, tall_level_row};
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
 use crate::world::World;
@@ -575,9 +575,9 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
 }
 
 /// What it is, and under the types, over the whole row, that it casts no
-/// shadow now: in the label's column, the three types would cover the hint
-/// where their names are long (Japanese). Of a cloud, that its points are small
-/// dots, and what makes discs of them.
+/// shadow now: in the label's column, the types would cover the hint where
+/// their names are long (Japanese). Of a cloud, that its points are small dots,
+/// and what makes discs of them.
 fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView, seen: &Seen) {
     // (nothing is ray traced on the Avatar Studio's stage)
     let bulb = if view.studio() {
@@ -585,20 +585,41 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
     } else {
         tr!("photo-placed-bulb-tip")
     };
-    level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        // (right to left: the bulb first, the cloud last)
-        for (kind, label, tip) in [
-            (Kind::Bokeh, tr!("photo-placed-bokeh"), tr!("photo-placed-bokeh-tip")),
-            (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
-            (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
-            (Kind::Bulb, tr!("photo-placed-bulb"), bulb),
-        ] {
-            if chip(ui, p, label, None, light.kind == kind, true).on_hover_text(tip).clicked() {
-                light.become_kind(kind, seen.eye);
-            }
+    const GAP: f32 = 4.0;
+    let types = [
+        (Kind::Bulb, tr!("photo-placed-bulb"), bulb),
+        (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
+        (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
+        (Kind::Bokeh, tr!("photo-placed-bokeh"), tr!("photo-placed-bokeh-tip")),
+    ];
+    let name = tr!("photo-placed-type");
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let name_w = ui.painter().layout_no_wrap(name.to_owned(), body, p.ink).size().x;
+    let types_w: f32 = types.iter().map(|(_, label, _)| GAP + chip_width(ui, label, None)).sum();
+    let mut choice = |ui: &mut egui::Ui, (kind, label, tip): (Kind, &str, &str)| {
+        if chip(ui, p, label, None, light.kind == kind, true).on_hover_text(tip).clicked() {
+            light.become_kind(kind, seen.eye);
         }
-    });
+    };
+    if name_w + types_w <= ui.available_width() {
+        level_row(ui, p, name, None, |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            // (right to left: the bulb first, the cloud last)
+            for one in types.into_iter().rev() {
+                choice(ui, one);
+            }
+        });
+    } else {
+        // Larger text: laid out from the right they would run over their label,
+        // then out of the panel. They go under it, on the lines they need.
+        ui.label(RichText::new(name).color(p.ink));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
+            for one in types {
+                choice(ui, one);
+            }
+        });
+    }
     if light.kind.beams() && !view.shadows {
         let off = if view.sun_shadows {
             tr!("studio-lights-no-projector-shadows")
@@ -1356,10 +1377,36 @@ mod tests {
     }
 
     /// Every light there can be, each type in turn, the last one open and the
-    /// others closed, with larger text.
+    /// others closed, with larger text, in each language: what fits follows
+    /// the length of its words. The language belongs to the whole process,
+    /// so this test runs again, alone, in one of its own.
     #[test]
     fn every_row_fits_in_the_panel() {
-        for text in [1.0, 2.0] {
+        const ALONE: &str = "AURORA_TEST_PLACED_LIGHTS_LANGUAGES_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::every_row_fits_in_the_panel");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+            return;
+        }
+        for language in ["en", "fr", "ja"] {
+            aurora_i18n::select(language, None);
+            assert_eq!(aurora_i18n::language(), language);
+            every_row_fits_in_the_current_language();
+        }
+    }
+
+    fn every_row_fits_in_the_current_language() {
+        let language = aurora_i18n::language();
+        for text in [1.0, 1.5, 2.0] {
             for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh] {
                 let mut lights = PlacedLights::default();
                 for _ in 0..placed::MAX {
@@ -1373,7 +1420,20 @@ mod tests {
                 let mut page = Page::new(lights, text);
                 page.frame(&VIEW, Vec::new());
                 page.frame(&VIEW, Vec::new());
-                assert!(page.width <= 360.5, "{kind:?}, text {text}: {}", page.width);
+                assert!(page.width <= 360.5, "{language}, {kind:?}, text {text}: {}", page.width);
+                // the types are beside their label, or under it
+                let label = page.type_at(tr!("photo-placed-type"));
+                for one in [
+                    tr!("photo-placed-bulb"),
+                    tr!("photo-placed-spot"),
+                    tr!("photo-placed-softbox"),
+                    tr!("photo-placed-bokeh"),
+                ] {
+                    let at = page.type_at(one);
+                    let clear = at.left() - 8.0 >= label.right() || at.top() >= label.bottom();
+                    assert!(clear, "{language}, text {text}: {one} at {at:?}, the label at {label:?}");
+                    assert!(at.left() >= 8.0 && at.right() <= 352.0, "{language}, text {text}: {one} at {at:?}");
+                }
             }
         }
     }
