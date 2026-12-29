@@ -8328,12 +8328,15 @@ mod event_queue_tests {
         let mut answer = Llsd::new_map();
         answer.insert("environment", environment);
         let body = aurora_llsd::to_xml(&answer);
-        for (status, body) in [("503 Service Unavailable\r\nRetry-After: 1", &[][..]), ("200 OK", &body[..])] {
+        // (2 s: the first wait is 1 s when the server names none)
+        let mut asked = Vec::new();
+        for (status, body) in [("503 Service Unavailable\r\nRetry-After: 2", &[][..]), ("200 OK", &body[..])] {
             assert!(received.try_iter().all(|(_, e)| !matches!(e, NetEvent::Environment { .. })));
             let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
                 .await
                 .expect("the region is asked again")
                 .unwrap();
+            asked.push(std::time::Instant::now());
             let mut request = vec![0; 4096];
             let size = stream.read(&mut request).await.unwrap();
             assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /environment "));
@@ -8353,6 +8356,7 @@ mod event_queue_tests {
             event.await.unwrap(),
             Some(NetEvent::Environment { handle: h, parcel_id: -1, .. }) if h == handle
         ));
+        assert!(asked[1] - asked[0] > Duration::from_millis(1500), "the server's wait is kept");
     }
 
     /// A parcel's environment is asked of its own region, whatever region the
