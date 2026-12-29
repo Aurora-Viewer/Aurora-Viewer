@@ -4511,7 +4511,8 @@ impl World {
                         // no reliable basis to know where the bakes are
                         // not for the answer to our own rebake: that
                         // would step and ask again for as long as it is empty
-                        if refresh && a.cof_version != self.outfit.stepped_cof_version() {
+                        let stepped = self.outfit.stepped_cof_version();
+                        if refresh && !(stepped >= 0 && a.cof_version == stepped) {
                             log::info!("empty own appearance: forcing a refresh");
                             self.notifications.push(
                                 notifications::Kind::Info,
