@@ -55,7 +55,9 @@ impl Key {
     fn new(rec: &DrawRecord, count: u32) -> Self {
         Self {
             palette: rec.flags[1],
-            binds: rec.flags[2],
+            // (the top bits are `SKIN` / `SKIN_HEAD`, the bake markers: not
+            // part of the base)
+            binds: rec.flags[2] & !(flags::SKIN | flags::SKIN_HEAD),
             count,
         }
     }

@@ -143,6 +143,28 @@ pub mod flags {
     pub const PORTAL_CLIP: u32 = 16384;
     /// Procedural Aurora portal surface; uses the ordinary sorted blend/glow.
     pub const PORTAL_EFFECT: u32 = 32768;
+    /// Bit of `flags[2]` on a skinned record (whose `flags[2]` is the skin
+    /// binds base, below this bit): the face shows a bake — a system avatar
+    /// part, or a worn rigged face whose base texture is a bake placeholder
+    /// with a bake wearer to fill it (`avatar::bake_slot_for`; an animesh
+    /// or HUD face showing the placeholder as an ordinary texture has
+    /// none). Rigged clothing with its own textures
+    /// does not carry it. It lives in `flags[2]`, not `flags[0]`, whose
+    /// upper 16 bits are the HUD zoom (`set_hud_zoom` overwrites them); the
+    /// binds readers mask it off (`~FLAG_SKIN` in the shaders,
+    /// `skin_products::Key`). With ray tracing such a face takes the traced
+    /// sun alone, without the contact shadow baked into the traced mask
+    /// (common.wgsl `contact_skin`).
+    pub const SKIN: u32 = 1 << 31;
+    /// Bit of `flags[2]` beside `SKIN`, on a skinned record showing a head
+    /// or eyes bake (a worn rigged face on the head or eyes placeholder,
+    /// or the system avatar's head, eyes or eyelashes): without ray
+    /// tracing the contact shadows leave it alone too (common.wgsl
+    /// `contact_head_skin`), like every bake face with it. Body bakes keep
+    /// their contact shadows without ray tracing, where they are real
+    /// (an arm against the chest). The binds readers mask it off with
+    /// `SKIN`.
+    pub const SKIN_HEAD: u32 = 1 << 30;
     /// Bit of flags[3], above texture animation: world and worn object
     /// geometry, excluding HUDs and the system avatar's masked body. The
     /// shadow maps also tell a rigged mesh from that body by it
@@ -4359,6 +4381,8 @@ mod tests {
         assert!(wgsl.contains(&format!("const FLAG_ANCHORED: u32 = {}u;", flags::ANCHORED)));
         assert!(wgsl.contains(&format!("const FLAG_SKINNED: u32 = {}u;", flags::SKINNED)));
         assert!(wgsl.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
+        assert!(wgsl.contains(&format!("const FLAG_SKIN: u32 = {}u;", flags::SKIN)));
+        assert!(wgsl.contains(&format!("const FLAG_SKIN_HEAD: u32 = {}u;", flags::SKIN_HEAD)));
         let mut record = DrawRecord::default();
         assert_eq!(record.anchor(), None);
         record.set_anchor(Some(371));
@@ -4403,6 +4427,14 @@ mod tests {
         }
         record.set_hud_zoom(1.0);
         assert_eq!(record.flags[0], 0x0fff);
+        // (`SKIN` rides `flags[2]`, outside the zoom: packing and placing
+        // the record leave it, and the binds base under it, untouched)
+        record.flags[2] |= flags::SKIN;
+        record.set_hud_zoom(2.0);
+        record.set_anchor(Some(9));
+        record.set_anchor(None);
+        assert_eq!(record.flags[2], 128 | flags::SKIN);
+        assert_eq!(record.flags[1], 42);
     }
 
     #[test]
