@@ -268,8 +268,10 @@ fn several_folders_are_colored_and_an_item_among_them_is_not() {
     assert_eq!(b.colored(), [CLOTHING, BODY]);
 }
 
+/// Without a color the switch waits for one; the next opening shows it on, as
+/// the folders below then have their folder's color.
 #[test]
-fn the_switch_leaves_the_menu_open_and_is_off_at_each_opening() {
+fn the_switch_leaves_the_menu_open_and_shows_what_is_there() {
     let mut b = Bench::new(&[PERSONAL]);
     b.opened();
     assert!(!b.on());
@@ -277,20 +279,73 @@ fn the_switch_leaves_the_menu_open_and_is_off_at_each_opening() {
     assert!(b.texts.iter().any(|(text, _)| *text == count), "the switch says how many");
     b.click_switch();
     assert!(b.open && b.shown() && b.on(), "the switch leaves the sub-menu open");
-    assert!(b.colored().is_empty(), "and colors nothing by itself");
+    assert!(b.colored().is_empty(), "there is no color to give yet");
     b.click_swatch(GREEN);
     assert_eq!(b.colored(), [PERSONAL, ATTACHMENTS, CLOTHING, BODY]);
-    // the next opening of the same menu: off again
+    b.opened();
+    assert!(b.on(), "all of them have it");
+    // off: the folder keeps its color, those below get their usual icon
+    b.click_switch();
+    assert!(b.open && b.shown() && !b.on());
+    assert_eq!(b.colored(), [PERSONAL]);
+    b.open = false;
+    b.settle();
+    b.opened();
+    assert!(!b.on());
+}
+
+/// The folder's color goes down at once and comes back up as it was, also
+/// when the pointer passed over another entry in between; closed, the menu
+/// forgets what was there.
+#[test]
+fn the_switch_colors_the_folders_below_at_once_and_gives_theirs_back() {
+    let mut b = Bench::new(&[PERSONAL]);
+    set(&mut b.prefs, &[PERSONAL], Some(PRESETS[GREEN]));
+    set(&mut b.prefs, &[CLOTHING], Some(PRESETS[0]));
+    let before = b.prefs.folder_colors.clone();
     b.opened();
     assert!(!b.on());
     b.click_switch();
-    assert!(b.on());
-    // also when only the sub-menu closed, the menu still open
+    assert!(b.open && b.shown());
+    assert_eq!(b.colored(), [PERSONAL, ATTACHMENTS, CLOTHING, BODY]);
+    assert!(b.prefs.folder_colors.values().all(|color| *color == PRESETS[GREEN]));
+    b.click_switch();
+    assert_eq!(b.prefs.folder_colors, before);
+    b.click_switch();
     let other = b.st.menu_editor.rect("rename").expect("Rename").center();
     b.hover(other);
     assert!(b.open && !b.shown());
     b.opened();
-    assert!(!b.on());
+    assert!(b.on());
+    b.click_switch();
+    assert_eq!(b.prefs.folder_colors, before, "the menu was open all along");
+    // closed in between
+    b.click_switch();
+    b.open = false;
+    b.settle();
+    b.opened();
+    assert!(b.on());
+    b.click_switch();
+    assert_eq!(b.colored(), [PERSONAL]);
+}
+
+#[test]
+fn each_selected_folder_gives_its_own_color() {
+    let shirts = Uuid::from_u128(8298);
+    let mut b = Bench::new(&[CLOTHING, PERSONAL]);
+    let mut folder = b.inv.folders[&BODY].clone();
+    folder.info.id = shirts;
+    folder.info.parent = CLOTHING;
+    folder.children.clear();
+    b.inv.folders.insert(shirts, folder);
+    b.inv.folders.get_mut(&CLOTHING).expect("Clothing").children.push(shirts);
+    set(&mut b.prefs, &[PERSONAL], Some(PRESETS[GREEN]));
+    set(&mut b.prefs, &[CLOTHING], Some(PRESETS[0]));
+    b.opened().click_switch();
+    let color = |id| b.prefs.folder_colors.get(&id).copied();
+    assert_eq!(color(PERSONAL), Some(PRESETS[GREEN]));
+    assert_eq!([ATTACHMENTS, BODY].map(color), [Some(PRESETS[GREEN]); 2]);
+    assert_eq!([CLOTHING, shirts].map(color), [Some(PRESETS[0]); 2]);
 }
 
 /// The folders below can be thousands: gathered at the opening, and again
@@ -361,13 +416,13 @@ fn custom_color_opens_the_palette_window_on_the_folders() {
     assert!(b.colored().is_empty());
 }
 
-/// The window's switch is the sub-menu's: a color picked there goes where a
-/// preset of the sub-menu would have gone.
+/// Without a color yet, the switch turned on in the sub-menu stays on in the
+/// window: a color picked there goes where a preset of the sub-menu would.
 #[test]
 fn custom_color_takes_the_switch_to_the_palette_window() {
     let custom = aurora_i18n::tr!("ui-minimap-custom-marker");
     let mut b = Bench::new(&[PERSONAL]);
-    // on, then off again: a window still open from the last time follows too
+    // on, then not used: a window still open from the last time follows too
     for on in [true, false] {
         b.opened();
         if on {
@@ -378,9 +433,40 @@ fn custom_color_takes_the_switch_to_the_palette_window() {
         b.window();
         let window = b.st.folder_color.as_mut().expect("the window");
         assert_eq!(window.subfolders, on);
-        assert_eq!(window.colored_by_a_click(&b.inv).len(), if on { 4 } else { 1 });
+        let reach = window.colored_by_a_click(&b.inv, &b.prefs.folder_colors);
+        assert_eq!(reach.len(), if on { 4 } else { 1 });
         assert!(b.colored().is_empty(), "{on}: opening it colors nothing");
     }
+}
+
+/// The window shows what is there, also when a menu changes it meanwhile.
+#[test]
+fn the_palette_window_shows_whether_the_folders_below_have_the_color() {
+    let custom = aurora_i18n::tr!("ui-minimap-custom-marker");
+    let mut b = Bench::new(&[PERSONAL]);
+    set(&mut b.prefs, &[PERSONAL], Some(PRESETS[GREEN]));
+    b.opened().click_text(custom);
+    b.window();
+    let on = |b: &Bench| b.st.folder_color.as_ref().expect("the window").subfolders;
+    assert!(!on(&b));
+    // the menu's switch, the window open
+    b.opened().click_switch();
+    b.window();
+    assert!(on(&b));
+    b.opened().click_text(custom);
+    b.window();
+    assert!(on(&b));
+    let gathered = b.st.folder_color.as_ref().expect("the window").gathered;
+    assert_eq!(gathered, 1, "many frames, one count");
+    // another folder's color says nothing about these
+    set(&mut b.prefs, &[ITEM], Some(PRESETS[0]));
+    b.window();
+    assert_eq!(b.st.folder_color.as_ref().expect("the window").gathered, gathered);
+    // turned off there: the usual icon, since they had the color as it opened
+    let window = b.st.folder_color.as_mut().expect("the window");
+    window.switch(&b.inv, &mut b.prefs.folder_colors, false);
+    b.prefs.folder_colors.remove(&ITEM);
+    assert_eq!(b.colored(), [PERSONAL]);
 }
 
 /// A right click in the Aurora inventory's folder column selects nothing: the
@@ -505,11 +591,12 @@ fn the_submenu_shows_all_it_has_in_a_small_window_outside() {
     for text in [restore(), custom] {
         assert!(b.texts.iter().any(|(shown, _)| shown == text), "{text:?} is not shown");
     }
-    // narrower than the label: it goes onto more lines, never past the edge
+    // narrower than the label in any language: it goes onto more lines, never
+    // past the edge
     b = Bench::new(&[PERSONAL]);
     b.outside = true;
     b.ctx.set_embed_viewports(false);
-    b.screen = Vec2::new(200.0, 710.0);
+    b.screen = Vec2::new(140.0, 710.0);
     b.opened();
     let switch = b.st.folder_color_menu.switch.expect("the switch");
     assert!(switch.right() <= b.screen.x, "past the edge: {switch:?}");

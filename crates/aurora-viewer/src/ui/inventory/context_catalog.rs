@@ -49,8 +49,8 @@ pub(super) enum Command {
     Rename(Uuid),
     Image(Uuid),
     Protect(Vec<Uuid>),
-    /// "Custom color…": the palette window on these folders, with "Also color
-    /// subfolders" on or off. Also what the folder color sub-menu is made for.
+    /// "Custom color…": the palette window on these folders, "Also color
+    /// subfolders" on in the sub-menu or not. Also what the sub-menu is made for.
     FolderColor(Vec<Uuid>, bool),
     /// A color of the folder color sub-menu, or its "Restore default".
     ColorFolders(Vec<Uuid>, Option<[u8; 3]>),

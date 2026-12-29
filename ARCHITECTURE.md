@@ -3324,7 +3324,9 @@ default (off hides the menu entry and the tints). A folder's menu holds the
 colors in a sub-menu, an entry of the menu layout with content of its own
 (`menu_layout::Kind::Panel`, drawn by the caller of
 `context_customize::show_with`); its "Custom color…" opens the palette window,
-which shares the swatches and the subfolders switch. The plain tree,
+which shares the swatches and the subfolders switch (`Picker`: it acts at
+once, and gives back the colors it covered until the menu or the window
+closes). The plain tree,
 Aurora's rows, sidebar and details card, Move to, the Share list and the
 thumbnail picker tint the folder's icon.
 

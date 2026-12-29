@@ -10553,13 +10553,18 @@ Viewer's upload window.
   A — Personal folder in place of the palette window, its Folder color sub-menu
   open at 600 over the Legacy or Aurora inventory, "Also color subfolders"
   turned on at 700: capture 660 (green outlined, the switch off with its
-  count 3) and 760 (the switch on).
+  count 3) and 760 (the switch on; the three subfolders are green too, seen
+  once the folder is opened in the tree).
   In a running demo, check with the pointer: a color or Restore default closes
-  the menu, the switch leaves it open and is off again at the next opening, and
-  "Custom color…" opens the palette window, its switch as the sub-menu's was.
+  the menu; the switch leaves it open and gives the folder's color to its
+  subfolders at once, or gives back theirs when it is turned off again before
+  the menu closes; a new opening shows it on when they all have the folder's
+  color, and turned off then they get their usual icon. "Custom color…" opens
+  the palette window, whose switch does the same.
   `aurora-folder-colors-subfolders`: the tree open, "Also color subfolders"
-  on at 700 and purple picked at 720: capture 690 (off, its count 3)
-  and 780 (A — Personal folder and its three subfolders purple).
+  on at 700 and purple picked at 740: capture 690 (off, its count 3), 730
+  (its three subfolders green, as the folder is) and 780 (A — Personal folder
+  and its three subfolders purple).
   `aurora-folder-colors-inherit`: "New folders take their parent's color" on, a
   New Folder made in the green A — Personal folder at 700 through the menu's own
   change (the demo's reply lists the folders it made, as AIS's does): capture
