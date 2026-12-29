@@ -1416,7 +1416,10 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     && is_ref(tokens, index)
                     && resolve_var(analysis, index, &param.name) == Resolution::Decl(*param_id)
                 {
-                    if is_assignment(tokens, index) {
+                    // A write through a component or index (`p.x = …`,
+                    // `p[0] = …`) mutates the substituted argument
+                    // variable, where the parameter was the callee's copy.
+                    if is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index) {
                         disqualified = true;
                         break;
                     }
@@ -1464,9 +1467,14 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                         disqualified = true;
                     }
                     // An assignment to the argument variable before
-                    // the use would change what the inlined read sees.
+                    // the use would change what the inlined read sees;
+                    // a component or index write counts too, for the
+                    // same reason as on the parameter itself above.
                     for index in body.open + 1..*reference {
-                        if tokens[index].kind == Kind::Word && tokens[index].text == *var && is_assignment(tokens, index) {
+                        if tokens[index].kind == Kind::Word
+                            && tokens[index].text == *var
+                            && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
+                        {
                             disqualified = true;
                         }
                     }
@@ -2723,6 +2731,10 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
                 do_whiles.insert(body_end);
             }
         }
+        // A label in a removed range could be jumped to from live code
+        // (labels are function-scoped in LSL): never remove one, as the
+        // after-`return` scan below already refuses to.
+        let has_label = |from: usize, to: usize| tokens.get(from..to).is_some_and(|range| range.iter().any(|t| t.text == "@"));
         for (index, token) in tokens.iter().enumerate() {
             if token.kind != Kind::Word || !matches!(token.text.as_str(), "if" | "while" | "for") {
                 continue;
@@ -2749,6 +2761,16 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
                 } else {
                     (None, then_end)
                 };
+                let removed = if truthy {
+                    else_start.is_some_and(|start| has_label(start, total_end))
+                } else if else_start.is_some() {
+                    has_label(close + 1, then_end)
+                } else {
+                    has_label(index, total_end)
+                };
+                if removed {
+                    continue;
+                }
                 let replacement = if truthy {
                     current[tokens[close + 1].start..tokens[then_end - 1].end].to_owned()
                 } else if let Some(start) = else_start {
@@ -2764,6 +2786,9 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
                 let Some(stmt_end) = statement_end(&tokens, close + 1, &brace_map, &paren_map, 0) else {
                     continue;
                 };
+                if has_label(index, stmt_end) {
+                    continue;
+                }
                 edits.push((tokens[index].start, tokens[stmt_end - 1].end, ";".to_owned()));
             } else {
                 // for (init; cond; incr): only a provably false
@@ -2789,6 +2814,9 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
                 let Some(stmt_end) = statement_end(&tokens, close + 1, &brace_map, &paren_map, 0) else {
                     continue;
                 };
+                if has_label(close + 1, stmt_end) {
+                    continue;
+                }
                 let replacement = if init_start == init_end {
                     ";".to_owned()
                 } else {
@@ -2929,6 +2957,20 @@ mod tests {
     }
 
     #[test]
+    fn inline_keeps_helpers_that_write_through_a_parameter() {
+        // Writing a component of the parameter would, inlined, write
+        // the caller's variable: the parameter is the callee's copy.
+        let component = "set_axis(vector axis_value) { axis_value.x = 9.0; }\ndefault { state_entry() { vector some_vector = <1, 2, 3>; set_axis(some_vector); } }";
+        assert_eq!(inline_helpers(component), component);
+        let element = "touch_first(list list_value) { list_value[0] = 9; }\ndefault { state_entry() { list some_list = [1, 2]; touch_first(some_list); } }";
+        assert_eq!(inline_helpers(element), element);
+        // The body writing the argument global through a component
+        // before reading the parameter would change the inlined read.
+        let arg_write = "vector axis_global = <1, 2, 3>;\nshow_axis(vector axis_value) { axis_global.x = 9.0; llSay(0, (string)axis_value); }\ndefault { state_entry() { show_axis(axis_global); } }";
+        assert_eq!(inline_helpers(arg_write), arg_write);
+    }
+
+    #[test]
     fn inline_batches_independent_helpers_and_follows_chains() {
         let source = "first_helper() { llSay(0, \"a\"); }\nsecond_helper() { llSay(0, \"b\"); }\ndefault { state_entry() { first_helper(); second_helper(); } }";
         let result = inline_helpers(source);
@@ -3043,6 +3085,29 @@ mod tests {
         assert!(!result.contains("never"), "{result}");
         let labelled = "default { state_entry() { return; llSay(0, \"maybe\"); @done_here; } }";
         assert!(fold_constants(labelled).contains("maybe"), "{}", fold_constants(labelled));
+    }
+
+    #[test]
+    fn folding_keeps_dead_branches_that_hold_a_jump_label() {
+        let labelled_while = "default { state_entry() { jump skip_here; while (0) { @skip_here; llSay(0, \"maybe\"); } } }";
+        assert!(
+            fold_constants(labelled_while).contains("@skip_here"),
+            "{}",
+            fold_constants(labelled_while)
+        );
+        let labelled_else =
+            "default { state_entry() { jump skip_here; if (1) { llSay(0, \"yes\"); } else { @skip_here; llSay(0, \"maybe\"); } } }";
+        assert!(
+            fold_constants(labelled_else).contains("@skip_here"),
+            "{}",
+            fold_constants(labelled_else)
+        );
+        let labelled_then = "default { state_entry() { jump skip_here; if (0) { @skip_here; llSay(0, \"maybe\"); } } }";
+        assert!(
+            fold_constants(labelled_then).contains("@skip_here"),
+            "{}",
+            fold_constants(labelled_then)
+        );
     }
 
     #[test]
