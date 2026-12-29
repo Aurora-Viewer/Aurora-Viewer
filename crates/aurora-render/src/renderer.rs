@@ -2956,6 +2956,30 @@ mod opaque_depth_tests {
 }
 
 #[cfg(test)]
+mod room_wait_tests {
+    use super::{Instant, ROOM_WAIT, RoomWait};
+    use std::time::Duration;
+
+    /// A rebuild that lets two sets go waited for each, twice as long.
+    #[test]
+    fn a_rebuild_of_the_targets_waits_once_for_the_gpu() {
+        let left = |wait: &mut RoomWait, now| match wait.poll(now) {
+            wgpu::PollType::Wait { timeout, .. } => timeout,
+            wgpu::PollType::Poll => Some(Duration::ZERO),
+        };
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut wait = RoomWait::default();
+        assert_eq!(left(&mut wait, t), Some(ROOM_WAIT));
+        assert_eq!(left(&mut wait, t + ms(100)), Some(ROOM_WAIT - ms(100)), "what is left of it");
+        assert_eq!(left(&mut wait, t + ROOM_WAIT), Some(Duration::ZERO), "none after it");
+        assert_eq!(left(&mut wait, t + ms(900)), Some(Duration::ZERO));
+        // the next rebuild has its own
+        assert_eq!(left(&mut RoomWait::default(), t + ms(900)), Some(ROOM_WAIT));
+    }
+}
+
+#[cfg(test)]
 mod mask_depth_tests {
     use super::MaskDepth;
     use wgpu::CompareFunction::{Equal, GreaterEqual};
@@ -6280,6 +6304,29 @@ fn blend_calls(from: u32, to: u32, turned: bool, glows: impl Fn(u32) -> bool, mu
 /// The longest a refused set of targets waits for the frames sent to give the
 /// memory of the one before it back (`Backend::let_targets_go`).
 const ROOM_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The one wait of a rebuild of the targets, [`ROOM_WAIT`] from its first
+/// step on, however often it lets a set go: the GPU through with the frames
+/// sent at the first is so at the next, and one that was not is not waited
+/// for again.
+#[derive(Debug, Default)]
+struct RoomWait {
+    until: Option<Instant>,
+}
+
+impl RoomWait {
+    /// How the device is polled for the memory of the set just let go.
+    fn poll(&mut self, now: Instant) -> wgpu::PollType {
+        let left = self.until.get_or_insert(now + ROOM_WAIT).saturating_duration_since(now);
+        if left.is_zero() {
+            return wgpu::PollType::Poll;
+        }
+        wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(left),
+        }
+    }
+}
 
 /// How long `Targets::water_copy` is kept unused before it is let go: a
 /// shower that stops and starts again does not make it anew each time. Also
@@ -12522,6 +12569,7 @@ impl Backend {
         }
         let device = self.device.clone();
         let refuse = crate::gpu_alloc::targets_refused();
+        let mut wait = RoomWait::default();
         // (not between the parts of a photo, the faces of a 360° picture or
         // the frames of a film: they would not match. The window is seen to
         // once they are drawn)
@@ -12538,7 +12586,7 @@ impl Backend {
             // (tried at once where ray tracing can give way,
             // `rt_leaves_room`: the frames sent have to give the room of what
             // they draw back first)
-            self.let_targets_go();
+            self.let_targets_go(&mut wait);
         } else if self.oom.targets {
             // what a first use left refused (installed for the frame that
             // found it) is made again on its next use
@@ -12566,7 +12614,7 @@ impl Backend {
         }
         let (mut rr_refused, mut refused) = (self.memory_refused(rr_refused), self.memory_refused(refused || rr_refused));
         if refused && window && !refuse {
-            (rr_refused, refused) = self.make_room(rr_refused);
+            (rr_refused, refused) = self.make_room(rr_refused, &mut wait);
         }
         // Ray Reconstruction's own targets refused: refused like Streamline
         // refusing it, so the pipelines are built again without its guides
@@ -12597,12 +12645,12 @@ impl Backend {
     /// largest of the set (rt_aside.rs, #7166). `rr_refused`: the refused set
     /// was short of room for Ray Reconstruction's own. Returns whether Ray
     /// Reconstruction is to be given up, and whether the set is still refused.
-    fn make_room(&mut self, mut rr_refused: bool) -> (bool, bool) {
+    fn make_room(&mut self, mut rr_refused: bool, wait: &mut RoomWait) -> (bool, bool) {
         // (not when the set before was refused too: it was let go before this
         // one was asked for, `rebuild_targets`, and the same one again would
         // hardly find more room)
         if !self.oom.targets {
-            self.let_targets_go();
+            self.let_targets_go(wait);
             let refused;
             (rr_refused, refused) = self.make_targets_alone();
             if !refused {
@@ -12613,7 +12661,7 @@ impl Backend {
         let Some(again) = self.put_rt_aside() else {
             return (rr_refused, true);
         };
-        self.let_targets_go();
+        self.let_targets_go(wait);
         let (_, refused) = self.make_targets_alone();
         // (Ray Reconstruction goes and comes back with ray tracing. Refused
         // once more soon after they came back, it is what has no room: ray
@@ -12623,20 +12671,17 @@ impl Backend {
 
     /// The window's targets give their memory back: 1x1 ones in their place,
     /// and the GPU done with the few frames sent, which hold it until then.
-    /// Waited for here, for [`ROOM_WAIT`] at most: without it the next set
-    /// finds no room, and the world is gone until the next try, 2 s later.
+    /// Waited for here, for [`ROOM_WAIT`] at most in one rebuild (`wait`):
+    /// without it the next set finds no room, and the world is gone until the
+    /// next try, 2 s later.
     /// A DLSS set aside goes with them: it holds the targets it read. So do
     /// the ray tracing levels no frame reads any more (rt_retirement.rs).
-    fn let_targets_go(&mut self) {
+    fn let_targets_go(&mut self, wait: &mut RoomWait) {
         let device = self.device.clone();
         self.dlss_aside = None;
         self.drop_first_use_targets();
         let _ = crate::gpu_alloc::scoped(&device, || self.make_targets_now(false, Some((1, 1))));
-        let wait = wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(ROOM_WAIT),
-        };
-        let _ = self.lost.poll_with(&device, wait);
+        let _ = self.lost.poll_with(&device, wait.poll(Instant::now()));
         // (the levels of a ray tracer that just went aside are let go over
         // the next frames otherwise, and the set asked for now would find
         // their room still taken)

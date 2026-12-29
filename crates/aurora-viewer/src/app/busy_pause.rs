@@ -177,6 +177,14 @@ impl AsideNotice {
         say
     }
 
+    /// An outfit batch starts: said for it too, though the window of the one
+    /// before was never closed ([`PictureOrder::batch_begun`]).
+    ///
+    /// [`PictureOrder::batch_begun`]: super::picture_order::PictureOrder::batch_begun
+    pub(super) fn batch_begun(&mut self) {
+        self.batch_said = false;
+    }
+
     /// Said for the film under way.
     pub(super) fn film_said(&self) -> bool {
         self.film_said
@@ -190,6 +198,13 @@ impl AsideNotice {
         self.film_said = filming && (self.film_said || say);
         say
     }
+}
+
+/// Whether the world goes without the ray tracing asked for. `shadows`: the
+/// quality it is drawn with (`App::photo_shadow_quality`), Preferences' or the
+/// photo's. With the shadows off nothing is traced, and nothing was lost.
+fn ray_tracing_missed(aside: bool, shadows: u8) -> bool {
+    aside && shadows > 0
 }
 
 /// `AURORA_DEMO_BUSY_PAUSE=<frame>`: from that frame on, the window counts
@@ -236,8 +251,7 @@ impl App {
     /// what they may take: ray tracing is tried as soon as there is room (a
     /// smaller world the renderer sees by itself).
     pub(super) fn ray_tracing_aside_frame(&mut self, held: u64) -> bool {
-        // (with the shadows off nothing is traced, and nothing was lost)
-        let aside = self.last_render.ray_tracing_aside && self.settings.shadow_quality > 0;
+        let aside = ray_tracing_missed(self.last_render.ray_tracing_aside, self.photo_shadow_quality());
         self.options_ui.ray_tracing_aside = aside;
         // (a world not drawn, or drawn small behind another window, says
         // nothing of the room at its own size)
@@ -299,7 +313,7 @@ impl App {
         });
         if let Some(setting) = setting {
             crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
-            self.options_ui.open_room_setting(setting);
+            self.options_ui.open_room_setting(setting, &self.settings);
         }
         setting.is_some()
     }
@@ -388,6 +402,46 @@ mod tests {
         // long after
         assert!(!n.update(false, Rt::DELUXE, t + s(60)));
         assert!(n.update(true, Rt::DELUXE, t + s(32) + AsideNotice::AGAIN));
+    }
+
+    /// Preferences' shadows off, the photo's on: what it loses is said.
+    #[test]
+    fn ray_tracing_is_missed_by_the_shadows_the_world_is_drawn_with() {
+        use crate::snapshot::light::{PhotoLight, drawn_levels};
+        let missed = |quality: u8, photo: Option<u8>, open: bool| {
+            let settings = crate::settings::Settings {
+                shadow_quality: quality,
+                ..Default::default()
+            };
+            let light = PhotoLight {
+                shadow_quality: photo,
+                ..Default::default()
+            };
+            let drawn = drawn_levels(&settings, &light, open).0;
+            assert!(!ray_tracing_missed(false, drawn), "not aside");
+            ray_tracing_missed(true, drawn)
+        };
+        assert!(missed(4, None, false));
+        assert!(!missed(0, None, false), "nothing is traced");
+        assert!(missed(0, Some(4), true), "the photo's");
+        assert!(!missed(0, Some(4), false), "its window closed");
+        assert!(!missed(4, Some(0), true), "the photo's shadows off");
+    }
+
+    /// A batch started from the window of the one before said nothing.
+    #[test]
+    fn the_next_outfit_batch_says_its_untraced_pictures_too() {
+        let mut n = AsideNotice {
+            aside: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            n.batch_begun();
+            assert!(n.picture(true));
+            assert!(!n.picture(true), "once a batch");
+            assert!(n.picture(false), "a photo taken meanwhile");
+            assert!(!n.picture(true));
+        }
     }
 
     #[test]

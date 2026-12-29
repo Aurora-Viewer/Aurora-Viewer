@@ -112,18 +112,31 @@ impl Lacks {
         .text(film)
     }
 
-    /// `line` as a card, in the place of the film's one `before`. Returns its
-    /// number. "Video memory is full" is the title as soon as ray tracing is
+    /// The title of a card: "Video memory is full" as soon as ray tracing is
     /// not all that lacks.
-    fn card(self, said: Self, line: &str, before: Option<u64>, notices: &mut Notifications) -> u64 {
-        let title = if self.exact_order || said.exact_order {
+    fn title(self, said: Self) -> &'static str {
+        if self.exact_order || said.exact_order {
             aurora_i18n::tr!("picture-order-title")
         } else {
             aurora_i18n::tr!("ray-tracing-aside-title")
-        };
-        let id = notices.push(Kind::Alert, title, line, Data::None);
+        }
+    }
+
+    /// `line` as a card, in the place of the film's one `before`. Returns its
+    /// number.
+    fn card(self, said: Self, line: &str, before: Option<u64>, notices: &mut Notifications) -> u64 {
+        let id = notices.push(Kind::Alert, self.title(said), line, Data::None);
         notices.list.retain(|n| Some(n.id) != before);
         id
+    }
+
+    /// `line`, said in the viewfinder, on the film's card `card` too if it is
+    /// still listed: the line goes, the card stays. As it is, with no new one
+    /// to come up in the viewfinder's view.
+    fn on_card(self, said: Self, line: &str, card: Option<u64>, notices: &mut Notifications) {
+        if let Some(id) = card {
+            notices.relabel(id, Some(self.title(said).to_owned()), Some(line.to_owned()), Vec::new());
+        }
     }
 }
 
@@ -185,12 +198,13 @@ impl App {
         if lacks.ray_tracing {
             log::info!("ray tracing: a photo or a film without it, for want of video memory");
         }
+        let before = self.picture_order.film_card.filter(|_| film);
         if self.viewfinder_on() {
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say_lacking(line, now, 5.0);
+            lacks.on_card(said, line, before, &mut self.world.notifications);
             return;
         }
-        let before = self.picture_order.film_card.filter(|_| film);
         let id = lacks.card(said, line, before, &mut self.world.notifications);
         if film {
             self.picture_order.film_card = Some(id);
@@ -442,6 +456,37 @@ mod tests {
             let joined = aurora_i18n::tr!("picture-order-without-ray-tracing-film");
             assert_eq!(cards(&notices)[1..], [(full.to_owned(), joined.to_owned())]);
             assert_eq!(notices.list[0].title, "Another");
+        }
+    }
+
+    /// A film's card said the one lack found before the viewfinder opened,
+    /// and went on saying it alone once the other was found there.
+    #[test]
+    fn the_films_card_follows_what_the_viewfinder_says() {
+        let none = Lacks::default();
+        let order = Lacks { exact_order: true, ..none };
+        let tracing = Lacks { ray_tracing: true, ..none };
+        let full = aurora_i18n::tr!("picture-order-title");
+        let joined = aurora_i18n::tr!("picture-order-without-ray-tracing-film");
+        for (first, second) in [(order, tracing), (tracing, order)] {
+            let mut notices = Notifications::default();
+            let card = first.card(none, first.line(none, true).expect("said"), None, &mut notices);
+            notices.push(Kind::Info, "Another", "notice", Data::None);
+            assert!(notices.take_departures().is_empty());
+            let line = second.line(first, true).expect("said");
+            second.on_card(first, line, Some(card), &mut notices);
+            let listed: Vec<_> = notices.list.iter().map(|n| (n.id, n.title.as_str(), n.body.as_str())).collect();
+            assert_eq!(listed.len(), 2, "no new card");
+            assert_eq!(listed[0], (card, full, joined));
+            assert_eq!(listed[1].1, "Another");
+            // the history keeps the same text
+            notices.list.retain(|n| n.id != card);
+            let gone = notices.take_departures();
+            assert_eq!((gone[0].title.as_str(), gone[0].body.as_str()), (full, joined));
+            // closed by the user, or none: no card comes
+            second.on_card(first, line, Some(card), &mut notices);
+            second.on_card(first, line, None, &mut notices);
+            assert_eq!(notices.list.len(), 1);
         }
     }
 

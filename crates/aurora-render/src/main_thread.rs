@@ -2317,10 +2317,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
-                blend_exact_refused: self.last_stats.blend_exact_refused,
-                ray_tracing_aside: self.last_stats.ray_tracing_aside,
-                traced: self.last_stats.traced,
-                ..Default::default()
+                ..memory_said(&self.last_stats)
             };
         }
         // the back-pressure: the frame before still in the render thread's
@@ -3561,9 +3558,42 @@ fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
     !scene_paused && std::mem::take(pending)
 }
 
+/// What a frame not built repeats of the last one finished: what the video
+/// memory has no room for. All of it: ray tracing aside alone says that the
+/// world is drawn, which one without room for the world did not say.
+fn memory_said(last: &RenderStats) -> RenderStats {
+    RenderStats {
+        video_memory_full: last.video_memory_full,
+        blend_exact_refused: last.blend_exact_refused,
+        ray_tracing_aside: last.ray_tracing_aside,
+        traced: last.traced,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame not built while the GPU stalls said that ray tracing was
+    /// aside, but not that the world had no room either.
+    #[test]
+    fn a_frame_not_built_repeats_all_that_the_memory_has_no_room_for() {
+        let said = |s: &RenderStats| (s.video_memory_full, s.ray_tracing_aside, s.blend_exact_refused, s.traced);
+        for (full, aside) in [(false, false), (true, false), (false, true), (true, true)] {
+            let last = RenderStats {
+                video_memory_full: full,
+                ray_tracing_aside: aside,
+                blend_exact_refused: aside,
+                traced: !aside,
+                gpu_ms: Some(8.0),
+                ..Default::default()
+            };
+            let kept = memory_said(&last);
+            assert_eq!(said(&kept), said(&last));
+            assert_eq!(kept.gpu_ms, None, "no new measure");
+        }
+    }
 
     #[test]
     fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {

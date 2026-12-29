@@ -7,8 +7,10 @@
 
 use crate::settings::Settings;
 use aurora_i18n::tr;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RoomSetting {
     /// 3D render scale.
     RenderScale,
@@ -29,6 +31,16 @@ impl RoomSetting {
             RoomSetting::DlssMode => tr!("ui-options-dlss-quality"),
             RoomSetting::FsrMode => tr!("ui-options-fsr-quality"),
             RoomSetting::TextureMemory => tr!("ui-options-texture-memory"),
+        }
+    }
+
+    /// This one as Preferences names it now: the upscaler may have changed
+    /// since the notice named its mode, and no row has the other name.
+    pub fn shown(self, dlss: bool) -> Self {
+        match self {
+            RoomSetting::DlssMode | RoomSetting::FsrMode if dlss => RoomSetting::DlssMode,
+            RoomSetting::DlssMode | RoomSetting::FsrMode => RoomSetting::FsrMode,
+            RoomSetting::RenderScale | RoomSetting::TextureMemory => self,
         }
     }
 

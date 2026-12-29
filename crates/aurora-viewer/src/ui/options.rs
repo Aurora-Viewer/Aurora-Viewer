@@ -916,9 +916,11 @@ impl OptionsUi {
     }
 
     /// Opens Preferences › Graphics on a setting that makes room in the video
-    /// memory (the notice that ray tracing is paused).
-    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting) {
+    /// memory (the notice that ray tracing is paused), under the name its row
+    /// has now.
+    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting, s: &Settings) {
         use crate::room_setting::RoomSetting as Room;
+        let setting = setting.shown(self.dlss_mode_shown(s));
         let tab = match setting {
             Room::TextureMemory => pages::graphics::QUALITY_TAB,
             Room::DlssMode | Room::FsrMode => pages::graphics::IMAGE_TAB,

@@ -14,6 +14,7 @@ fn teleport_history_hides_old_destinations_and_actions_under_showloc() {
         outcome: Outcome::Declined,
         follow: Follow::Place("secondlife://Test%20Destination/12/34/56".into()),
         named: false,
+        room: None,
     };
     let mut shown = original.clone();
     hide_teleport_history_location(&mut shown, false);
