@@ -113,6 +113,9 @@ pub(super) struct Picker {
     /// The folders below `ids`, kept for the inventory generation they were
     /// gathered at (a tree under "My Inventory" can hold thousands).
     below: Option<(Vec<Uuid>, u64, Vec<Uuid>)>,
+    /// How often they were gathered.
+    #[cfg(test)]
+    gathered: usize,
 }
 
 impl Picker {
@@ -140,6 +143,8 @@ impl Picker {
             subfolders: false,
             beside: None,
             below: None,
+            #[cfg(test)]
+            gathered: 0,
         }
     }
 
@@ -149,6 +154,10 @@ impl Picker {
         let fresh = matches!(&self.below, Some((ids, generation, _)) if *ids == self.ids && *generation == inv.generation);
         if !fresh {
             self.below = Some((self.ids.clone(), inv.generation, descendants(inv, &self.ids)));
+            #[cfg(test)]
+            {
+                self.gathered += 1;
+            }
         }
         self.below.as_ref().map_or(&[], |(_, _, below)| below.as_slice())
     }
@@ -212,11 +221,13 @@ fn descendants(inv: &Inventory, roots: &[Uuid]) -> Vec<Uuid> {
 /// once; the custom swatch opens the color picker; "Restore default" removes
 /// the color.
 pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
+    st.folder_color_menu
+        .drop_closed(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
     let ui_id = st.ui_id;
-    let selected = folders(inv, &st.selection);
     let Some(picker) = &mut st.folder_color else {
         return;
     };
+    let selected = folders(inv, &st.selection);
     let gone = picker.ids.iter().any(|id| !inv.folders.contains_key(id));
     if gone || picker.beside.as_ref() != Some(&selected) {
         picker.beside = None;
@@ -343,12 +354,21 @@ pub(super) struct Submenu {
 }
 
 impl Submenu {
+    /// Drops the picker, and the folders gathered for it, once the sub-menu
+    /// was closed a frame ago.
+    fn drop_closed(&mut self, frame: u64) {
+        if frame > self.frame + 1 {
+            self.picker = None;
+        }
+    }
+
     /// The picker of this opening, made afresh (its switch off) when the
-    /// sub-menu was closed a frame ago or its menu is on other folders.
+    /// sub-menu was closed or its menu is on other folders. It lives as long
+    /// as the sub-menu is open, so the folders below are gathered once.
     fn opened(&mut self, frame: u64, colors: &Colors, ids: &[Uuid]) -> &mut Picker {
-        let closed = frame > self.frame + 1;
+        self.drop_closed(frame);
         self.frame = frame;
-        if closed || self.picker.as_ref().is_some_and(|picker| picker.ids != ids) {
+        if self.picker.as_ref().is_some_and(|picker| picker.ids != ids) {
             self.picker = None;
         }
         self.picker.get_or_insert_with(|| Picker::of(colors, ids.to_vec()))

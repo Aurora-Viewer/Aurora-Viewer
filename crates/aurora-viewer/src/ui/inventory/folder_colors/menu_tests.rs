@@ -293,6 +293,40 @@ fn the_switch_leaves_the_menu_open_and_is_off_at_each_opening() {
     assert!(!b.on());
 }
 
+/// The folders below can be thousands: gathered at the opening, and again
+/// only as the inventory changed.
+#[test]
+fn the_folders_below_are_gathered_once_while_the_submenu_is_open() {
+    let gathered = |b: &Bench| b.st.folder_color_menu.picker.as_ref().map(|picker| picker.gathered);
+    let shows = |b: &Bench, count: usize| {
+        let label = aurora_i18n::tr!("inventory-folder-color-subfolders", count = count);
+        b.texts.iter().any(|(text, _)| *text == label)
+    };
+    let mut b = Bench::new(&[PERSONAL]);
+    b.opened();
+    b.click_switch();
+    b.settle();
+    assert!(b.shown() && b.on() && shows(&b, 3));
+    assert_eq!(gathered(&b), Some(1), "many frames, one count");
+    // a folder arrives
+    let new = Uuid::from_u128(8299);
+    let mut folder = b.inv.folders[&BODY].clone();
+    folder.info.id = new;
+    folder.info.parent = PERSONAL;
+    folder.children.clear();
+    b.inv.folders.insert(new, folder);
+    b.inv.folders.get_mut(&PERSONAL).expect("the folder").children.push(new);
+    b.inv.generation += 1;
+    b.settle();
+    assert!(b.shown() && b.on() && shows(&b, 4));
+    assert_eq!(gathered(&b), Some(2));
+    // closed: nothing is kept
+    b.open = false;
+    b.settle();
+    b.window();
+    assert_eq!(gathered(&b), None);
+}
+
 #[test]
 fn the_switch_is_greyed_without_subfolders() {
     let mut b = Bench::new(&[CLOTHING]);
