@@ -2796,43 +2796,6 @@ fn choose_rebuilds_with_quality(
             s.waited += 1;
         }
     }
-    // Stagger already-built gentle-motion skeletons across frames at Low RT
-    // quality so a multi-attachment avatar does not trigger 16+ BLAS refits in
-    // one frame. Unbuilt skeletons and fast motion (> LOW_FAST_DRIFT) always
-    // build immediately.
-    if low_quality && must.len() > LOW_MAX_PACED_SKELETONS {
-        let mut urgent: Vec<u32> = Vec::with_capacity(must.len());
-        let mut paced: Vec<(u32, u32, bool, f32)> = Vec::new();
-        for &key in &must {
-            let Some(s) = skeletons.get(&key) else { continue };
-            let fast = !s.built || s.moved > LOW_FAST_DRIFT || s.drifted > LOW_FAST_DRIFT;
-            if fast {
-                urgent.push(key);
-            } else {
-                let is_own = own.is_some_and(|base| key / stride as u32 == base / stride as u32);
-                let dist = s.origin(key, palettes).distance(camera);
-                paced.push((key, s.waited, is_own, dist));
-            }
-        }
-        if paced.len() > LOW_MAX_PACED_SKELETONS {
-            paced.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| b.2.cmp(&a.2))
-                    .then_with(|| a.3.total_cmp(&b.3))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            for &(key, _, _, _) in &paced[..LOW_MAX_PACED_SKELETONS] {
-                urgent.push(key);
-            }
-            for &(key, _, _, _) in &paced[LOW_MAX_PACED_SKELETONS..] {
-                if let Some(s) = skeletons.get_mut(&key) {
-                    s.waited += 1;
-                }
-            }
-            urgent.sort_unstable();
-            must = urgent;
-        }
-    }
     for &key in &must {
         let Some(s) = skeletons.get(&key) else { continue };
         let distance = s.origin(key, palettes).distance(camera);
@@ -2881,11 +2844,41 @@ fn choose_rebuilds_with_quality(
         }
     }
     slots.sort_unstable();
-    let chosen: Vec<u32> = must
+    let mut chosen: Vec<u32> = must
         .iter()
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
+    // Stagger only rebuilds that fit. Otherwise large skeletons that the
+    // budget rejects every frame can take every turn from a smaller one.
+    if low_quality && chosen.len() > LOW_MAX_PACED_SKELETONS {
+        let mut urgent: Vec<u32> = Vec::with_capacity(chosen.len());
+        let mut paced: Vec<(u32, u32, bool, f32)> = Vec::new();
+        for &key in &chosen {
+            let Some(s) = skeletons.get(&key) else { continue };
+            let fast = !s.built || s.moved > LOW_FAST_DRIFT || s.drifted > LOW_FAST_DRIFT;
+            if fast {
+                urgent.push(key);
+            } else {
+                let is_own = own.is_some_and(|base| key / stride as u32 == base / stride as u32);
+                let dist = s.origin(key, palettes).distance(camera);
+                paced.push((key, s.waited, is_own, dist));
+            }
+        }
+        if paced.len() > LOW_MAX_PACED_SKELETONS {
+            paced.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            for &(key, _, _, _) in &paced[..LOW_MAX_PACED_SKELETONS] {
+                urgent.push(key);
+            }
+            urgent.sort_unstable();
+            chosen = urgent;
+        }
+    }
     (out.waiting, out.waited, out.behind, out.late, out.off_pose) = (0, 0, 0.0, None, 0.0);
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
@@ -2896,6 +2889,10 @@ fn choose_rebuilds_with_quality(
             continue;
         }
         s.waited += 1;
+        if slots.binary_search(&(key / stride as u32)).is_ok() {
+            // Staggered deliberately: keep its place without lifting rays.
+            continue;
+        }
         out.waiting += 1;
         out.waited = out.waited.max(s.waited);
         if s.built {
@@ -3312,6 +3309,7 @@ pub(crate) struct Targets {
     sun_half_miss_ctrl: wgpu::Buffer,
     /// Compacted list of packed `(hp.x | hp.y << 16)` half-res reprojection misses.
     sun_half_miss_list: wgpu::Buffer,
+    checker_supported: bool,
     /// What the glass leaves of the traced sun's red, green and blue, 1
     /// where it meets none (rt_shadows.wgsl `out_glass`): the frame's
     /// binding 31 (common.wgsl `sun_glass`).
@@ -6180,6 +6178,17 @@ fn geometry_flags(opaque: bool) -> wgpu::AccelerationStructureGeometryFlags {
     }
 }
 
+/// Every pixel of the larger checkerboard parity may miss. The indirect
+/// trace dispatches 64 misses per group in X alone. When the dispatch or
+/// binding would be too large, trace both parities directly instead.
+fn half_miss_bytes((w, h): (u32, u32), limits: &wgpu::Limits) -> Option<u64> {
+    let count = (u64::from(w) * u64::from(h)).div_ceil(2);
+    let bytes = (count * 4).max(16);
+    (count.div_ceil(64) <= u64::from(limits.max_compute_workgroups_per_dimension)
+        && bytes <= limits.max_buffer_size.min(limits.max_storage_buffer_binding_size))
+    .then_some(bytes)
+}
+
 impl Targets {
     /// The mask and what the other traced effects of `options` write
     /// ([`traced`]), when the sun's shadows are traced.
@@ -6240,10 +6249,10 @@ impl Targets {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let max_misses = (u64::from(half_size.0.div_ceil(2)) * u64::from(half_size.1)).max(4);
+        let miss_bytes = half_miss_bytes(half_size, &device.limits());
         let sun_half_miss_list = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt shadows half miss list"),
-            size: max_misses * 4,
+            size: miss_bytes.unwrap_or(16),
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -6434,6 +6443,7 @@ impl Targets {
             sun_half_meta,
             sun_half_miss_ctrl,
             sun_half_miss_list,
+            checker_supported: miss_bytes.is_some(),
             glass,
             reflect,
             layer,
@@ -6460,6 +6470,7 @@ impl Targets {
             sun_half_meta,
             sun_half_miss_ctrl,
             sun_half_miss_list,
+            checker_supported: _,
             glass,
             reflect,
             layer,
@@ -6760,6 +6771,7 @@ impl RtShadows {
             && has_normals
             && self.glass.forced == GlassForced::Chosen
             && checker_enabled()
+            && t.checker_supported
             && self.prev_half_serial == Some(t.serial)
             && self.prev_half_light.dot(light_dir) > 0.9999
             && self.prev_half_camera.distance_squared(camera) < 100.0;
@@ -13025,6 +13037,59 @@ fn rule(v: vec4<f32>) -> f32 {{
         let mut out = Faces::default();
         choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.key, g.rebuild)).collect()
+    }
+
+    #[test]
+    fn rt_shadows_stagger_only_rebuilds_that_fit_after_our_avatar() {
+        let stride = crate::types::PALETTE_STRIDE;
+        let mut t = BTreeMap::new();
+        // Prebuild the three large skeletons and the small one separately.
+        for i in 1..=4 {
+            let count = if i == 4 { 300 } else { 1_500_000 };
+            read(&mut t, i * stride, &[i], count, i as f32);
+            choose(&mut t);
+        }
+        for i in 1..=4 {
+            let count = if i == 4 { 300 } else { 1_500_000 };
+            read(&mut t, i * stride, &[i], count, i as f32 + 0.06);
+        }
+        read(&mut t, 0, &[0], 3_000_000, 0.0);
+        let mut out = Faces::default();
+        choose_rebuilds_with_quality(
+            &[],
+            &[],
+            glam::Vec3::ZERO,
+            Some(0),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut t,
+            &mut out,
+        );
+        let built: Vec<_> = out.groups.iter().filter(|g| g.rebuild).map(|g| g.key).collect();
+        assert_eq!(built, [0, 4 * stride]);
+        assert_eq!(out.waiting, 3);
+    }
+
+    #[test]
+    fn rt_shadows_checkerboard_falls_back_before_indirect_dispatch_overflow() {
+        let limits = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 65535,
+            ..Default::default()
+        };
+        assert_eq!(half_miss_bytes((3840, 2160), &limits), Some(4_147_200 * 4));
+        assert_eq!(half_miss_bytes((4096, 2160), &limits), None);
+        let small = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 1,
+            ..limits
+        };
+        assert_eq!(half_miss_bytes((16, 8), &small), Some(256));
+        assert_eq!(half_miss_bytes((43, 3), &small), None);
+        let tiny = wgpu::Limits {
+            max_storage_buffer_binding_size: 128,
+            ..small
+        };
+        assert_eq!(half_miss_bytes((16, 8), &tiny), None);
     }
 
     #[test]
