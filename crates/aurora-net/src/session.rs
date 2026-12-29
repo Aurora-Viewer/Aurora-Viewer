@@ -4052,7 +4052,10 @@ impl Session<'_> {
                             owner,
                             change,
                             |edit| inventory_udp::submit(edits.clone(), edit),
-                            &|folder| announce_folder(&events, folder),
+                            &|folder| {
+                                announce_folder(&events, folder.clone());
+                                let _ = events.send(NetEvent::OutfitFolderCreated(folder));
+                            },
                         )
                         .await;
                         let _ = events.send(NetEvent::OutfitUpdated { request, result });
@@ -4074,7 +4077,10 @@ impl Session<'_> {
                 let events = self.sh.events.clone();
                 let owner = self.agent_id();
                 tokio::spawn(async move {
-                    let result = crate::outfits::mutate(&http, &cap, &fetch_cap, owner, change).await;
+                    let result = crate::outfits::mutate(&http, &cap, &fetch_cap, owner, change, &|folder| {
+                        let _ = events.send(NetEvent::OutfitFolderCreated(folder));
+                    })
+                    .await;
                     let _ = events.send(NetEvent::OutfitUpdated { request, result });
                 });
             }
@@ -6833,6 +6839,10 @@ impl Session<'_> {
                 for item in created {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
+            }
+        } else if let Some(events) = inventory_updates::descendents(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
             }
         } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
             for event in events {

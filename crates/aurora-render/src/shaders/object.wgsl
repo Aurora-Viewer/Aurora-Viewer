@@ -360,7 +360,7 @@ fn product_plane_size() -> u32 {
 }
 
 // A zero offset requests the direct path. Check even the unused indices
-// before fetching in pairs so a bad joint never reads another mesh.
+// so a bad joint cannot read a matrix belonging to another mesh.
 fn product_start(info: u32, j: vec4<u32>) -> u32 {
     let start = (info >> 1u) & 0x7ffffu;
     let count = info >> 20u;
@@ -369,6 +369,10 @@ fn product_start(info: u32, j: vec4<u32>) -> u32 {
 }
 
 fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // With one full weight the normalized matrix is the joint itself.
+    if (w.x == 1.0 && all(w.yzw == vec3<f32>(0.0))) {
+        return avatar_data.products[base + j.x];
+    }
     // Preserve the sum's order even with holes in the weights.
     let a = avatar_data.products[base + j.x] * w.x;
     let b = avatar_data.products[base + j.y] * w.y;
@@ -382,6 +386,22 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
     if (w.y > 0.0) { product += b; }
     if (w.z > 0.0) { product += c; }
     if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}
+
+// Selected for Vulkan in object_shader_source. Metal also skips the rigid
+// case above but keeps the original arithmetic for mixed weights.
+fn weighted_products_sparse(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    let first = avatar_data.products[base + j.x];
+    // A vertex entirely attached to the first joint is already normalized.
+    if (w.x == 1.0 && all(w.yzw == vec3<f32>(0.0))) {
+        return first;
+    }
+    // Preserve the sum's order even with holes in the weights.
+    var product = first * w.x;
+    if (w.y > 0.0) { product += avatar_data.products[base + j.y] * w.y; }
+    if (w.z > 0.0) { product += avatar_data.products[base + j.z] * w.z; }
+    if (w.w > 0.0) { product += avatar_data.products[base + j.w] * w.w; }
     return product * (1.0 / ws);
 }
 
@@ -1707,6 +1727,32 @@ fn tex_size(idx: u32) -> vec2<f32> {
 // stayed under the traced one, or more than it left with it.
 fn env_roughness(m: Material) -> f32 {
     return select(m.roughness, m.own_roughness, traced_mode(TRACED_REFLECTIONS));
+}
+
+// Where a polished face is shaded from, while the traced reflections take
+// the place of its own: the point, the way to the eye and the normal they
+// find again from the depth and the G-buffer (`view_ray_to`, `fs_ssr_rt`),
+// rather than the vertices' own, a rounding away: the probes' image was
+// taken out that far beside where it was given, which left pale lines.
+struct TracedView { at: vec3<f32>, v: vec3<f32>, n: vec3<f32> }
+
+// `n` as the G-buffer gives it back: a normal along no axis is rounded there,
+// and a mirror doubles what it is off by. At the Standard precision (8 bits)
+// the shading keeps the finer normal: its lamps' highlights would step too.
+fn held_normal(n: vec3<f32>) -> vec3<f32> {
+    let e = oct_encode(normalize(n));
+    if ((frame_light_mode_w() & GBUF_FLOAT) != 0u) {
+        return oct_decode(unpack2x16float(pack2x16float(e)));
+    }
+    return oct_decode(unpack2x16unorm(pack2x16unorm(e)));
+}
+
+fn seen_as_traced(m: Material, clip: vec4<f32>, world_pos: vec3<f32>) -> TracedView {
+    if (!traced_mode(TRACED_REFLECTIONS) || m.own_roughness > 0.6) {
+        return TracedView(world_pos, normalize(frame.camera_pos.xyz - world_pos), m.n);
+    }
+    let away = view_ray_to(clip.xy, clip.z);
+    return TracedView(frame.camera_pos.xyz + away, -normalize(away), held_normal(m.n));
 }
 
 // The normal that moves a fragment's shadow lookup off its surface. The
@@ -3535,7 +3581,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
         if (pbr_lit) {
-            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
+            let seen = seen_as_traced(m, in.clip, in.world_pos);
+            col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
@@ -3566,7 +3613,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = !pbr_lit;
-        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
+        let seen = seen_as_traced(m, in.clip, in.world_pos);
+        col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
@@ -3651,6 +3699,16 @@ fn oct_encode(n: vec3<f32>) -> vec2<f32> {
         e = (vec2<f32>(1.0) - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
     }
     return e * 0.5 + vec2<f32>(0.5);
+}
+
+fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
+    let e = e_in * 2.0 - vec2<f32>(1.0);
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
+        n = vec3<f32>((vec2<f32>(1.0) - abs(n.yx)) * s, n.z);
+    }
+    return normalize(n);
 }
 
 fn gbuffer(s: Shaded) -> vec4<f32> {
@@ -5163,6 +5221,51 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
         discard;
     }
     return a;
+}
+
+// The light the face is here, into the mask the discs of the lens are drawn from
+// (bokeh.wgsl). Only the faces that are lights are drawn (glowing, full bright,
+// emissive, of a light prim: `DrawLists::lens_lights`). Red: how much of one it
+// is, by what its texture lets through. Green, of an emissive one: how bright its
+// own light is, since the sun on its edge is no light of its own. Blue, 1 over its
+// distance along the view (m), which the lens focuses by: the depth of the image
+// does not tell, a lamp of blended glass writes none and would be as far as what is
+// behind it. Alpha, the same for a faint one in place of the blue: a lamp seen
+// through it is where it is itself. (The nearest of each: `Max`.)
+@fragment
+fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) { discard; }
+    portal_clip(rec, in.world_pos);
+    if (edge_out(in.record, in.clip.xy)) { discard; }
+    let blended = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u;
+    if (!blended) {
+        lod_fade_clip(rec, in.clip.xy);
+    }
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    let base = sample_tex(rec.tex.x, in.uv);
+    let alpha = base.a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < mask_cutoff(rec)) { discard; }
+    let through = select(1.0, alpha, blended);
+    var light = vec2<f32>(through, 0.0);
+    if (rec.emissive.w <= 0.0 && (rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
+        // (a lamp post of one material shines by its bulb alone)
+        var own = vec3<f32>(-1.0);
+        if ((rec.flags.x & FLAG_PBR) != 0u) {
+            if (rec.legacy.w >= 0.0 && any(rec.emissive.rgb > vec3<f32>(0.0))) {
+                own = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb) * through;
+            }
+        } else if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
+            own = srgb_to_linear(base.rgb * rec.base_color.rgb) * base.a;
+        }
+        let most = max(own.r, max(own.g, own.b));
+        if (most >= 0.0) {
+            light = vec2<f32>(0.0, most);
+        }
+    }
+    if (light.x + light.y <= 0.0) { discard; }
+    let solid = through >= 0.5;
+    return vec4<f32>(light, select(0.0, in.clip.w, solid), select(in.clip.w, 0.0, solid));
 }
 
 // Debug overlays ("Show transparency", wireframe): one flat

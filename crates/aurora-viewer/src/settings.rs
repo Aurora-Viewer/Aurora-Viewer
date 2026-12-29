@@ -1763,6 +1763,12 @@ pub struct Settings {
     pub contact_markers: bool,
     pub contact_marker_anchor: MarkerAnchor,
     pub name_tag_show_seconds: f32,
+    /// Name tags that cover each other slide apart, on both styles
+    /// (LLHUDNameTag::updateAll; on, as Firestorm always does it).
+    /// Behind its cog: the tags kept inside the screen (on). How far a tag
+    /// slides and how fast are fixed (`nameplate::declutter::REACH`, `EASE`).
+    pub name_tag_declutter: bool,
+    pub name_tag_keep_on_screen: bool,
     /// Avatar name tags drawn as before the name plates (`ui::nameplate`):
     /// lines of text on a flat tag, in the tag colors of the preferences.
     pub classic_name_tags: bool,
@@ -1810,6 +1816,9 @@ pub struct Settings {
     pub classic_bars: bool,
     /// Keyboard search for viewer actions, enabled by default.
     pub command_search: bool,
+    /// Its menus stand under the empty field, to browse them; off by
+    /// default, it opens as the field alone. The toggle in the field.
+    pub command_search_menus: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2702,7 +2711,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 59;
+const SETTINGS_VERSION: u32 = 60;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3440,6 +3449,8 @@ impl Default for Settings {
             contact_markers: true,
             contact_marker_anchor: MarkerAnchor::AboveName,
             name_tag_show_seconds: 10.0,
+            name_tag_declutter: true,
+            name_tag_keep_on_screen: true,
             classic_name_tags: false,
             classic_profiles: false,
             profile_rights: true,
@@ -3448,6 +3459,7 @@ impl Default for Settings {
             legacy_money_tracker: false,
             classic_bars: false,
             command_search: true,
+            command_search_menus: false,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -4624,7 +4636,9 @@ impl Settings {
         // version 58 included, which reads it as newer, to keep these values
         // when it saves. An earlier Aurora that changes a shortcut writes its
         // own whole table, without Command Search; its key comes back from
-        // `command_search_keys`, which it keeps
+        // `command_search_keys`, which it keeps. Version 60
+        // (`command_search_menus`) migrates nothing either, for the same
+        // reason: version 59 is in a beta without it
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -5886,6 +5900,19 @@ mod tests {
     }
 
     #[test]
+    fn command_search_opens_without_its_menus_and_keeps_the_choice() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.command_search_menus);
+        let shown = super::Settings {
+            command_search_menus: true,
+            ..old
+        };
+        let saved = serde_json::to_string(&shown).unwrap();
+        let restored: super::Settings = serde_json::from_str(&saved).unwrap();
+        assert!(restored.sanitized().command_search_menus);
+    }
+
+    #[test]
     fn the_world_map_recentres_after_a_teleport_by_default_and_for_older_preferences() {
         use super::MapSettings;
         assert!(!MapSettings::default().world_keep_place_on_teleport);
@@ -7068,6 +7095,12 @@ mod tests {
             .sanitized();
             assert_eq!(bounded.name_tag_show_seconds, expected);
         }
+    }
+
+    #[test]
+    fn name_tag_declutter_is_on_by_default() {
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert!(old.name_tag_declutter && old.name_tag_keep_on_screen);
     }
 
     /// The views that replace the image: the last one turned on stays.

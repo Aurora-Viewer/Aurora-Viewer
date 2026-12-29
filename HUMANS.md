@@ -299,8 +299,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   each report's type (Bug, Feature, Task or Epic) and area labels, then
   reply directly on GitHub. A Bug is the report, `fix` the PR. An issue
   stays open if information or a validation is missing; it is closed after a
-  verified resolution and merge, or with an explanation for a duplicate / an
-  out-of-scope request. The rules are detailed in
+  verified resolution and merge, or with an explanation for a duplicate, an
+  out-of-scope request, or a report too old to tell (last seen two releases
+  or more before the current one): the agent shows you the list of those
+  first, and a reply reopens them. The rules are detailed in
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
@@ -362,6 +364,20 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     `\`; another language's own download, `python -c "…urlopen…"`). Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
+- **Issue reopen**: a reporter cannot reopen an issue the team closed, so
+  our closing comments say "reply here and we reopen it". The Issue reopen
+  workflow does it: when the reporter comments on an issue the team closed
+  as `not planned`, the issue opens again and a short comment tells them.
+  - It acts once per issue: if you close it again, it stays closed, and a
+    later reply is yours to read.
+  - It leaves alone the issues closed as completed, as a duplicate or by a
+    workflow (Crash triage), the comments of anyone but the reporter, and
+    the issues of the team. It never reads the comment: a mere "thank you"
+    reopens the issue too.
+  - The project board then puts the issue back in `Triage` by itself (its
+    "Item reopened" workflow), for the QA to sort again.
+  - `./scripts/issue-reopen.ps1 -Issue <number>` says what a reply would do
+    to an issue, without writing anything.
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -378,13 +394,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `gh auth refresh -s project`. Every new issue lands on the board in the
   `Triage` Status (the board's "Auto-add to project" and "Item added to
   project" workflows): the QA sorts it (type, areas, Priority) and moves it
-  to `Todo`. The agents never take an issue out of `Triage` on their own.
+  to `Todo`. The agents never take an issue out of `Triage` on their own,
+  except one they have just reopened themselves.
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
-  workflow copies the README, this guide, `ARCHITECTURE.md`, `NOTICE.md` and
-  the files of `docs/` to the Wiki tab, with a sidebar by audience (testers,
-  contributors, technical). Never edit a page in the wiki: it is replaced at
+  workflow copies this guide, `ARCHITECTURE.md`, `NOTICE.md` and the files of
+  `docs/` to the Wiki tab, with a sidebar by use (start, use, create, get
+  help, take part); its home is `docs/WIKI_HOME.md`. A guide too long for
+  GitHub, which cuts a wiki page near 500 KB, becomes several pages. Never edit a page in the wiki: it is replaced at
   the next run; edit the Markdown file in the repository. Two settings are
   needed once, by hand, on GitHub: create a first page in the Wiki tab (its
   content does not matter, the wiki does not exist before that), and tick

@@ -1043,6 +1043,10 @@ pub struct World {
     own_drawn: Option<Vec<PlayingAnimation>>,
     /// When the network read the event being applied (`apply_received`).
     received: Option<Instant>,
+    /// The instant the world shows while the Director renders a film, behind
+    /// the real one when a frame takes longer to draw than to watch
+    /// (`App::director_render_hold`); `None` otherwise.
+    pub film_now: Option<Instant>,
     /// The animations played locally, oldest first: each runs until its own
     /// stop, like the motions LLVOAvatar::startMotion starts.
     local_previews: Vec<LocalPreview>,
@@ -1532,6 +1536,7 @@ impl World {
             own_locomotion: Default::default(),
             own_drawn: None,
             received: None,
+            film_now: None,
             local_previews: Vec::new(),
             animation_preview_clock: None,
             animation_sources: HashMap::new(),
@@ -5139,6 +5144,7 @@ impl World {
                 } else {
                     Vec::new()
                 };
+                let starts = self.animation_start();
                 let prev = self.animations.remove(&avatar).unwrap_or_default();
                 // ANIM_AGENT_TYPE starting: the typing sound at the avatar
                 const ANIM_AGENT_TYPE: Uuid = Uuid::from_u128(0xc541c47f_e0c0_058b_ad1a_d6ae3a4584d9);
@@ -5155,7 +5161,7 @@ impl World {
                                 *p
                             }
                         });
-                        PlayingAnimation::from_signal(id, seq, now, previous.as_ref())
+                        PlayingAnimation::from_signal(id, seq, starts, previous.as_ref())
                     })
                     .collect();
                 if avatar == self.agent_id {
@@ -5679,6 +5685,10 @@ impl World {
                 self.inventory.apply_snapshots(c, true);
                 None
             }
+            NetEvent::InventoryUdpContents(c) => {
+                self.inventory.apply_udp_snapshots(c, true);
+                None
+            }
             NetEvent::InventoryTreeFetched {
                 request,
                 mut result,
@@ -5777,6 +5787,21 @@ impl World {
                     self.inventory.bulk_updated(folders, items);
                 } else {
                     self.inventory.server_updated(folders, items);
+                }
+                None
+            }
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
+                folders,
+                items,
+            } => {
+                // Reject stale listings before reveal_added: a stale partial
+                // that names an already-deleted item must not turn a pending
+                // Reveal::Added into Reveal::Known and block the real delivery.
+                if !self.inventory.stale_descendents_listing(folder_id, version) {
+                    self.reveal_added(&folders, &items);
+                    self.inventory.descendents_updated(folder_id, version, folders, items);
                 }
                 None
             }
@@ -7799,6 +7824,13 @@ impl World {
         })
     }
 
+    /// When an animation heard of now starts: on the film's clock while the
+    /// Director renders. At the real instant it would start late in the film,
+    /// or never, with the animations synchronized (`Controller::sync`).
+    fn animation_start(&self) -> Instant {
+        self.film_now.unwrap_or_else(Instant::now)
+    }
+
     /// LLPreviewAnim::play locally: keep the motion across server signals,
     /// and restore a server-owned motion with the same UUID when stopping.
     /// Several play at once, blended like any other motions; a start of one
@@ -7810,10 +7842,11 @@ impl World {
             self.preview_animation(clock, false);
         }
         let server = self.end_preview(id);
+        let starts = self.animation_start();
         let motions = self.animations.entry(self.agent_id).or_default();
         if start {
             let server = server.or_else(|| motions.iter().find(|a| a.id == id).copied());
-            let signal = PlayingAnimation::from_signal(id, 0, Instant::now(), None);
+            let signal = PlayingAnimation::from_signal(id, 0, starts, None);
             motions.retain(|a| a.id != id);
             motions.push(signal);
             self.local_previews.push(LocalPreview {
@@ -8533,6 +8566,45 @@ mod motion_tests {
         let restarted = world.animations_of(&avatar)[0];
         assert_eq!(restarted.sequence_start, restarted.continuous_start);
         assert!(restarted.continuous_start > early);
+    }
+
+    #[test]
+    fn an_animation_starts_on_the_film_s_clock_while_the_director_renders() {
+        let (mut world, _, _) = fixture();
+        let (own, other, id) = (world.agent_id, Uuid::from_u128(19), Uuid::from_u128(20));
+        // a slow render: the film is a minute behind
+        let film = Instant::now() - std::time::Duration::from_secs(60);
+        world.film_now = Some(film);
+        for avatar in [own, other] {
+            world.apply_received(
+                NetEvent::AvatarAnimations {
+                    sources: Vec::new(),
+                    avatar,
+                    anims: vec![(id, 1)],
+                },
+                Instant::now(),
+            );
+            let started = world.animations_of(&avatar)[0];
+            assert_eq!((started.sequence_start, started.continuous_start), (film, film));
+        }
+        // the demo plays it here, as the inventory's preview does
+        let dance = Uuid::from_u128(21);
+        world.preview_animation(dance, true);
+        let dance = world
+            .animations_of(&own)
+            .iter()
+            .find(|a| a.id == dance)
+            .copied()
+            .expect("the preview");
+        assert_eq!(dance.sequence_start, film);
+        // no render: the real clock
+        world.film_now = None;
+        world.apply(NetEvent::AvatarAnimations {
+            sources: Vec::new(),
+            avatar: other,
+            anims: vec![(id, 2)],
+        });
+        assert!(world.animations_of(&other)[0].sequence_start > film);
     }
 
     fn fixture() -> (World, aurora_net::objects::ObjectUpdate, RegionHandle) {

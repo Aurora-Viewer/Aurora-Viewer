@@ -26,6 +26,10 @@ use glam::{Quat, Vec3};
 use std::time::Instant;
 use uuid::Uuid;
 
+/// How much larger the handles of a light get before its subject, at most
+/// (`Geometry::larger_before`).
+const HANDLES_LARGER: f32 = 2.0;
+
 /// What a spot's texture stands for now, with the rights of now: a texture of
 /// the inventory by the shared rule (`actions::light_texture`), an image of
 /// this PC while it is on the list, a gobo of the viewer always. None: the
@@ -64,6 +68,14 @@ enum Shine {
     Kept,
 }
 
+/// Which lights shine: with the photo mode, the Avatar Studio or their window
+/// `open`, all of those around, else those kept on. The Director's track and
+/// films (`directed`) show the world as it is: what is open beside them does
+/// not count, and a light put there for a photo stays out.
+fn shine(open: bool, directed: bool) -> Shine {
+    if open && !directed { Shine::All } else { Shine::Kept }
+}
+
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
@@ -76,23 +88,33 @@ impl App {
         self.viewfinder_on() || self.avatar_studio.active
     }
 
-    /// The studio lights that shine now, of those around. None in the
-    /// Director's track and films.
+    /// The Director plays its track, or a film is being made.
+    fn placed_directed(&self) -> bool {
+        self.director_playing() || self.director_filming()
+    }
+
+    /// The studio lights that shine now, of those around ([`shine`]).
     fn placed_shine(&self) -> Option<Shine> {
-        let directed = self.director_playing() || self.director_filming();
-        if !self.in_world() || directed || self.placed_locked() {
+        if !self.in_world() || self.placed_locked() {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(if open { Shine::All } else { Shine::Kept })
+        Some(shine(open, self.placed_directed()))
+    }
+
+    /// What edits them over the scene, the handles and the choice of a
+    /// texture, has its place: their page is shown and they shine. Not over
+    /// the Director's track nor a film, which would have it in its picture.
+    fn placed_editing(&self) -> bool {
+        self.placed_page() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// "Only studio lights" holds: the world's lights, prims' and worn, are
     /// left out of the frame, with a studio light placed or without. In the
     /// Avatar Studio, the stage's own lamps and its daylight
-    /// (`avatar_studio::sky`).
+    /// (`avatar_studio::sky`). The Director's track and films keep them.
     pub(super) fn placed_only(&self) -> bool {
-        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some()
+        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// The studio's spots and softboxes cast shadows: the photo's shadows in
@@ -265,7 +287,7 @@ impl App {
     /// The picker of a spot's texture, over the viewfinder, the Avatar Studio
     /// or the world.
     pub(super) fn placed_texture_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        let page = self.placed_page() && self.placed_shine().is_some();
+        let page = self.placed_editing();
         let ui = &mut self.snapshots.ui;
         ui.placed_texture
             .show(ctx, p, &mut self.world, &self.ui_images, &mut ui.placed, page);
@@ -292,9 +314,25 @@ impl App {
                 images: &self.ui_images,
                 pick: &mut ui.placed_texture,
             };
-            window(ctx, &p, &mut self.panels.studio_lights, &mut ui.placed, &view, &mut textures);
+            if window(ctx, &p, &mut self.panels.studio_lights, &mut ui.placed, &view, &mut textures) {
+                self.light_settings();
+            }
         }
         self.placed_texture_window(ctx, &p);
+    }
+
+    /// The settings of the lights and of their shadows, asked for from the
+    /// page: Preferences' own page. Over the photo mode, which shows no
+    /// Preferences, Phototools', whose Light tab has the same rows. Open
+    /// already, behind another window, it comes to the front.
+    pub(super) fn light_settings(&mut self) {
+        if self.photo_full_frame() {
+            self.phototools_ui.show_light();
+            crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::phototools::WINDOW, &mut self.panels.phototools);
+        } else {
+            self.options_ui.open_lights();
+            crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+        }
     }
 
     /// The studio lights over the scene while their page is open: a bulb
@@ -304,7 +342,7 @@ impl App {
     /// The Poser's handles come first while it poses.
     pub(super) fn placed_handles(&mut self, ctx: &egui::Context, p: &Palette, projector: &Projector) {
         let posing = self.ik_editor.open && self.ik_editor.posing();
-        let page = self.placed_page() && self.placed_shine().is_some() && !posing;
+        let page = self.placed_editing() && !posing;
         let Some(stage) = self.placed_on().filter(|_| page) else {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
@@ -337,6 +375,9 @@ impl App {
             snapshots.placed_from = None;
             return;
         };
+        // (a new one is before the camera, on the way to its subject: of the
+        // usual size, they would seem to be on the subject)
+        let geometry = geometry.larger_before(space.render(light.target), HANDLES_LARGER);
         let pose = Pose {
             position,
             rotation: Quat::IDENTITY,
@@ -449,9 +490,12 @@ impl App {
     /// (`gobo`: the window, `gobo-<name>`: another, `gobo-dappled-leaves`),
     /// four lights (`four`: two
     /// spots and two bulbs, `spots`: spots alone), eight spots, the most
-    /// lights there can be (`eight`), or as many softboxes (`softboxes`), or no
+    /// lights there can be (`eight`), or as many softboxes (`softboxes`), one
+    /// as "Add light" gives it (`new`, `new-<metres>` with the camera that far
+    /// from our avatar), or no
     /// light (`none`); `panel` opens
-    /// their page of the light panel or their window, `folded` with
+    /// their page of the light panel or their window, `settings` the light
+    /// settings from there at 780, `folded` with
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
     /// too and has them stay with our avatar. With
@@ -468,7 +512,9 @@ impl App {
         } else {
             605
         };
-        let now = self.frame_count == add_at || matches!(self.frame_count, 650 | 700 | 780);
+        // (the camera has the time to get there)
+        let camera_at = add_at - 60;
+        let now = self.frame_count == add_at || self.frame_count == camera_at || matches!(self.frame_count, 650 | 700 | 780);
         if !self.demo || !now || add_at == 720 && !(self.viewfinder_on() || studio) {
             return;
         }
@@ -476,6 +522,21 @@ impl App {
             return;
         };
         match self.frame_count {
+            frame if frame == camera_at => {
+                let away = asked
+                    .strip_prefix("new-")
+                    .and_then(|rest| rest.split(':').next()?.parse::<f32>().ok());
+                let Some(away) = away.filter(|away| *away > 0.0) else {
+                    return;
+                };
+                self.camera.demo_orbit(0.6, 0.15, Some(away), &self.settings.camera);
+                // (the Avatar Studio has a camera of its own, moved by steps
+                // of its wheel: `AvatarStudio::zoom`)
+                if let Some(view) = self.studio_view(1.0) {
+                    self.avatar_studio.zoom((view.eye.distance(view.target) / away).ln() / 0.15);
+                }
+                return;
+            }
             650 if std::env::var_os("AURORA_DEMO_CAMERA_PRESETS").is_some() => self.placed_reset(),
             frame if frame == add_at => self.placed_demo_add(&asked),
             // "Aim at subject", once the `focus` of frame 700 has locked
@@ -484,6 +545,10 @@ impl App {
                     if let Some(space) = view.stage.space(l.stays) {
                         l.aim_at(space.store(view.subject));
                     }
+                }
+                // (the page has been on screen for a while, as at a click)
+                if asked.split(':').skip(1).any(|word| word == "settings") {
+                    self.light_settings();
                 }
             }
             _ => {}
@@ -507,7 +572,7 @@ impl App {
         let (picker, folded, only) = (said("picker"), said("folded"), said("only"));
         let follow = said("follow");
         let keep = follow || said("kept");
-        let panel = picker || folded || only || said("panel");
+        let panel = picker || folded || only || said("settings") || said("panel");
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -538,8 +603,10 @@ impl App {
             let mut all = gobos::SETS.iter().flat_map(|set| set.gobos);
             all.find(|gobo| format!("{gobo:?}").eq_ignore_ascii_case(&name)).copied()
         });
+        let new = scenario == "new" || scenario.starts_with("new-");
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "none" => Vec::new(),
+            _ if new => Vec::new(),
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
             "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
@@ -619,7 +686,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }
@@ -654,6 +721,17 @@ impl App {
                 if follow {
                     placed.stay(&view.stage, slot, Stays::Avatar);
                 }
+            }
+        }
+        if new
+            && placed.add(&view.stage, view.eye, view.subject).is_some()
+            && let Some(light) = placed.current()
+        {
+            light.keep = keep;
+            log::info!("studio lights demo: a new light, reach {:.2} m", light.reach);
+            let slot = light.slot;
+            if follow {
+                placed.stay(&view.stage, slot, Stays::Avatar);
             }
         }
         placed.only = only;
@@ -701,6 +779,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A light kept on shines at any time, films included; another one while
+    /// its page may be open, and never in a film.
+    #[test]
+    fn a_film_has_the_lights_kept_on_alone() {
+        assert_eq!(shine(true, false), Shine::All);
+        for (open, directed) in [(false, false), (false, true), (true, true)] {
+            assert_eq!(shine(open, directed), Shine::Kept, "open {open}, directed {directed}");
+        }
+    }
 
     /// A light left on in another place is no change to the reflections, and
     /// one when it is turned off from afar.

@@ -149,7 +149,7 @@ fn launcher_args(port: u16, plugin_file: &Path, windows: bool) -> Vec<String> {
 /// Windows: the program that runs `media_plugin_cef.dll`. Chromium's sandbox
 /// needs one program for the browser and for its page processes: CEF's
 /// `bootstrap.exe`, which loads the DLL it shares its name with. SLPlugin.exe
-/// would run the pages without the sandbox; it still runs LibVLC's plugin.
+/// would run the pages without the sandbox.
 const WEB_PAGE_LAUNCHER: &str = "media_plugin_cef.exe";
 
 /// Windows: [`WEB_PAGE_LAUNCHER`] in `plugin_dir`, or why no web page may
