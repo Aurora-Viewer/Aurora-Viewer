@@ -1,35 +1,46 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
+//   [Firestorm] newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
 //   newview/fsradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//   [Firestorm] newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llavatarlist.cpp, newview/llavatarlist.h,
+//   [Firestorm] newview/llavatarlist.cpp, newview/llavatarlist.h,
 //   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
 //   newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
 //   newview/llgroupmgr.h, newview/llnetmap.cpp, newview/llnetmap.h,
-//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h,
-//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, contact sets in People) and
+//     PanteraPolnocy (FS:PP, friend colours by contact set)
+//   [Firestorm] newview/skins/default/xui/en/menu_people_friends_view.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/skins/default/xui/en/panel_people.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Cinder Roxley (contact sets tab)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -47,16 +58,19 @@
 //! share. The friends and groups tabs are also the Contacts tab of the
 //! Conversations workspace, under two pills (`friends_pane`). In the Legacy
 //! look (Preferences › Aurora, `Settings::classic_people`) Near you is the
-//! radar table (`radar.rs`) and the other tabs keep their simple lists below.
+//! radar table (`radar.rs`), Contact sets, the last tab as in Firestorm
+//! (panel_people.xml), is the panel of the contacts (`contacts::sets_tab`:
+//! the same buttons in both places, always visible, where LLPanelPeople has
+//! three menus), and the other tabs keep their simple lists below.
 
 use super::Panels;
-use super::contacts::ContactsUi;
+use super::contacts::{self, ContactsAction, ContactsSettings, ContactsUi};
 use super::context::{self, AvatarList};
 use super::menu;
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::mutes::{MuteType, flag};
+use crate::world::mutes::MuteType;
 use crate::world::names::NameScope;
 use crate::world::social::Friend;
 use egui::{RichText, Vec2};
@@ -137,6 +151,13 @@ pub enum PeopleAction {
     Unblock(Uuid, String),
     /// Block an object by its name (LLFloaterGetBlockedObjectName).
     BlockByName(String),
+    /// Block (true) or stop blocking one part of a resident, whichever of
+    /// the block list and the local blocks holds it (`world::partial_blocks`).
+    PartBlock {
+        id: Uuid,
+        part: crate::world::partial_blocks::Part,
+        on: bool,
+    },
     /// Mute (true) / unmute one property of an entry (mutes::flag).
     BlockFlag {
         id: Uuid,
@@ -184,6 +205,9 @@ pub enum PeopleAction {
     },
     /// "Invite" of a group's sheet (LLGroupActions::invite).
     InviteToGroup(Uuid),
+    /// What the contact sets panel of the Legacy look asks for, as in the
+    /// contacts.
+    Contacts(ContactsAction),
 }
 
 /// What a sheet asks of the contact list's dialogs (they are shown by the
@@ -417,6 +441,16 @@ impl PeopleUi {
         self.radar_selected.iter().copied().chain(sheet)
     }
 
+    /// The window for the next session: nothing of this one's residents nor
+    /// of what was typed about them. The width the sheet took is given back
+    /// when it is shown next (`nearby::fit_window`).
+    pub fn session_ended(&mut self) {
+        *self = PeopleUi {
+            sheet_grown: self.sheet_grown,
+            ..Default::default()
+        };
+    }
+
     /// Return from a person's sheet to the list, as its cross does.
     pub fn close_sheet(&mut self) {
         nearby::close_sheet(self);
@@ -502,10 +536,11 @@ pub fn around(world: &World) -> Vec<(Uuid, String, Vec3, f32)> {
     out
 }
 
-/// The contact list's shared dialogs and the group insignias. Aurora's
-/// rows do not depend on the Legacy table's presentation settings.
+/// The contact list's shared dialogs, its options and the group insignias.
+/// Aurora's rows do not depend on the Legacy table's presentation settings.
 pub struct ContactsParts<'a> {
     pub ui: &'a mut ContactsUi,
+    pub settings: &'a mut ContactsSettings,
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
 }
 
@@ -538,9 +573,6 @@ pub fn people_window(
     // back the width it took for one
     if !aurora && st.sheet.is_some() {
         nearby::close_sheet(st);
-    }
-    if !aurora && panels.people_tab == TAB_SETS {
-        panels.people_tab = TAB_FRIENDS;
     }
     if aurora {
         st.tab_shown(panels.people_tab);
@@ -593,8 +625,9 @@ pub fn people_window(
             (aurora_i18n::tr!("common-groups"), true),
             (aurora_i18n::tr!("common-recent"), false),
             (aurora_i18n::tr!("common-blocked"), true),
+            (aurora_i18n::tr!("ui-contacts-contact-sets"), true),
         ];
-        widgets::tabs(ui, p, &mut tab, &labels);
+        widgets::wrapping_tabs(ui, p, &mut tab, &labels);
         panels.people_tab = tab as u8;
         ui.add_space(4.0);
         match panels.people_tab {
@@ -606,7 +639,26 @@ pub fn people_window(
                     panels.people_tab = TAB_BLOCKED;
                 }
             }
-            1 => friends_tab(ui, p, world, st, radar.pics, friends, panels.conversation_log, &mut actions),
+            1 => friends_tab(
+                ui,
+                p,
+                world,
+                st,
+                radar.pics,
+                friends,
+                &mut contacts.settings.colorize_friends,
+                panels.conversation_log,
+                &mut actions,
+            ),
+            TAB_SETS => {
+                let pics = contacts::Pics {
+                    avatars: radar.pics,
+                    images: contacts.images,
+                };
+                let mut asked = Vec::new();
+                contacts::sets_tab(ui, p, world, contacts.ui, contacts.settings, &pics, &mut asked);
+                actions.extend(asked.into_iter().map(PeopleAction::Contacts));
+            }
             _ => {
                 widgets::search_field(ui, p, &mut st.filter, aurora_i18n::tr!("ui-people-filter"), ui.available_width());
                 ui.add_space(4.0);
@@ -769,7 +821,7 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
             TAB_FRIENDS => Some(world.social.friends.len()),
             TAB_GROUPS => Some(world.groups.groups.len()),
             TAB_RECENT => Some(world.recent.len()),
-            TAB_BLOCKED => Some(world.mutes.entries().len()),
+            TAB_BLOCKED => Some(world.blocked_count()),
             _ => None,
         }
     };
@@ -857,8 +909,17 @@ fn tabs_shown(widths: &[f32], open: usize, room: f32, more: f32) -> std::ops::Ra
 }
 
 /// View and sort options of the friends (menu_people_friends_view.xml);
-/// `log_open`: the conversation log's window is open (its check).
-fn friends_view_menu(ui: &mut egui::Ui, p: &Palette, s: &mut FriendsSettings, log_open: bool, actions: &mut Vec<PeopleAction>) {
+/// `colorize`: the contacts' option to colour the friends by contact set,
+/// offered here too since this list follows it; `log_open`: the
+/// conversation log's window is open (its check).
+fn friends_view_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut FriendsSettings,
+    colorize: &mut bool,
+    log_open: bool,
+    actions: &mut Vec<PeopleAction>,
+) {
     for (sort, label) in [
         (SORT_NAME, aurora_i18n::tr!("people-friends-sort-name")),
         (SORT_USERNAME, aurora_i18n::tr!("people-friends-sort-username")),
@@ -883,6 +944,13 @@ fn friends_view_menu(ui: &mut egui::Ui, p: &Palette, s: &mut FriendsSettings, lo
         aurora_i18n::tr!("people-friends-view-permissions"),
         &mut s.permissions,
     );
+    menu::toggle(
+        ui,
+        p,
+        "palette-filled",
+        aurora_i18n::tr!("ui-contacts-friend-list-color-based-on-contact-set"),
+        colorize,
+    );
     menu::separator(ui, p);
     if menu::check(
         ui,
@@ -900,7 +968,9 @@ fn friends_view_menu(ui: &mut egui::Ui, p: &Palette, s: &mut FriendsSettings, lo
 /// with the view / sort options and the friendship offer, then the friends
 /// online and all of them. Firestorm's button hiding our online status from
 /// every friend is the "Invisible" status of the top bar; removing a
-/// friend is in the menu of its row.
+/// friend is in the menu of its row. A name takes the colour of its contact
+/// sets (`colors::friend_name`).
+#[allow(clippy::too_many_arguments)]
 fn friends_tab(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -908,6 +978,7 @@ fn friends_tab(
     st: &mut PeopleUi,
     pics: &HashMap<Uuid, egui::TextureHandle>,
     settings: &mut FriendsSettings,
+    colorize: &mut bool,
     log_open: bool,
     actions: &mut Vec<PeopleAction>,
 ) {
@@ -922,7 +993,7 @@ fn friends_tab(
             actions.push(PeopleAction::PickFriend);
         }
         radar::tool_menu(ui, p, "arrows-sort", aurora_i18n::tr!("people-view-sort-options"), true, |ui| {
-            friends_view_menu(ui, p, settings, log_open, actions);
+            friends_view_menu(ui, p, settings, colorize, log_open, actions);
         });
         widgets::search_field(ui, p, &mut st.filter, aurora_i18n::tr!("ui-people-filter"), ui.available_width());
     });
@@ -964,7 +1035,8 @@ fn friends_tab(
                             widgets::avatar_picture(ui, p, rect, pic, &name, !f.online);
                         }
                         widgets::status_dot(ui, widgets::online_color(p, f.online));
-                        let col = if f.online { p.indigo_light } else { p.muted };
+                        let plain = if f.online { p.indigo_light } else { p.muted };
+                        let col = super::colors::friend_name(world, &f.id, *colorize, plain);
                         // complete names can be long: cut before the rights
                         // and buttons (full name on hover)
                         let buttons = if settings.permissions { 168.0 } else { 108.0 };
@@ -1197,7 +1269,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
         }
     });
     ui.add_space(4.0);
-    let entries = world.mutes.entries();
+    let entries = world.blocked_entries();
     let list = ui.scope_id().with("blocked_list");
     let w = widgets::header_width(ui, list);
     let title = aurora_i18n::tr!("ui-people-name", value0 = format!("{}", entries.len()));
@@ -1245,27 +1317,16 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                             actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
                         }
                         if m.kind != MuteType::ByName {
-                            for (bit, icon, label) in [
-                                (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
-                                (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
-                                (flag::PARTICLES, "sparkles-filled", aurora_i18n::tr!("common-block-particles")),
-                                (flag::OBJECT_SOUNDS, "volume-off", aurora_i18n::tr!("ui-people-block-object-sounds")),
-                            ] {
-                                // a set flag means "not blocked" (LLMute flags)
-                                let mut on = m.flags & bit == 0;
-                                if menu::toggle(ui, p, icon, label, &mut on) {
-                                    actions.push(PeopleAction::BlockFlag {
-                                        id: m.id,
-                                        name: m.name.clone(),
-                                        kind: m.kind,
-                                        flag: bit,
-                                        on,
-                                    });
-                                }
-                            }
+                            blocked::parts_menu(ui, p, world, actions, m);
                         }
                         menu::separator(ui, p);
-                        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
+                        if menu::item_if(
+                            ui,
+                            p,
+                            "user-filled",
+                            aurora_i18n::tr!("common-profile"),
+                            blocked::profile_shown(world, m),
+                        ) {
                             actions.push(PeopleAction::Profile(m.id));
                         }
                     });
@@ -1288,6 +1349,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, Text};
 
     /// The map rings the rows shown as selected: the list's selection and
     /// the person whose sheet is open, once; never a group's sheet.
@@ -1333,6 +1395,153 @@ mod tests {
         let run = tabs_shown(&widths, 5, 402.0, more);
         assert_eq!(run.end, 6);
         assert!(run.start > 0);
+    }
+
+    /// The Legacy look's window on its Contact sets tab (#4458).
+    struct TableWindow {
+        frames: Frames,
+        world: World,
+        panels: Panels,
+        contacts: ContactsUi,
+        contact_settings: ContactsSettings,
+        st: PeopleUi,
+        actions: Vec<PeopleAction>,
+    }
+
+    impl TableWindow {
+        fn new() -> TableWindow {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for (n, name) in [(1, "Friend One"), (2, "Friend Two")] {
+                let id = Uuid::from_u128(n);
+                world.social.friends.push(Friend {
+                    id,
+                    online: true,
+                    rights_given: 1,
+                    rights_has: 1,
+                });
+                world.social.names.insert(id, name.into());
+            }
+            world.contact_sets.add_set("Team");
+            world.contact_sets.add_to_set(&[Uuid::from_u128(1)], "Team", |_| true);
+            let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+            panels.people = true;
+            panels.people_tab = TAB_SETS;
+            TableWindow {
+                frames: Frames::new(),
+                world,
+                panels,
+                contacts: ContactsUi::default(),
+                contact_settings: ContactsSettings::default(),
+                st: PeopleUi::default(),
+                actions: Vec::new(),
+            }
+        }
+
+        /// One frame, then the edits of the sets it asked for, as the app
+        /// applies them.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Text> {
+            let p = crate::theme::Theme::default().palette();
+            let (voice, pics) = (HashMap::new(), HashMap::new());
+            let radar = crate::world::radar::Radar::default();
+            let mut radar_settings = RadarSettings::default();
+            let mut friends = FriendsSettings::default();
+            let texts = self.frames.run(events, |ui| {
+                let mut data = RadarData {
+                    radar: &radar,
+                    settings: &mut radar_settings,
+                    voice: &voice,
+                    draw_distance: 64.0,
+                    second_life: true,
+                    now: 0.0,
+                    pics: &pics,
+                };
+                self.actions.extend(people_window(
+                    ui.ctx(),
+                    &p,
+                    &self.world,
+                    &mut self.panels,
+                    &mut self.st,
+                    &mut data,
+                    &mut friends,
+                    ContactsParts {
+                        ui: &mut self.contacts,
+                        settings: &mut self.contact_settings,
+                        images: &pics,
+                    },
+                    &mut |_, _| {},
+                    false,
+                ));
+            });
+            for request in context::take_requests(&self.frames.ctx) {
+                if let context::CtxAction::ContactSet(edit) = request {
+                    contacts::apply_set_edit(&mut self.world, edit);
+                }
+            }
+            texts
+        }
+
+        fn settle(&mut self) -> Vec<Text> {
+            (0..4).map(|_| self.frame(Vec::new())).last().unwrap()
+        }
+
+        fn click(&mut self, label: &str) {
+            let at = find(&self.settle(), label).rect.center();
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                self.frame(vec![egui::Event::PointerMoved(at), button]);
+            }
+        }
+    }
+
+    fn find<'a>(texts: &'a [Text], source: &str) -> &'a Text {
+        texts
+            .iter()
+            .find(|t| t.source == source)
+            .unwrap_or_else(|| panic!("{source} is not drawn"))
+    }
+
+    /// Asked for its Contact sets tab (the toolbar's button, the shortcut),
+    /// the Legacy look shows it, its set's members only, instead of Friends;
+    /// every tab label stays whole at the default width.
+    #[test]
+    fn the_legacy_look_shows_the_contact_sets() {
+        let mut window = TableWindow::new();
+        let texts = window.settle();
+        assert_eq!(window.panels.people_tab, TAB_SETS);
+        find(&texts, "Friend One");
+        assert!(!texts.iter().any(|t| t.source == "Friend Two"), "not in the set");
+        for label in [
+            aurora_i18n::tr!("ui-people-near-you"),
+            aurora_i18n::tr!("common-friends"),
+            aurora_i18n::tr!("common-groups"),
+            aurora_i18n::tr!("common-recent"),
+            aurora_i18n::tr!("common-blocked"),
+            aurora_i18n::tr!("ui-contacts-contact-sets"),
+        ] {
+            assert!(!find(&texts, label).cut, "{label}");
+        }
+    }
+
+    /// The tab is reached by a click, and its buttons act on the row chosen:
+    /// a profile through the app, a change of the sets on the world.
+    #[test]
+    fn the_legacy_contact_sets_act_on_the_member_chosen() {
+        let id = Uuid::from_u128(1);
+        let mut window = TableWindow::new();
+        window.panels.people_tab = TAB_FRIENDS;
+        window.click(aurora_i18n::tr!("ui-contacts-contact-sets"));
+        assert_eq!(window.panels.people_tab, TAB_SETS);
+        window.click("Friend One");
+        window.click(aurora_i18n::tr!("common-profile-2"));
+        assert!(matches!(&window.actions[..], [PeopleAction::Contacts(ContactsAction::Profile(p))] if *p == id));
+        assert!(!window.world.contact_sets.has_display_name_removed(&id));
+        window.click(aurora_i18n::tr!("ui-contacts-remove-display-name"));
+        assert!(window.world.contact_sets.has_display_name_removed(&id));
     }
 
     #[test]

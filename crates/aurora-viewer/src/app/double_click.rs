@@ -634,7 +634,7 @@ impl App {
                 sources: Vec::new(),
             });
         }
-        if frame == 600 && mode != "menu" {
+        if frame == 600 && mode != "menu" && mode != "escape-sit" {
             self.settings.follow = autopilot::FollowSettings {
                 distance: if mode == "controls-distance" { 6.0 } else { 2.0 },
                 teleport_if_stuck: matches!(mode.as_str(), "stuck-teleport" | "stuck-denied"),
@@ -673,10 +673,39 @@ impl App {
             o.velocity = Vec3::ZERO;
             o.acceleration = Vec3::ZERO;
         }
+        if frame == 700 && mode == "escape-sit" {
+            // A walk that sits on the ground on arrival, started like
+            // the context menu's Sit here.
+            let yaw = self.world.agent.yaw;
+            let target = self.world.agent.position + Vec3::new(yaw.cos(), yaw.sin(), 0.0) * 14.0;
+            self.sit_at(target);
+        }
+        if frame == 720 && mode == "escape-sit" {
+            // Camming round: the camera leaves the avatar.
+            self.camera.orbit_yaw = 1.2;
+        }
+        if frame == 740 && mode == "escape-sit" {
+            // Escape recentres and cancels the arrival walk (its sit
+            // callback suppressed), pressed through `on_input` as a
+            // real key press is, as in the `escape` scenario above.
+            self.on_input(Input::key(KeyCode::Escape), true);
+            self.on_input(Input::key(KeyCode::Escape), false);
+        }
+        if frame == 1400 && mode == "escape" {
+            // Camming round: the camera leaves the avatar, so the first
+            // Escape below only recentres it and the follow stays.
+            self.camera.orbit_yaw = 1.2;
+        }
         if frame == 1500 {
             match mode.as_str() {
                 "stop" => self.on_ctx_action(ui::context::CtxAction::StopFollowing),
-                "escape" => self.reset_camera_view(),
+                // Press Escape itself, through `on_input` as a real key
+                // press is: the scenario must fail if the ResetCamera
+                // action is ever unwired from the staged reset again.
+                "escape" => {
+                    self.on_input(Input::key(KeyCode::Escape), true);
+                    self.on_input(Input::key(KeyCode::Escape), false);
+                }
                 "manual" => self.controls_held.push(Action::Forward),
                 "lost" => {
                     if let Some(idx) = self.world.objects.index_of_uuid(&id) {
@@ -688,6 +717,21 @@ impl App {
         }
         if frame == 1502 && mode == "manual" {
             self.controls_held.retain(|a| *a != Action::Forward);
+        }
+        if mode == "escape" && frame >= 2650 && self.autopilot.is_some() && self.camera.on_avatar() {
+            // The camera is back on the avatar: Escape has nothing to
+            // reset, so it cancels the follow instead. Pressed through
+            // `on_input`, as above, and gated on the settled view (the
+            // glide runs on elapsed time, not frames: at a high frame
+            // rate frame 2650 can still be mid-glide, where Escape
+            // rightly leaves it to finish).
+            self.on_input(Input::key(KeyCode::Escape), true);
+            self.on_input(Input::key(KeyCode::Escape), false);
+            log::info!(
+                "demo avatar travel: mode=escape, frame={frame}, second Escape pressed settled, active={}, following={}",
+                self.autopilot.is_some(),
+                self.world.following_avatar.is_some()
+            );
         }
         if matches!(
             frame,

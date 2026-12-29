@@ -17,7 +17,7 @@ use super::*;
 use crate::ui::menu;
 use document::{Channel, KeyPick, Keying};
 
-const WINDOW_ID: &str = "avatar-studio-animation-timeline-window-v3";
+pub(in crate::ik_edit) const WINDOW_ID: &str = "avatar-studio-animation-timeline-window-v3";
 /// Height of the toolbar's buttons.
 const TOOL_HEIGHT: f32 = 24.0;
 /// An icon-only toolbar button.

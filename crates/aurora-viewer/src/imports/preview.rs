@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llfloaterbvhpreview.cpp, llcharacter/llhandmotion.cpp,
-//   llcharacter/llhandmotion.h, newview/llmodelpreview.cpp,
-//   newview/llmodelpreview.h, llappearance/llpolymorph.cpp,
-//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//   llcharacter/llhandmotion.h, llcharacter/lljoint.cpp,
+//   newview/llmodelpreview.cpp, newview/llmodelpreview.h,
+//   llappearance/llpolymorph.cpp, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -136,43 +137,55 @@ pub(crate) fn sphere() -> (Vec<Vertex>, Vec<u32>) {
     }
     (vertices, indices)
 }
-pub(crate) fn bounds(parts: &[Part]) -> (Vec3, f32) {
-    let point = |part: &Part, vertex: &Vertex| {
-        let point = Vec3::from_array(vertex.position);
-        let mut p = Vec3::ZERO;
-        let mut sum = 0.0;
-        if let Some(skin) = &part.skin {
-            for (j, w) in vertex.joints.iter().zip(vertex.weights) {
-                if w > 0.0
-                    && let Some(m) = skin.rest.get(*j as usize)
-                {
-                    p += m.transform_point3(point) * w;
-                    sum += w;
-                }
+/// Where a vertex stands at rest: skinned by its part's rest pose.
+pub(in crate::imports) fn rest_point(part: &Part, vertex: &Vertex) -> Vec3 {
+    let point = Vec3::from_array(vertex.position);
+    let mut p = Vec3::ZERO;
+    let mut sum = 0.0;
+    if let Some(skin) = &part.skin {
+        for (j, w) in vertex.joints.iter().zip(vertex.weights) {
+            if w > 0.0
+                && let Some(m) = skin.rest.get(*j as usize)
+            {
+                p += m.transform_point3(point) * w;
+                sum += w;
             }
         }
-        if sum > 0.0001 { p / sum } else { point }
-    };
+    }
+    if sum > 0.0001 { p / sum } else { point }
+}
+
+/// The box around the parts at rest, without the joints shown over them.
+fn extent<'a>(parts: impl Iterator<Item = &'a Part>) -> Option<(Vec3, Vec3)> {
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
-    for part in parts {
+    for part in parts.filter(|part| part.guide.is_none()) {
         for vertex in part.vertices.iter() {
-            let p = point(part, vertex);
+            let p = rest_point(part, vertex);
             min = min.min(p);
             max = max.max(p);
         }
     }
+    (min.is_finite() && max.is_finite() && min.cmple(max).all()).then_some((min, max))
+}
+
+/// The framing of a model: its parts' centre and radius. The joints shown
+/// over a rigged mesh never move the camera.
+pub(crate) fn bounds(parts: &[Part]) -> (Vec3, f32) {
+    let Some((min, max)) = extent(parts.iter()) else {
+        return (Vec3::ZERO, 1.0);
+    };
     let center = (min + max) * 0.5;
-    if parts.is_empty() || !center.is_finite() {
-        (Vec3::ZERO, 1.0)
-    } else {
-        let radius = parts
-            .iter()
-            .flat_map(|part| part.vertices.iter().map(|v| point(part, v).distance_squared(center)))
-            .fold(0.0, f32::max)
-            .sqrt();
-        (center, radius.max(0.01))
+    if !center.is_finite() {
+        return (Vec3::ZERO, 1.0);
     }
+    let radius = parts
+        .iter()
+        .filter(|part| part.guide.is_none())
+        .flat_map(|part| part.vertices.iter().map(|v| rest_point(part, v).distance_squared(center)))
+        .fold(0.0, f32::max)
+        .sqrt();
+    (center, radius.max(0.01))
 }
 
 fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
@@ -244,21 +257,39 @@ fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
     }
 }
 
-fn mesh_joint_world(
+fn mesh_joint_world<'a>(
     rig: &crate::scene::anim::Rig,
-    skin: &aurora_assets::import_mesh::Skin,
+    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
     imported: bool,
     pelvis: f32,
     bend: f32,
 ) -> Vec<glam::Mat4> {
+    joint_world(rig, &imported_positions(rig, skins, imported), pelvis, bend)
+}
+
+/// The joints' local positions: the skeleton's, or the ones the skins
+/// import when `imported` (the last skin that names a joint wins: one
+/// skeleton for every piece, as worn).
+fn imported_positions<'a>(
+    rig: &crate::scene::anim::Rig,
+    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
+    imported: bool,
+) -> Vec<Vec3> {
     let mut positions = rig.local_pos.clone();
     if imported {
-        for (name, bind) in skin.names.iter().zip(&skin.alternate_bind) {
-            if let Some(&joint) = rig.names.get(name) {
-                positions[joint] = bind.w_axis.truncate();
+        // the last skin naming a joint wins, as in mesh::preview::imported_base
+        for skin in skins {
+            for (name, bind) in skin.names.iter().zip(&skin.alternate_bind) {
+                if let Some(&joint) = rig.names.get(name) {
+                    positions[joint] = bind.w_axis.truncate();
+                }
             }
         }
     }
+    positions
+}
+
+fn joint_world(rig: &crate::scene::anim::Rig, positions: &[Vec3], pelvis: f32, bend: f32) -> Vec<glam::Mat4> {
     let mut rotations = rig.local_rot.clone();
     let bend = bend.clamp(0.0, 90.0).to_radians();
     for (name, turn) in [
@@ -271,7 +302,219 @@ fn mesh_joint_world(
             rotations[joint] *= turn;
         }
     }
-    rig.world_with(&rotations, Vec3::Z * pelvis, &positions, &rig.scale)
+    rig.world_with(&rotations, Vec3::Z * pelvis, positions, &rig.scale)
+}
+
+/// The rig preview's colours: indices into the view's `guide_colors`, which
+/// the import window fills from its palette (`ui::apply_preview_colors`).
+pub(crate) mod rig_colors {
+    /// Collision volumes.
+    pub const VOLUME: usize = 0;
+    /// Bones the mesh is not rigged to.
+    pub const OTHER: usize = 1;
+    /// Bones the mesh is rigged to.
+    pub const RIGGED: usize = 2;
+    /// Bones an imported joint position moves.
+    pub const MOVED: usize = 3;
+    /// The joint selected on the mesh card.
+    pub const SELECTED: usize = 4;
+    pub const GROUND: usize = 5;
+}
+
+/// The avatar's rig under a rigged mesh (Rig preview), after the joint
+/// display of the reference viewers' upload window: LLModelPreview::render
+/// (Firestorm, indra/newview/llmodelpreview.cpp) calls
+/// LLVOAvatar::renderCollisionVolumes and renderBones
+/// (indra/newview/llvoavatar.cpp), then renderGroundPlane. Aurora draws them
+/// its own way:
+/// - the collision volumes are flat bubbles that the mesh hides, where
+///   Firestorm shows them through it;
+/// - the bones the mesh is rigged to, those an imported position moves and
+///   the selected joint are drawn over everything, each with a dot that
+///   grows with its importance (its colour is never the only cue); the
+///   other bones are plain lines the bubbles and the mesh hide;
+/// - the ground is a rectangle under the lowest point of the rig and the
+///   mesh (`floor_from`), where Firestorm takes the preview avatar's
+///   extents.
+///
+/// Firestorm highlights the selected joint only while its Avatar tab is
+/// open; Aurora's joint list sits on the mesh card, so it always is.
+fn joint_overlay<'a>(
+    avatars: &crate::scene::avatar::AvatarLibrary,
+    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
+    imported: bool,
+    pelvis: f32,
+    bend: f32,
+    selected: &str,
+    mesh: &[Part],
+) -> Vec<Part> {
+    use aurora_render::preview::Guide;
+    let Some(skeleton) = avatars.skeleton.as_ref() else {
+        return Vec::new();
+    };
+    let rig = &avatars.rig;
+    let count = rig.local_pos.len();
+    let positions = imported_positions(rig, skins, imported);
+    let world = joint_world(rig, &positions, pelvis, bend);
+    // rigged as drawn: the skins of the shown parts, a level read from its
+    // own file included
+    let rigged = mesh
+        .iter()
+        .filter_map(|part| part.skin.as_ref())
+        .flat_map(|skin| skin.joints.iter().copied())
+        .collect::<std::collections::HashSet<_>>();
+    let skin = Arc::new(aurora_render::preview::Skin {
+        joints: (0..count).collect(),
+        inverse_bind: vec![glam::Mat4::IDENTITY; count],
+        rest: world.clone(),
+    });
+    struct Batch {
+        color: usize,
+        on_top: bool,
+        triangles: (Vec<Vertex>, Vec<u32>),
+        lines: (Vec<Vertex>, Vec<u32>),
+    }
+    let batch = |color, on_top| Batch {
+        color,
+        on_top,
+        triangles: Default::default(),
+        lines: Default::default(),
+    };
+    let mut batches = [
+        batch(rig_colors::VOLUME, false),
+        batch(rig_colors::OTHER, false),
+        batch(rig_colors::RIGGED, true),
+        batch(rig_colors::MOVED, true),
+        batch(rig_colors::SELECTED, true),
+    ];
+    let at = |joint: usize, position: Vec3| Vertex {
+        position: position.to_array(),
+        joints: [joint as u32, 0, 0, 0],
+        weights: [1.0, 0.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let (ball, ball_indices) = coarse_sphere();
+    let sphere = |batch: &mut Batch, joint: usize, scale: f32| {
+        let (vertices, indices) = &mut batch.triangles;
+        let first = vertices.len() as u32;
+        vertices.extend(ball.iter().map(|v| at(joint, Vec3::from_array(v.position) * scale)));
+        indices.extend(ball_indices.iter().map(|i| first + i));
+    };
+    let line = |batch: &mut Batch, joint: usize, end: Vec3| {
+        let (vertices, indices) = &mut batch.lines;
+        let first = vertices.len() as u32;
+        vertices.extend([at(joint, Vec3::ZERO), at(joint, end)]);
+        indices.extend([first, first + 1]);
+    };
+    // the file may name the joint by an alias (avatar_skeleton.xml)
+    let selected = rig.names.get(selected).copied();
+    for (joint, bone) in skeleton.joints.iter().enumerate().take(count) {
+        if bone.is_collision_volume {
+            // its own ellipsoid: the volume's scale is in its matrix
+            sphere(&mut batches[0], joint, 1.0);
+            if selected == Some(joint) {
+                // at its centre, whose sphere would hide it otherwise
+                let (vertices, indices) = &mut batches[4].triangles;
+                let first = vertices.len() as u32;
+                let unscaled = rig.scale.get(joint).map_or(Vec3::ONE, |s| s.max(Vec3::splat(0.0001)));
+                vertices.extend(ball.iter().map(|v| at(joint, Vec3::from_array(v.position) * 0.016 / unscaled)));
+                indices.extend(ball_indices.iter().map(|i| first + i));
+            }
+            continue;
+        }
+        // LLJoint::aboveJointPosThreshold: 0.1 mm off the skeleton's
+        let moved = imported && positions[joint].distance_squared(rig.local_pos[joint]) > 0.0001 * 0.0001;
+        let (index, dot) = if selected == Some(joint) {
+            (4, Some(0.016))
+        } else if moved {
+            (3, Some(0.009))
+        } else if rigged.contains(&joint) {
+            (2, Some(0.006))
+        } else {
+            (1, None)
+        };
+        if let Some(dot) = dot {
+            sphere(&mut batches[index], joint, dot);
+        }
+        line(&mut batches[index], joint, bone.end);
+    }
+    // the ground: under the rig and the mesh at rest
+    let (mut low, mut high) = extent(mesh.iter()).unwrap_or((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)));
+    for vertex in batches.iter().flat_map(|batch| batch.triangles.0.iter().chain(&batch.lines.0)) {
+        let point = world[vertex.joints[0] as usize].transform_point3(Vec3::from_array(vertex.position));
+        low = low.min(point);
+        high = high.max(point);
+    }
+    let mut parts = Vec::new();
+    let mut push = |color: usize,
+                    lines: bool,
+                    on_top: bool,
+                    (vertices, indices): (Vec<Vertex>, Vec<u32>),
+                    skin: Option<Arc<aurora_render::preview::Skin>>| {
+        if indices.is_empty() {
+            return;
+        }
+        parts.push(Part {
+            diagnostic: false,
+            guide: Some(Guide { color, lines, on_top }),
+            vertices: vertices.into(),
+            indices: indices.into(),
+            textures: std::array::from_fn(|_| None),
+            material: Material::default(),
+            skin,
+        });
+    };
+    for batch in batches {
+        push(batch.color, false, batch.on_top, batch.triangles, Some(skin.clone()));
+        push(batch.color, true, batch.on_top, batch.lines, Some(skin.clone()));
+    }
+    if low.is_finite() && high.is_finite() && low.cmple(high).all() {
+        let corner = |x: f32, y: f32| Vertex {
+            position: [x, y, low.z],
+            ..Default::default()
+        };
+        let ground = vec![
+            corner(low.x, low.y),
+            corner(high.x, low.y),
+            corner(high.x, high.y),
+            corner(low.x, high.y),
+        ];
+        push(rig_colors::GROUND, true, false, (ground, vec![0, 1, 1, 2, 2, 3, 3, 0]), None);
+    }
+    parts
+}
+
+/// A light sphere of radius 1 for the skeleton's many joints (front faces
+/// outside, counter-clockwise, like [`sphere`]).
+fn coarse_sphere() -> (Vec<Vertex>, Vec<u32>) {
+    const ROWS: u32 = 8;
+    const COLUMNS: u32 = 16;
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for y in 0..=ROWS {
+        let latitude = y as f32 / ROWS as f32 * std::f32::consts::PI;
+        for x in 0..=COLUMNS {
+            let longitude = x as f32 / COLUMNS as f32 * std::f32::consts::TAU;
+            let normal = [latitude.sin() * longitude.cos(), latitude.sin() * longitude.sin(), latitude.cos()];
+            vertices.push(Vertex {
+                position: normal,
+                normal,
+                ..Default::default()
+            });
+            if x < COLUMNS && y < ROWS {
+                let first = y * (COLUMNS + 1) + x;
+                indices.extend_from_slice(&[
+                    first,
+                    first + COLUMNS + 1,
+                    first + 1,
+                    first + 1,
+                    first + COLUMNS + 1,
+                    first + COLUMNS + 2,
+                ]);
+            }
+        }
+    }
+    (vertices, indices)
 }
 
 pub(super) fn build(
@@ -285,7 +528,9 @@ pub(super) fn build(
     match source {
         Source::Mesh(draft) => {
             let mut cache = HashMap::new();
-            let mut marked_joints = std::collections::HashSet::new();
+            // a shown level whose skin names a joint the rig lacks is drawn
+            // at its file pose: no rig over it
+            let mut unposed = false;
             for instance in &draft.scene.instances {
                 let Some(high) = draft.scene.models.get(instance.model) else {
                     continue;
@@ -335,6 +580,7 @@ pub(super) fn build(
                             .collect::<Vec<_>>();
                         parts.push(Part {
                             diagnostic: false,
+                            guide: None,
                             vertices: vertices.into(),
                             indices: hull.indices.iter().flatten().copied().collect::<Vec<_>>().into(),
                             textures: std::array::from_fn(|_| None),
@@ -347,14 +593,25 @@ pub(super) fn build(
                     }
                 }
                 let skin = if draft.preview_weights && !draft.preview_physics {
+                    // a level read from a file without the skin its High
+                    // model has is drawn unposed too
+                    unposed |= model.skin.is_none() && high.skin.is_some();
                     model.skin.as_ref().and_then(|skin| {
-                        let joints = skin
+                        let Some(joints) = skin
                             .names
                             .iter()
                             .map(|name| avatars.rig.names.get(name).copied())
-                            .collect::<Option<Vec<_>>>()?;
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            unposed = true;
+                            return None;
+                        };
                         let inverse = skin.inverse_bind.iter().map(|m| *m * skin.bind_shape).collect::<Vec<_>>();
-                        let world = mesh_joint_world(&avatars.rig, skin, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
+                        // one skeleton for every piece, as the Weights view's
+                        // pose (mesh::preview::imported_base): the floor and
+                        // the drawing agree when files disagree on a joint
+                        let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
+                        let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
                         let rest = joints.iter().zip(&inverse).map(|(j, m)| world[*j] * *m).collect();
                         Some(Arc::new(aurora_render::preview::Skin {
                             joints,
@@ -423,6 +680,7 @@ pub(super) fn build(
                             let indices = (0..diagnostic.len() as u32).collect::<Vec<_>>();
                             diagnostic_part = Some(Part {
                                 diagnostic: true,
+                                guide: None,
                                 vertices: diagnostic.into(),
                                 indices: indices.into(),
                                 textures: std::array::from_fn(|_| None),
@@ -441,6 +699,7 @@ pub(super) fn build(
                     }
                     parts.push(Part {
                         diagnostic: false,
+                        guide: None,
                         vertices: vertices.into(),
                         indices: face.indices.clone().into(),
                         textures: maps,
@@ -449,40 +708,41 @@ pub(super) fn build(
                     });
                     parts.extend(diagnostic_part);
                 }
-                // LLModelPreview keeps applying overrides separate from
-                // show_joint_positions. Debug dots are never mesh surfaces.
-                if draft.show_joints
-                    && draft.preview_weights
-                    && !draft.preview_physics
-                    && let Some(skin) = &high.skin
-                {
-                    let world = mesh_joint_world(&avatars.rig, skin, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
-                    for name in &skin.names {
-                        let Some(&joint) = avatars.rig.names.get(name) else { continue };
-                        if !marked_joints.insert(joint) {
-                            continue;
-                        }
-                        // LLVOAvatar::renderBones uses 1 mm, 16 mm selected.
-                        let radius = if *name == draft.inspector.selected_joint { 0.016 } else { 0.001 };
-                        let (mut vertices, indices) = sphere();
-                        for vertex in &mut vertices {
-                            vertex.position = (Vec3::from_array(vertex.position) * radius).to_array();
-                            vertex.weights = [1.0, 0.0, 0.0, 0.0];
-                        }
-                        parts.push(Part {
-                            diagnostic: false,
-                            vertices: vertices.into(),
-                            indices: indices.into(),
-                            textures: std::array::from_fn(|_| None),
-                            material: Material::default(),
-                            skin: Some(Arc::new(aurora_render::preview::Skin {
-                                joints: vec![joint],
-                                inverse_bind: vec![glam::Mat4::IDENTITY],
-                                rest: vec![world[joint]],
-                            })),
-                        });
-                    }
+            }
+            // LLModelPreview::render draws the skeleton only over the
+            // skinned mesh (show_skin_weight), never in the collision view,
+            // and never for weights that cannot go up (unknown joints: the
+            // Weights view is off then, whatever preview_weights says).
+            let rigged = draft.inspector.avatar.valid() && draft.options.skin;
+            if draft.show_joints && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
+                // in the order of the models, as the Weights view's pose
+                // takes the imported positions (mesh::preview::imported_base)
+                let skins = draft
+                    .scene
+                    .models
+                    .iter()
+                    .filter_map(|model| model.skin.as_ref())
+                    .collect::<Vec<_>>();
+                if !skins.is_empty() {
+                    let overlay = joint_overlay(
+                        avatars,
+                        skins.iter().copied(),
+                        draft.show_overrides,
+                        draft.options.pelvis,
+                        draft.preview_bend,
+                        &draft.inspector.selected_joint,
+                        &parts,
+                    );
+                    parts.extend(overlay);
                 }
+            }
+            // the standard body under the mesh, on the same skeleton and
+            // pose as the Weights view's (human request, 2026-12-21); after
+            // the overlay, which marks the joints the mesh's own skins use
+            if draft.preview_body == super::MeshBody::Standard && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
+                let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
+                let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
+                parts.extend(standard_body(avatars, &world));
             }
         }
         Source::Material { value, images } => {
@@ -503,6 +763,7 @@ pub(super) fn build(
             for (vertices, indices) in material_geometry(shape)? {
                 parts.push(Part {
                     diagnostic: false,
+                    guide: None,
                     vertices,
                     indices,
                     textures: maps.clone(),
@@ -536,6 +797,7 @@ pub(super) fn build(
                     .collect::<Vec<_>>();
                 parts.push(Part {
                     diagnostic: false,
+                    guide: None,
                     vertices: vertices.into(),
                     indices: face.indices.iter().map(|i| u32::from(*i)).collect::<Vec<_>>().into(),
                     textures: std::array::from_fn(|_| None),
@@ -616,6 +878,7 @@ pub(super) fn build(
                 }
                 parts.push(Part {
                     diagnostic: false,
+                    guide: None,
                     vertices: vertices.into(),
                     indices: part.indices.iter().map(|i| u32::from(*i)).collect::<Vec<_>>().into(),
                     textures: [Some(map.clone()), None, None, None],
@@ -670,12 +933,38 @@ pub(crate) fn dummy_avatar_parts(avatars: &crate::scene::avatar::AvatarLibrary, 
         classic_morphs(&mut vertices, part.name, hand_pose, emote);
         parts.push(Part {
             diagnostic: false,
+            guide: None,
             vertices: vertices.into(),
             indices: part.indices.iter().map(|i| u32::from(*i)).collect::<Vec<_>>().into(),
             textures: std::array::from_fn(|_| None),
             material: Material::default(),
             skin: Some(skin.clone()),
         });
+    }
+    parts
+}
+
+/// The standard body a rigged mesh is shown on (the Weights view's model
+/// menu): [`dummy_avatar_parts`] with relaxed hands, at rest on `world`,
+/// the joints the mesh's own parts stand on, so that the two agree with no
+/// pose too.
+pub(crate) fn standard_body(avatars: &crate::scene::avatar::AvatarLibrary, world: &[glam::Mat4]) -> Vec<Part> {
+    let rig = &avatars.rig;
+    let mut parts = dummy_avatar_parts(avatars, 1, "");
+    let mut inverse = rig.default_world_inv.clone();
+    inverse.push(glam::Mat4::IDENTITY);
+    let rest = inverse
+        .iter()
+        .enumerate()
+        .map(|(joint, m)| world.get(joint).map_or(glam::Mat4::IDENTITY, |at| *at * *m))
+        .collect();
+    let skin = Arc::new(aurora_render::preview::Skin {
+        joints: (0..inverse.len()).collect(),
+        inverse_bind: inverse,
+        rest,
+    });
+    for part in &mut parts {
+        part.skin = Some(skin.clone());
     }
     parts
 }
@@ -913,8 +1202,11 @@ mod tests {
         assert!(model.parts.iter().all(|part| part.material.alpha_mode == 2));
     }
 
+    /// The Weights view's Standard body: the standard avatar under the mesh,
+    /// on the same skeleton (overrides and all), and nothing else in any
+    /// other view or with any other choice.
     #[test]
-    fn mesh_import_parity_imported_positions_do_not_create_marker_spheres() {
+    fn the_standard_body_wears_the_mesh_on_its_own_skeleton_in_the_weights_view_only() {
         use aurora_assets::import_mesh::Skin;
         let avatars = crate::scene::avatar::AvatarLibrary::load();
         let mut draft = crate::imports::tests::mesh_fixture();
@@ -930,7 +1222,100 @@ mod tests {
             vertex.weights = [1.0, 0.0, 0.0, 0.0];
         }
         let faces = model.faces.len();
+        draft.inspector = super::super::mesh::inspector::Inspector::new(&draft.scene);
+        draft.options.skin = true;
         draft.preview_weights = true;
+        draft.show_joints = false;
+        draft.show_overrides = true;
+        let render = |draft: &super::super::mesh::Draft| {
+            build(
+                &Source::Mesh(Box::new(draft.clone())),
+                0,
+                MaterialShape::default(),
+                Default::default(),
+                &avatars,
+            )
+            .expect("mesh preview")
+        };
+        for body in [super::MeshBody::Skeleton, super::MeshBody::Own] {
+            draft.preview_body = body;
+            assert_eq!(render(&draft).parts.len(), faces, "{body:?}: the mesh alone");
+        }
+        draft.preview_body = super::MeshBody::Standard;
+        let worn = render(&draft);
+        let mesh = &worn.parts[..faces];
+        let body = &worn.parts[faces..];
+        assert!(!body.is_empty(), "the standard body");
+        assert!(body.iter().all(|part| part.guide.is_none() && !part.diagnostic));
+        let rig = &avatars.rig;
+        let skin = body[0].skin.as_ref().expect("posed with the skeleton");
+        assert_eq!(skin.joints.len(), rig.len() + 1);
+        // at rest, its pelvis is where the mesh's is: the file's position
+        // 1.4 m up, as the Weights view's pose takes it
+        let pelvis = rig.pelvis;
+        let body_pelvis = (skin.rest[pelvis] * rig.default_world_inv[pelvis].inverse()).w_axis;
+        let mesh_pelvis = mesh[0].skin.as_ref().expect("skinned").rest[0].w_axis;
+        assert!((body_pelvis - mesh_pelvis).length() < 0.0001, "{body_pelvis} and {mesh_pelvis}");
+        // the floor under its feet
+        let alone = render(&super::super::mesh::Draft {
+            preview_body: super::MeshBody::Skeleton,
+            ..draft.clone()
+        });
+        assert!(super::ui::lowest(&worn) < super::ui::lowest(&alone));
+        // the rig preview marks the joints the mesh uses, not the body's
+        draft.show_joints = true;
+        let marked = render(&draft);
+        let rigged = marked
+            .parts
+            .iter()
+            .filter(|part| {
+                part.guide
+                    .is_some_and(|g| g.color == rig_colors::RIGGED || g.color == rig_colors::SELECTED)
+            })
+            .flat_map(|part| part.vertices.iter().map(|v| v.joints[0]))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(rigged.len() <= 2, "the pelvis alone (and the selected joint): {rigged:?}");
+        draft.show_joints = false;
+        // nowhere else than the Weights view, and only rigged
+        for (weights, physics, skinned) in [(false, false, true), (true, true, true), (true, false, false)] {
+            let mut other = draft.clone();
+            other.preview_weights = weights;
+            other.preview_physics = physics;
+            other.options.skin = skinned;
+            let shown = render(&other);
+            assert!(
+                shown
+                    .parts
+                    .iter()
+                    .all(|part| part.skin.as_ref().is_none_or(|s| s.joints.len() != rig.len() + 1)),
+                "no body: weights {weights}, physics {physics}, skin {skinned}"
+            );
+        }
+    }
+
+    #[test]
+    fn rig_preview_draws_the_rig_under_the_skinned_mesh() {
+        use aurora_assets::import_mesh::Skin;
+        let avatars = crate::scene::avatar::AvatarLibrary::load();
+        let mut draft = crate::imports::tests::mesh_fixture();
+        assert!(draft.show_joints, "Rig preview is on by default");
+        let model = &mut Arc::make_mut(&mut draft.scene).models[0];
+        model.skin = Some(Skin {
+            names: vec!["mPelvis".into()],
+            inverse_bind: vec![glam::Mat4::IDENTITY],
+            alternate_bind: vec![glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 1.4))],
+            bind_shape: glam::Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        });
+        for vertex in model.faces.iter_mut().flat_map(|face| &mut face.vertices) {
+            vertex.weights = [1.0, 0.0, 0.0, 0.0];
+        }
+        let faces = model.faces.len();
+        // rigged as a file read with its skin is (Draft::new)
+        draft.inspector = super::super::mesh::inspector::Inspector::new(&draft.scene);
+        draft.options.skin = true;
+        draft.preview_weights = true;
+        draft.show_joints = false;
         draft.show_overrides = true;
         draft.inspector.selected_joint = "mPelvis".into();
         let render = |draft: &super::super::mesh::Draft| {
@@ -946,15 +1331,197 @@ mod tests {
         let plain = render(&draft);
         assert_eq!(plain.parts.len(), faces, "overrides alone never add geometry");
         assert!((plain.parts[0].skin.as_ref().expect("skin").rest[0].w_axis.z - 1.4).abs() < 0.0001);
+        // the studio floor of the Weights view: under the mesh as it is
+        // posed (1.4 m up), not as it is in the file
+        let posed_low = plain
+            .parts
+            .iter()
+            .flat_map(|part| part.vertices.iter().map(move |v| rest_point(part, v).z))
+            .fold(f32::INFINITY, f32::min);
+        let file_low = plain
+            .parts
+            .iter()
+            .flat_map(|part| part.vertices.iter())
+            .map(|v| v.position[2])
+            .fold(f32::INFINITY, f32::min);
+        assert!((posed_low - file_low - 1.4).abs() < 0.001);
+        assert!((super::ui::lowest(&plain) - posed_low).abs() < 0.0001);
         draft.show_joints = true;
         let marked = render(&draft);
-        assert_eq!(marked.parts.len(), faces + 1);
-        let marker = marked.parts.last().expect("marker");
-        assert_eq!(marker.skin.as_ref().expect("animated marker").joints, [avatars.rig.pelvis]);
-        assert!(marker.vertices.iter().all(|v| v.weights == [1.0, 0.0, 0.0, 0.0]));
-        assert!((marker.vertices[0].position[2] - 0.016).abs() < 0.00001);
+        assert!(marked.parts[..faces].iter().all(|part| part.guide.is_none()));
+        let overlay = &marked.parts[faces..];
+        assert!(!overlay.is_empty() && overlay.iter().all(|part| part.guide.is_some()));
+        // the joints never move the camera
+        assert_eq!((marked.center, marked.radius), (plain.center, plain.radius));
+        let colored = |color: usize, lines: bool| {
+            overlay
+                .iter()
+                .find(|part| part.guide.is_some_and(|g| g.color == color && g.lines == lines))
+        };
+        // LLVOAvatar::renderCollisionVolumes: one ellipsoid per volume, at
+        // the volume's own scale, which its rest matrix carries; bubbles the
+        // mesh hides
+        let volumes = colored(rig_colors::VOLUME, false).expect("collision volumes");
+        assert!(!volumes.guide.expect("guide").on_top);
+        let pelvis_volume = avatars.rig.names["PELVIS"];
+        let skin = volumes.skin.as_ref().expect("posed with the skeleton");
+        assert_eq!(skin.joints.len(), avatars.rig.local_pos.len());
+        assert!(volumes.vertices.iter().any(|v| v.joints[0] == pelvis_volume as u32));
+        assert!(skin.rest[pelvis_volume].x_axis.length() > 0.05);
+        assert!(colored(rig_colors::VOLUME, true).is_none(), "volumes are bubbles only");
+        // the selected joint: a 16 mm dot over everything
+        let selected = colored(rig_colors::SELECTED, false).expect("selected joint");
+        assert!(selected.guide.expect("guide").on_top);
+        assert!(selected.vertices.iter().all(|v| v.joints[0] == avatars.rig.pelvis as u32));
+        assert!(
+            selected
+                .vertices
+                .iter()
+                .all(|v| (Vec3::from_array(v.position).length() - 0.016).abs() < 0.00001)
+        );
+        // the other bones: lines only, which the bubbles and the mesh hide
+        let other = colored(rig_colors::OTHER, true).expect("other bones");
+        assert!(!other.guide.expect("guide").on_top);
+        assert!(colored(rig_colors::OTHER, false).is_none(), "no dot on the other bones");
+        assert!(
+            colored(rig_colors::RIGGED, true).is_none(),
+            "the pelvis is the only rigged joint, and selected"
+        );
+        // the ground: lines under everything, hidden only by depth
+        let ground = colored(rig_colors::GROUND, true).expect("ground plane");
+        assert!(ground.skin.is_none() && ground.indices.len() == 8);
+        let floor = ground.vertices[0].position[2];
+        assert!(
+            (super::ui::lowest(&marked) - super::ui::lowest(&plain)).abs() < 0.0001,
+            "the studio floor stays under the mesh: the rig never moves it"
+        );
+        assert!(
+            overlay
+                .iter()
+                .filter_map(|part| part.skin.as_ref().map(|skin| (part, skin)))
+                .all(|(part, _)| { part.vertices.iter().all(|v| rest_point(part, v).z >= floor - 0.0001) })
+        );
+        // another joint selected: the moved pelvis shows apart, a 9 mm dot
+        // over everything, like a bone with a position override
+        draft.inspector.selected_joint = "mTorso".into();
+        let moved = render(&draft);
+        let overridden = moved
+            .parts
+            .iter()
+            .find(|part| part.guide.is_some_and(|g| g.color == rig_colors::MOVED && !g.lines))
+            .expect("moved joint");
+        assert!(overridden.guide.expect("guide").on_top);
+        assert!(overridden.vertices.iter().all(|v| v.joints[0] == avatars.rig.pelvis as u32));
+        assert!(
+            overridden
+                .vertices
+                .iter()
+                .all(|v| (Vec3::from_array(v.position).length() - 0.009).abs() < 0.00001)
+        );
+        draft.show_overrides = false;
+        assert!(
+            render(&draft)
+                .parts
+                .iter()
+                .all(|part| part.guide.is_none_or(|g| g.color != rig_colors::MOVED)),
+            "without imported positions nothing is moved"
+        );
+        // the selection named by an alias (avatar_skeleton.xml), then a
+        // collision volume: both marked
+        draft.inspector.selected_joint = "hip".into();
+        let selected_parts = |draft: &super::super::mesh::Draft| {
+            render(draft)
+                .parts
+                .into_iter()
+                .filter(|part| part.guide.is_some_and(|g| g.color == rig_colors::SELECTED && !g.lines))
+                .flat_map(|part| part.vertices.iter().map(|v| v.joints[0]).collect::<Vec<_>>())
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert_eq!(selected_parts(&draft), std::collections::HashSet::from([avatars.rig.pelvis as u32]));
+        draft.inspector.selected_joint = "PELVIS".into();
+        assert_eq!(selected_parts(&draft), std::collections::HashSet::from([pelvis_volume as u32]));
+        // a level read from its own file: its skin says what is rigged as
+        // drawn, and a joint the rig lacks there leaves the mesh unposed,
+        // so no rig over it
+        draft.inspector.selected_joint = "mPelvis".into();
+        let with_level = |names: Option<Vec<String>>| {
+            let mut draft = draft.clone();
+            let mut level = draft.scene.models[0].clone();
+            match names {
+                Some(names) => level.skin.as_mut().expect("skinned").names = names,
+                None => level.skin = None,
+            }
+            draft.prepared = Some(Arc::new(super::super::mesh::Prepared {
+                lods: vec![[None, None, None, Some(level)]],
+                physics: vec![None],
+                hulls: Vec::new(),
+                degenerate_triangles: 0,
+            }));
+            draft.preview_lod = 3;
+            draft
+        };
+        let torso = avatars.rig.names["mTorso"] as u32;
+        let rigged_torso = render(&with_level(Some(vec!["mTorso".into()]))).parts.into_iter().any(|part| {
+            part.guide.is_some_and(|g| g.color == rig_colors::RIGGED && !g.lines) && part.vertices.iter().all(|v| v.joints[0] == torso)
+        });
+        assert!(rigged_torso, "the shown level's joint is marked rigged");
+        assert_eq!(
+            render(&with_level(Some(vec!["Bip01 Spine".into()]))).parts.len(),
+            faces,
+            "no rig over a level the rig cannot pose"
+        );
+        assert_eq!(
+            render(&with_level(None)).parts.len(),
+            faces,
+            "no rig over a level read without its skin"
+        );
+        // weights that cannot go up (unknown joints turn them off): no rig
+        draft.options.skin = false;
+        assert_eq!(render(&draft).parts.len(), faces, "no rig without weights to upload");
+        draft.options.skin = true;
+        draft.show_overrides = true;
+        draft.preview_weights = false;
+        assert_eq!(
+            render(&draft).parts.len(),
+            faces,
+            "only over the skinned mesh, as with show_skin_weight"
+        );
+        draft.preview_weights = true;
         draft.preview_physics = true;
-        assert_eq!(render(&draft).parts.len(), faces, "collision view never adds bone markers");
+        assert!(
+            render(&draft).parts.iter().all(|part| part.guide.is_none()),
+            "collision view never adds the skeleton"
+        );
+    }
+
+    /// Two files that place the pelvis differently: every piece takes the
+    /// last one, as the Weights view's pose does (imported_base), so the
+    /// floor measured on the pieces is the floor under the drawn pose.
+    #[test]
+    fn pieces_share_one_skeleton_when_files_disagree_on_a_joint() {
+        let avatars = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &avatars.rig;
+        let skin = |z: f32| aurora_assets::import_mesh::Skin {
+            names: vec!["mPelvis".into()],
+            inverse_bind: vec![glam::Mat4::IDENTITY],
+            alternate_bind: vec![glam::Mat4::from_translation(Vec3::new(0.0, 0.0, z))],
+            bind_shape: glam::Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        };
+        let (low, high) = (skin(1.0), skin(1.4));
+        let both = super::mesh_joint_world(rig, [&low, &high], true, 0.0, 0.0);
+        assert!((both[rig.pelvis].w_axis.z - 1.4).abs() < 0.0001, "the last file wins");
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        scene.models[0].skin = Some(low.clone());
+        let mut second = scene.models[0].clone();
+        second.skin = Some(high.clone());
+        scene.models.push(second);
+        let base = crate::imports::mesh::preview::imported_base(&draft, rig);
+        assert!(
+            (base.local_pos[rig.pelvis].z - both[rig.pelvis].w_axis.z).abs() < 0.0001,
+            "the pose agrees"
+        );
     }
 
     #[test]
@@ -968,8 +1535,8 @@ mod tests {
             bind_shape: glam::Mat4::IDENTITY,
             pelvis_offset: 0.0,
         };
-        let neutral = super::mesh_joint_world(&avatars.rig, &skin, false, 0.0, 0.0);
-        let bent = super::mesh_joint_world(&avatars.rig, &skin, false, 0.0, 60.0);
+        let neutral = super::mesh_joint_world(&avatars.rig, [&skin], false, 0.0, 0.0);
+        let bent = super::mesh_joint_world(&avatars.rig, [&skin], false, 0.0, 60.0);
         for name in ["mWristLeft", "mWristRight", "mAnkleLeft", "mAnkleRight"] {
             let joint = avatars.rig.names[name];
             assert!((neutral[joint].w_axis - bent[joint].w_axis).length() > 0.05, "{name}");

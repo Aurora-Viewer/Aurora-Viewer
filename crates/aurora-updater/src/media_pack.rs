@@ -1,10 +1,11 @@
-//! The media plugins (SLPlugin, CEF, LibVLC or GStreamer) are published as a
-//! pack of their own, once per version of those binaries and not inside every
-//! viewer package: they weigh more than the viewer and seldom change. A
-//! viewer is built for one pack of its system, named here with its size and
-//! SHA-256, and installs it in the user's data folder: nothing downloaded is
-//! kept unless it is that exact archive, and a folder only gets its final
-//! name once complete.
+//! The media plugins (SLPlugin, CEF, and a video plugin on macOS and Linux:
+//! on Windows the browser plays video too) are published as a pack of their
+//! own, once per version of those binaries and not inside every viewer
+//! package: they weigh more than the viewer and seldom change. A viewer is
+//! built for one pack of its system, named here with its size and SHA-256,
+//! and installs it in the user's data folder: nothing downloaded is kept
+//! unless it is that exact archive, and a folder only gets its final name
+//! once complete.
 
 use crate::{
     Cancel, Failure, Progress,
@@ -31,19 +32,17 @@ pub struct Pack {
 /// `media-plugins-<version>`, one archive per system.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub const PACK: Pack = Pack {
-    version: "1",
-    size: 252_643_186,
-    sha256: "eb2c9c70bcf87df6d987ad38efca83e38a6f2d934fdbc1d00fceb1d20ea1c93e",
+    version: "4",
+    size: 254_704_345,
+    sha256: "284a19fa87926cb3cc36502acce74a5bbc2c5cbe8d30ea1ae3c2e23932956e60",
 };
-// Pack 3, not pack 2: pack 2 was built on a branch and published by hand.
-// Pack 3's Linux archive holds the same files (only its manifest's version
-// differs) and the workflow published it from main, so its origin can be
-// checked.
+// Pack 4 is the first whose browser starts Chromium's sandbox: with an older
+// one no web page shows (aurora-media's sandbox.rs).
 #[cfg(target_os = "linux")]
 pub const PACK: Pack = Pack {
-    version: "3",
-    size: 206_114_621,
-    sha256: "cdab4b09c1489f3d4e1b0b13f247be14f9692810d5087ca529c8a91ae06b6b13",
+    version: "4",
+    size: 190_512_186,
+    sha256: "7e8a2451374583d53ca5642cfbada74601ed9ee8633c2efb7638e87178bc793d",
 };
 #[cfg(target_os = "macos")]
 pub const PACK: Pack = Pack {
@@ -68,8 +67,8 @@ const ORIGIN: &str = "archive.sha256";
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const REQUIRED: [&str; 3] = [
     "llplugin/SLPlugin.exe",
+    "llplugin/media_plugin_cef.exe",
     "llplugin/media_plugin_cef.dll",
-    "llplugin/media_plugin_libvlc.dll",
 ];
 /// Video through the system's GStreamer, as in the Legacy Viewer: no
 /// LibVLC plugin is built for Linux.

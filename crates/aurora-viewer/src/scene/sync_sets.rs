@@ -516,12 +516,17 @@ impl Arrivals {
 /// avatars) does not eat it.
 pub struct FullSyncBudget {
     left: std::time::Duration,
+    spent: std::time::Duration,
     done: u32,
 }
 
 impl FullSyncBudget {
     pub fn new(budget: std::time::Duration) -> Self {
-        FullSyncBudget { left: budget, done: 0 }
+        FullSyncBudget {
+            left: budget,
+            spent: std::time::Duration::ZERO,
+            done: 0,
+        }
     }
 
     /// Whether another full sync may start: while time is left, and
@@ -544,7 +549,14 @@ impl FullSyncBudget {
     /// A full sync took `spent`.
     pub fn spend(&mut self, spent: std::time::Duration) {
         self.left = self.left.saturating_sub(spent);
+        self.spent += spent;
         self.done += 1;
+    }
+
+    /// What they took in all, more than the budget when the last one ended
+    /// after it.
+    pub fn spent(&self) -> std::time::Duration {
+        self.spent
     }
 }
 
@@ -554,8 +566,8 @@ pub struct SyncSets {
     /// Objects moving by themselves (validated each frame, removed lazily).
     pub own_moving: IndexSet,
     pub dirty: IndexSet,
-    /// Camera focus can change the wanted LOD without any object update.
-    pub focus_checks: Vec<usize>,
+    /// A change in projected size or focus can change the LOD of a worn mesh.
+    pub outfit_checks: Vec<usize>,
     pub pending: IndexSet,
     /// Pending objects waiting for a geometry being built or downloaded,
     /// out of the pending round (never in `pending` at the same time).
@@ -604,7 +616,7 @@ impl SyncSets {
     pub fn forget(&mut self, idx: usize) {
         self.own_moving.remove(idx);
         self.dirty.remove(idx);
-        self.focus_checks.retain(|&i| i != idx);
+        self.outfit_checks.retain(|&i| i != idx);
         self.pending.remove(idx);
         self.parked.remove(idx);
         if let Some(t) = self.parked_on.get_mut(idx) {
@@ -810,7 +822,7 @@ impl SyncSets {
         self.pending_next = i;
         list.sources.pending = list.items.len() - before_pending;
         let before_lod = list.items.len();
-        while let Some(idx) = self.focus_checks.pop() {
+        while let Some(idx) = self.outfit_checks.pop() {
             self.push_check(objects, agent, idx, &mut list, state);
         }
         match checks {
@@ -1708,7 +1720,7 @@ mod tests {
             done += 1;
         }
         // the one that crosses the budget is the last
-        assert_eq!(done, 4);
+        assert_eq!((done, b.spent()), (4, us(1200)));
         // no time at all (a frame share of zero): the backlog still advances
         let mut b = FullSyncBudget::new(us(0));
         let mut done = 0;
