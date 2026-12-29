@@ -245,7 +245,15 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             ui.add_space(GAP);
         }
         let brackets = notice && super::system_brackets(world, line);
-        let (text, italics) = if notice { (&line.text[..], false) } else { body(line) };
+        let (text, italics) = if notice {
+            (&line.text[..], false)
+        } else {
+            let (text, emote) = body(line);
+            (
+                text,
+                super::conversation_options::emote_italics(&super::conversation_options::current(), emote),
+            )
+        };
         let color = crate::ui::colors::keyword_color(line)
             .or(tone)
             .unwrap_or_else(|| text_color(line, p));
@@ -271,8 +279,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
     ui.add_space(1.0);
 }
 
-/// The text after the name: an emote's action in italics (its name is
-/// already shown), the message otherwise.
+/// The text after the name, and whether it is an emote (its name is already
+/// shown): the caller maps that through `conversation_options::emote_italics`
+/// to the action's italics.
 fn body(line: &ChatLine) -> (&str, bool) {
     match line.text.strip_prefix("/me") {
         Some(rest) if rest.starts_with(' ') || rest.starts_with('\'') => (rest.trim_start(), true),

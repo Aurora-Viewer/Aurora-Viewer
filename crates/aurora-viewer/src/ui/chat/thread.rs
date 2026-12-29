@@ -27,8 +27,8 @@
 //! choice of 2026-10-16): a right click on a message copies or quotes it
 //! and holds its author's menu (`message_menu`), a click on the picture or
 //! the name opens the profile; a message that names us is marked with an
-//! amber bar; an emote is in italics, a shout and a
-//! whisper say so with a tag; the conversation's days and its "New" line
+//! amber bar; an emote is in italics (unless Preferences › Chat turns it
+//! off), a shout and a whisper say so with a tag; the conversation's days and its "New" line
 //! are separators; notices are discreet rows with an icon; invitation cards
 //! stay in the thread. The texts are the classic lines' (`chat_text_marked`:
 //! links, places, mentions, emoji, find highlights, selection).
@@ -277,8 +277,10 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
 }
 
 /// The text of a message and how it reads: an emote is the name and its
-/// action in italics, a whisper in italics and a shout in bold, each in its
-/// sender's colour (the volume changes the font only, #6040).
+/// action in italics (unless Preferences › Chat turns it off,
+/// `conversation_options::emote_italics`), a whisper in italics and a shout
+/// in bold, each in its sender's colour (the volume changes the font only,
+/// #6040).
 /// The lines drawn pass `shown_name` ("(You)" with the option); a quote
 /// passes the real name, since it is pasted for others to read.
 fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
@@ -288,7 +290,8 @@ fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
     } else {
         line.text.clone()
     };
-    (text, super::message_color(line, env.p, env.world), emote)
+    let italics = super::conversation_options::emote_italics(&super::conversation_options::current(), emote);
+    (text, super::message_color(line, env.p, env.world), italics)
 }
 
 /// The tags after a name: MOD and OBJECT on a pill, SHOUTS and WHISPERS

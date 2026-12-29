@@ -291,7 +291,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         ui.add_space(4.0);
     }
 
-    // the text: an emote is the name in italics, a shout or a whisper says so
+    // the text: an emote is the name in italics (unless Preferences › Chat
+    // turns it off), a shout or a whisper says so
     let (text, italics) = super::line_body(line, &name);
     let emphasis = super::line_emphasis(env, line, italics);
     let text = world.rlva_filter_text_in(line.wording(env.names), &text).into_owned();
