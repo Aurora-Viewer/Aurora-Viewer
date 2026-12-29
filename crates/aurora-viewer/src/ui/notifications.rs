@@ -37,7 +37,7 @@ pub(crate) mod text;
 
 /// Seconds a toast stays: information / waiting for an answer.
 const TOAST_INFO: f64 = 7.0;
-const TOAST_OFFER: f64 = 25.0;
+pub(super) const TOAST_OFFER: f64 = 25.0;
 const MAX_TOASTS: usize = 3;
 const WIDTH: f32 = 320.0;
 /// Side of the picture of a friend's or a message's card.
@@ -163,6 +163,8 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
         Data::Message { .. } => message_seconds,
         // ShowMyComplexityChanges (the notice's expiry)
         Data::Complexity { seconds } => f64::from(seconds),
+        // (several lines to read: what makes room)
+        Data::GraphicsRoom(_) => TOAST_OFFER,
         _ if n.interactive() => TOAST_OFFER,
         _ => TOAST_INFO,
     }
@@ -851,6 +853,10 @@ pub(super) fn card(
                 Data::Url(_) => buttons.push((aurora_i18n::tr!("ui-notifications-open-link").into(), Response::OpenUrl, true)),
                 Data::Delivery { .. } => {
                     buttons.push((aurora_i18n::tr!("ui-notifications-show-in-inventory").into(), Response::Open, true));
+                }
+                Data::GraphicsRoom(None) => {}
+                Data::GraphicsRoom(Some(_)) => {
+                    buttons.push((aurora_i18n::tr!("ray-tracing-aside-open").into(), Response::Open, true));
                 }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
@@ -2032,6 +2038,7 @@ mod tests {
                     .collect();
                 assert!(centers.iter().all(|y| (y - centers[0]).abs() < 0.5), "aurora={aurora}: {centers:?}");
             }
+            let mut line = egui::Rangef::NOTHING;
             for (index, label) in labels.iter().enumerate() {
                 let (output, _) = frame(vec![]);
                 let pos = output
@@ -2042,6 +2049,16 @@ mod tests {
                         _ => None,
                     })
                     .expect("button visible");
+                let face = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(face) if face.rect.contains(pos) => Some(face.rect),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("button face");
+                line = egui::Rangef::new(line.min.min(face.left()), line.max.max(face.right()));
                 frame(vec![egui::Event::PointerMoved(pos)]);
                 let click = |pressed| {
                     vec![egui::Event::PointerButton {
@@ -2090,8 +2107,15 @@ mod tests {
                 );
             }
             assert!(!footer[0].intersects(footer[1]));
-            assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
-            assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            // the script's buttons fill the line both have to fit
+            let spacing = ctx.global_style().spacing.clone();
+            let needed = footer[0].width() + footer[1].width() + 4.0 * spacing.button_padding.x + spacing.item_spacing.x;
+            if needed <= line.span() {
+                assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
+                assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            } else {
+                assert!(footer[1].bottom() < footer[0].top(), "each long name has its own line");
+            }
         }
     }
 
@@ -2624,6 +2648,26 @@ mod tests {
         update_toasts(&mut list, &mut nui, 3.1, 30.0, 3.0, false, false);
         assert!(!nui.toasts.iter().any(|(id, _)| *id == friend));
         assert!(!list.list.iter().any(|n| n.id == friend), "it leaves with its toast");
+    }
+
+    /// #7166: its text names other programs and up to two settings, too long
+    /// for the seconds of a short notice, with a setting to open or none.
+    #[test]
+    fn the_pause_of_ray_tracing_stays_long_enough_to_be_read() {
+        use crate::room_setting::RoomSetting;
+        for setting in [Some(RoomSetting::RenderScale), None] {
+            let mut list = Notifications::default();
+            let mut nui = NotifUi::default();
+            let paused = list.push(Kind::Alert, "Ray tracing is paused", "", Data::GraphicsRoom(setting));
+            let back = list.push(Kind::Info, "Ray tracing is back", "", Data::None);
+            let shows = |nui: &NotifUi, notice| nui.toasts.iter().any(|(id, _)| *id == notice);
+            update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
+            assert!(shows(&nui, paused) && shows(&nui, back));
+            update_toasts(&mut list, &mut nui, 24.9, 30.0, TOAST_TIP, false, false);
+            assert!(shows(&nui, paused) && !shows(&nui, back), "{setting:?}");
+            update_toasts(&mut list, &mut nui, 25.1, 30.0, TOAST_TIP, false, false);
+            assert!(!shows(&nui, paused), "{setting:?}");
+        }
     }
 
     /// In mouselook or the photo's full frame no toast starts: a friend's

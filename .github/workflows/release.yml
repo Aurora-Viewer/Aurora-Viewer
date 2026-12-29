@@ -227,7 +227,7 @@ jobs:
           # a signed release names its signing first: the SignPath
           # Foundation's terms ask for it on the download pages
           if ($env:SIGNED -eq 'true') {
-            $line = 'The Windows executable is signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). [Code signing policy](https://aurora-viewer.org/code-signing/)'
+            $line = 'The Windows executable is signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). [Code signing policy](https://auroraviewer.com/code-signing/)'
             $notes = Join-Path $env:RUNNER_TEMP 'release-notes-header.md'
             Set-Content -LiteralPath $notes -Value @($line, '', (Get-Content -Raw -LiteralPath '.github/release-notes-header.md')) -Encoding utf8NoBOM
           }

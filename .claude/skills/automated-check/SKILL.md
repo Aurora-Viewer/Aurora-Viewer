@@ -303,7 +303,7 @@ or reuses someone's asset or its id.
   published release, never work it has not released (for Alchemy, its
   newest release, prereleases included: AGENTS.md section 2).
 - **A7 Website**: a new author, project, library, asset or licence in
-  NOTICE.md is ⚠️ "Attributions page of aurora-viewer.org to update after the
+  NOTICE.md is ⚠️ "Attributions page of auroraviewer.com to update after the
   merge"; ➖ otherwise.
 
 **Quality**
@@ -333,9 +333,9 @@ or reuses someone's asset or its id.
   `No AV issue` is a finding. An outside contributor cannot name one, so a
   missing `AV-n` on their PR is a note for the maintainer who merges it,
   never a finding; ARCHITECTURE.md for a new module
-  or folder; docs/TESTING.md or the README for an `AURORA_*` variable or an
-  argument; HUMANS.md for a tool. The PR number, which only exists once the
-  PR is open, is a note when missing.
+  or folder; docs/TESTING.md for an `AURORA_*` variable, docs/COMMAND_LINE.md
+  for an argument; HUMANS.md for a tool. The PR number, which only exists
+  once the PR is open, is a note when missing.
 - **Q6 Section 10**: no AI co-author, "Generated with" or "AI-assisted" in the
   commits or the PR body (a human co-author added by the squash merge is
   fine); new or changed lines name the viewers ("Firestorm", "the Second Life
