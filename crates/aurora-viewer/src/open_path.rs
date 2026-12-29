@@ -202,7 +202,7 @@ fn launch_url(url: &str) -> std::io::Result<()> {
             if !wait {
                 return spawn(&mut command);
             }
-            let status = command.status()?;
+            let status = aurora_child::status(&mut command)?;
             if status.success() {
                 Ok(())
             } else {
