@@ -2779,6 +2779,35 @@ impl GpuTimer {
         self.readings.miss();
         None
     }
+
+    /// The frame timed in `slot` is submitted: its times are asked for. A
+    /// `rejected` one wrote none, and its slot still holds an older frame's.
+    fn submitted(&mut self, queue: &wgpu::Queue, slot: Option<usize>, rejected: bool) {
+        let mut to_map = std::mem::take(&mut self.resolved);
+        if rejected && slot.is_some() {
+            self.readings.miss();
+        } else if let Some(slot) = slot {
+            self.readback[slot].2 = true;
+            if self.slot_sets.is_empty() {
+                // its copy is in this submission
+                to_map.push(slot);
+            } else {
+                // Metal: the slot waits for the GPU to finish the frame
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                self.awaiting.push((slot, done));
+            }
+        }
+        for slot in to_map {
+            let ready = self.readback[slot].1.clone();
+            self.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                if r.is_ok() {
+                    ready.store(true, Ordering::Release);
+                }
+            });
+        }
+    }
 }
 
 /// One frame's `gpu profile` line (AURORA_PROFILE_FRAMES).
@@ -15095,6 +15124,11 @@ impl Backend {
         let films = self.film_reads.answers();
         self.film_reads.let_go();
         stats.unshown = self.present_gate.holds();
+        // (here, for the frames that are not drawn too)
+        if let Some(t) = &mut self.timer {
+            stats.gpu_new = t.readings.take();
+            stats.gpu_outside = t.span.as_mut().and_then(|s| s.take());
+        }
         FrameResult {
             index,
             stats,
@@ -24842,35 +24876,8 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        // Metal: this frame's slot waits for the GPU to finish it; on
-        // Vulkan its copy is in this submission
-        let frame_done = self
-            .timer
-            .as_ref()
-            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
-            .map(|_| {
-                let done = Arc::new(AtomicBool::new(false));
-                let flag = done.clone();
-                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
-                done
-            });
         if let Some(t) = &mut self.timer {
-            let mut to_map = std::mem::take(&mut t.resolved);
-            if let Some(slot) = timer_slot {
-                t.readback[slot].2 = true;
-                match frame_done {
-                    Some(done) => t.awaiting.push((slot, done)),
-                    None => to_map.push(slot),
-                }
-            }
-            for slot in to_map {
-                let ready = t.readback[slot].1.clone();
-                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                    if r.is_ok() {
-                        ready.store(true, Ordering::Release);
-                    }
-                });
-            }
+            t.submitted(&self.queue, timer_slot, draw_rejected);
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
@@ -25039,7 +25046,6 @@ impl Backend {
 
         let timed = self.timer.as_ref().and_then(|t| t.readings.last()).copied();
         let passes = timed.and_then(|t| t.passes);
-        stats.gpu_new = self.timer.as_mut().map_or_else(Default::default, |t| t.readings.take());
         stats.gpu_ms = timed.map(|t| t.ms);
         stats.gpu_pixels = timed.map_or(0, |t| t.pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
@@ -25080,7 +25086,6 @@ impl Backend {
         stats.gpu_bloom = passes.map(|p| p.bloom);
         stats.gpu_exposure = passes.map(|p| p.exposure);
         stats.gpu_fg = timed.and_then(|t| t.fg);
-        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = passes.map(|p| p.effects);
         stats.gpu_probe = passes.and_then(|p| p.probe);
         stats.gpu_weather = passes.map(|p| p.weather);
@@ -27126,6 +27131,37 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let data = readback.get_mapped_range(..).expect("mapped");
         assert_eq!(&data[..8], &pixel, "the existing picture survives atlas growth");
         assert_eq!(&data[256..264], &[0; 8], "a new page cannot alias the old one");
+    }
+
+    /// The slot of a rejected frame still holds the times of the frame it
+    /// timed before.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_timer_counts_a_rejected_frame_as_missed() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let mut timer = GpuTimer::new(&device, &queue, false);
+        let mut frame = |rejected: bool| {
+            let slot = timer.slot().expect("a free slot");
+            if !rejected {
+                // (what the frame's own copy brings: its first and last pass)
+                queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 3_000_000]));
+            }
+            queue.submit([]);
+            timer.submitted(&queue, Some(slot), rejected);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            timer.harvest();
+            let sums = timer.readings.take();
+            (sums.frames, sums.missed)
+        };
+        let told: Vec<_> = [false, false, false, true, false].map(&mut frame).into();
+        assert_eq!(told, [(1, 0), (1, 0), (1, 0), (0, 1), (1, 0)]);
     }
 
     #[test]

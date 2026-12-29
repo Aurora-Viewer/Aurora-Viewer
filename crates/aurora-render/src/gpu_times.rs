@@ -71,7 +71,8 @@ pub struct GpuSums {
     /// The frames measured.
     pub frames: u32,
     /// The frames drawn that gave no time: every readback was still waiting
-    /// for the GPU, or the timestamps read made no sense.
+    /// for the GPU, the card refused the frame, or the timestamps read made
+    /// no sense.
     pub missed: u32,
     pub ms: f32,
     /// Of the frames measured, those timed pass by pass: what the times

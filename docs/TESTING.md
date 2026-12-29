@@ -21760,8 +21760,9 @@ parts, against the scene without weather. `--scenes` picks some,
     in that second, each counted once; `gpu_frames`, how many they are (they
     come back a frame or more after they were drawn, so a second can
     hold a few more or fewer than its frames); `gpu_missed`, the frames
-    drawn that gave no time (every readback still waiting for the GPU, or
-    timestamps that made no sense), which are in no average;
+    drawn that gave no time (every readback still waiting for the GPU, a
+    frame the card refused, or timestamps that made no sense), which are in
+    no average;
   - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the
