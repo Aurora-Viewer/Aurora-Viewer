@@ -436,6 +436,8 @@ impl IdleGeometry {
             self.retry_cursor = 0;
         }
         let level = self.refused.remove(self.retry_cursor)?;
+        // (the next ones move up: none is passed over, a few are told twice)
+        self.retry_ranked = self.retry_ranked.saturating_sub(1);
         self.retry_slots -= 1;
         self.changed = true;
         Some((level.key, level.stamp))
@@ -1433,13 +1435,10 @@ mod tests {
         );
     }
 
-    /// Thousands of levels wait in a crowd: a window tells the turn of some of
-    /// them only, and comes to all of them in the next ones.
-    #[test]
-    fn a_long_queue_is_ranked_a_part_at_a_time() {
+    /// `count` levels too big for the room left, in the order of their keys.
+    /// Nothing asks for the first `stale` ones any more: they leave the queue.
+    fn long_queue(count: usize, stale: u64, start: Instant) -> (IdleGeometry, FastMap<GeomKey, super::super::GeomEntry>) {
         let mut idle = IdleGeometry::default();
-        let start = Instant::now();
-        let count = 4 * RANKED;
         let mut geoms = FastMap::default();
         for n in 0..count as u64 {
             idle.refused.push_back(RefusedLevel {
@@ -1450,11 +1449,21 @@ mod tests {
                 key(n),
                 super::super::GeomEntry {
                     state: GeomState::Refused,
-                    refs: 1,
+                    refs: u32::from(n >= stale),
                     zero_since: 5,
                 },
             );
         }
+        (idle, geoms)
+    }
+
+    /// Thousands of levels wait in a crowd: a window tells the turn of some of
+    /// them only, and comes to all of them in the next ones.
+    #[test]
+    fn a_long_queue_is_ranked_a_part_at_a_time() {
+        let start = Instant::now();
+        let count = 4 * RANKED;
+        let (mut idle, geoms) = long_queue(count, 0, start);
         // (put on once refused, so that its turn is not known: the last one)
         let ours = key(count as u64 - 1);
         let mut found = None;
@@ -1479,6 +1488,26 @@ mod tests {
         }
         assert_eq!(idle.refused[0].key, key(0));
         assert!(idle.refused.iter().all(|level| level.turn == Turn::Others));
+    }
+
+    /// The levels that leave the queue move the next ones up: the ranking
+    /// goes on from where it stopped, and passes none of them over.
+    #[test]
+    fn what_leaves_a_long_queue_hides_no_level_from_the_ranking() {
+        let start = Instant::now();
+        let (mut idle, geoms) = long_queue(3 * RANKED, 2, start);
+        // the first one that the first window does not come to
+        let ours = key(RANKED as u64);
+        let mut left = 0;
+        for window in 0..3u32 {
+            let now = start + Duration::from_secs(9) + Duration::from_millis(250) * window;
+            let mut full = Some(MeshSpace::default());
+            while idle.retry_in_room(now, &mut full, 2, &geoms, |key| *key == ours).is_some() {
+                left += 1;
+            }
+        }
+        assert_eq!(left, 2);
+        assert_eq!(idle.refused[0].key, ours, "found by the second window that ranks");
     }
 
     #[test]
