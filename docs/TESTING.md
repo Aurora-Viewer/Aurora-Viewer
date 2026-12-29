@@ -2848,7 +2848,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_MOVEMENT=surface\|underwater\|breaststroke\|backstroke\|crawl\|independent\|float-low\|float-high\|off\|run-fall\|run-ao\|run-drop\|passage-blocked\|passage-reached\|passage-pending\|passage-refused` | Movement options, local swimming poses, synthetic passage feedback and a refused passage |
 | `AURORA_DEMO_FLEXIBLE=1\|missing-params` | Flexible prims: gravity, tension, wind, force, moving parent and default-parameter fallback |
 | `AURORA_DEMO_TEXREFRESH=1\|auto` | "Refresh textures" on a panel whose cached texture is stale |
-| `AURORA_DEMO_REBAKE=1` | A region with `IncrementCOFVersion`: a rebake logs the version step and the bake request |
+| `AURORA_DEMO_REBAKE=1` (with `AURORA_DEMO_APPEARANCE=1`) | A region with `IncrementCOFVersion`: a rebake logs the version step and the bake request |
 | `AURORA_DEMO_SCULPT_ZERO=1` | Subtype-zero sculpt classification beside torus and sphere controls |
 | `AURORA_DEMO_SCULPT_MISSING=1\|late` | A sculpt whose map is missing: the sphere placeholder, then its torus with `late` |
 | `AURORA_DEMO_TEXTURE_MISSING=1` | Boxes whose texture is missing: the Legacy Viewer's grey, never the rez grid for ever |
@@ -3455,7 +3455,8 @@ write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
 
-`AURORA_DEMO_REBAKE=1`: the demo region offers `IncrementCOFVersion`. "Force
+`AURORA_DEMO_REBAKE=1` with `AURORA_DEMO_APPEARANCE=1` (which seeds the
+Current Outfit folder): the demo region offers `IncrementCOFVersion`. "Force
 appearance update (rebake)" logs `demo IncrementCOFVersion: Some(<n>)` and then
 `demo UpdateAvatarAppearance: COF version <n>`.
 

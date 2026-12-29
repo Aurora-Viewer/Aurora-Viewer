@@ -4509,7 +4509,9 @@ impl World {
                     }
                     AppearanceVerdict::Empty { refresh } => {
                         // no reliable basis to know where the bakes are
-                        if refresh {
+                        // not for the answer to our own rebake: that
+                        // would step and ask again for as long as it is empty
+                        if refresh && a.cof_version != self.outfit.stepped_cof_version() {
                             log::info!("empty own appearance: forcing a refresh");
                             self.notifications.push(
                                 notifications::Kind::Info,

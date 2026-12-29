@@ -897,9 +897,11 @@ impl OutfitRestore {
             }
             self.cof_version = v;
             self.stepped_cof_version = v;
-            // what was asked before may be ahead of the server's version
-            self.bake_requested = None;
         }
+        // a new request of its own: what was asked before may be ahead of the
+        // server's version or have failed, and its retries are spent
+        self.bake_requested = None;
+        self.bake_retries = 0;
         self.request_bake(received);
     }
 
