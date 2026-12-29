@@ -404,13 +404,31 @@ mod tests {
         }
     }
 
-    // The merge queue has Metal on macOS and WARP on Windows. The
-    // headless Linux job has no guaranteed adapter. There the harness
-    // reports this test as ignored unless explicitly requested.
+    // The Mac runs Metal in the merge queue. Neither the Windows runner
+    // (WARP) nor the headless Linux runner guarantees a Vulkan adapter.
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "requires a wgpu adapter, run with --include-ignored")]
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires a Vulkan device, run with --include-ignored")]
     fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
-        use crate::blend_tests::{evaluate, shader_function};
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = crate::BACKENDS;
+        compare_joint_products(&wgpu::Instance::new(desc));
+    }
+
+    // Keep an automatic check on the Windows runner, independently of
+    // the comparison above which requires the viewer's own backend.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn weighted_joint_products_match_the_reference_on_the_default_windows_adapter() {
+        let _gpu = crate::test_gpu::lock();
+        compare_joint_products(&wgpu::Instance::default());
+    }
+
+    fn compare_joint_products(instance: &wgpu::Instance) {
+        use crate::blend_tests::{evaluate_on_adapter, shader_function};
+        let adapter =
+            pollster::block_on(instance.request_adapter(&Default::default())).expect("the joint matrix comparison requires a wgpu adapter");
+        eprintln!("joint matrix comparison on {:?}", adapter.get_info().backend);
         // Keep the previous summation and normalisation as a GPU reference.
         let original = r"fn original(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
     // Preserve the sum's order even with holes in the weights.
@@ -481,7 +499,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         for pattern in 0..steps.len().pow(4) {
             cases.push(std::array::from_fn(|i| f32::from(steps[(pattern >> (3 * i)) & 7]) / 65535.0));
         }
-        let results = evaluate(&source, &cases).expect("the joint matrix comparison requires a wgpu adapter");
+        let results = evaluate_on_adapter(&adapter, &source, &cases, None);
         assert_eq!(results.len(), cases.len());
         for (case, passed) in cases.iter().zip(results) {
             assert_ne!(passed, -1.0, "non-finite joint matrix for weights {case:?}");
