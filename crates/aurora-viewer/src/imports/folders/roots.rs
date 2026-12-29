@@ -45,14 +45,26 @@ impl SourceRoots {
 /// The folder of a file type: its word in the user's language, or the English
 /// one where an inventory name cannot hold that word.
 fn type_folder(kind: Option<Kind>) -> String {
-    folder_name(crate::text_validation::default_name(match kind {
+    let key = match kind {
         Some(Kind::Texture | Kind::Snapshot) => "import-folders-textures",
         Some(Kind::Sound) => "import-folders-sounds",
         Some(Kind::Animation) => "import-folders-animations",
         Some(Kind::Material) => "import-folders-materials",
         Some(Kind::Mesh) => "import-folders-meshes",
         None => "import-folders-other",
-    }))
+    };
+    type_folder_name(crate::text_validation::default_name(key), key)
+}
+
+/// `word`, or the English one of `key` where it is no name of one folder: a
+/// "/" would make it two.
+fn type_folder_name(word: &str, key: &'static str) -> String {
+    let name = folder_name(word);
+    if valid_path(std::slice::from_ref(&name)) {
+        name
+    } else {
+        folder_name(aurora_i18n::text_in("en", key))
+    }
 }
 
 impl Imports {

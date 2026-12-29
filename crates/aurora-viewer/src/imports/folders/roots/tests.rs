@@ -218,3 +218,14 @@ fn every_type_has_a_folder_name_the_inventory_can_hold_whole() {
     assert!(valid_path(&names), "{names:?}");
     assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len(), "{names:?}");
 }
+
+/// A word that is no name of one folder gives the English one: with a "/" the
+/// import would refuse its own folder.
+#[test]
+fn a_type_folder_is_always_one_folder() {
+    let key = "import-folders-sounds";
+    for word in ["Sound / audio", "Sound\\audio", "..", " "] {
+        assert_eq!(type_folder_name(word, key), "Sounds", "{word}");
+    }
+    assert_eq!(type_folder_name("Sons", key), "Sons");
+}
