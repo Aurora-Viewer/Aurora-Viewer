@@ -129,6 +129,11 @@ impl Query {
         self.words.len() == 1
     }
 
+    /// Whether a word typed is somewhere in the name of `text`.
+    pub(super) fn is_in_name(&self, text: &Text) -> bool {
+        self.words.iter().any(|w| text.name.contains(w))
+    }
+
     /// How `text` fits, `None` when it does not. The letters in order are
     /// not tried: they are for a query that finds next to nothing
     /// ([`Self::letters_fit`]).

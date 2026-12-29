@@ -414,6 +414,8 @@ struct Next {
     section_body: bool,
     /// One of a long series (`series`).
     series: bool,
+    /// Enter on it changes nothing at once (`steady`).
+    steady: bool,
     /// Its `subs` always show under it, without a cog.
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
@@ -450,6 +452,9 @@ pub(crate) struct SettingRow {
     pub inline: bool,
     /// One of a long series of rows (`Cx::series`).
     pub series: bool,
+    /// Enter on it in the palette may change something at once: a switch,
+    /// a button, or a control of its page's own.
+    pub acts: bool,
 }
 
 /// Where the command palette draws the control of a row, and what the row
@@ -783,6 +788,13 @@ impl<'a> Cx<'a> {
     /// lists them after the settings and the commands of those words.
     pub fn series(&mut self) -> &mut Self {
         self.next.series = true;
+        self
+    }
+
+    /// The next row's control only takes the keyboard or opens its choices:
+    /// Enter on it in the palette changes nothing yet.
+    fn steady(&mut self) -> &mut Self {
+        self.next.steady = true;
         self
     }
 
@@ -1144,6 +1156,7 @@ impl<'a> Cx<'a> {
             key: format!("{}.{}:{what}", self.page.key(), self.tab),
             inline,
             series: next.series || self.series,
+            acts: inline && !next.steady,
         });
     }
 
@@ -1265,13 +1278,14 @@ impl<'a> Cx<'a> {
         suffix: &str,
     ) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider(ui, get(s), range, suffix))
+        self.steady().row(label, hint, f, |ui, s| super::slider(ui, get(s), range, suffix))
     }
 
     /// A slider of whole values.
     pub fn slider_whole(&mut self, label: &str, hint: &str, f: &F<f32>, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
     /// A slider moving by `step`, its value shown with no more decimals than
@@ -1286,14 +1300,15 @@ impl<'a> Cx<'a> {
         suffix: &str,
     ) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
     }
 
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
         self.keywords(&levels.join(" "));
-        self.row(label, hint, f, |ui, s| super::stepped(ui, &p, get(s), levels))
+        self.steady().row(label, hint, f, |ui, s| super::stepped(ui, &p, get(s), levels))
     }
 
     /// A drop-down list; its choices are found by the search too.
@@ -1301,7 +1316,7 @@ impl<'a> Cx<'a> {
         let get = f.get_mut;
         let words: Vec<&str> = choices.iter().map(|(_, l)| *l).collect();
         self.keywords(&words.join(" "));
-        self.row(label, hint, f, |ui, s| super::combo(ui, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::combo(ui, get(s), choices))
     }
 
     /// A drop-down list whose choices with a reason are greyed, the reason
@@ -1316,7 +1331,7 @@ impl<'a> Cx<'a> {
         let get = f.get_mut;
         let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
         self.keywords(&words.join(" "));
-        self.row(label, hint, f, |ui, s| super::combo_blocked(ui, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::combo_blocked(ui, get(s), choices))
     }
 
     /// A few choices side by side (`accent`: in Aurora's accent); a long
@@ -1328,13 +1343,14 @@ impl<'a> Cx<'a> {
         if super::segmented_width(self.ui, choices) > 230.0 {
             self.wide();
         }
-        self.row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
     }
 
     /// A colour.
     pub fn color(&mut self, label: &str, hint: &str, f: &F<crate::settings::Rgba>) -> bool {
         let (p, get) = (self.p, f.get_mut);
-        self.row(label, hint, f, |ui, s| super::swatch(ui, &p, ui.scope_id().with("swatch"), get(s)))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::swatch(ui, &p, ui.scope_id().with("swatch"), get(s)))
     }
 
     /// A row that opens another page (`button` on its link).

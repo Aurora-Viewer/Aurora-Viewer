@@ -998,6 +998,25 @@ fn a_command_is_called_without_what_its_menu_writes_behind_it() {
     }
 }
 
+/// A switch whose name has nothing of what is typed: Enter would flip it
+/// unseen.
+#[test]
+fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
+    let mut b = Bench::new();
+    b.idle(60);
+    b.type_in(in_language("fps", "valeurs", "地図"));
+    assert!(!b.search.list.names().is_empty(), "it is listed");
+    assert_eq!(b.search.lit(), None);
+    let before = saved(&b);
+    b.press(Key::Enter);
+    assert_eq!(saved(&b), before);
+    assert!(b.search.is_open() && b.action.is_none() && b.bar.is_none(), "nothing ran");
+    b.press(Key::ArrowDown);
+    assert_eq!(b.search.lit().as_ref(), b.search.list.names().first());
+    b.press(Key::Enter);
+    assert_ne!(saved(&b), before);
+}
+
 /// The word need not start the name: World map, used, comes before Map
 /// controls. A landmark used as often still waits behind the commands.
 #[test]

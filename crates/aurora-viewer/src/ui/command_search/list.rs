@@ -631,9 +631,27 @@ impl List {
         self.rows.iter().position(|other| other == row)
     }
 
+    /// Whether the first row is lit by what is typed. Not one that hides part
+    /// of the world (`Entry::hides`), nor one that changes something at once
+    /// and has nothing of what is typed in its name: "fps" lists Limit frame
+    /// rate for its help, and Enter would turn it off unseen.
+    fn lights_first(&self) -> bool {
+        let query = Query::new(&self.query);
+        match self.hits.first() {
+            Some(Hit::Entry(i)) => self
+                .entry(*i)
+                .is_some_and(|e| !e.hides() && (!e.acts() || query.is_in_name(&e.text))),
+            Some(Hit::Setting(i)) => {
+                let index = self.index.as_deref().unwrap_or_default();
+                index.get(*i).is_some_and(|r| !r.row.acts || query.is_in_name(&r.text))
+            }
+            None => false,
+        }
+    }
+
     /// The selection after the arrows: the first entry when something is
-    /// typed, unless it hides part of the world (`Entry::hides`), none before,
-    /// so that Enter in an empty field does nothing.
+    /// typed (`lights_first`), none before, so that Enter in an empty field
+    /// does nothing.
     /// From a row that went, the arrows go to the ones around its place: Down
     /// to the row that moved up into it.
     /// True when Down leaves the last entry for the menus below.
@@ -644,8 +662,7 @@ impl List {
             self.place = at;
         }
         if keys.step == 0 {
-            let hides = matches!(self.hits.first(), Some(Hit::Entry(i)) if self.entry(*i).is_some_and(Entry::hides));
-            if self.selected.is_none() && typed && !hides {
+            if self.selected.is_none() && typed && self.lights_first() {
                 self.selected = self.rows.first().cloned();
                 self.place = 0;
             }

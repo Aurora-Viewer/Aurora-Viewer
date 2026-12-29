@@ -2902,7 +2902,8 @@ One word that is the whole name of a row of a series does not put it first. In
 each of these groups what is used often comes first; of what is used alike and
 fits alike, the commands right in a menu and the pages of Preferences, and last
 the few commands that change the avatar, its home or the interface at once
-(`Entry::acts`).
+(`Entry::acts`). A switch found by its help or its place alone is listed but not
+lit (`list.rs`, `lights_first`), so that Enter does not flip it unseen.
 Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
 (`ui/command_search.rs`, `asks_first`), not in the wolf menu.
