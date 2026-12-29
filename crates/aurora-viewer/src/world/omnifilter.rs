@@ -7,6 +7,8 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, Resident name toggle), Zi Ree
+//     (FS:Zi, Omnifilter hooks) and minerjr (FS:minerjr, dialog buttons)
 //   newview/skins/default/xui/en/notifications.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

@@ -2,7 +2,9 @@
 //! tab of the build floater can be tried offline (properties of selected
 //! objects, contents, land impact, weights, physics data, parcel).
 
+use crate::scene::legacy_mat::{self, LegacyMaterial};
 use crate::world::World;
+use crate::world::objects::ObjKey;
 use aurora_llsd::{Llsd, llsd_map};
 use aurora_net::NetEvent;
 use aurora_net::build::{BuildCmd, ObjectProps, PhysicsParams, TaskItem, perm, perm_field};
@@ -488,6 +490,64 @@ impl DemoSim {
                     result: Ok(items),
                 }]
             }
+            // ObjectDuplicate (Ctrl+D, a shift-drag): a copy of each root
+            // with its child prims, new ids, at the simulator's placement of
+            // the original plus the offset; the viewer has moved the
+            // original already when a shift-drag sends it (#5499).
+            BuildCmd::Duplicate {
+                handle,
+                local_ids,
+                offset,
+                flags,
+                ..
+            } => {
+                // FLAGS_CREATE_SELECTED comes with the copy only when the
+                // viewer asks for it (Ctrl+D), never from the original: a
+                // shift-drag's copy arrives unselected
+                let selected = crate::build::FLAGS_CREATE_SELECTED;
+                let mut objects = Vec::new();
+                for &local_id in local_ids {
+                    let key = crate::world::objects::ObjKey { region: *handle, local_id };
+                    let Some(root) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) else {
+                        continue;
+                    };
+                    let (position, rotation, scale) =
+                        self.history
+                            .get(&root.full_id)
+                            .and_then(|h| h.placed)
+                            .unwrap_or((root.position, root.rotation, root.scale));
+                    let mut copy = super::replace::demo_update(root);
+                    copy.local_id = crate::demo::next_rez_local_id();
+                    copy.full_id = Uuid::new_v4();
+                    copy.position = position + *offset;
+                    copy.rotation = rotation;
+                    copy.scale = scale;
+                    copy.update_flags = (copy.update_flags & !selected) | (flags & selected);
+                    let props = self.props_of(world, root.full_id).clone();
+                    self.props.insert(
+                        copy.full_id,
+                        ObjectProps {
+                            object_id: copy.full_id,
+                            ..props
+                        },
+                    );
+                    let parent = copy.local_id;
+                    objects.push(copy);
+                    for &child in world.objects.children_of(&key) {
+                        let Some(o) = world.objects.get(child).filter(|o| !o.is_avatar()) else {
+                            continue;
+                        };
+                        let mut part = super::replace::demo_update(o);
+                        part.local_id = crate::demo::next_rez_local_id();
+                        part.full_id = Uuid::new_v4();
+                        part.parent_id = parent;
+                        part.update_flags &= !selected;
+                        objects.push(part);
+                    }
+                }
+                log::info!("demo server: ObjectDuplicate of {} prims", objects.len());
+                vec![NetEvent::ObjectUpdates { handle: *handle, objects }]
+            }
             // worn: it leaves the world (the demo has no inventory item to
             // wear it from)
             BuildCmd::Attach { handle, objects, .. } => vec![NetEvent::ObjectsKilled {
@@ -602,6 +662,12 @@ impl DemoSim {
                     let Some((op, or)) = super::replace::region_transform(world, idx) else {
                         continue;
                     };
+                    if idx == root {
+                        // the root stays where it is in the region: an
+                        // ObjectDuplicate copies it from there (not from
+                        // where a drag has moved it since)
+                        self.history.entry(*id).or_default().placed = Some((op, or, o.scale));
+                    }
                     let mut o = super::replace::demo_update(o);
                     o.parent_id = if idx == root { 0 } else { ro.key.local_id };
                     o.position = if idx == root { op } else { r.inverse() * (op - p) };
@@ -1248,6 +1314,42 @@ impl DemoSim {
     #[cfg(test)]
     pub(crate) fn stored_links(&self, item: Uuid) -> Option<&Vec<Vec<TaskItem>>> {
         self.stored_links.get(&item)
+    }
+
+    /// A RenderMaterials PUT as the simulator stores it: each face it names
+    /// gets a new material id in its texture entry (nil without a material).
+    /// Returns those materials, which a region would serve from its cap.
+    pub fn store_materials(world: &mut World, body: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
+        let mut stored = Vec::new();
+        let Some(region) = world.main_region else { return stored };
+        let Some(list) = legacy_mat::unzip_llsd(body.get("Zipped").as_binary()) else {
+            return stored;
+        };
+        for entry in list.get("FullMaterialsPerFace").as_array() {
+            let key = ObjKey {
+                region,
+                local_id: entry.get("ID").as_i32() as u32,
+            };
+            let Some(object) = world.objects.index_of(&key).and_then(|idx| world.objects.get_mut(idx)) else {
+                continue;
+            };
+            let Some(mut te) = object.te.as_deref().cloned() else { continue };
+            let Some(face) = te.faces.get_mut(entry.get("Face").as_i32() as usize) else {
+                continue;
+            };
+            let material = entry.get("Material");
+            face.material_id = if material.as_map().is_some() {
+                let id = Uuid::new_v4();
+                stored.push((id, LegacyMaterial::from_llsd(material)));
+                id
+            } else {
+                Uuid::nil()
+            };
+            object.te = Some(std::sync::Arc::new(te));
+            object.material_dirty = true;
+            object.render.needs_records = true;
+        }
+        stored
     }
 
     /// Capability answers: costs from the prim counts, default physics.

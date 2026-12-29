@@ -100,31 +100,32 @@ struct Place {
     library: bool,
 }
 
-fn places(inv: &Inventory) -> HashMap<Uuid, Place> {
-    fn resolve(inv: &Inventory, id: Uuid, out: &mut HashMap<Uuid, Place>, depth: u32) -> Place {
-        if let Some(p) = out.get(&id) {
-            return *p;
-        }
-        let Some(f) = inv.folders.get(&id) else {
-            return Place::default();
-        };
-        // a broken parent chain (loop) ends after a sane depth
-        let parent = if f.info.parent.is_nil() || f.info.parent == id || depth > 64 {
-            Place::default()
-        } else {
-            resolve(inv, f.info.parent, out, depth + 1)
-        };
-        let t = f.info.type_default;
-        let p = Place {
-            excluded: parent.excluded || (!f.library && (t == FT_TRASH || t == FT_MARKETPLACE_LISTINGS)),
-            library_environments: parent.library_environments
-                || (f.library && f.info.name.trim().eq_ignore_ascii_case(LIBRARY_ENVIRONMENTS)),
-            settings: parent.settings || (!f.library && t == FT_SETTINGS),
-            library: f.library,
-        };
-        out.insert(id, p);
-        p
+/// The place of the folder `id`, kept in `out` with those above it.
+fn resolve(inv: &Inventory, id: Uuid, out: &mut HashMap<Uuid, Place>, depth: u32) -> Place {
+    if let Some(p) = out.get(&id) {
+        return *p;
     }
+    let Some(f) = inv.folders.get(&id) else {
+        return Place::default();
+    };
+    // a broken parent chain (loop) ends after a sane depth
+    let parent = if f.info.parent.is_nil() || f.info.parent == id || depth > 64 {
+        Place::default()
+    } else {
+        resolve(inv, f.info.parent, out, depth + 1)
+    };
+    let t = f.info.type_default;
+    let p = Place {
+        excluded: parent.excluded || (!f.library && (t == FT_TRASH || t == FT_MARKETPLACE_LISTINGS)),
+        library_environments: parent.library_environments || (f.library && f.info.name.trim().eq_ignore_ascii_case(LIBRARY_ENVIRONMENTS)),
+        settings: parent.settings || (!f.library && t == FT_SETTINGS),
+        library: f.library,
+    };
+    out.insert(id, p);
+    p
+}
+
+fn places(inv: &Inventory) -> HashMap<Uuid, Place> {
     let mut out = HashMap::with_capacity(inv.folders.len());
     for id in inv.folders.keys() {
         resolve(inv, *id, &mut out, 0);
@@ -173,6 +174,25 @@ impl SettingsCatalog {
         // Preserve the inventory selector's order and prefer the user's copy
         // over Library when several items reference the same settings asset.
         items.sort_by_key(|(item, library)| (*library, rank(item.id)));
+        Self::from_items(items.into_iter().map(|(it, _)| it))
+    }
+
+    /// The same lists by name, the user's before the library's, for the
+    /// command palette: read from the environments alone, where the
+    /// inventory's own order needs all of it sorted (70 ms with 100,000
+    /// items).
+    pub fn by_name(inv: &mut Inventory) -> SettingsCatalog {
+        let ids: Vec<Uuid> = inv.items.environments().iter().copied().collect();
+        let mut places = HashMap::new();
+        let mut items: Vec<(&InvItem, bool)> = ids
+            .iter()
+            .filter_map(|id| inv.items.get(id))
+            .filter_map(|it| {
+                let p = resolve(inv, it.parent, &mut places, 0);
+                (!p.excluded).then_some((it, p.library))
+            })
+            .collect();
+        items.sort_by_cached_key(|(item, library)| (*library, crate::natural_order::key(&item.name), item.id));
         Self::from_items(items.into_iter().map(|(it, _)| it))
     }
 
@@ -373,6 +393,7 @@ mod tests {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -455,6 +476,38 @@ mod tests {
         folder(&mut inv, 12, 11, "Skies", -1, true);
         folder(&mut inv, 13, 10, "Clothing", 5, true);
         inv
+    }
+
+    #[test]
+    fn the_lists_by_name_hold_what_the_inventory_order_holds() {
+        let mut inv = test_inventory();
+        // (100 stands twice: the user's own copy counts, not the library's)
+        for (name, flags, asset, parent) in [
+            ("Night 10", 0, 100u128, 2u128),
+            ("night 9", 0, 101, 5),
+            ("A library sky", 0, 102, 12),
+            ("A library copy", 0, 100, 12),
+            ("In the Trash", 0, 103, 4),
+            ("For sale", 0, 104, 6),
+            ("Lagoon", 1, 105, 2),
+            ("Weekdays", 2, 106, 13),
+        ] {
+            let it = item(name, flags, asset, Uuid::from_u128(parent));
+            inv.items.insert(it.id, it);
+        }
+        let order = crate::ui::inventory::view::picker_order(&egui::Context::default(), &inv);
+        let whole = SettingsCatalog::build(&inv, |id| order.rank(id));
+        let named = SettingsCatalog::by_name(&mut inv);
+        let names = |list: &[SettingsChoice]| list.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&named.sky), ["night 9", "Night 10", "A library sky"]);
+        assert_eq!(
+            (names(&named.water), names(&named.day)),
+            (vec!["Lagoon".into()], vec!["Weekdays".into()])
+        );
+        for kind in [SettingsKind::Sky, SettingsKind::Water, SettingsKind::Day] {
+            let assets = |c: &SettingsCatalog| c.list(kind).iter().map(|c| (c.asset, c.name.clone())).collect::<HashSet<_>>();
+            assert_eq!(assets(&named), assets(&whole), "{kind:?}");
+        }
     }
 
     #[test]

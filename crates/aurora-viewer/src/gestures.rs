@@ -18,6 +18,7 @@ pub mod builtins;
 pub mod keys;
 #[cfg(test)]
 mod tests;
+pub mod voice_level;
 #[cfg(windows)]
 mod windows;
 
@@ -157,6 +158,11 @@ impl Manager {
             })
             .collect();
         self.choose(&matching)
+    }
+
+    /// Whether an active gesture plays from this key and mask ([`Self::keys`]).
+    pub(crate) fn uses_key(&self, key: u8, mask: u32) -> bool {
+        self.keys().any(|(_, k, m, _)| k == key && m == mask)
     }
 
     /// The keys the active gestures play from, none while gestures are off:

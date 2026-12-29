@@ -138,6 +138,9 @@ pub const SHADOW_PLANES: usize = 12;
 const PLANE_ALL: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// Caster planes that keep every caster of the cascade.
 pub const CASTER_PLANES_ALL: [[f32; 4]; SHADOW_PLANES] = [PLANE_ALL; SHADOW_PLANES];
+/// A cascade with no caster at all: its map stays empty and shadows nothing
+/// (`FrameParams::projector_shadows_only`).
+pub const CASTER_PLANES_NONE: [[f32; 4]; SHADOW_PLANES] = [[0.0, 0.0, 0.0, -1.0e9]; SHADOW_PLANES];
 
 /// Corners of a view frustum slice, as `caster_planes` takes them: the four
 /// of the near side then the four of the far side, each (-x, -y), (+x, -y),
@@ -278,8 +281,12 @@ const BLEND_BAND: f32 = 0.15;
 /// footprint.
 const FILTER_TEXELS: f32 = 6.0;
 
+// Keep the same extra room for jitter and triangle edges in both tests.
+const VIEW_PAD: f32 = 1.02;
+const NEAR_SCALE: f32 = 0.98;
+
 /// Taps per axis of the shadow filter for a span of `span_texels`
-/// (`shadow_taps` in common.wgsl): never more than a texel apart, since a
+/// (`shadow_taps` in shadow_plane.wgsl): never more than a texel apart, since a
 /// bilinear compare tap only blends over one texel and wider gaps draw
 /// parallel lines along the shadow edges; 4 when they already are not.
 pub fn shadow_taps(span_texels: f32) -> u32 {
@@ -303,7 +310,7 @@ pub fn cascade_caster_planes(
     texel: [f32; 3],
     reach: f32,
 ) -> [[[f32; 4]; SHADOW_PLANES]; 3] {
-    let (tan_x, tan_y) = (view.tan_x * 1.02, view.tan_y * 1.02);
+    let (tan_x, tan_y) = (view.tan_x * VIEW_PAD, view.tan_y * VIEW_PAD);
     // a distance from the camera is the shortest depth along the view's
     // corner rays
     let corner_cos = 1.0 / (1.0 + tan_x * tan_x + tan_y * tan_y).sqrt();
@@ -312,7 +319,7 @@ pub fn cascade_caster_planes(
             view.inv_view,
             tan_x,
             tan_y,
-            (near[k] * corner_cos * 0.98 - 0.05).max(view.near * 0.5),
+            (near[k] * corner_cos * NEAR_SCALE - 0.05).max(view.near * 0.5),
             far[k] * 1.05 + 1.0,
         );
         caster_planes(&corners, light, lookup_margin(k, texel[k], reach))
@@ -328,6 +335,24 @@ pub fn lookup_margin(k: usize, texel: f32, reach: f32) -> f32 {
     FILTER_TEXELS * texel + 0.02 + 0.04 * k as f32 + 0.05 + reach
 }
 
+/// The cone seen from the camera, the two outer cascades' nearest
+/// receivers and their lookup margins (cull.wgsl, misses_receivers).
+/// Widen in clip space so that an off-centre projection widens on both sides.
+pub(crate) fn receiver_cone(view_proj: Mat4, near: [f32; 3], texel: [f32; 3], reach: f32) -> ([[f32; 4]; 4], [f32; 4]) {
+    let widen = Mat4::from_scale(Vec3::new(VIEW_PAD.recip(), VIEW_PAD.recip(), 1.0));
+    let planes = crate::gpu_cull::view_planes(widen * view_proj);
+    let margin = |k: usize| {
+        // A soft-shadow gather can read four neighbouring blocks of
+        // minimum depths, up to 16 texels each (soft_shadows.wgsl).
+        let blocks = if reach > 0.0 { 4.0 * 16.0 * texel[k] } else { 0.0 };
+        lookup_margin(k, texel[k], reach) + blocks
+    };
+    (
+        std::array::from_fn(|i| planes[i].to_array()),
+        [near[1] * NEAR_SCALE, near[2] * NEAR_SCALE, margin(1), margin(2)],
+    )
+}
+
 /// Depth a cascade keeps on each side of its square, along the light
 /// (`Backend::cascade_matrices`).
 pub const CASCADE_DEPTH_PAD: f32 = 400.0;
@@ -335,12 +360,23 @@ pub const CASCADE_DEPTH_PAD: f32 = 400.0;
 /// Texels of a cascade kept between a caster it leaves to the cascade
 /// before and the edge of that cascade's square (`merged_from_finer`).
 pub const MERGE_TEXELS: f32 = 2.0;
-/// Slope-scaled depth bias of the shadow pipelines (renderer.rs), which the
-/// merge makes up for the size of the coarser texels.
+/// Slope-scaled depth bias of the shadow pipelines (renderer.rs) whose maps
+/// are read without the receiver's plane: the projectors', the probes', and
+/// the cascades' with `AURORA_SHADOW_BIAS=texels`, for which the merge makes
+/// it up for the size of the coarser texels.
 pub const SLOPE_BIAS: f32 = 2.0;
-/// Most the merge adds to a depth for the slope, in metres: at a
-/// silhouette the slope read from the map is not that of a surface.
-const MERGE_BIAS_MAX: f32 = 0.3;
+/// Most the merge follows the slope read from the map, in metres: at a
+/// silhouette it is not that of a surface.
+pub(crate) const MERGE_BIAS_MAX: f32 = 0.3;
+
+/// How far the faces with alpha are drawn behind their place in cascade `k`,
+/// as a depth, where they face the light (object.wgsl `layer_push`): the
+/// margins of the lookup without a plane, two texels and the normal offset,
+/// so that a layer lying on a surface casts nothing on it.
+pub fn layer_push(m: &Mat4, k: usize, shadow_size: u32) -> f32 {
+    let texel = 2.0 / (cascade_scale(m) * shadow_size.max(1) as f32);
+    (2.0 * texel + 0.02 + 0.04 * k as f32) * m.row(2).truncate().length()
+}
 
 /// Scale of a cascade, in clip units per metre across the light:
 /// orthographic, so the first row of its matrix is the light's right axis
@@ -392,14 +428,15 @@ pub struct Merge {
     pub to_fine: [f32; 4],
     /// Depth in `k` from the depth in the cascade before: scale, offset;
     /// what the slope of the finer map adds per unit of depth between two
-    /// of its texels; the most it adds.
+    /// of its texels (0: its casters have no bias); the most it adds.
     pub depth: [f32; 4],
 }
 
 /// The merge of cascade `k - 1` into cascade `k` (1 or 2), or `None` when
 /// the two do not look along the same axes or the part to fill does not
-/// fit `scratch` texels a side. `shadow_size`: side of a cascade in texels.
-pub fn merge_of(cascades: &[Mat4; 3], k: usize, shadow_size: u32, scratch: u32) -> Option<Merge> {
+/// fit `scratch` texels a side. `shadow_size`: side of a cascade in texels;
+/// `slope_bias`: the slope-scaled bias the casters were drawn with.
+pub fn merge_of(cascades: &[Mat4; 3], k: usize, shadow_size: u32, scratch: u32, slope_bias: f32) -> Option<Merge> {
     let coarse = cascades[k].as_dmat4();
     let fine = cascades[k - 1].as_dmat4();
     if coarse.determinant().abs() < 1e-30 || fine.determinant().abs() < 1e-30 {
@@ -449,7 +486,7 @@ pub fn merge_of(cascades: &[Mat4; 3], k: usize, shadow_size: u32, scratch: u32) 
         depth: [
             depth_scale as f32,
             up.w_axis.z as f32,
-            (SLOPE_BIAS as f64 * depth_scale * (ratio - 1.0).max(0.0)) as f32,
+            (slope_bias as f64 * depth_scale * (ratio - 1.0).max(0.0)) as f32,
             (MERGE_BIAS_MAX as f64 / metres_per_depth) as f32,
         ],
     })
@@ -618,7 +655,7 @@ mod tests {
                 ],
             );
             for k in 1..3 {
-                let m = merge_of(&cascades, k, size, size / 2).expect("the finer square fits");
+                let m = merge_of(&cascades, k, size, size / 2, SLOPE_BIAS).expect("the finer square fits");
                 let (coarse, fine) = (cascades[k], cascades[k - 1]);
                 // the corners of the part filled are inside the finer
                 // square, and the texels just outside it are not
@@ -649,6 +686,9 @@ mod tests {
                     assert!((qf.z * m.depth[0] + m.depth[1] - qc.z).abs() < 1e-4);
                 }
                 assert!(m.depth[2] > 0.0 && m.depth[3] > 0.0);
+                // casters without a bias: the depth is the surface's
+                let exact = merge_of(&cascades, k, size, size / 2, 0.0).expect("the finer square fits");
+                assert_eq!(exact.depth, [m.depth[0], m.depth[1], 0.0, m.depth[3]]);
                 // casters: left out only when every texel they cover is filled
                 for _ in 0..60 {
                     let across = Vec3::new(rand() - 0.5, rand() - 0.5, rand() - 0.5) * far * 0.8;
@@ -702,9 +742,24 @@ mod tests {
         // squares turned differently cannot be merged, nor one too large for the scratch
         let mut turned = cascades;
         turned[1] *= Mat4::from_rotation_z(0.3);
-        assert_eq!(merge_of(&turned, 1, 2048, 1024), None);
-        assert_eq!(merge_of(&cascades, 1, 2048, 256), None);
-        assert_eq!(merge_of(&cascades, 1, 2048, 1024).map(|m| m.size), Some([512, 512]));
+        assert_eq!(merge_of(&turned, 1, 2048, 1024, 0.0), None);
+        assert_eq!(merge_of(&cascades, 1, 2048, 256, 0.0), None);
+        assert_eq!(merge_of(&cascades, 1, 2048, 1024, 0.0).map(|m| m.size), Some([512, 512]));
+    }
+
+    /// The projectors' shadows alone: the sun's maps take no caster, however
+    /// large and wherever it stands, on the CPU and by the shader's same test.
+    #[test]
+    fn a_cascade_without_casters_keeps_none() {
+        for (c, r) in [
+            (Vec3::ZERO, 0.0),
+            (Vec3::new(255.0, -255.0, 4096.0), 200.0),
+            (Vec3::splat(-1.0e6), 1.0e5),
+        ] {
+            assert!(casts_into(&CASTER_PLANES_ALL, c, r), "{c} {r}");
+            assert!(!casts_into(&CASTER_PLANES_NONE, c, r), "{c} {r}");
+        }
+        assert!(include_str!("shaders/cull.wgsl").contains("if (dot(p.xyz, c) + p.w < -r) {"));
     }
 
     /// The margin moves the planes outwards; without a light, or with flat

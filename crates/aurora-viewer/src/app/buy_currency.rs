@@ -16,6 +16,8 @@
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Christopher Colosi (COLOSI, OpenSim multi-currency
+//     support)
 //   newview/llfloaterbuycurrency.cpp, newview/llfloaterbuycurrency.h,
 //   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
 //   newview/llstatusbar.h, newview/llviewernetwork.cpp,
@@ -94,7 +96,12 @@ impl App {
     /// Each frame: the symbol shown for L$ follows the agent's region
     /// (Tea::setRegionCurrency, LFSimFeatureHandler::updateCurrencySymbols).
     pub(super) fn follow_currency_symbol(&self) {
+        let before = aurora_i18n::currency();
         aurora_i18n::set_currency(self.world.currency_symbol());
+        // the Preferences' link labels name the money: built again ahead
+        if aurora_i18n::currency() != before {
+            crate::ui::options::prepare_setting_links();
+        }
     }
 
     /// LLStatusBar::onClickBuyCurrency.

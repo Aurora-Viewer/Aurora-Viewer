@@ -10,6 +10,13 @@
 //!        [<folder of .mesh files>]
 //!        lod_bench --model <file.glb|.gltf|.dae> [--errors e1,e2,...]
 //!        [--relief <widths>] [--only <model name>]
+//!        lod_bench --lighten [--errors e1,e2,...] [--runs N]
+//!        [--only <name>] [--model <file> | <folder>]
+//!
+//! `--lighten` times the viewer's dense mesh setting with its own weights
+//! and normal smoothing, including the decision to keep the original.
+//! Times cover the CPU work on decoded faces after one warm-up per error,
+//! excluding disk, GPU work and deallocation of the returned level.
 //!
 //! With `--model`: each model of the file as the viewer gets it once
 //! uploaded (16-bit positions), against versions of its high level within
@@ -492,6 +499,32 @@ fn best_of<T>(runs: usize, mut f: impl FnMut() -> T) -> (f64, T) {
     (best, out.expect("at least one run"))
 }
 
+fn bench_lighten(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize) {
+    let triangles: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
+    let runs = runs.max(1);
+    println!("\n{name}: {triangles} triangles, {runs} runs per error");
+    for &error in errors {
+        let mut times = Vec::new();
+        let run = || aurora_assets::mesh_lod::repair::lighten(std::hint::black_box(faces), error);
+        let result = run().map(|l| (l.triangles, l.error));
+        for _ in 0..runs {
+            let start = Instant::now();
+            let level = std::hint::black_box(run());
+            times.push(start.elapsed());
+            assert_eq!(result, level.map(|l| (l.triangles, l.error)));
+        }
+        times.sort_unstable();
+        let millis = |i: usize| times[i].as_secs_f64() * 1e3;
+        let median = (millis((runs - 1) / 2) + millis(runs / 2)) * 0.5;
+        let p90 = millis(runs - runs / 10 - 1);
+        let drawn = match result {
+            Some((count, bound)) => format!("{count} triangles, estimated error {bound:.6}"),
+            None => "kept as uploaded".to_owned(),
+        };
+        println!("  error {error:.6}: {drawn}, median {median:.3} ms, p90 {p90:.3} ms");
+    }
+}
+
 fn bench(name: &str, faces: &[MeshFace], runs: usize, sample_count: usize, options: &LodOptions) {
     let source = soup(faces);
     let triangles = source.triangles.len();
@@ -583,9 +616,11 @@ fn main() {
     let mut errors = vec![0.000015f32, 0.00005, 0.0001, 0.0002, 0.0004, 0.0008];
     let mut relief = 10.0f32;
     let mut by_error = false;
+    let mut lighten = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--lighten" => lighten = true,
             "--runs" => {
                 i += 1;
                 runs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(runs);
@@ -633,21 +668,35 @@ fn main() {
         }
         i += 1;
     }
+    if lighten && !by_error {
+        // Approximate high-level bands at 1080p and a coarser one for
+        // objects farther away. Include both accepted and rejected levels.
+        errors = vec![0.0002, 0.0004, 0.0008, 0.0016, 0.004];
+    }
+    let measure = |name: &str, faces: &[MeshFace], by_error: bool| {
+        if only.as_deref().is_some_and(|o| !name.contains(o)) {
+            return;
+        }
+        if lighten {
+            bench_lighten(name, faces, &errors, runs);
+        } else if by_error {
+            bench_model(name, faces, &errors, runs, sample_count, &options, relief);
+        } else {
+            bench(name, faces, runs, sample_count, &options);
+        }
+    };
     if !models.is_empty() {
         for path in &models {
             for (name, faces) in load_model(path) {
-                if only.as_deref().is_none_or(|o| name.contains(o)) {
-                    bench_model(&name, &faces, &errors, runs, sample_count, &options, relief);
-                }
+                measure(&name, &faces, true);
             }
         }
         return;
     }
     if let Some(folder) = folder {
-        bench_folder(&folder, runs, sample_count, &options);
+        bench_folder(&folder, |name, faces| measure(name, faces, false));
         return;
     }
-    let wanted = |name: &str| only.as_deref().is_none_or(|o| name.contains(o));
     let sphere = sphere_at([0.0; 3], 1.0, 128, 64);
     let meshes: [(&str, Vec<MeshFace>); 7] = [
         ("sphere", vec![sphere]),
@@ -659,11 +708,7 @@ fn main() {
         ("riveted body", vec![riveted()]),
     ];
     for (name, faces) in &meshes {
-        if wanted(name) && by_error {
-            bench_model(name, faces, &errors, runs, sample_count, &options, relief);
-        } else if wanted(name) {
-            bench(name, faces, runs, sample_count, &options);
-        }
+        measure(name, faces, by_error);
     }
 }
 
@@ -813,7 +858,7 @@ fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, samp
 
 /// Mesh assets of a folder (whole files, as `mesh_scan` reads them): the
 /// finest level each one holds.
-fn bench_folder(folder: &std::path::Path, runs: usize, sample_count: usize, options: &LodOptions) {
+fn bench_folder(folder: &std::path::Path, measure: impl Fn(&str, &[MeshFace])) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         eprintln!("cannot read {}", folder.display());
         return;
@@ -834,6 +879,6 @@ fn bench_folder(folder: &std::path::Path, runs: usize, sample_count: usize, opti
             continue;
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        bench(&name, &faces, runs, sample_count, options);
+        measure(&name, &faces);
     }
 }

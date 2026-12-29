@@ -516,12 +516,17 @@ impl Arrivals {
 /// avatars) does not eat it.
 pub struct FullSyncBudget {
     left: std::time::Duration,
+    spent: std::time::Duration,
     done: u32,
 }
 
 impl FullSyncBudget {
     pub fn new(budget: std::time::Duration) -> Self {
-        FullSyncBudget { left: budget, done: 0 }
+        FullSyncBudget {
+            left: budget,
+            spent: std::time::Duration::ZERO,
+            done: 0,
+        }
     }
 
     /// Whether another full sync may start: while time is left, and
@@ -544,7 +549,14 @@ impl FullSyncBudget {
     /// A full sync took `spent`.
     pub fn spend(&mut self, spent: std::time::Duration) {
         self.left = self.left.saturating_sub(spent);
+        self.spent += spent;
         self.done += 1;
+    }
+
+    /// What they took in all, more than the budget when the last one ended
+    /// after it.
+    pub fn spent(&self) -> std::time::Duration {
+        self.spent
     }
 }
 
@@ -554,6 +566,8 @@ pub struct SyncSets {
     /// Objects moving by themselves (validated each frame, removed lazily).
     pub own_moving: IndexSet,
     pub dirty: IndexSet,
+    /// A change in projected size or focus can change the LOD of a worn mesh.
+    pub outfit_checks: Vec<usize>,
     pub pending: IndexSet,
     /// Pending objects waiting for a geometry being built or downloaded,
     /// out of the pending round (never in `pending` at the same time).
@@ -602,6 +616,7 @@ impl SyncSets {
     pub fn forget(&mut self, idx: usize) {
         self.own_moving.remove(idx);
         self.dirty.remove(idx);
+        self.outfit_checks.retain(|&i| i != idx);
         self.pending.remove(idx);
         self.parked.remove(idx);
         if let Some(t) = self.parked_on.get_mut(idx) {
@@ -624,7 +639,7 @@ impl SyncSets {
         }
     }
 
-    /// The geometry of `token` is ready or gone: the objects parked for it
+    /// The geometry of `token` is ready, failed or gone: the objects parked for it
     /// go back to the pending round.
     pub fn geometry_changed(&mut self, token: u64) {
         let Some(list) = self.parked_by.remove(&token) else {
@@ -655,8 +670,7 @@ impl SyncSets {
         }
     }
 
-    #[cfg(test)]
-    fn parked_len(&self) -> usize {
+    pub(super) fn parked_len(&self) -> usize {
         self.parked.len()
     }
 
@@ -808,6 +822,9 @@ impl SyncSets {
         self.pending_next = i;
         list.sources.pending = list.items.len() - before_pending;
         let before_lod = list.items.len();
+        while let Some(idx) = self.outfit_checks.pop() {
+            self.push_check(objects, agent, idx, &mut list, state);
+        }
         match checks {
             LodChecks::Slice => {
                 // (frame + idx) is a multiple of LOD_PERIOD
@@ -1588,6 +1605,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_fallback_wakes_only_its_waiters() {
+        use crate::scene::{AvatarLibrary, GeomKey, GeomState, Scene, sync_plan};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        let key = GeomKey::Mesh {
+            id: uuid::Uuid::nil(),
+            lod: 2,
+            alt: 0,
+        };
+        let token = sync_plan::wait_token(&key);
+        scene.geom_insert(key, GeomState::Pending);
+        scene.sets.park(1, token);
+        scene.sets.park(2, token.wrapping_add(1));
+        let build = scene.meshes.test_build(uuid::Uuid::nil(), 2, 0);
+        scene.geometry_failed(key, build);
+        assert!(scene.sets.pending.contains(1));
+        assert!(!scene.sets.pending.contains(2));
+        assert_eq!(scene.sets.parked_len(), 1);
+    }
+
+    #[test]
     fn objects_waiting_for_a_geometry_in_progress_are_parked_until_it_changes() {
         let mut f = Fixture::new();
         let mut state = State::default();
@@ -1683,7 +1720,7 @@ mod tests {
             done += 1;
         }
         // the one that crosses the budget is the last
-        assert_eq!(done, 4);
+        assert_eq!((done, b.spent()), (4, us(1200)));
         // no time at all (a frame share of zero): the backlog still advances
         let mut b = FullSyncBudget::new(us(0));
         let mut done = 0;

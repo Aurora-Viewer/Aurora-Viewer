@@ -22,6 +22,9 @@ pub struct Avatar {
     pub has_skin: bool,
     pub unknown: bool,
     pub too_many: bool,
+    /// The skeleton's collision volumes among the joints: the Fitted Mesh
+    /// bones, which follow the wearer's shape sliders.
+    pub fitted: usize,
 }
 impl Avatar {
     pub fn new(scene: &Scene) -> Self {
@@ -45,7 +48,25 @@ impl Avatar {
         for models in result.joints.values_mut() {
             models.sort_by(|a, b| a.0.cmp(&b.0));
         }
+        result.fitted = result
+            .joints
+            .keys()
+            .filter(|name| {
+                skeleton
+                    .as_ref()
+                    .and_then(|s| s.find(name).map(|i| s.joints[i].is_collision_volume))
+                    .unwrap_or(false)
+            })
+            .count();
         result
+    }
+    /// The joints the file puts somewhere else than the avatar's skeleton:
+    /// what Include joint positions moves on whoever wears it.
+    pub fn moved(&self) -> usize {
+        self.joints
+            .values()
+            .filter(|models| models.iter().any(|(_, position)| position.is_some()))
+            .count()
     }
     pub fn valid(&self) -> bool {
         self.has_skin && !self.unknown

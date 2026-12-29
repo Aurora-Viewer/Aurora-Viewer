@@ -148,7 +148,7 @@ pub(super) fn show(
 ) -> bool {
     let found = super::radar::rows(world, data, "").into_iter().find(|r| r.id == id);
     let row = found.as_ref();
-    let friend = world.social.friends.iter().find(|f| f.id == id).cloned();
+    let friend = world.social.friends.get(&id).cloned();
     let (content, bottom) = frame(ui, p);
     // The friendship action can need a second row (translations or large
     // text). Reserve the measured footer above the sheet's bottom edge.
@@ -170,7 +170,7 @@ pub(super) fn show(
         row,
         closable,
     );
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("people-sheet-scroll", id))
         .auto_shrink([false, false])
         .show(&mut child(ui, rest, ("people-sheet-body", id)), |ui| {

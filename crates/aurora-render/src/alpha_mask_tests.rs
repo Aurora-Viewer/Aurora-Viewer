@@ -2,9 +2,7 @@
 use crate::pipeline_cache::CachedPipelines;
 use wgpu::util::DeviceExt;
 
-#[test]
-#[ignore = "requires a GPU"]
-fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
+fn mask_test_shader() -> String {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in ["mask_color", "fs_mask", "fs_mask_g"] {
@@ -22,7 +20,7 @@ fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
     let sky = &env[env.find("struct SkyOut {").expect("sky vertex output")..];
     let vs = sky.find("fn vs_sky(").expect("sky vertex");
     let sky_vertex = &sky[..vs + sky[vs..].find("\n}").expect("sky vertex end") + 2];
-    let source = format!(
+    format!(
         r#"
 override ALPHA_TO_COVERAGE:bool=false;
 override REFERENCE:bool=false;
@@ -32,6 +30,9 @@ struct DrawRecord {{params:vec4<f32>}};
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) @interpolate(flat) record:u32}};
 fn mask_cutoff(r:DrawRecord)->f32 {{return r.params.w;}}
+// The reference covers alpha-masked faces at a fixed LOD and distance.
+fn lod_fade_opaque(r:DrawRecord)->bool {{return false;}}
+fn lod_fade_clip(r:DrawRecord,pixel:vec2<f32>) {{}}
 fn edge_out(record:u32,pixel:vec2<f32>)->bool {{return false;}}
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
@@ -65,7 +66,19 @@ fn vertex(i:u32,inst:u32)->VsOut {{
 // visible in the resolved colour, including partial alpha-to-coverage.
 @fragment fn background(v:SkyOut)->GOut {{return GOut(vec4<f32>(0.05,0.8,0.1,1.0),vec4<f32>(0.0,1.0,0.0,1.0),vec4<f32>(0.0));}}
 "#
-    );
+    )
+}
+
+#[test]
+fn mask_comparison_shader_parses() {
+    let source = mask_test_shader();
+    naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
+    let source = mask_test_shader();
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Mask validation requires a GPU");

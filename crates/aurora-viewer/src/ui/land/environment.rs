@@ -74,11 +74,14 @@ pub(super) fn commit_day(world: &mut World, length_h: f32, offset_h: f32) {
     if offset <= 0 {
         offset += 24 * 3600;
     }
-    world.land.environment(|local_id| LandCommand::EnvironmentUpdate {
-        local_id,
-        day_length: length,
-        day_offset: offset,
-    });
+    world
+        .land
+        .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentUpdate {
+            handle,
+            local_id,
+            day_length: length,
+            day_offset: offset,
+        });
 }
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World) {
@@ -99,7 +102,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         _ => None,
     };
     // canEdit: LLEnvironment::canAgentUpdateParcelEnvironment and the estate's permission
-    let can_edit = v.owns(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
+    let can_edit = v.can(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
     let can_enable = can_edit && summary.as_ref().is_some_and(|e| e.has_day);
     ui.columns(2, |cols| {
         let ui = &mut cols[0];

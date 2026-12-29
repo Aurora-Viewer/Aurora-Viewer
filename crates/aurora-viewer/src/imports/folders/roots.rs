@@ -119,7 +119,6 @@ impl Imports {
         }
         self.folders.roots = roots;
         if changed {
-            self.folders.editing = None;
             self.folders.collapsed.clear();
         }
     }

@@ -11,7 +11,7 @@ use super::compass_point;
 use crate::settings::WaterEffectsSettings;
 use crate::theme::Palette;
 use crate::ui::weather_window as card;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::weather::sea::{self, SeaSettings, SeaSource, SeaStyle};
 use aurora_render::water_sea::Sea;
 use egui::{Align, Layout, RichText, Vec2};
@@ -336,11 +336,10 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &mut 
             egui::ComboBox::from_id_salt("aurora_sea_preset")
                 .width(width)
                 .selected_text(shown)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for key in sea::PRESETS {
                         let on = current.as_ref().is_some_and(|(k, built)| *built && k == key);
-                        if ui
-                            .selectable_label(on, preset_label(key))
+                        if widgets::choice_label(ui, on, preset_label(key))
                             .on_hover_text(aurora_i18n::tr!("ui-sea-preset-tip"))
                             .clicked()
                         {
@@ -349,7 +348,7 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &mut 
                     }
                     for saved in &s.saved {
                         let on = current.as_ref().is_some_and(|(k, built)| !*built && *k == saved.name);
-                        if ui.selectable_label(on, saved.name.as_str()).clicked() {
+                        if widgets::choice_label(ui, on, saved.name.as_str()).clicked() {
                             pick = Some(saved.shape.clone());
                         }
                     }

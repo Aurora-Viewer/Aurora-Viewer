@@ -161,7 +161,7 @@ fn a_probe_inside_a_wall_moves_out_through_its_nearest_back_face() {
             -BACK_SCALE * t
         })
         .collect();
-    let (offset, inside) = relocate(Vec3::ZERO, &w, spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &w, spacing, false);
     assert!(inside);
     // out of the box by half the least distance to a face
     let out = offset.abs().max_element();
@@ -173,21 +173,79 @@ fn a_probe_inside_a_wall_moves_out_through_its_nearest_back_face() {
 fn a_probe_too_near_a_face_moves_away_and_one_far_from_all_goes_back() {
     let spacing = 1.5;
     // 0.1 m before the wall, under MIN_FRONT (0.3 m): away from it, along -x
-    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing, false);
     assert!(!inside);
     assert!(offset.x < -0.05, "{offset}");
     assert!((offset / spacing).length() < MAX_OFFSET);
     // with nothing near, a moved probe goes back to its grid point
     let far = vec![MISS; FIXED_RAYS as usize];
-    let (back, inside) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing);
+    let (back, inside) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing, false);
     assert!(!inside);
     assert_eq!(back, Vec3::ZERO);
+    // once settled it stays, and still leaves a face too near
+    let (kept, _) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing, true);
+    assert_eq!(kept, Vec3::new(0.3, 0.0, 0.0));
+    let (offset, _) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing, true);
+    assert!(offset.x < -0.05, "{offset}");
     // behind an endless one-sided wall, half its rays meet the back: the
     // probe counts as inside (the wall closes the space it looks into) and
     // goes through to the front, as RTXGI's do
-    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::new(1.0, 0.0, 0.0), 0.5), spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::new(1.0, 0.0, 0.0), 0.5), spacing, false);
     assert!(inside);
     assert!(offset.x < -0.5, "{offset}");
+}
+
+/// The `w` of a probe's fixed rays at `p` in a closed room of 10 by 8 by
+/// 3 m around a cube of 1 m on its floor.
+fn furnished_room_rays(p: Vec3) -> Vec<f32> {
+    let (room_lo, room_hi) = (Vec3::new(-5.0, -4.0, 0.0), Vec3::new(5.0, 4.0, 3.0));
+    let (cube_lo, cube_hi) = (Vec3::new(-0.5, -0.5, 0.0), Vec3::new(0.5, 0.5, 1.0));
+    // (the distances to a box along a ray, in and out)
+    let slabs = |lo: Vec3, hi: Vec3, d: Vec3| {
+        let (a, b) = ((lo - p) / d, (hi - p) / d);
+        (a.min(b).max_element(), a.max(b).min_element())
+    };
+    (0..FIXED_RAYS)
+        .map(|i| {
+            let d = fibonacci(i, FIXED_RAYS);
+            let (into, out_of) = slabs(cube_lo, cube_hi, d);
+            let wall = slabs(room_lo, room_hi, d).1;
+            match (into <= out_of, into > 0.0, out_of > 0.0) {
+                (true, true, _) => into,
+                (true, false, true) => -BACK_SCALE * out_of,
+                _ => wall,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_probe_beside_an_object_comes_to_rest() {
+    let spacing = SPACING[0];
+    let mut restless = Vec::new();
+    // grid points all around the cube, 0.13 m apart
+    for i in 0..15 * 15 * 11 {
+        let cell = Vec3::new((i % 15) as f32, (i / 15 % 15) as f32, (i / 225) as f32);
+        let home = Vec3::new(-0.93, -0.91, 0.07) + cell * 0.13;
+        let mut offset = Vec3::ZERO;
+        let mut last_move = 0;
+        for update in 0..400 {
+            let (next, _) = relocate(offset, &furnished_room_rays(home + offset), spacing, update >= SETTLED);
+            if next != offset {
+                last_move = update;
+            }
+            offset = next;
+        }
+        if last_move >= 100 {
+            restless.push(home);
+        }
+    }
+    assert!(
+        restless.is_empty(),
+        "{} probes never rest, the first at {}",
+        restless.len(),
+        restless[0]
+    );
 }
 
 #[test]
@@ -195,7 +253,7 @@ fn a_probe_never_moves_past_its_ellipsoid() {
     let spacing = 1.5;
     let start = Vec3::new(0.6, 0.0, 0.0);
     let w = vec![-BACK_SCALE * 0.6; FIXED_RAYS as usize];
-    let (offset, inside) = relocate(start, &w, spacing);
+    let (offset, inside) = relocate(start, &w, spacing, false);
     assert!(inside);
     // 0.6 + 0.6 + 0.15 m would be past 0.45 spacings: it stays
     assert_eq!(offset, start);
@@ -611,7 +669,7 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
     let w13: Vec<f32> = rays[RAYS as usize..(RAYS + FIXED_RAYS) as usize].iter().map(|r| r[3]).collect();
     let w12: Vec<f32> = rays[..FIXED_RAYS as usize].iter().map(|r| r[3]).collect();
     for (got, w) in [(offsets[0], &w12), (offsets[1], &w13)] {
-        let (want, _) = relocate(Vec3::ZERO, w, SPACING[0]);
+        let (want, _) = relocate(Vec3::ZERO, w, SPACING[0], false);
         assert!(close(Vec3::from_slice(&got[..3]), want, 1e-4), "{got:?} vs {want}");
     }
     assert!(Vec3::from_slice(&offsets[1][..3]).length() > 0.3);
@@ -673,5 +731,127 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
         let cell = cell_of_slot(slot(i % PROBES), moved[c as usize]);
         let kept = !entered(cell, origins[c as usize]);
         assert_eq!(state[i as usize] != 0, kept, "probe {i}");
+    }
+}
+
+fn probe_sky(classic: bool, probe_ambiance: f32) -> crate::types::SkyParams {
+    crate::types::SkyParams {
+        classic,
+        no_post: probe_ambiance == 0.0,
+        probe_ambiance,
+        ..Default::default()
+    }
+}
+
+// By default a face keeps its whole ambient under every sky, whatever stands
+// over it, as without ray tracing (a closed shopping event under a sky whose
+// ambiance is 2 was black with the probes). What Preferences do not keep is
+// the traced probes' to give, whatever the sky: the share knows none.
+#[test]
+fn a_face_keeps_of_its_ambient_what_the_slider_says() {
+    for (kept, share) in [(1.0, 0.0), (0.75, 0.25), (0.0, 1.0), (7.0, 0.0), (-1.0, 1.0), (f32::NAN, 0.0)] {
+        assert_eq!(ambient_share(kept), share, "{kept}");
+        // what the shaders take: the share, and whether the bounced light is
+        // of what arrives alone, each read back whatever the other is (their
+        // test: `w >= 2.0`)
+        assert_eq!(traced_shares(kept, false), share);
+        assert_eq!(traced_shares(kept, true), share + ARRIVING);
+    }
+    assert_eq!(crate::types::RtTuning::default().sky_kept, 1.0);
+}
+
+// The clouds' share of the ambient bounces once: what a face takes of it
+// from the reflection probes, the hits leave out.
+#[test]
+fn the_hits_leave_out_the_clouds_share_the_probes_carry() {
+    for (ambiance, carried) in [(0.0, 0.0), (0.15, 0.0225), (1.0, 1.0), (2.0, 1.0)] {
+        let s = probe_sky(false, ambiance);
+        assert!((cloud_carried(&s, true) - carried).abs() < 1e-6, "{ambiance}");
+        assert_eq!(cloud_carried(&s, false), 0.0);
+    }
+    assert_eq!(cloud_carried(&probe_sky(true, 1.0), true), 0.0);
+    for odd in [f32::NAN, f32::INFINITY, -1.0] {
+        assert_eq!(cloud_carried(&probe_sky(false, odd), true), 0.0, "{odd}");
+    }
+}
+
+/// common.wgsl `larger_of`, of two greys.
+fn larger_of(p: f32, t: f32) -> f32 {
+    let d = t - p;
+    if d <= 0.0 {
+        return p;
+    }
+    let k = (0.1 * p).max(1e-6);
+    p + if d < k { d * d / (2.0 * k) } else { d - 0.5 * k }
+}
+
+// The larger of the probes' light and the traced: a face is never darker
+// than without ray tracing, no light is counted twice, and nothing steps as
+// one passes the other.
+#[test]
+fn the_larger_bounce_is_never_under_the_probes_nor_over_the_larger() {
+    let shader = include_str!("../shaders/common.wgsl").replace("\r\n", "\n");
+    let source = crate::blend_tests::shader_function(&shader, "larger_of", &[]);
+    assert!(source.contains("let k = max(0.1 * lp, 1e-6);"), "{source}");
+    assert!(source.contains("select(d - 0.5 * k, d * d / (2.0 * k), d < k)"), "{source}");
+    for p in [0.0, 0.001, 0.02, 0.5, 3.0] {
+        let mut last = larger_of(p, 0.0);
+        assert_eq!(last, p);
+        for i in 1..4000 {
+            let t = i as f32 * 0.001;
+            let out = larger_of(p, t);
+            let most = p.max(t);
+            assert!(out >= p && out <= most + 1e-6, "{p} {t}: {out}");
+            assert!(out >= most - 0.05 * p - 1e-5, "{p} {t}: {out}");
+            assert!(out >= last && out - last <= 0.001 + 1e-5, "no step at {p} {t}");
+            last = out;
+        }
+    }
+    // colours: the larger's luminance, and a hue that goes from the one to
+    // the other without an edge, where they cross included
+    assert!(source.contains("return (p + t) * ((lp + f) / (lp + lt));"), "{source}");
+    let grey = |c: glam::Vec3| c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
+    assert!(source.contains("let lp = grey_of(p * sent);") && source.contains("let lt = grey_of(t * sent);"));
+    assert!(source.contains("select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6)"));
+    let on = |p: glam::Vec3, t: glam::Vec3, base: glam::Vec3| {
+        let sent = if grey(base) > 1e-6 { base / grey(base) } else { glam::Vec3::ONE };
+        let (lp, lt) = (grey(p * sent), grey(t * sent));
+        if lt <= 0.0 { p } else { (p + t) * (larger_of(lp, lt) / (lp + lt)) }
+    };
+    let mixed = |p: glam::Vec3, t: glam::Vec3| on(p, t, glam::Vec3::ONE);
+    let (dim, red) = (glam::Vec3::new(0.05, 0.045, 0.04), glam::Vec3::new(0.12, 0.02, 0.015));
+    assert_eq!(mixed(dim, glam::Vec3::ZERO), dim);
+    let share = |c: glam::Vec3| c.x / c.element_sum();
+    let mut last = share(dim);
+    for i in 1..=400 {
+        let t = red * (i as f32 * 0.01);
+        let out = mixed(dim, t);
+        assert!((grey(out) - larger_of(grey(dim), grey(t))).abs() < 1e-6, "{t}: {out}");
+        assert!(out.min_element() >= 0.0, "{t}: {out}");
+        assert!(share(out) >= last && share(out) - last < 0.005, "an edge at {t}: {out}");
+        last = share(out);
+    }
+    // on a coloured face too, whatever the two lights' colours: what it
+    // sends back is never under what the probes' light alone had it send,
+    // nor over the larger of the two
+    let colours = [
+        glam::Vec3::X,
+        glam::Vec3::Y,
+        glam::Vec3::Z,
+        glam::Vec3::ONE,
+        glam::Vec3::new(0.8, 0.05, 0.02),
+        glam::Vec3::new(0.02, 0.03, 0.4),
+        glam::Vec3::splat(0.01),
+        glam::Vec3::ZERO,
+    ];
+    for base in colours {
+        for p in colours {
+            for t in colours.iter().flat_map(|t| [0.01, 0.3, 1.0, 5.0].map(|k| *t * k)) {
+                let (with, without) = (grey(on(p, t, base) * base), grey(p * base));
+                let most = without.max(grey(t * base));
+                assert!(with >= without * (1.0 - 1e-5), "{base} {p} {t}: {without} -> {with}");
+                assert!(with <= most * (1.0 + 1e-5), "{base} {p} {t}: {most} -> {with}");
+            }
+        }
     }
 }

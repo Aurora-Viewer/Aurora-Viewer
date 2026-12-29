@@ -24,7 +24,8 @@
 //! The sky seen is the far half, behind the globe: a drag reads as the
 //! camera going round the planet, so the sky drifts the other way from the
 //! surface, and a zoom leaves it. The bake runs once, on the rayon pool;
-//! until it is done the globe stands on plain space.
+//! until it is done the globe stands on plain space. The stars are placed on
+//! the screen again only when the sky turns or the map changes size.
 
 use super::globe::Light;
 use aurora_render::stars::{MILKY_WAY_HEIGHT, MILKY_WAY_REACH, MILKY_WAY_WIDTH, milky_way_texels, real_stars};
@@ -269,6 +270,18 @@ pub struct Bodies {
 pub struct Sky {
     band: Option<egui::TextureHandle>,
     pub bodies: Bodies,
+    /// The haze and the stars as last placed: a globe that does not turn
+    /// (a zoom leaves the sky as it is) draws them again as they are,
+    /// instead of placing tens of thousands of stars anew every frame.
+    placed: Option<Placed>,
+}
+
+/// The sky's meshes for one turn of the sky and one map rect.
+struct Placed {
+    rot: Quat,
+    rect: Rect,
+    band: Option<Arc<Mesh>>,
+    stars: Option<Arc<Mesh>>,
 }
 
 impl Sky {
@@ -287,13 +300,18 @@ impl Sky {
             let image = egui::ImageData::Color(baked.band.clone());
             self.band = Some(painter.ctx().load_texture("worldmap-milky-way", image, options));
         }
-        if let Some(band) = &self.band
-            && let Some(mesh) = band_mesh(rot, rect, band.id())
-        {
-            painter.add(mesh);
+        if !self.placed.as_ref().is_some_and(|p| p.rot == *rot && p.rect == rect) {
+            self.placed = Some(Placed {
+                rot: *rot,
+                rect,
+                band: self.band.as_ref().and_then(|band| band_mesh(rot, rect, band.id())).map(Arc::new),
+                stars: star_mesh(&baked.stars, rot, rect).map(Arc::new),
+            });
         }
-        if let Some(mesh) = star_mesh(&baked.stars, rot, rect) {
-            painter.add(mesh);
+        if let Some(placed) = &self.placed {
+            for mesh in [&placed.band, &placed.stars].into_iter().flatten() {
+                painter.add(egui::Shape::mesh(mesh.clone()));
+            }
         }
         if let Some(light) = light {
             self.paint_bodies(painter, rect, rot, light);

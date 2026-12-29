@@ -1,14 +1,26 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/character/attentions.xml,
-//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
-//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//   [Firestorm] newview/character/attentions.xml,
+//     newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//     newview/skins/default/xui/en/panel_preferences_privacy.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
-//   newview/llagentcamera.h, llmath/llcoordframe.cpp, llmath/llcoordframe.h,
-//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
-//   newview/llstartup.cpp, newview/llviewercontrol.cpp
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//     newview/llagentcamera.cpp, newview/llagentcamera.h,
+//     llmath/llcoordframe.cpp, llmath/llcoordframe.h,
+//     newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//     newview/llstartup.cpp, newview/llviewercontrol.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (AW, private look-at, from the Kokua
+//     viewer) imported by Tankmaster Finesmith, Arrehn Oberlander (FS:AO,
+//     private local look-at), Ansariel Hiller (FS:Ansariel, 1 m self stare;
+//     look-at lines from nya, Exodus Viewer), Kadah Coba (FS:KC,
+//     look-at options, static eyes), Liny Odell (FS:LO, look-at target
+//     limit) after a patch by Chaser Zaks, and Zi Ree (FS:Zi, Bento idle
+//     pose on arrival)
+//   [Second Life viewer] newview/llagentcamera.cpp,
+//     newview/llviewerwindow.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -119,7 +131,9 @@ pub struct Settings {
     pub lines: bool,
     /// PrivateLookAtTarget: the others get a dull target instead of ours.
     pub private: bool,
-    /// PrivateLocalLookAtTarget: no target at all, our head stays straight.
+    /// PrivateLocalLookAtTarget: no target at all, even for us: our head
+    /// stops following (an animation's pose shows again), our eyes look
+    /// straight ahead.
     pub private_local: bool,
     /// PrivatePointAtTarget: suppress selection hints and the editing arm.
     pub private_point_at: bool,
@@ -366,6 +380,46 @@ impl Target {
         object: None,
         offset: DVec3::ZERO,
     };
+
+    /// The type for the demo's log and, for one that is a direction in the
+    /// world, how far it is from the view's.
+    pub fn describe(&self, forward: Vec3) -> String {
+        match self.kind {
+            FREELOOK | MOUSELOOK => {
+                let off = self.offset.as_vec3().angle_between(forward).to_degrees();
+                format!("kind {}, {off:.1} deg off the view", self.kind)
+            }
+            kind => format!("kind {kind}"),
+        }
+    }
+}
+
+/// Whether the mouse moved since the last frame: `LLAgentCamera::updateLookAt`
+/// tests the mouse's own velocity (`LLViewerWindow::updateMouseDelta`,
+/// indra/newview/llviewerwindow.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy), not where the cursor is. In mouselook the cursor
+/// is locked and never moves: taken for a still mouse, it asked for IDLE,
+/// which MOUSELOOK outranks, and the head stayed on the direction mouselook
+/// was entered with.
+#[derive(Debug, Default)]
+pub struct Mouse {
+    cursor: (f32, f32),
+    looked: bool,
+}
+
+impl Mouse {
+    /// The mouse turned the mouselook view.
+    pub fn looked(&mut self, dx: f32, dy: f32) {
+        self.looked |= dx != 0.0 || dy != 0.0;
+    }
+
+    /// Once a frame, with the cursor (pixels): the mouse did not move since
+    /// the last call.
+    pub fn still(&mut self, cursor: (f32, f32)) -> bool {
+        let last = std::mem::replace(&mut self.cursor, cursor);
+        let looked = std::mem::take(&mut self.looked);
+        !looked && (cursor.0 - last.0).abs() < 0.5 && (cursor.1 - last.1).abs() < 0.5
+    }
 }
 
 /// Our own look-at effect.
@@ -449,8 +503,9 @@ pub struct LookAts {
     pub requests: Vec<(u8, Option<Uuid>, DVec3)>,
     /// Last avatar heard in local chat (LLAgent::mLastChatterID).
     pub last_chatter: Option<Uuid>,
-    /// Our avatar looks straight ahead, head and eyes: no target at all
-    /// (PrivateLocalLookAtTarget), set by the app each frame (`gaze`).
+    /// Our avatar's head stops following and its eyes look straight ahead:
+    /// no target at all (PrivateLocalLookAtTarget), set by the app each
+    /// frame (`gaze`).
     pub own_ahead: bool,
     /// The photo window's look at the camera, drawn on our viewer only
     /// (`PhotoLook`), set by the app each frame.
@@ -509,17 +564,26 @@ pub enum Gaze {
     /// "None" (clearLookAtTarget): the head stops following (HEAD_ROT
     /// stops), the eyes keep the last point (LookAtPoint stays set).
     Cleared,
-    /// Straight ahead, head and eyes.
+    /// The head motion stops (the pose shows again), the eyes straight
+    /// ahead: our own avatar with PrivateLocalLookAtTarget.
     Ahead,
 }
 
 /// The gaze of an avatar from its look-at target (`None`: none received).
-/// `ahead`: our own avatar with PrivateLocalLookAtTarget. The Legacy Viewer
-/// only turns our target into "none" there, so the head stops and the eyes
-/// stay on the last point until a restart; Aurora brings both back straight
-/// ahead, as the setting says (the head eases back, the random eye
-/// movements go on). Deliberate difference, the human's report of
-/// 2026-10-24.
+/// `ahead`: our own avatar with PrivateLocalLookAtTarget. Firestorm (and
+/// the Second Life viewer) only turn our target into "none" there
+/// (`LLAgentCamera::setLookAt` rewrites PrivateLocalLookAtTarget to
+/// `LOOKAT_TARGET_NONE`, indra/newview/llagentcamera.cpp;
+/// `LLHUDEffectLookAt::clearLookAtTarget` then stops HEAD_ROT with
+/// `stopMotion(ANIM_AGENT_HEAD_ROT)`, and `LLHUDEffectLookAt::update`
+/// restarts it only while the target is not "none",
+/// indra/newview/llhudeffectlookat.cpp), so the head stops and the eyes
+/// stay on the last point until a restart. Aurora keeps the head stopping
+/// (a low-priority neck bend of a pose or a sit shows again instead of
+/// being flattened by HEAD_ROT holding the head straight ahead, #2390);
+/// only the eyes come back straight ahead, the human's report of
+/// 2026-10-24 (the random eye movements go on). Deliberate difference for
+/// the eyes only.
 pub fn gaze(target: Option<Target>, ahead: bool) -> Gaze {
     match target {
         _ if ahead => Gaze::Ahead,
@@ -676,6 +740,66 @@ mod tests {
         assert_eq!(o.target.kind, FREELOOK);
         o.update(t0 + Duration::from_secs_f32(2.5));
         assert_eq!(o.target.kind, NONE);
+    }
+
+    /// The mouse of mouselook moves the view, not the cursor, which stays
+    /// locked: our target follows the view while it turns, keeps its last
+    /// direction at rest, and is sent at most four times a second.
+    #[test]
+    fn the_mouselook_target_follows_the_view_under_a_locked_cursor() {
+        let t0 = Instant::now();
+        let me = Some(Uuid::from_u128(1));
+        let (mut own, mut mouse) = (Own::new(), Mouse::default());
+        let locked = (640.0, 360.0);
+        mouse.still(locked);
+        let view = |frame: u64| Quat::from_rotation_z(0.03 * frame.min(60) as f32) * Vec3::X;
+        let mut sends = 0;
+        for frame in 0..120 {
+            let now = t0 + Duration::from_millis(frame * 16);
+            if frame <= 60 {
+                mouse.looked(-4.0, 0.0);
+            }
+            let still = mouse.still(locked);
+            assert_eq!(still, frame > 60);
+            if still {
+                own.set(IDLE, me, DVec3::X * 2.0, now);
+            } else {
+                own.set(MOUSELOOK, me, view(frame).as_dvec3(), now);
+            }
+            own.update(now);
+            if own.needs_send {
+                own.sent(now);
+                sends += 1;
+            }
+            assert_eq!(own.target.kind, MOUSELOOK);
+            assert!(own.target.offset.distance(view(frame).as_dvec3()) < 1e-6, "frame {frame}");
+        }
+        // the turn takes 0.96 s
+        assert!((2..=4).contains(&sends), "{sends} sends");
+        // it holds against the idle target until mouselook ends
+        let now = t0 + Duration::from_secs(60);
+        own.update(now);
+        assert!(!own.set(IDLE, me, DVec3::X * 2.0, now));
+        own.set(CLEAR, None, DVec3::ZERO, now);
+        assert!(own.set(IDLE, me, DVec3::X * 2.0, now));
+        assert!(own.needs_send);
+        assert_eq!(own.target.kind, IDLE);
+    }
+
+    /// Outside mouselook the cursor alone tells, as before; a motion report
+    /// of nothing is no motion.
+    #[test]
+    fn a_resting_mouse_is_still() {
+        let mut mouse = Mouse::default();
+        mouse.still((100.0, 100.0));
+        assert!(mouse.still((100.2, 100.0)));
+        assert!(!mouse.still((103.0, 100.0)));
+        assert!(mouse.still((103.0, 100.0)));
+        mouse.looked(0.0, 0.0);
+        assert!(mouse.still((103.0, 100.0)));
+        mouse.looked(0.0, 1.0);
+        assert!(!mouse.still((103.0, 100.0)));
+        assert!(mouse.still((103.0, 100.0)));
     }
 
     /// Turning "no look-at target, even for me" on: our target is cleared

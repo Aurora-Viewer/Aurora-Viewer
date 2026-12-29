@@ -1,10 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/lltexteditor.cpp, llui/lltexteditor.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] llui/lltexteditor.cpp, llui/lltexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Alchemy] llui/lltexteditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] llcommon/llstring.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2026, Rye
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -121,8 +129,21 @@ impl TextBuffer for Buffer<'_> {
         let step = if remainder == 0 { TAB_SIZE } else { remainder };
         // Like Firestorm, only remove a complete pseudo-tab: never eat code
         // or join lines just to reach a stop. Literal tabs delete atomically.
-        let count = if spaces >= step { step } else { 1 };
-        self.source.delete_selected_ccursor_range([cursor - count, cursor])
+        // Anything else goes back one whole character, an emoji with its
+        // selectors and joiners included, like Alchemy's removeCharOrTab
+        // (#5753, graphemes.rs); a cursor inside one removes all of it.
+        if spaces >= step {
+            return self.source.delete_selected_ccursor_range([cursor - step, cursor]);
+        }
+        let end = super::graphemes::align(self.source, cursor.index, false);
+        let start = super::graphemes::previous(self.source, end);
+        self.source.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
+    }
+    fn delete_next_char(&mut self, cursor: CCursor) -> CCursor {
+        // LLTextEditor::handleSpecialKey's Delete, by whole character as Alchemy
+        let start = super::graphemes::align(self.source, cursor.index, true);
+        let end = super::graphemes::next(self.source, start);
+        self.source.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
     }
     fn replace_with(&mut self, text: &str) {
         self.source.replace_with(text);
@@ -131,6 +152,29 @@ impl TextBuffer for Buffer<'_> {
 
 pub(super) fn edit<R>(ui: &mut egui::Ui, id: Id, source: &mut String, show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R) -> R {
     edit_scoped(ui, id, source, &|source, _| Some(0..source.len()), show).0
+}
+
+/// A press, in a frame where no input method acts.
+fn clicked(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. }))
+            && !i.events.iter().any(|e| super::graphemes::ime_acts(e, false))
+    })
+}
+
+/// A text shown but not edited (a script or a notecard without the modify
+/// right, a preview): its cursor also goes by whole characters, so that a
+/// selection never copies half an emoji.
+pub(crate) fn read_only<R>(ui: &mut egui::Ui, id: Id, mut text: &str, show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R) -> R {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let click = !focused && clicked(ui);
+    let backward = focused && super::graphemes::step_arrows(ui, id, text);
+    let input = focused && ui.input(|i| !i.events.is_empty());
+    let result = show(ui, &mut text);
+    if input || (click && ui.memory(|m| m.has_focus(id))) {
+        super::graphemes::align_cursor(ui.ctx(), id, text, backward);
+    }
+    result
 }
 
 /// Tab stops and block indentation also serve Markdown source editors. Only
@@ -142,23 +186,57 @@ pub(crate) fn edit_scoped<R>(
     scope: &dyn Fn(&str, usize) -> Option<Range<usize>>,
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> (R, bool) {
+    let focused = ui.memory(|m| m.has_focus(id));
+    // an input method's composition is egui's range to replace, not a
+    // cursor: aligning it would type the next preedit twice
+    let composing = super::graphemes::composing(ui, id, focused);
+    // a click that gives the editor its focus lands where egui put it, maybe
+    // inside a character: aligned once `show` gave the focus (not while an
+    // input method is at work)
+    let click = !focused && clicked(ui);
     let changed = super::editing::keyboard(ui, id, source, scope);
-    let active = ui.memory(|m| m.has_focus(id))
+    // egui moves the cursor one code point at a time (#5753, graphemes.rs):
+    // a command's cursor goes to a character's edge, the leading Left /
+    // Right step over whole characters, and what egui moves itself is
+    // aligned after `show`
+    let mut backward = false;
+    if focused && !composing {
+        if changed {
+            super::graphemes::align_cursor(ui.ctx(), id, source, false);
+        }
+        backward = super::graphemes::step_arrows(ui, id, source);
+    }
+    let input = focused && !composing && ui.input(|i| !i.events.is_empty());
+    let active = focused
         && ui.input(|i| {
             i.events.iter().any(|event| {
                 insertion(event).is_some()
                     || matches!(
                         event,
                         Event::Key {
-                            key: egui::Key::Backspace,
+                            key: egui::Key::Backspace | egui::Key::Delete,
                             pressed: true,
+                            ..
+                        } | Event::Key {
+                            // egui's Ctrl+H is a Backspace
+                            key: egui::Key::H,
+                            pressed: true,
+                            modifiers: egui::Modifiers { ctrl: true, .. },
                             ..
                         }
                     )
             })
         });
+    // an idle frame leaves the cursor where it is: no scan of the text
+    let align = |ui: &egui::Ui, source: &str| {
+        if input || (click && ui.memory(|m| m.has_focus(id))) {
+            super::graphemes::align_cursor(ui.ctx(), id, source, backward);
+        }
+    };
     if !active {
-        return (show(ui, source), changed);
+        let result = show(ui, source);
+        align(ui, source);
+        return (result, changed);
     }
     // egui 0.36 has no insertion callback for Return / Tab. Route those keys
     // through a private per-frame token, expanded at the actual cursor after
@@ -206,6 +284,7 @@ pub(crate) fn edit_scoped<R>(
             }
         }
     });
+    align(ui, source);
     (result, changed)
 }
 
@@ -281,6 +360,83 @@ mod tests {
         // Let code_editor register its focus filter before sending Tab, as it
         // does on the real mouse-focus frame in the viewer.
         frame(ctx, source, vec![], 0.01);
+    }
+
+    #[test]
+    fn arrows_and_commands_keep_the_cursor_on_whole_characters_like_alchemy() {
+        // #5753: Left / Right step over a whole emoji, Shift extends the
+        // selection over it, and an arrow with a selection collapses it
+        let ctx = egui::Context::default();
+        let mut source = "x\u{1F3F5}\u{FE0F}y".to_owned();
+        setup(&ctx, &mut source, 1, 1);
+        let cursor = frame(&ctx, &mut source, vec![key(Key::ArrowRight, Modifiers::SHIFT)], 0.1);
+        assert_eq!((cursor.secondary.index.0, cursor.primary.index.0), (1, 3));
+        let cursor = frame(&ctx, &mut source, vec![key(Key::ArrowLeft, Modifiers::NONE)], 0.2);
+        assert_eq!((cursor.secondary.index.0, cursor.primary.index.0), (1, 1), "collapsed to its start");
+        // an arrow and a letter in the same frame: the letter goes where the
+        // arrow left the cursor, in that frame
+        let cursor = frame(
+            &ctx,
+            &mut source,
+            vec![key(Key::ArrowRight, Modifiers::NONE), Event::Text("a".into())],
+            0.3,
+        );
+        assert_eq!(source, "x\u{1F3F5}\u{FE0F}ay");
+        assert_eq!(cursor.primary.index.0, 4);
+        // a command (Ctrl+/) that leaves the cursor inside a character: the
+        // space it adds joins the accent after it, and the next letter goes
+        // after both instead of taking the accent
+        let mut source = "\u{301}a".to_owned();
+        setup(&ctx, &mut source, 0, 0);
+        frame(&ctx, &mut source, vec![key(Key::Slash, Modifiers::COMMAND)], 0.4);
+        assert_eq!(source, "// \u{301}a");
+        frame(&ctx, &mut source, vec![Event::Text("x".into())], 0.5);
+        assert_eq!(source, "// \u{301}xa");
+    }
+
+    #[test]
+    fn undo_goes_past_a_point_egui_saved_with_the_cursor_inside_a_character() {
+        // 30 seconds of typing without a one-second pause: egui saves an undo
+        // point at the next key, before the cursor it leaves between the CR
+        // and the LF (End), or inside the emoji (a letter then Right in one
+        // frame), goes to the character's edge
+        let right = vec![Event::Text("a".into()), key(Key::ArrowRight, Modifiers::NONE)];
+        for (original, last, at) in [
+            ("b\r\nc", vec![key(Key::End, Modifiers::NONE)], 35),
+            ("\u{1F3F5}\u{FE0F}y", right, 37),
+        ] {
+            let ctx = egui::Context::default();
+            let mut source = original.to_owned();
+            setup(&ctx, &mut source, 0, 0);
+            for i in 1..=34 {
+                frame(&ctx, &mut source, vec![Event::Text("a".into())], f64::from(i) * 0.9);
+            }
+            frame(&ctx, &mut source, last, 31.5);
+            let typed = source.clone();
+            let cursor = frame(&ctx, &mut source, vec![], 31.6);
+            assert_eq!((cursor.primary.index.0, cursor.is_empty()), (at, true));
+            let cursor = frame(&ctx, &mut source, vec![key(Key::Z, Modifiers::COMMAND)], 31.7);
+            assert_eq!(source, original, "one undo takes the typing back");
+            assert_eq!(cursor.primary.index.0, 0);
+            let cursor = frame(&ctx, &mut source, vec![key(Key::Y, Modifiers::COMMAND)], 31.8);
+            assert_eq!(source, typed, "and redo brings it again");
+            assert_eq!(cursor.primary.index.0, at);
+        }
+    }
+
+    #[test]
+    fn mac_ctrl_b_and_f_step_like_the_arrows() {
+        // #5753: on a Mac, Ctrl+B / Ctrl+F with a selection collapse it to
+        // its side like Left / Right, so a letter typed in the same frame
+        // never lands inside the emoji
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mut source = "x\u{1F3F5}\u{FE0F}y".to_owned();
+        setup(&ctx, &mut source, 1, 3);
+        frame(&ctx, &mut source, vec![key(Key::B, Modifiers::CTRL), Event::Text("a".into())], 0.1);
+        assert_eq!(source, "xa\u{1F3F5}\u{FE0F}y");
+        let cursor = frame(&ctx, &mut source, vec![key(Key::F, Modifiers::CTRL)], 0.2);
+        assert_eq!(cursor.primary.index.0, 4, "over the whole emoji");
     }
 
     #[test]

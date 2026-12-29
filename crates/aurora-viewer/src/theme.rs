@@ -5,6 +5,16 @@
 //   llui/lltexteditor.cpp, llui/lltexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerwindow.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (from the Kokua viewer, the god mode
+//     colour on every grid but Second Life's beta grid) imported by Arrehn
+//     Oberlander, and Tankmaster Finesmith (FS:TM, the same check in the
+//     function's 2013 version)
+//   [Firestorm] newview/skins/default/colors.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -93,7 +103,7 @@ pub fn hex(s: &str) -> Color32 {
 }
 
 /// Resolved colors for direct use in UI code.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub violet: Color32,
     pub indigo: Color32,
@@ -132,7 +142,28 @@ pub struct Palette {
     /// dividers then get a light border (`muted_dim`), which the usual look
     /// leaves out.
     pub high_contrast: bool,
+    /// The region gives us a god level (Request Admin Status): the top bar
+    /// changes colour (`top_bar`). Set for the frame's interface, from
+    /// `World::god_level`.
+    pub god: GodBar,
 }
+
+/// The top bar's part of a palette (`Palette::top_bar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GodBar {
+    /// No god level: the bar's usual colour.
+    #[default]
+    Off,
+    /// The top bar is drawn green.
+    On,
+    /// The palette is the green bar's own; what it replaced, in the order of
+    /// `Palette::on_bar`, for the menus opened from the bar.
+    Tinted([Color32; 11]),
+}
+
+/// How far the top bar's colour goes to `success` in god mode: enough to be
+/// seen at once, with the bar's `muted` text still at 4.5:1 on it.
+const GOD_TINT: f32 = 0.18;
 
 /// The skin's violets and navy where they carry a meaning: a region's
 /// rating, a legend, a beacon, a role. The interface accent and background
@@ -149,7 +180,82 @@ pub struct Marks {
     pub navy: Color32,
 }
 
+/// `c`, written on `was` until now, as readable on `ground`, up to the text's
+/// minimum.
+fn as_readable(c: Color32, was: Color32, ground: Color32) -> Color32 {
+    let need = crate::interface_colors::contrast(c, was).min(crate::interface_colors::TEXT);
+    crate::interface_colors::readable(c, ground, need)
+}
+
 impl Palette {
+    /// The palette of the top bar: `bar` turns green in god mode, as
+    /// Firestorm's menu bar does on every grid but Second Life's beta grid
+    /// (LLViewerWindow::setMenuBackgroundColor, indra/newview/
+    /// llviewerwindow.cpp, originally LGPL 2.1; MenuBarGodBgColor, the
+    /// FrogGreen of colors.xml). The Second Life viewer and Alchemy keep that
+    /// green for the main grid: elsewhere, OpenSim included, theirs is a slate
+    /// grey (MenuNonProductionGodBgColor). Aurora has no menu bar: the whole
+    /// top bar takes the green, in the skin's own colours, so that a dark, a
+    /// light or a high contrast skin keeps its text readable. The beta grid's
+    /// own tints are not followed.
+    pub fn top_bar(&self) -> Self {
+        // (what is drawn in the bar is handed this palette: tinted once)
+        if self.god != GodBar::On {
+            return *self;
+        }
+        let mut p = *self;
+        let usual = p.on_bar().map(|c| *c);
+        p.bar = self.bar.lerp_to_gamma(self.success, GOD_TINT);
+        let ground = p.bar;
+        // what is written on it reads as well as before, up to the text's
+        // minimum: the interface's own colours can leave no margin
+        for c in p.on_bar().into_iter().skip(1) {
+            *c = as_readable(*c, self.bar, ground);
+        }
+        p.god = GodBar::Tinted(usual);
+        p
+    }
+
+    /// The palette of the menus, panels and lists opened from the top bar:
+    /// they keep the windows' colours, whatever the bar's.
+    pub fn window(&self) -> Self {
+        let mut p = *self;
+        if let GodBar::Tinted(usual) = self.god {
+            for (c, was) in p.on_bar().into_iter().zip(usual) {
+                *c = was;
+            }
+            p.god = GodBar::On;
+        }
+        p
+    }
+
+    /// A colour of its own (the balance's, a link's) as the top bar writes
+    /// it, by the rule of `top_bar`.
+    pub fn written_on_bar(&self, c: Color32) -> Color32 {
+        match self.god {
+            GodBar::Tinted([usual, ..]) => as_readable(c, usual, self.bar),
+            GodBar::Off | GodBar::On => c,
+        }
+    }
+
+    /// What `top_bar` changes: the bar, then the text, the icons and the
+    /// states drawn on it.
+    fn on_bar(&mut self) -> [&mut Color32; 11] {
+        [
+            &mut self.bar,
+            &mut self.ink,
+            &mut self.muted,
+            &mut self.muted_dim,
+            &mut self.danger,
+            &mut self.success,
+            &mut self.warn,
+            &mut self.amber,
+            &mut self.rose,
+            &mut self.teal,
+            &mut self.violet_light,
+        ]
+    }
+
     /// The brand gradient in the world (docs/BRANDING.md: gradients are for
     /// brand elements), from its bright end to its deep one: teal, light
     /// indigo, violet, the colors of the aurora of the login screen. The
@@ -231,6 +337,7 @@ impl Theme {
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,
+            god: GodBar::Off,
         }
     }
 
@@ -356,6 +463,7 @@ impl Theme {
         // every interface context goes through here
         crate::ui::click_away_focus::install(ctx);
         crate::ui::keyboard_focus::install(ctx, &p);
+        crate::ui::scroll_area::install(ctx, crate::scroll_bars::config(&crate::scroll_bars::current(), &p));
     }
 }
 
@@ -365,8 +473,18 @@ impl Theme {
 /// since `Theme::apply` (a skin reload) restores egui's style.
 pub fn apply_motion(ctx: &egui::Context, reduce: bool) {
     let wanted = if reduce { 0.0 } else { egui::Style::default().animation_time };
-    if ctx.global_style().animation_time != wanted {
-        ctx.all_styles_mut(|s| s.animation_time = wanted);
+    // and a scroll to a row (a search hit, a reply's original) lands at once
+    let scroll = if reduce {
+        egui::style::ScrollAnimation::none()
+    } else {
+        egui::Style::default().scroll_animation
+    };
+    let style = ctx.global_style();
+    if style.animation_time != wanted || style.scroll_animation != scroll {
+        ctx.all_styles_mut(|s| {
+            s.animation_time = wanted;
+            s.scroll_animation = scroll;
+        });
     }
 }
 
@@ -392,6 +510,54 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for FieldSize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// setMenuBackgroundColor: another colour while the god level is above
+    /// 0, the usual one again when it is left; readable in each palette.
+    #[test]
+    fn the_top_bar_turns_green_in_god_mode_only() {
+        let skin = Theme::default().skin_palette();
+        for usual in [skin, crate::high_contrast::palette()] {
+            assert_eq!(usual.top_bar().bar, usual.bar, "no god level");
+            let god = Palette { god: GodBar::On, ..usual };
+            let bar = god.top_bar();
+            assert!(bar.bar.g() > bar.bar.r().max(bar.bar.b()), "green: {:?}", bar.bar);
+            assert!(bar.bar.g() >= usual.bar.g() + 30, "seen at once: {:?}", bar.bar);
+            assert_eq!(bar.top_bar().bar, bar.bar, "tinted once");
+            assert_eq!(bar.panel, usual.panel, "the windows keep their colour");
+            assert_eq!(bar.window(), god, "its menus keep the windows' colours");
+            assert_eq!(usual.window(), usual);
+            for text in [bar.ink, bar.muted] {
+                let contrast = crate::interface_colors::contrast(text, bar.bar);
+                assert!(contrast >= 4.5, "{text:?} on {:?}: {contrast}", bar.bar);
+            }
+        }
+    }
+
+    /// Interface colours that leave the bar's text no margin: it reads as
+    /// well on the green.
+    #[test]
+    fn the_green_bar_keeps_its_text_readable() {
+        use crate::interface_colors::contrast;
+        let hex = |r, g, b| Color32::from_rgb(r, g, b);
+        for (bar, muted) in [
+            (hex(0x60, 0x60, 0x60), hex(0xDD, 0xDD, 0xDD)),
+            (hex(0xFF, 0xFF, 0xFF), hex(0x76, 0x76, 0x76)),
+        ] {
+            let usual = Palette {
+                bar,
+                muted,
+                god: GodBar::On,
+                ..Theme::default().skin_palette()
+            };
+            assert!(contrast(muted, bar) >= 4.5);
+            let green = usual.top_bar();
+            assert!(contrast(green.muted, green.bar) >= 4.5, "{:?} on {:?}", green.muted, green.bar);
+            assert_eq!(green.window(), usual);
+            assert_eq!(green.written_on_bar(muted), green.muted, "a colour of its own too");
+            assert_eq!(green.window().written_on_bar(muted), muted);
+        }
+    }
+
     use egui::{
         Event, ImeEvent, Shape,
         text::{CCursor, CCursorRange},
@@ -566,8 +732,14 @@ mod tests {
         Theme::default().apply(&ctx, 1.0);
         apply_motion(&ctx, true);
         assert_eq!(ctx.global_style().animation_time, 0.0, "again after a skin reload");
+        assert_eq!(
+            ctx.global_style().scroll_animation,
+            egui::style::ScrollAnimation::none(),
+            "a scroll to a row lands at once"
+        );
         apply_motion(&ctx, false);
         assert_eq!(ctx.global_style().animation_time, normal);
+        assert_eq!(ctx.global_style().scroll_animation, egui::Style::default().scroll_animation);
     }
 
     #[test]

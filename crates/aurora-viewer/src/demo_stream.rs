@@ -20,14 +20,15 @@
 //! eviction (`demo stream: textures evicted`).
 //!
 //! With `,j2k=<folder>` after the counts, the textures are the `.j2c` files
-//! of that folder (a viewer's `cache/tex`, cycled if there are fewer than
-//! objects) instead of drawn checkers: each file is handed to the streamer
+//! of that folder (cycled if there are fewer than objects; plain files, or in
+//! a development build also a store's `tex`, as for `AURORA_DEMO_ARRIVAL`)
+//! instead of drawn checkers: each file is handed to the streamer
 //! as a disk cache hit, when it looks for the JPEG 2000 data and has
 //! none, and goes through the real path from the JPEG 2000 decode on, at
 //! the level its size on screen asks for. This is the return to a region
 //! already in the cache; the streamer's `texture load:` line gives what it
-//! cost. Run twice, the second run finds the transcoded chains the first
-//! one left in the demo's cache folder and asks for almost no file.
+//! cost. Run twice, the second run makes the textures from the records that
+//! the first one left in the demo's store and asks for almost no file.
 //!
 //! With `,net=<ms>` after `j2k=`, the files are downloaded instead: a local
 //! asset server (demo_asset_server.rs) answers each request after `ms`
@@ -36,7 +37,8 @@
 //! range, more ranges, decodes. Their ids change at each run, so the disk
 //! cache never holds them. The log tells when half, nine tenths and all of
 //! the textures showed their first pixels (`demo stream: … shown after`),
-//! then when nothing is left to download or decode.
+//! then when nothing is left to download or decode. With `,bw=<Mb/s>` too,
+//! the replies share that many megabits a second, in turns of 16 KB.
 //!
 //! With `,size=<m>`, the objects are that large instead of half a metre,
 //! spaced accordingly: their textures cover more of the screen and ask for
@@ -127,6 +129,12 @@ fn j2k_files(value: &str) -> Option<Arc<Vec<PathBuf>>> {
 fn net_delay(value: &str) -> Option<Duration> {
     let ms = value.split(',').find_map(|p| p.trim().strip_prefix("net="))?;
     ms.trim().parse().ok().map(Duration::from_millis)
+}
+
+/// `bw=<Mb/s>`: what the server's replies share.
+fn bandwidth(value: &str) -> Option<f64> {
+    let mbps = value.split(',').find_map(|p| p.trim().strip_prefix("bw="))?;
+    mbps.trim().parse().ok().filter(|m: &f64| *m > 0.0)
 }
 
 /// Size of the objects without `size=`, and the room each one takes for
@@ -263,18 +271,17 @@ fn spawn_decodes(jobs: &Jobs, pool: Option<Arc<StagingPool>>, textures: Vec<u32>
     });
 }
 
-/// `j2k=<folder>`: the J2C file of each texture, read on the background
-/// pool and handed over as a disk cache hit. The streamer decodes it at the
-/// level its size on screen asks for, as a texture of the grid.
 /// Asked again after this long if the data still has not come.
 const FEED_AGAIN: Duration = Duration::from_secs(2);
 
+/// `j2k=<folder>`: the J2C file of each texture, read on the background
+/// pool and handed over as a disk cache hit. The streamer decodes it at the
+/// level its size on screen asks for, as a texture of the grid.
 fn spawn_cache_hits(jobs: &Jobs, files: Arc<Vec<PathBuf>>, textures: Vec<u32>) {
     jobs.spawn_many(textures, move |i| JobResult::TextureCache {
         id: texture(i),
         data: super::source::read(&files[i as usize % files.len()]).ok(),
         complete: true,
-        keep_rgba: false,
     });
 }
 
@@ -303,6 +310,8 @@ pub struct StreamDemo {
     /// `,net=<ms>`: the files are downloaded from the local asset server,
     /// which answers after this long.
     net: Option<Duration>,
+    /// `,bw=<Mb/s>`: what its replies share.
+    mbps: Option<f64>,
     /// Shares of the textures shown that the log has told (`SHOWN_STEPS`).
     shown_told: usize,
     /// `,size=<m>`: size of the objects.
@@ -353,6 +362,7 @@ impl StreamDemo {
         StreamDemo {
             j2k,
             net,
+            mbps: bandwidth(value),
             shown_told: 0,
             size: object_size(value),
             idle_before: false,
@@ -489,7 +499,8 @@ impl StreamDemo {
         let armed = *self.armed.get_or_insert_with(|| {
             textures.demo_source = source();
             if let (Some(delay), Some(files)) = (self.net, &self.j2k) {
-                match super::asset_server::start(files.clone(), delay, texture_index) {
+                let link = super::asset_server::Link::new(delay, self.mbps);
+                match super::asset_server::start(files.clone(), link, texture_index) {
                     Ok(url) => {
                         log::info!(
                             "demo stream: textures downloaded from a local server, {} ms a request",
@@ -561,7 +572,7 @@ impl StreamDemo {
         }
         // `j2k=`: the file of each texture whose disk cache lookup found no
         // JPEG 2000 data, where the grid would start a download (not the
-        // textures shown from their transcoded chain)
+        // textures shown from the texture pack)
         if let Some(files) = &self.j2k
             && self.net.is_none()
             && frame.is_multiple_of(4)
@@ -582,6 +593,26 @@ impl StreamDemo {
             due.extend(self.upgrades.pop_front().map(|(_, i)| i));
         }
         spawn_decodes(jobs, textures.staging.clone(), due, 0);
+        // A whole batch completing says little about the textures that
+        // matter most on screen. Sample the resident levels and weights
+        // together until the stream settles, only on request.
+        if self.j2k.is_some() && self.next == self.n && !self.loaded_logged && log::log_enabled!(log::Level::Debug) {
+            let (mut visible, mut total, mut shown, mut ready) = (0, 0.0, 0.0, 0.0);
+            for i in 0..self.n {
+                if let Some((weight, present, full)) = textures.demo_progress(&texture(i)) {
+                    visible += 1;
+                    total += weight;
+                    if present {
+                        shown += weight;
+                    }
+                    if full {
+                        ready += weight;
+                    }
+                }
+            }
+            let ms = now.duration_since(started).as_secs_f64() * 1e3;
+            log::debug!("demo stream: {ms:.2} ms, {visible} visible, weight {total:.1}, shown {shown:.1}, ready {ready:.1}");
+        }
         if self.net.is_some() && self.shown_told < SHOWN_STEPS.len() && self.next == self.n && frame.is_multiple_of(2) {
             let shown = (0..self.n).filter(|&i| textures.decoded_level(&texture(i)).is_some()).count() as u32;
             while self.shown_told < SHOWN_STEPS.len() && shown * 10 >= self.n * SHOWN_STEPS[self.shown_told] {
@@ -689,6 +720,11 @@ mod tests {
         assert_eq!(net_delay("3000, net=0"), Some(Duration::ZERO));
         assert_eq!(net_delay("3000,3000,j2k=network"), None);
         assert_eq!(net_delay("3000,net=soon"), None);
+        assert_eq!(bandwidth("3000,3000,j2k=some folder,net=70,bw=300"), Some(300.0));
+        assert_eq!(
+            (bandwidth("3000,net=70"), bandwidth("3000,bw=0"), bandwidth("bw=a")),
+            (None, None, None)
+        );
     }
 
     #[test]
