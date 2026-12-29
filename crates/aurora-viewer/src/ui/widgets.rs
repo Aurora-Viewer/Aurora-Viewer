@@ -5113,8 +5113,9 @@ pub fn paint_ink_left(painter: &egui::Painter, galley: std::sync::Arc<egui::Gall
 /// The text size at which buttons with these labels and the gap after each
 /// take at most `room` on one line: `size` when they fit as they are, else
 /// with less padding at the sides (set in `ui`), then with smaller letters.
-/// For a line whose words are longer in some languages.
-pub(crate) fn fit_buttons(ui: &mut egui::Ui, labels: &[&str], size: f32, room: f32) -> f32 {
+/// None, and nothing set, when even the smallest are too wide. For a line
+/// whose words are longer in some languages.
+pub(crate) fn fit_buttons(ui: &mut egui::Ui, labels: &[&str], size: f32, room: f32) -> Option<f32> {
     const PADDING: f32 = 4.0;
     const SMALLEST: f32 = 0.8;
     let text: f32 = labels
@@ -5131,12 +5132,15 @@ pub(crate) fn fit_buttons(ui: &mut egui::Ui, labels: &[&str], size: f32, room: f
     let padding = ui.spacing().button_padding.x;
     let over = text + sides * padding + gaps - room;
     if over <= 0.0 {
-        return size;
+        return Some(size);
     }
     let less = (over / sides).min((padding - PADDING).max(0.0));
+    let share = (text - (over - sides * less)) / text;
+    if share < SMALLEST {
+        return None;
+    }
     ui.spacing_mut().button_padding.x = padding - less;
-    let left = text - (over - sides * less);
-    size * (left / text).clamp(SMALLEST, 1.0)
+    Some(size * share.min(1.0))
 }
 
 /// The width at which texts of these widths take at most `room` together,

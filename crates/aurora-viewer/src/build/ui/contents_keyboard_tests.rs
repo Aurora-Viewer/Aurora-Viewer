@@ -193,6 +193,40 @@ fn contents_cmt_menu_selects_each_display_without_editing_or_sending_commands() 
     }
 }
 
+/// On a region with Lua scripts the choice of the language stands among the
+/// buttons: with large text they go on to a second line, never one letter wide.
+#[test]
+fn contents_buttons_stay_whole_beside_the_script_language() {
+    let (mut inspector, _, _) = fixture();
+    let target = inspector.tool.contents_target(&inspector.world).unwrap();
+    let region = inspector.world.objects.get(target).unwrap().key.region;
+    inspector.world.regions.get_mut(&region).unwrap().lua_scripts = true;
+    // tall enough for the tab under the rest of the window, also at twice the size
+    inspector.screen = egui::vec2(1280.0, 1800.0);
+    resize_inspector(&mut inspector, egui::vec2(344.0, 1700.0));
+    for scale in [1.0, 1.5, 2.0] {
+        crate::theme::Theme::default().apply(&inspector.ctx, scale);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        let (window, texts) = inspector.show(vec![]);
+        let rects = ["common-new-script", "build-ui-contents-reset-scripts", "build-ui-contents-refresh"].map(|label| {
+            let label = aurora_i18n::text(label);
+            let rect = texts
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("no {label} at {scale} in {window}: {texts:?}"))
+                .1;
+            assert!(rect.height() < 20.0 * scale, "{label} at {scale}: {rect}");
+            assert!(rect.right() <= window.right(), "{label} at {scale}: {rect} in {window}");
+            rect
+        });
+        for (i, rect) in rects.iter().enumerate() {
+            assert!(rects[i + 1..].iter().all(|other| !rect.intersects(*other)), "at {scale}: {rects:?}");
+        }
+    }
+}
+
 #[test]
 fn contents_ctrl_shift_and_context_selection_follow_the_visible_order() {
     let (mut inspector, _, ids) = fixture();

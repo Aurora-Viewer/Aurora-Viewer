@@ -154,9 +154,9 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     let lua = lua_region && tool.ui.new_script_lua.unwrap_or(true);
 
     let font_size = if super::legacy::active(ui) { 11.0 } else { 12.0 };
-    ui.horizontal(|ui| {
-        // one line in every language: beside the buttons, the filters' icon
-        // and the choice of the language
+    ui.scope(|ui| {
+        // one line in every language where the words leave the room: beside the
+        // buttons, the filters' icon and the choice of the language
         let gap = ui.spacing().item_spacing.x;
         let beside = 20.0 + if lua_region { script_language_width(ui) + gap } else { 0.0 };
         let labels = [
@@ -165,43 +165,53 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             aurora_i18n::tr!("build-ui-contents-refresh"),
         ];
         let room = ui.available_width() - beside;
-        let font_size = crate::ui::widgets::fit_buttons(ui, &labels, font_size, room);
-        if ui
-            .add_enabled(
-                editable && single,
-                egui::Button::new(RichText::new(aurora_i18n::tr!("common-new-script")).size(font_size)),
-            )
-            .clicked()
-        {
-            tool.new_script(world, idx, lua);
-        }
-        if lua_region {
-            new_script_language(ui, tool, lua);
-        }
-        if ui
-            .add_enabled(
-                editable && single,
-                egui::Button::new(RichText::new(aurora_i18n::tr!("build-ui-contents-reset-scripts")).size(font_size)),
-            )
-            .clicked()
-        {
-            tool.reset_scripts(world);
-        }
-        if ui
-            .button(RichText::new(aurora_i18n::tr!("build-ui-contents-refresh")).size(font_size))
-            .clicked()
-        {
-            tool.request_contents(world, idx, true);
-        }
-        let lit = tool.ui.contents_filters_open || tool.ui.contents_filters.active();
-        if crate::ui::widgets::icon_toggle(
-            ui,
-            p,
-            "adjustments-horizontal-filled",
-            aurora_i18n::tr!("build-ui-contents-filters"),
-            lit,
-        ) {
-            widgets::flip_floater(ui.ctx(), "build_contents_filters", &mut tool.ui.contents_filters_open);
+        let fitted = crate::ui::widgets::fit_buttons(ui, &labels, font_size, room);
+        let font_size = fitted.unwrap_or(font_size);
+        // else each button whole, on as many lines as they take
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let line = |ui: &mut egui::Ui| {
+            if ui
+                .add_enabled(
+                    editable && single,
+                    egui::Button::new(RichText::new(aurora_i18n::tr!("common-new-script")).size(font_size)),
+                )
+                .clicked()
+            {
+                tool.new_script(world, idx, lua);
+            }
+            if lua_region {
+                new_script_language(ui, tool, lua);
+            }
+            if ui
+                .add_enabled(
+                    editable && single,
+                    egui::Button::new(RichText::new(aurora_i18n::tr!("build-ui-contents-reset-scripts")).size(font_size)),
+                )
+                .clicked()
+            {
+                tool.reset_scripts(world);
+            }
+            if ui
+                .button(RichText::new(aurora_i18n::tr!("build-ui-contents-refresh")).size(font_size))
+                .clicked()
+            {
+                tool.request_contents(world, idx, true);
+            }
+            let lit = tool.ui.contents_filters_open || tool.ui.contents_filters.active();
+            if crate::ui::widgets::icon_toggle(
+                ui,
+                p,
+                "adjustments-horizontal-filled",
+                aurora_i18n::tr!("build-ui-contents-filters"),
+                lit,
+            ) {
+                widgets::flip_floater(ui.ctx(), "build_contents_filters", &mut tool.ui.contents_filters_open);
+            }
+        };
+        if fitted.is_some() {
+            ui.horizontal(line);
+        } else {
+            ui.horizontal_wrapped(line);
         }
     });
     ui.horizontal(|ui| {
