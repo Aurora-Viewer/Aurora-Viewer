@@ -349,15 +349,18 @@ jobs:
         run: cargo test --profile ci --workspace --locked -- ${{ matrix.filter }}
       # nothing is built again: the same test executable, 5 minutes on the
       # team's runner, 12 to 17 on GitHub's. On 2026-12-27 this part ended 19
-      # to 38 minutes before "rest", which the queue waits for. Left out: the
-      # tests of the pipe that hands secondlife:// links over. They hold no
-      # text, "rest" runs them, and the account of the team's runner, a
-      # service, may not own that pipe (Windows error 1307)
+      # to 38 minutes before "rest", which the queue waits for. Left out,
+      # because the team's runner is a service: the tests of the pipe that
+      # hands secondlife:// links over, which its account may not own
+      # (Windows error 1307), and those of the modules named desktop_tests,
+      # which need a desktop, where a service's session shows no window. They
+      # hold no text, and "rest" runs them on GitHub's runner. A
+      # desktop_tests module stays outside ui::, which "rest" leaves out
       - name: Tests of the viewer in French
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push' && matrix.part == 'interface'
         env:
           AURORA_SYSTEM_LANGUAGE: fr
-        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests
+        run: cargo test --profile ci --workspace --locked --bin aurora-viewer -- --skip slurl_handoff::windows::tests --skip desktop_tests
       # main: build the tests without running them, for the cache only
       # (one part writes it, the others have nothing to do)
       - name: Build the tests (cache)

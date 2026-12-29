@@ -3560,6 +3560,7 @@ pub(crate) struct Backend {
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
+    rt_retired: crate::rt_retirement::Retired<wgpu::Blas>,
     /// The ray tracer, or what an effect turned on needs, being made.
     rt_build: Option<RtBuild>,
     /// The worker making it stopped (a panic) or could not start: nothing is
@@ -3748,6 +3749,7 @@ pub(crate) struct Backend {
     depth_pick: crate::pick::DepthPick,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
+    pick_bounds: Option<pick_bounds::Cache>,
     /// The poser's part under the cursor (part_pick.rs), and this frame's
     /// pixel to read; whether the part overlay draws this frame (a part is
     /// lit: the subject's faces are also listed for the pick alone).
@@ -4068,6 +4070,8 @@ impl Drop for Backend {
             self.present_gate.leak();
             return;
         }
+        self.stop_tracing();
+        self.rt_retired.finish(&self.queue);
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
         self.pipeline_build = None;
@@ -4457,6 +4461,8 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 
 #[path = "depth_commands.rs"]
 mod depth_commands;
+#[path = "pick_bounds.rs"]
+mod pick_bounds;
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
@@ -8356,6 +8362,7 @@ impl Backend {
         });
         let depth_pick = crate::pick::DepthPick::new(&device);
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
+        let pick_bounds = gpu_cull.then(|| pick_bounds::Cache::new(&device));
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
@@ -8479,6 +8486,7 @@ impl Backend {
             far_terrain: None,
             far_survey: None,
             rt,
+            rt_retired: Default::default(),
             rt_build: None,
             rt_failed: false,
             rt_now: false,
@@ -8569,6 +8577,7 @@ impl Backend {
             gpu_cull,
             depth_pick,
             drawn_pick,
+            pick_bounds,
             part_pick,
             part_pick_px: None,
             part_lit: false,
@@ -13499,8 +13508,20 @@ impl Backend {
         matches!(self.settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(self.settings.dlss)
     }
 
+    /// Even when the surface and device live on, the old tracer will
+    /// receive no more frames to collect its bottom levels (#7388).
+    fn stop_tracing(&mut self) {
+        if let Some(mut rt) = self.rt.take() {
+            let levels = rt.stop();
+            if profile() {
+                log::info!("ray tracer {} stopped, {} bottom levels left for the GPU", rt.made, levels.len());
+            }
+            self.rt_retired.submit(&self.queue, levels);
+        }
+    }
+
     /// The ray tracer follows the settings: made when they turn ray
-    /// tracing on, dropped with the levels it built when they turn it off
+    /// tracing on, retired when they turn it off
     /// (its targets go with the others, `make_targets`). It is made on a
     /// worker thread ([`RtBuild`]), as is what an effect turned on later
     /// needs: called again at each frame until the worker is done. A worker
@@ -13513,7 +13534,8 @@ impl Backend {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
             self.rt_failed = false;
-            if self.rt.take().is_some() {
+            if self.rt.is_some() {
+                self.stop_tracing();
                 log::info!("ray tracing off");
             }
             return;
@@ -15716,6 +15738,7 @@ impl Backend {
     }
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
+        self.rt_retired.collect();
         // the 360° snapshot's panorama, before the frame: projected from the
         // cube the faces filled, its readback begun and answered by a later
         // frame (equirect.rs). The cube is let go once the GPU has the job.
@@ -16108,6 +16131,10 @@ impl Backend {
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
                 fresh.present_gate = std::mem::take(&mut self.present_gate);
+                // Same device, same queue. Its new renderer continues
+                // releasing the old one's levels within the frame budget.
+                self.stop_tracing();
+                fresh.rt_retired = std::mem::take(&mut self.rt_retired);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -17288,7 +17315,14 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows
+            && self.shader_paths.traced()
+            && self.targets.rt.is_some()
+            && self
+                .rt
+                .as_mut()
+                .zip(rt_faces.as_ref())
+                .is_some_and(|(rt, faces)| rt.prepare_scene(&self.device, faces, &self.queue, &mut self.rt_retired));
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -17996,6 +18030,7 @@ impl Backend {
         } else {
             None
         };
+        let mut pick_projection = None;
         if let Some((x, y, mode)) = drawn_px {
             let narrow = crate::drawn_pick::narrow(x, y, self.config.width, self.config.height);
             let mut u = main;
@@ -18005,7 +18040,10 @@ impl Backend {
             // (what fades is still there to be clicked on)
             u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
-            u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
+            let clip = narrow * Mat4::from_cols_array_2d(&main.eye_view_proj);
+            u.eye_view_proj = clip.to_cols_array_2d();
+            // A press, photo or editing tool always gets the original lists.
+            pick_projection = (mode == crate::DrawnMode::Hover).then_some(clip);
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
         }
         if let Some(view) = lists.hud_view {
@@ -19178,9 +19216,26 @@ impl Backend {
             }
         };
 
-        // ---- faces drawn under a clicked pixel: opaque and masked, then
-        // blended ones in front of them (only in the frame of a click)
+        // ---- faces drawn under a requested pixel: opaque and masked, then
+        // blended ones in front of them. Only hover uses the filtered copy.
+        let pick_commands = pick_projection.filter(|_| gpu_on).and_then(|projection| {
+            self.pick_bounds.as_mut()?.prepare(
+                &self.device,
+                &self.queue,
+                pick_bounds::View {
+                    cull: cull.casters(&scene.faces, &scene.objects),
+                    commands: &self.indirect,
+                    alpha: [rg.blend, rg.blend_under],
+                    projection,
+                    eye: main.eye,
+                    curve: main.curvature,
+                },
+            )
+        });
         let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+            if let Some(filtered) = &pick_commands {
+                filtered.encode(encoder);
+            }
             let mode = mode.alpha_mode();
             let blend_pick = match mode {
                 crate::DrawnMode::Visible => &self.pipelines.pick_visible,
@@ -19259,9 +19314,28 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.refl[6]);
                 for (pipe, range, bin) in draws.iter() {
-                    draw(&mut pass, pipe, *range);
-                    if let Some(b) = bin {
-                        draw_bin(&mut pass, Some(pipe), *b, *b);
+                    if let Some(filtered) = &pick_commands {
+                        if let Some(part) = filtered.blend(*range) {
+                            draw_from(&mut pass, pipe, &filtered.buffer, part);
+                        } else {
+                            draw(&mut pass, pipe, *range);
+                        }
+                        if let Some(b) = bin {
+                            calls.set(calls.get() + 1);
+                            pass.set_pipeline(pipe);
+                            pass.multi_draw_indexed_indirect_count(
+                                &filtered.buffer,
+                                filtered.bin(*b),
+                                cull.counts(),
+                                GpuCull::count_offset(*b),
+                                filtered.cap,
+                            );
+                        }
+                    } else {
+                        draw(&mut pass, pipe, *range);
+                        if let Some(b) = bin {
+                            draw_bin(&mut pass, Some(pipe), *b, *b);
+                        }
                     }
                 }
                 // Last in the opaque layer so the card's depth also hides
@@ -24632,6 +24706,11 @@ impl Backend {
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
+                if self.rt_now
+                    && let Some(rt) = &mut self.rt
+                {
+                    self.rt_retired.submit(&self.queue, rt.submitted(false));
+                }
                 let spent = Spent { writes, lists: draw_lists };
                 return self.skip(index, stats, upload_cmds, frame_uploads, spent);
             }
@@ -24653,7 +24732,7 @@ impl Backend {
         });
         // (noted for the line of a device loss, device_lost.rs)
         let errors = crate::device_lost::gpu_errors();
-        let submission = crate::device_lost::submit_frame(
+        let (submission, draw_rejected) = crate::device_lost::submit_frame(
             &self.lost,
             &self.queue,
             index,
@@ -24662,6 +24741,12 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        if self.rt_now
+            && let Some(rt) = &mut self.rt
+        {
+            stats.traced = !draw_rejected;
+            self.rt_retired.submit(&self.queue, rt.submitted(!draw_rejected));
+        }
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
         }
