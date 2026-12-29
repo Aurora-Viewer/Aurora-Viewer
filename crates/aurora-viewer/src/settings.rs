@@ -4935,7 +4935,16 @@ impl Settings {
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
             changed |= toolbar.migrate_director_button();
+            changed |= toolbar.migrate_command_search_button();
             changed |= toolbar.migrate_build_icons();
+        }
+        // what the bars are compared with, and the bars kept for "Previous
+        // interface"
+        if let Some(selection) = &mut self.toolbar_selection {
+            changed |= selection.migrate_command_search_button();
+        }
+        if let Some(previous) = &mut self.toolbar_previous {
+            changed |= previous.toolbar.migrate_command_search_button();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();

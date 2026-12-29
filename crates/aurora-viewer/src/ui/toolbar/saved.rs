@@ -516,7 +516,7 @@ pub(crate) fn reconcile(
     let Some(toolbar) = settings.toolbar.as_ref() else {
         return Reconciled::Unchanged;
     };
-    if profile::snapshot(toolbar, layout, !settings.classic_bars) != selection.baseline {
+    if !selection.untouched(&profile::snapshot(toolbar, layout, !settings.classic_bars)) {
         return Reconciled::Unchanged;
     }
     let Ok(profile) = profile::read(&entry.text) else {
@@ -874,6 +874,37 @@ mod tests {
         assert_eq!(reconcile(&mut edited, &library, &layout, true), Reconciled::Unchanged);
         assert_eq!(edited.toolbar, kept);
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
+    }
+
+    /// The Command Search button the update gives an account's bars is no
+    /// change of its own: another account's version still comes in, at the
+    /// first login after the update as at the next ones.
+    #[test]
+    fn the_command_search_button_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for migrated in [false, true] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            // as an earlier version saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                bottom.retain(|button| button.command != "command_search");
+                bars.command_search_button_migrated = false;
+            }
+            if migrated {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+                assert!(settings.toolbar.as_ref().expect("bars").placed("command_search", &layout));
+            }
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "after the button came: {migrated}"
+            );
+        }
     }
 
     #[test]

@@ -210,6 +210,8 @@ pub struct ToolbarSettings {
     pub vr_button_migrated: bool,
     /// The same for the Director, placed next to the photo button.
     pub director_button_migrated: bool,
+    /// The same for Command Search, placed next to the Search button.
+    pub command_search_button_migrated: bool,
     /// The quick import bar's block got its buttons, once (`drawers::ensure_import_bar`).
     pub import_bar_filled: bool,
     /// The same for its Ctrl+U.
@@ -515,6 +517,42 @@ impl ToolbarSettings {
             Some((bar, at)) => bar.insert(at, director),
             None => self.buttons.get_or_insert_default().push(director),
         }
+        true
+    }
+
+    /// One-time discovery of Command Search (0.9.16): a bar the user
+    /// arranged gets its button right after Search, on whichever bar that
+    /// one stands, else at the end of the bottom bar. A bar that follows the
+    /// skin already has it (`Layout::default`); an emptied bottom bar, a
+    /// button already placed (a bar, a drawer or a floating block) or
+    /// removed later are left alone.
+    pub fn migrate_command_search_button(&mut self) -> bool {
+        const COMMAND: &str = "command_search";
+        if self.command_search_button_migrated {
+            return false;
+        }
+        self.command_search_button_migrated = true;
+        let Some(bottom) = &mut self.buttons else {
+            return true;
+        };
+        let placed = bottom
+            .iter()
+            .chain(&self.left)
+            .chain(&self.right)
+            .chain(&self.top)
+            .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
+            .any(|b| b.command == COMMAND);
+        if bottom.is_empty() || placed {
+            return true;
+        }
+        let button = crate::ui::bars::top::button(COMMAND, "keyboard-filled");
+        for bar in [&mut *bottom, &mut self.left, &mut self.right, &mut self.top] {
+            if let Some(search) = bar.iter().position(|b| b.command == "search") {
+                bar.insert(search + 1, button);
+                return true;
+            }
+        }
+        bottom.push(button);
         true
     }
 
