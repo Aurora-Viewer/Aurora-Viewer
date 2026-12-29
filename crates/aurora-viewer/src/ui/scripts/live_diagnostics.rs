@@ -97,22 +97,26 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
         scope: Option<usize>,
         init: Option<(usize, usize)>,
     }
-    let match_token = |open_idx: usize, open: &str, close: &str| -> Option<usize> {
-        let mut depth = 0usize;
-        for j in open_idx..code.len() {
+    // Matching delimiters once, instead of a fresh scan from every
+    // call-shaped token (a long script made that quadratic).
+    let close_map = |open: &str, close: &str| -> std::collections::HashMap<usize, usize> {
+        let mut map = std::collections::HashMap::new();
+        let mut stack: Vec<usize> = Vec::new();
+        for j in 0..code.len() {
             match text(j) {
-                t if t == open => depth += 1,
+                t if t == open => stack.push(j),
                 t if t == close => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(j);
+                    if let Some(open_at) = stack.pop() {
+                        map.insert(open_at, j);
                     }
                 }
                 _ => {}
             }
         }
-        None
+        map
     };
+    let paren_match = close_map("(", ")");
+    let brace_match = close_map("{", "}");
     let mut defs: Vec<Def> = Vec::new();
     let mut functions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut skip_tokens: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -124,7 +128,9 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
         if syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Control) {
             continue;
         }
-        let Some(close) = match_token(i + 1, "(", ")") else { continue };
+        let Some(close) = paren_match.get(&(i + 1)).copied() else {
+            continue;
+        };
         if code.get(close + 1).is_none_or(|_| text(close + 1) != "{") {
             continue;
         }
@@ -157,7 +163,7 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             }
         }
         flush(&mut group, &mut params);
-        let body_close = match_token(close + 1, "{", "}").unwrap_or(code.len());
+        let body_close = brace_match.get(&(close + 1)).copied().unwrap_or(code.len());
         skip_tokens.insert(i);
         let index = defs.len();
         if !event && !functions.contains_key(name) {
@@ -177,16 +183,29 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             skip_tokens.insert(i + 1);
         }
     }
+    // Bodies are disjoint and collected in file order, so the enclosing
+    // definition is the last one whose body opened before `idx`.
     let enclosing_def = |idx: usize| -> Option<usize> {
-        defs.iter()
-            .position(|d| d.body.is_some_and(|(open, close)| idx > open && idx < close))
+        let cand = defs.partition_point(|d| d.body.is_some_and(|(open, _)| open < idx));
+        if cand == 0 {
+            return None;
+        }
+        defs[cand - 1]
+            .body
+            .is_some_and(|(open, close)| idx > open && idx < close)
+            .then_some(cand - 1)
     };
     let mut decls: Vec<Decl> = Vec::new();
     for i in 0..code.len().saturating_sub(1) {
         if code[i].kind != Lex::Word || !TYPES.contains(&text(i)) {
             continue;
         }
-        if defs.iter().any(|d| i > d.parens.0 && i < d.parens.1) {
+        // Parameter lists are disjoint and in file order, like bodies.
+        let in_params = {
+            let cand = defs.partition_point(|d| d.parens.0 < i);
+            cand > 0 && i > defs[cand - 1].parens.0 && i < defs[cand - 1].parens.1
+        };
+        if in_params {
             continue;
         }
         // No context check: a type word followed by a name is a
@@ -235,6 +254,21 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
         }
     }
 
+    // Declared types by scope, first declaration wins: the lookups
+    // below run for nearly every word token, so they are hash maps,
+    // not scans over every declaration in the script.
+    let mut global_types: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    let mut scoped_types: std::collections::HashMap<(usize, &str), &str> = std::collections::HashMap::new();
+    for decl in &decls {
+        match decl.scope {
+            Some(scope) => {
+                scoped_types.entry((scope, decl.name.as_str())).or_insert(decl.ty.as_str());
+            }
+            None => {
+                global_types.entry(decl.name.as_str()).or_insert(decl.ty.as_str());
+            }
+        }
+    }
     // The type a name has at a token: the enclosing definition's
     // parameters and locals, else the globals, else a built-in constant.
     let var_type_at = |idx: usize, name: &str| -> Option<String> {
@@ -244,12 +278,12 @@ fn analyse(source: &str) -> Vec<Diagnostic> {
             {
                 return Some(ty.clone());
             }
-            if let Some(decl) = decls.iter().find(|d| d.scope == Some(scope) && d.name == name) {
-                return Some(decl.ty.clone());
+            if let Some(ty) = scoped_types.get(&(scope, name)) {
+                return Some((*ty).to_owned());
             }
         }
-        if let Some(decl) = decls.iter().find(|d| d.scope.is_none() && d.name == name) {
-            return Some(decl.ty.clone());
+        if let Some(ty) = global_types.get(name) {
+            return Some((*ty).to_owned());
         }
         if syntax::catalog(false).word(name) == Some(crate::lsl_keywords::Group::Constant)
             && let Some(entry) = super::reference::get(name, false)
@@ -578,7 +612,7 @@ struct ResultSet {
 
 #[derive(Default)]
 pub(super) struct State {
-    tx: Option<mpsc::Sender<Job>>,
+    tx: Option<mpsc::SyncSender<Job>>,
     rx: Option<mpsc::Receiver<ResultSet>>,
     source: String,
     lua: bool,
@@ -619,7 +653,9 @@ impl State {
                 return;
             }
             if self.tx.is_none() {
-                let (tx, jobs) = mpsc::channel::<Job>();
+                // One queued job at most: while an analysis runs, newer
+                // edits wait in `changed`, not as full copies in a queue.
+                let (tx, jobs) = mpsc::sync_channel::<Job>(1);
                 let (results, rx) = mpsc::channel();
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
@@ -644,18 +680,26 @@ impl State {
                 self.tx = Some(tx);
                 self.rx = Some(rx);
             }
-            if self.tx.as_ref().is_some_and(|tx| {
-                tx.send(Job {
-                    serial: self.serial,
-                    source: self.source.clone(),
-                    generation,
-                })
-                .is_err()
-            }) {
-                self.tx = None;
-                self.rx = None;
-            } else {
-                self.changed = None;
+            let job = Job {
+                serial: self.serial,
+                source: self.source.clone(),
+                generation,
+            };
+            let sent = match self.tx.as_ref() {
+                Some(tx) => tx.try_send(job),
+                None => Err(mpsc::TrySendError::Disconnected(job)),
+            };
+            match sent {
+                Ok(()) => self.changed = None,
+                Err(mpsc::TrySendError::Full(_)) => {
+                    // The worker is busy with (or queued behind) an older
+                    // text: retry this newest one on a following frame.
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.tx = None;
+                    self.rx = None;
+                }
             }
         }
     }

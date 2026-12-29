@@ -293,7 +293,12 @@ fn parse_params(
     Some(params)
 }
 
-fn parse_container(tokens: &[Token], open: usize, analysis: &mut Analysis) -> Option<usize> {
+fn parse_container(tokens: &[Token], open: usize, analysis: &mut Analysis, depth: usize) -> Option<usize> {
+    // States nest only inside `default`; a pasted script with thousands
+    // of nested `state x {` must fail the parse, not the worker thread.
+    if depth > 64 {
+        return None;
+    }
     let close = *analysis.brace_match.get(&open)?;
     let mut i = open + 1;
     while i < close {
@@ -307,7 +312,7 @@ fn parse_container(tokens: &[Token], open: usize, analysis: &mut Analysis) -> Op
             if tokens.get(block).is_none_or(|t| t.text != "{") {
                 return None;
             }
-            i = parse_container(tokens, block, analysis)?;
+            i = parse_container(tokens, block, analysis, depth + 1)?;
         } else if is_name(&tokens[i]) && tokens.get(i + 1).is_some_and(|t| t.text == "(") {
             let args_close = *analysis.paren_match.get(&(i + 1))?;
             let body_open = args_close + 1;
@@ -406,7 +411,7 @@ fn parse(tokens: &[Token]) -> Option<Analysis> {
             if tokens.get(open).is_none_or(|t| t.text != "{") {
                 return None;
             }
-            i = parse_container(tokens, open, &mut analysis)?;
+            i = parse_container(tokens, open, &mut analysis, 0)?;
             saw_default = true;
             break;
         }
@@ -1107,6 +1112,9 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
         for (id, decl) in analysis.decls.iter().enumerate() {
+            if past_deadline(deadline) {
+                return current;
+            }
             if decl.kind != DeclKind::Global || decl.multi {
                 continue;
             }
@@ -1256,14 +1264,24 @@ fn classify_arg(tokens: &[Token], start: usize, end: usize, depth: usize) -> Opt
     None
 }
 
-fn enclosing_call_name(analysis: &Analysis, index: usize) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for (open, close) in &analysis.paren_match {
-        if *open < index && index < *close && *open > 0 && best.is_none_or(|b| *open > b) {
-            best = Some(*open);
+/// The name token of the innermost call enclosing `index`, found by
+/// walking back to its unmatched `(` (the distance is the call's own
+/// span, not the whole script's paren map).
+fn enclosing_call_name(tokens: &[Token], index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for j in (0..index).rev() {
+        match tokens[j].text.as_str() {
+            ")" => depth += 1,
+            "(" => {
+                if depth == 0 {
+                    return (j > 0).then_some(j - 1);
+                }
+                depth -= 1;
+            }
+            _ => {}
         }
     }
-    best.filter(|open| *open > 0).map(|open| open - 1)
+    None
 }
 
 /// Inline eligible void helpers: called exactly once, as a whole
@@ -1484,7 +1502,7 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     if let Resolution::Decl(id) = resolve_var(analysis, call, var)
                         && analysis.decls[id].kind == DeclKind::Global
                     {
-                        let enclosing = enclosing_call_name(analysis, *reference);
+                        let enclosing = enclosing_call_name(tokens, *reference);
                         for index in body.open + 1..*reference {
                             if index != enclosing.unwrap_or(usize::MAX)
                                 && tokens[index].kind == Kind::Word
@@ -2246,6 +2264,9 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
         for (id, decl) in analysis.decls.iter().enumerate() {
+            if past_deadline(deadline) {
+                return current;
+            }
             if decl.kind != DeclKind::Local || decl.multi || decl.ambiguous || decl.in_for {
                 continue;
             }
@@ -2707,6 +2728,9 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
             }
         }
         for (start, end) in ranges {
+            if past_deadline(deadline) {
+                return current;
+            }
             if end - start == 1 && matches!(tokens[start].kind, Kind::Number | Kind::String) {
                 continue;
             }
@@ -3108,6 +3132,19 @@ mod tests {
             "{}",
             fold_constants(labelled_then)
         );
+    }
+
+    #[test]
+    fn deeply_nested_states_fail_the_parse_instead_of_the_thread() {
+        let mut source = String::from("default { ");
+        for _ in 0..200 {
+            source.push_str("state nested { ");
+        }
+        for _ in 0..200 {
+            source.push_str("} ");
+        }
+        source.push('}');
+        assert_eq!(fold_constants(&source), source);
     }
 
     #[test]

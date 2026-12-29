@@ -1271,7 +1271,11 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         .is_some_and(|cache| cache.is_fresh(if processed { &e.tools.processed_source } else { &e.source }, processed, lua));
     if !fresh {
         let shown = if processed { &e.tools.processed_source } else { &e.source };
-        e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build(shown, processed, lua));
+        // Reuse the shared tokenization of the shown text instead of
+        // lexing it a second time for the path analysis.
+        let tokens = shared_tokens(&mut e.tools.lex_cache, shown, lua);
+        let lexed = super::syntax::lexed_tokens(&tokens, shown);
+        e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build_lexed(shown, processed, lua, &lexed));
     }
     let steps = e
         .tools
@@ -2722,16 +2726,54 @@ fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut 
     }
 }
 
+/// Each line's (byte, char) start in `shown`, built once per paint so
+/// finding a problem line costs its own length, not the whole text.
+fn problem_line_starts(shown: &str) -> Vec<(usize, usize)> {
+    let mut starts = vec![(0usize, 0usize)];
+    for (i, (byte, c)) in shown.char_indices().enumerate() {
+        if c == '\n' {
+            starts.push((byte + 1, i + 1));
+        }
+    }
+    starts
+}
+
 /// Squiggle a problem line in segments: one wavy run under each stretch
 /// of non-whitespace, so the leading tabs (the indentation) and the
-/// spaces between words stay unmarked.
-fn paint_problem_line(painter: &egui::Painter, output: &egui::text_edit::TextEditOutput, shown: &str, line: usize, color: egui::Color32) {
-    let Some(text) = shown.split('\n').nth(line) else { return };
-    let text = text.trim_end_matches('\r');
+/// spaces between words stay unmarked. `painted` dedupes lines already
+/// drawn this frame in this colour (several diagnostics can share one).
+fn paint_problem_line(
+    painter: &egui::Painter,
+    output: &egui::text_edit::TextEditOutput,
+    shown: &str,
+    starts: &[(usize, usize)],
+    line: usize,
+    color: egui::Color32,
+    painted: &mut std::collections::HashSet<(usize, egui::Color32)>,
+) {
+    if !painted.insert((line, color)) {
+        return;
+    }
+    let Some(&(byte_start, char_start)) = starts.get(line) else {
+        return;
+    };
+    let byte_end = starts.get(line + 1).map_or(shown.len(), |(byte, _)| *byte);
+    let text = shown.get(byte_start..byte_end).unwrap_or_default().trim_end_matches(['\r', '\n']);
+    let mut segments: Vec<(usize, usize)> = Vec::new();
     let mut start: Option<usize> = None;
-    let underline = |from: usize, to: usize| {
-        let a = editing::line_cursor(shown, line, from);
-        let b = editing::line_cursor(shown, line, to);
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                segments.push((char_start + s, char_start + i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        segments.push((char_start + s, char_start + text.chars().count()));
+    }
+    for (a, b) in segments {
         for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, a..b) {
             // A squiggle, as an IDE draws it: a sine wave along the
             // segment, one crest every few points.
@@ -2748,18 +2790,6 @@ fn paint_problem_line(painter: &egui::Painter, output: &egui::text_edit::TextEdi
                 painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, color)));
             }
         }
-    };
-    for (i, c) in text.chars().enumerate() {
-        if c.is_whitespace() {
-            if let Some(s) = start.take() {
-                underline(s, i);
-            }
-        } else if start.is_none() {
-            start = Some(i);
-        }
-    }
-    if let Some(s) = start {
-        underline(s, text.chars().count());
     }
 }
 
@@ -4067,19 +4097,23 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 e.tools.bracket_now.as_ref(),
                                             );
                                             let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
-                                            let painter = ui.painter().with_clip_rect(output.text_clip_rect);
-                                            for (index, error) in e.errors.iter().enumerate() {
-                                                let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
-                                                let processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
-                                                if processed != e.tools.processed { continue; }
-                                                if let Some((line, _)) = editing::error_location(error) {
-                                                    paint_problem_line(&painter, &output, shown, line.saturating_sub(1), p.danger);
-                                                }
-                                            }
-                                            if e.tools.live_diagnostics.matches(shown, lua, e.tools.processed) {
+                                            let live = e.tools.live_diagnostics.matches(shown, lua, e.tools.processed);
+                                            if !e.errors.is_empty() || (live && !e.tools.live_diagnostics.diagnostics.is_empty()) {
                                                 let painter = ui.painter().with_clip_rect(output.text_clip_rect);
-                                                for diagnostic in &e.tools.live_diagnostics.diagnostics {
-                                                    paint_problem_line(&painter, &output, shown, diagnostic.line, p.warn);
+                                                let starts = problem_line_starts(shown);
+                                                let mut painted = std::collections::HashSet::new();
+                                                for (index, error) in e.errors.iter().enumerate() {
+                                                    let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                                                    let processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                                                    if processed != e.tools.processed { continue; }
+                                                    if let Some((line, _)) = editing::error_location(error) {
+                                                        paint_problem_line(&painter, &output, shown, &starts, line.saturating_sub(1), p.danger, &mut painted);
+                                                    }
+                                                }
+                                                if live {
+                                                    for diagnostic in &e.tools.live_diagnostics.diagnostics {
+                                                        paint_problem_line(&painter, &output, shown, &starts, diagnostic.line, p.warn, &mut painted);
+                                                    }
                                                 }
                                             }
                                         }

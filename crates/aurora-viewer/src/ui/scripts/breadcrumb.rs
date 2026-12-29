@@ -35,10 +35,11 @@ struct LuaFunction {
 
 /// Everything the path of a text needs, built once and rebuilt only
 /// when the shown text, its view (source or preprocessed) or its
-/// language changes. The stored text is the key: two versions count as
-/// the same only when every character matches.
+/// language changes. The freshness key is a hash of the text plus its
+/// length, so checking it each frame does not compare every character.
 pub(super) struct Cache {
     source: String,
+    stamp: u64,
     processed: bool,
     lua: bool,
     chars: Vec<char>,
@@ -53,13 +54,31 @@ pub(super) struct Cache {
     functions: Vec<LuaFunction>,
 }
 
+/// FNV-1a over the text bytes: deterministic across calls, unlike the
+/// standard hasher's random keys.
+fn stamp_of(source: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in source.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 impl Cache {
+    #[cfg(test)]
     pub(super) fn build(source: &str, processed: bool, lua: bool) -> Self {
-        let chars: Vec<char> = source.chars().collect();
         let lexed = super::syntax::lexed(source, lua);
+        Self::build_lexed(source, processed, lua, &lexed)
+    }
+
+    /// Build from an already-lexed text (the view's shared token cache),
+    /// so an edit is tokenized once, not once per consumer.
+    pub(super) fn build_lexed(source: &str, processed: bool, lua: bool, lexed: &[super::syntax::Lexed]) -> Self {
+        let chars: Vec<char> = source.chars().collect();
         let mut code = vec![false; chars.len()];
         let mut at = 0usize;
-        for token in &lexed {
+        for token in lexed {
             let text = &source[token.bytes.clone()];
             let token_code = match token.kind {
                 super::syntax::Lex::Word | super::syntax::Lex::Punct => true,
@@ -82,6 +101,7 @@ impl Cache {
         }
         let mut cache = Cache {
             source: source.to_owned(),
+            stamp: stamp_of(source),
             processed,
             lua,
             chars,
@@ -91,7 +111,7 @@ impl Cache {
             functions: Vec::new(),
         };
         if lua {
-            cache.functions = lua_functions(&cache, &lexed);
+            cache.functions = lua_functions(&cache, lexed);
         } else {
             cache.blocks = lsl_blocks(&cache);
         }
@@ -101,7 +121,7 @@ impl Cache {
     /// Whether this cache already holds `source` in the given view and
     /// language.
     pub(super) fn is_fresh(&self, source: &str, processed: bool, lua: bool) -> bool {
-        self.source == source && self.processed == processed && self.lua == lua
+        self.stamp == stamp_of(source) && self.source.len() == source.len() && self.processed == processed && self.lua == lua
     }
 
     /// The 0-based line holding char index `at`.
