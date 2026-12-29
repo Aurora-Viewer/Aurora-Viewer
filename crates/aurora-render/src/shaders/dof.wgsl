@@ -90,16 +90,9 @@ fn view_depth(d: f32, uv: vec2<f32>) -> f32 {
     return max(-p.z / p.w, 1e-3);
 }
 
-// Signed circle of confusion in full-resolution pixels: positive in front of
-// the focus plane (cofF.glsl's calc_cof: |s - z| / z * f^2 / (N (s - f)),
-// divided by the magnification and by a pixel's size at the focus distance).
-// That is k (1/z - 1/s), k = scale * s the same at any focus: with a sharp
-// zone from s to band.x (group focus), s is the zone's nearer end for a
-// point in front of it, its farther end for one behind, z itself inside.
+// Signed circle of confusion in full-resolution pixels (iris.wgsl).
 fn coc(z: f32) -> f32 {
-    let s = clamp(z, dof.lens.y, max(dof.band.x, dof.lens.y));
-    let c = dof.lens.x * dof.lens.y * (s - z) / (z * s);
-    return clamp(c, -dof.lens.z, dof.lens.z);
+    return lens_circle(z, dof.lens.x, dof.lens.y, dof.band.x, dof.lens.z);
 }
 
 fn coc_at(px: vec2<i32>) -> f32 {
@@ -305,7 +298,7 @@ fn fs_blur(in: Out) -> Fields {
             // between two surfaces was a dark crease.
             let front = in_front(sn, c0);
             let clear = 1.0 - smoothstep(0.1, 0.4, sn / c0);
-            let w = 1.0 - front - clear;
+            let w = (1.0 - front - clear) * iris_light(dof.band.w, out);
             mine += s.rgb * w;
             mine_w += w;
             // the nearest counts the most, for the share seen of it all: what

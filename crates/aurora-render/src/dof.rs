@@ -238,6 +238,13 @@ impl Dof {
         self.targets = None;
     }
 
+    /// What `ensure_targets` made could not be: all of it is made again at the next
+    /// try.
+    pub(crate) fn refused(&mut self) {
+        self.release();
+        self.bokeh = None;
+    }
+
     /// Whether the targets of an image of `size` through `lens` are made
     /// (`ensure_targets` would make nothing).
     pub(crate) fn has_targets(&self, size: (u32, u32), scene: (u32, u32), lens: &DepthOfField, cutout: bool) -> bool {
@@ -312,6 +319,9 @@ impl Dof {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
             t.discs = made.map(|(tile, scene)| bokeh::Targets::new(device, half, tile, scene));
         }
+        if made.is_some() && self.bokeh.is_none() {
+            self.bokeh = Some(Bokeh::new(device));
+        }
     }
 
     /// The effect over `input` (the scene, after TAA) with the depth of the
@@ -367,9 +377,6 @@ impl Dof {
             .and_then(|t| Some(t.discs.as_ref()?.made_for().1))
             .unwrap_or(size);
         self.ensure_targets(device, size, scene, params, cutout, hdr, post);
-        if bokeh::drawn(params, cutout) && self.bokeh.is_none() {
-            self.bokeh = Some(Bokeh::new(device));
-        }
         let (layout, sampler, buffer) = (&self.layout, &self.sampler, &self.buffer);
         let (setup, tiles_pipe, dilate, blur, composite) = (&self.setup, &self.tiles, &self.dilate, &self.blur, &self.composite);
         let t = self.targets.as_ref().expect("targets made above");

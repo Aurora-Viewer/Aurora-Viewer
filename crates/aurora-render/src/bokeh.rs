@@ -14,8 +14,8 @@ use bytemuck::{Pod, Zeroable};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The mask of the scene's lights (`Targets::lights`): how much of a light there
-/// is, and the own light of an emissive face.
-pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+/// is, the own light of an emissive face, and how near it is.
+pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 /// Half pixels per tile whose bright points are one disc, in the window.
 const TILE: u32 = 4;
 /// The largest, in a photo of many more pixels: a tile of 64 of its pixels,
@@ -77,6 +77,7 @@ pub(crate) fn reach(max_coc: f32, pixel: f32) -> u32 {
 struct Uniform {
     iris: [f32; 4],
     look: [f32; 4],
+    lens: [f32; 4],
 }
 
 /// The images the discs need, for an image of one size.
@@ -262,6 +263,7 @@ impl Bokeh {
                 targets.tile as f32,
                 lens.pixel.max(1.0),
             ],
+            lens: [lens.coc_scale, lens.focus, lens.focus_far, lens.max_coc.max(0.5)],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
         type Views<'v> = [&'v wgpu::TextureView];
@@ -351,6 +353,9 @@ mod tests {
         lamp: bool,
         /// It is an emissive face, whose own light is this bright (to 1).
         own: Option<f32>,
+        /// It is of blended glass, which leaves the depth of what is behind it:
+        /// its own circle.
+        glass: Option<f32>,
     }
 
     fn lamp(x: f32, y: f32, size: f32) -> Square {
@@ -362,6 +367,7 @@ mod tests {
             circle: -FAR,
             lamp: true,
             own: None,
+            glass: None,
         }
     }
 
@@ -455,11 +461,16 @@ mod tests {
             1,
             read | wgpu::TextureUsages::COPY_DST,
         );
-        let lit: Vec<[u8; 2]> = (0..side * side)
-            .map(|i| match square_at(i % side, i / side) {
-                Some(Square { own: Some(own), .. }) => [0, (own * 255.0) as u8],
-                Some(Square { lamp: true, .. }) => [255, 0],
-                _ => [0, 0],
+        // (as fs_lens_light writes it: ten bits each, the last how near)
+        let lit: Vec<u32> = (0..side * side)
+            .map(|i| {
+                let bits = |v: f32| (v.clamp(0.0, 1.0) * 1023.0).round() as u32;
+                let Some(s) = square_at(i % side, i / side).filter(|s| s.lamp || s.own.is_some()) else {
+                    return 0;
+                };
+                let (sure, own) = s.own.map_or((1.0, 0.0), |own| (0.0, own));
+                let away = focus / (1.0 + s.glass.unwrap_or(s.circle) / infinity);
+                bits(sure) | bits(own) << 10 | bits((0.3 / away).sqrt()) << 20
             })
             .collect();
         queue.write_texture(
@@ -467,7 +478,7 @@ mod tests {
             bytemuck::cast_slice(&lit),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(side * 2),
+                bytes_per_row: Some(side * 4),
                 rows_per_image: None,
             },
             lights.size(),
@@ -959,6 +970,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             circle: 0.0,
             lamp: false,
             own: None,
+            glass: None,
         };
         let behind = [lamp(MIDDLE - 2.0, 88.0, 4.0), subject];
         let (plain, with) = (
@@ -1014,6 +1026,68 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
+    /// A lamp of blended glass writes no depth: the image has that of what is
+    /// behind it. Its disc is that of its own distance: before a wall in focus, one
+    /// over it; and a jewel in focus is none, however far what is behind it is.
+    #[test]
+    fn a_lamp_of_glass_has_the_circle_of_its_own_distance() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let wall = Square {
+            size: SIDE as f32,
+            light: 0.1,
+            circle: 0.0,
+            lamp: false,
+            ..lamp(0.0, 0.0, 0.0)
+        };
+        let before = Square {
+            circle: 0.0,
+            glass: Some(FAR * 0.75),
+            ..small_lamp()[0]
+        };
+        let image = drawn(&gpu, &whole(0.1, &[wall, before]), &discs(0, 0.0));
+        assert!(image.around(45.0, 16.0) > 0.8, "{}", image.around(45.0, 16.0));
+        assert!((image.around(45.0, 34.0) - 0.1).abs() < 0.02, "{}", image.around(45.0, 34.0));
+        let jewel = [Square {
+            glass: Some(0.0),
+            ..small_lamp()[0]
+        }];
+        let (plain, with) = (
+            drawn(&gpu, &whole(0.1, &jewel), &PLAIN),
+            drawn(&gpu, &whole(0.1, &jewel), &discs(0, 0.0)),
+        );
+        let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.01, "{most} apart");
+    }
+
+    /// A far lamp right beside a blurred foreground is still behind it: it shares
+    /// its half pixels with it, and was a disc laid over all the rest.
+    #[test]
+    fn a_lamp_beside_a_foreground_stays_behind_the_subject() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let dark = |x: f32, circle: f32, size: f32| Square {
+            light: 0.1,
+            circle,
+            lamp: false,
+            ..lamp(x, 60.0, size)
+        };
+        // the foreground up to an odd column, the lamp in it, then the subject
+        let squares = [dark(21.0, FAR, 80.0), lamp(101.0, 100.0, 3.0), dark(112.0, 0.0, 100.0)];
+        let (plain, with) = (
+            drawn(&gpu, &whole(0.1, &squares), &PLAIN),
+            drawn(&gpu, &whole(0.1, &squares), &discs(0, 0.0)),
+        );
+        for x in [116.0, 122.0, 130.0] {
+            let (a, b) = (plain.at(x, 101.0), with.at(x, 101.0));
+            assert!((a - b).abs() < 0.02, "{a} then {b} at {x}");
+        }
+    }
+
     /// The outline of a bright subject in focus is antialiased: a row of pixels
     /// of its light, as far as what is behind it. It is no row of lamps.
     #[test]
@@ -1037,6 +1111,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 // (worn full bright, it is a light itself)
                 lamp: true,
                 own: None,
+                glass: None,
             });
             let scene = whole(0.02, &squares);
             let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));

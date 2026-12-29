@@ -6370,7 +6370,7 @@ fn dof_targets(
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, scene, lens, cutout, HDR_FORMAT, post));
     if first_use(oom, "depth of field", false, refused && !lost) {
-        d.release();
+        d.refused();
         return false;
     }
     true
@@ -10045,7 +10045,7 @@ impl Backend {
                 },
                 alpha: wgpu::BlendComponent::REPLACE,
             }),
-            write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
+            write_mask: wgpu::ColorWrites::COLOR,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             depth_bias: wgpu::DepthBiasState {

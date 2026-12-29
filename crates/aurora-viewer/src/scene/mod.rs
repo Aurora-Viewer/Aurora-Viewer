@@ -7691,6 +7691,10 @@ impl Scene {
             // (object.wgsl `glow_amount`). Without it a lamp's glow dims
             // where the old level still covers the new one (lod_fade.rs)
             for f in self.lod_fade.old_faces(idx) {
+                // (a lamp too, for the lens's discs)
+                if self.lens_lights && face_in_view(f) && f.is_light(g) {
+                    l.lens_lights.push(f.cmd.with_bounds(sc, sr));
+                }
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
                     let cmd = f.cmd.with_bounds(sc, sr);
                     if f.glow_pool {

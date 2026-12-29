@@ -35,6 +35,9 @@ struct Bokeh {
     // x: how much more a bright point counts, y: the rim (-1 soft .. 1 bright),
     // z: half pixels per tile, w: pixels of the image for each of the window's
     look: vec4<f32>,
+    // the lens's circle (iris.wgsl `lens_circle`): scale, near and far ends of the
+    // focus, largest
+    lens: vec4<f32>,
 };
 
 @group(0) @binding(0) var t_a: texture_2d<f32>;
@@ -106,16 +109,21 @@ fn in_scene(px: vec2<i32>) -> vec2<i32> {
 
 // The scene's light in the four pixels of the half pixel `px`, or right beside
 // them, as a thin one falls between the pixels of its mask: how much there is one,
-// and how bright the own light of an emissive face is.
-fn lamp_at(px: vec2<i32>) -> vec2<f32> {
+// how bright the own light of an emissive face is, and how near the nearest is.
+fn lamp_at(px: vec2<i32>) -> vec3<f32> {
     let at = in_scene(px);
     let last = vec2<i32>(textureDimensions(t_lights)) - 1;
-    var lamp = vec2<f32>(0.0);
+    var lamp = vec3<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let q = clamp(at + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), last);
-        lamp = max(lamp, textureLoad(t_lights, q, 0).rg);
+        lamp = max(lamp, textureLoad(t_lights, q, 0).rgb);
     }
     return lamp;
+}
+
+// How far a light of the mask is (m), from its blue (`fs_lens_light`).
+fn light_away(near: f32) -> f32 {
+    return 0.3 / max(near * near, 1e-6);
 }
 
 // Around the half pixel `at`: how bright it is, blurred (t_b), and how much of it
@@ -158,22 +166,34 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             continue;
         }
         let s = textureLoad(t_a, px, 0);
-        let circle = abs(s.a) / bokeh.look.w;
         // (written so that what is not a number is left out)
-        if (!(circle > 1.5 && largest(s.rgb) > DIM * 0.25 && s.r + s.g + s.b < 65504.0)) {
+        if (!(largest(s.rgb) > DIM * 0.25 && s.r + s.g + s.b < 65504.0)) {
             continue;
         }
-        let side = select(0, 1, s.a > 0.0);
-        // The pixels right past the outline of what is in front hold some of its
-        // colour (antialiased) with the distance of what is behind it: a bright
-        // hair or shoulder had a row of discs behind it.
-        if (s.a < 0.0 && beside_nearer(px, s.a)) {
+        // The circle of a light is its own: that of the image is the one of what is
+        // behind a lamp of glass, or of what is before a lamp seen past its edge.
+        let lamp = lamp_at(px);
+        let marked = lamp.x + lamp.y > 0.0;
+        let away = light_away(lamp.z);
+        let own = select(s.a, lens_circle(away, bokeh.lens.x, bokeh.lens.y, bokeh.lens.z, bokeh.lens.w), marked);
+        let circle = abs(own) / bokeh.look.w;
+        if (!(circle > 1.5)) {
             continue;
         }
+        if (marked) {
+            if (s.a > own + max(1.5 * bokeh.look.w, 0.2 * abs(own))) {
+                continue;
+            }
+        } else if (own < 0.0 && beside_nearer(px, own)) {
+            // The pixels right past the outline of what is in front hold some of its
+            // colour (antialiased) with the distance of what is behind it: a bright
+            // hair or shoulder had a row of discs behind it.
+            continue;
+        }
+        let side = select(0, 1, own > 0.0);
         if (around.x == 0.0) {
             around = around_it(vec2<f32>(base) + 0.5 * bokeh.look.z);
         }
-        let lamp = lamp_at(px);
         // (a full bright room or sky dome is no lamp: its discs, all over the
         // image, would add up to what is there already)
         let apart = 1.0 - smoothstep(0.45, 0.75, around.y);
@@ -198,7 +218,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             let glint = GLINT * smoothstep(4.0, 10.0, min(peak, 64.0) / around.x) * smoothstep(1.0, 2.0, peak);
             let w = 0.25 * lit * blurred * share(max(known, glint));
             color[side] += c.rgb * (w / peak);
-            place[side] += vec3<f32>(vec2<f32>(at) + 0.5, s.a) * w;
+            place[side] += vec3<f32>(vec2<f32>(at) + 0.5, own) * w;
             light[side] += w;
             wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;
             if (w > 0.0) {

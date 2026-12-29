@@ -1639,8 +1639,8 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
     });
 }
 
-/// What the lens makes of the small lights out of focus (`dof::Bokeh`), after
-/// Alchemy's Lens panel.
+/// What the lens makes of the small lights out of focus (`dof::Bokeh`, which
+/// names where its options come from).
 fn bokeh_rows(ui: &mut egui::Ui, p: &Palette, b: &mut crate::dof::Bokeh, look: Look) {
     use crate::dof::Bokeh;
     use aurora_i18n::tr;

@@ -1,18 +1,36 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Alchemy sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Alchemy] newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
 //     Copyright (C) 2007, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Zanibar (shaped aperture, spherical aberration)
-// Alchemy's changes to these sources: Copyright (C) Alchemy Viewer Project.
-// Translated to Rust and modified by the Aurora Viewer contributors from
-// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
-// here under GPL-3.0-or-later.
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-// The opening of the lens, which gives what is out of focus its shape: joined
-// to the depth of field (dof.wgsl) and to its discs (bokeh.wgsl), so that both
-// draw the same one. Its values come from bokeh.rs `iris`: x how many sides
+// The lens: the circle a point gets, and its opening, which gives what is out of
+// focus its shape. Joined to the depth of field (dof.wgsl) and to its discs
+// (bokeh.wgsl), so that both draw the same one.
+
+// Signed circle of confusion of a point `z` metres away, in pixels of the image:
+// positive in front of the focus (cofF.glsl's calc_cof: |s - z| / z * f^2 / (N (s
+// - f)), divided by the magnification and by a pixel's size at the focus distance).
+// That is k (1/z - 1/s), k = scale * s the same at any focus: with a sharp zone from
+// `near` to `far` (group focus), s is the zone's nearer end for a point in front of
+// it, its farther end for one behind, z itself inside.
+fn lens_circle(z: f32, scale: f32, near: f32, far: f32, most: f32) -> f32 {
+    let s = clamp(z, near, max(far, near));
+    let c = scale * near * (s - z) / (z * s);
+    return clamp(c, -most, most);
+}
+
+// The opening's values come from bokeh.rs `iris`: x how many sides
 // it has (0: round), y half the angle of a side, z the cosine of that, w the
 // share of its disk it covers.
 

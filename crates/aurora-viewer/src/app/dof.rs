@@ -110,7 +110,8 @@ impl App {
             return demo.bokeh.highlights > 0;
         }
         let photo = &self.settings.snapshot.dof;
-        self.panels.snapshot && photo.enabled && photo.bokeh.highlights > 0
+        let drawn = self.in_world() && !self.pano_open() && !self.capture_360.drawing_face();
+        self.panels.snapshot && photo.enabled && photo.bokeh.highlights > 0 && drawn
     }
 
     /// The lens of this frame, None when the effect is off (or in edit mode
