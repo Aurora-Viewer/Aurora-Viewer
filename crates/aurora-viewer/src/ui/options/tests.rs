@@ -1543,9 +1543,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
             }
             let heading_label = aurora_i18n::tr!("parcel-visibility-always-visible");
             let heading = if mode == Mode::Show {
-                let filtering = text(&shapes, &aurora_i18n::tr!("parcel-visibility-filter").to_uppercase()).pos;
-                let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
-                let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
+                let filtering = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-filter"))).pos;
+                let scope = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-parcels"))).pos;
+                let exceptions = text(&shapes, &aurora_i18n::upper(heading_label)).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
                 exceptions + egui::vec2(14.0, 0.0)
             } else {
@@ -3707,14 +3707,16 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 #[test]
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
-    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // A row not translated yet is in English: its word is the English one.
+    let hint = aurora_i18n::tr!("ui-options-chat-people-look-hint");
+    let query = if hint == aurora_i18n::text_in("en", "ui-options-chat-people-look-hint") {
+        aurora_i18n::text_in("en", "ui-options-aurora-compact")
+    } else {
+        aurora_i18n::tr!("ui-options-aurora-compact")
+    };
     // The new row itself answers the search (the page already had other
     // rows naming "compact", so the page's hit count alone proves nothing).
-    let row = format!(
-        "{} {}",
-        aurora_i18n::tr!("ui-options-chat-people-look"),
-        aurora_i18n::tr!("ui-options-chat-people-look-hint")
-    );
+    let row = format!("{} {hint}", aurora_i18n::tr!("ui-options-chat-people-look"));
     assert!(cx::found(&row, &cx::words(query)), "{row}");
     // How many of the page's other rows share the word depends on the
     // language ("compacts" does not start with "compacte" in French): the

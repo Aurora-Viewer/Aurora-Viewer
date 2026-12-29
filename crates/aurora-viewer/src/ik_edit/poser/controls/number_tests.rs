@@ -676,6 +676,7 @@ fn a_number_stays_with_the_person_it_was_typed_for() {
     let (me, other) = (b.world.agent_id, Uuid::from_u128(77));
     let theirs = b.session().clone();
     b.editor.poser.sessions.insert(other, theirs);
+    b.world.social.avatar_names.on_legacy(me, "Poser", "Tester");
     b.type_in("12.5");
     // the menu's button takes the press; a person is picked in it later
     let name = subjects::subject_name(&b.world, &b.editor.poser.subject_names, me);

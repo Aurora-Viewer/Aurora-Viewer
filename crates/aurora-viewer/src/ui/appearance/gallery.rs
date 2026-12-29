@@ -841,9 +841,11 @@ mod tests {
         assert_eq!(world.social.avatar_names.take_asks(), vec![creator]);
         world.social.avatar_names.on_legacy(creator, "Nova", "Maker");
         let resolved = frame_at(&ctx, &mut world, &mut st, vec![], Some(2.0), false);
+        let entry = |item, creator| aurora_i18n::tr!("appearance-outfit-copy-entry", item = item, creator = creator);
         let expected = format!(
-            "Cheveux été — 髪\nMixed object\n\nCheveux été — 髪 - Nova Maker\nMixed object - {}",
-            aurora_i18n::tr!("ui-inventory-properties-creator-unknown-multiple")
+            "Cheveux été — 髪\nMixed object\n\n{}\n{}",
+            entry("Cheveux été — 髪", "Nova Maker"),
+            entry("Mixed object", aurora_i18n::tr!("ui-inventory-properties-creator-unknown-multiple"))
         );
         assert!(
             resolved

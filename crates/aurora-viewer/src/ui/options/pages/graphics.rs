@@ -2997,15 +2997,16 @@ mod reflex_note_tests {
         assert_eq!(reflex_alone_line(None), None);
         assert_eq!(reflex_alone_line(Some(&A::Running)), None);
         let failed = reflex_alone_line(Some(&A::Failed)).unwrap_or_default();
-        assert!(failed.contains("Reflex"), "{failed}");
+        assert_eq!(failed, aurora_i18n::tr!("ui-options-dlss-fg-status-reflex-failed"));
+        assert!(aurora_i18n::text_in("en", "ui-options-dlss-fg-status-reflex-failed").contains("Reflex"));
         let forced = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::PresentMode))).unwrap_or_default();
         assert!(forced.contains("AURORA_PRESENT_MODE"), "{forced}");
-        let refused =
-            reflex_alone_line(Some(&A::Refused(DlssFgRefusal::Failed(String::from("slngxPresenterCreate: -3"))))).unwrap_or_default();
-        assert!(
-            refused.contains("Reflex") && refused.contains("slngxPresenterCreate: -3"),
-            "{refused}"
-        );
+        let detail = "slngxPresenterCreate: -3";
+        let refused = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::Failed(detail.to_owned())))).unwrap_or_default();
+        let why = aurora_i18n::tr!("ui-options-dlss-fg-why-failed", detail = detail);
+        assert_eq!(refused, aurora_i18n::tr!("ui-options-dlss-reflex-refused", why = why.as_str()));
+        assert!(refused.contains(detail), "{refused}");
+        assert!(aurora_i18n::tr_in!("en", "ui-options-dlss-reflex-refused", why = "why").contains("Reflex"));
         // (the running language's catalogue, any system language; what
         // the English message says, with `text_in`)
         let camera = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::SecondCamera))).unwrap_or_default();
