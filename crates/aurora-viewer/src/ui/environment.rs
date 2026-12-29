@@ -29,7 +29,7 @@
 //! the same controls, ranges and scales, on the local sky. Both originally
 //! LGPL 2.1.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -143,6 +143,9 @@ pub struct EnvironmentUi {
     /// everywhere as deep as a long snowfall leaves it).
     pub weather_fill: bool,
     catalog: SettingsCatalog,
+    /// The command palette's lists, and the inventory (its root and
+    /// generation) they were read from.
+    named: (Option<(Uuid, u64)>, SettingsCatalog),
     /// Inventory generation, sort and A–Z choice the lists were built
     /// from, and when.
     built: Option<(u64, super::inventory::view::Sort, bool)>,
@@ -198,6 +201,21 @@ impl EnvironmentUi {
 
     pub fn catalog(&self) -> &SettingsCatalog {
         &self.catalog
+    }
+
+    /// The lists by name (`SettingsCatalog::by_name`), read again when the
+    /// inventory changed.
+    pub fn by_name(&mut self, inv: &mut Inventory) -> &SettingsCatalog {
+        let version = Some((inv.root, inv.generation));
+        if self.named.0 != version {
+            self.named = (version, SettingsCatalog::by_name(inv));
+        }
+        &self.named.1
+    }
+
+    /// The name of an environment of any of the lists.
+    pub fn name_of(&self, kind: SettingsKind, asset: Uuid) -> Option<&str> {
+        self.catalog.name_of(kind, asset).or_else(|| self.named.1.name_of(kind, asset))
     }
 
     /// The selector window. `lighting` opens "Personal lighting".
@@ -723,9 +741,9 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
         egui::ComboBox::from_id_salt("personal_lighting_sky_place")
             .width(160.0)
             .selected_text(night.place.label())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for place in SkyPlace::ALL {
-                    night.changed |= ui.selectable_value(&mut night.place, place, place.label()).changed();
+                    night.changed |= widgets::choice_value(ui, &mut night.place, place, place.label()).changed();
                 }
             });
     })

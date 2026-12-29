@@ -47,7 +47,6 @@
 //! a rule also keeps the title's and group's names: a rule whose group was
 //! left is still listed by name, marked as ignored.
 
-use crate::atomic_file::Published;
 use aurora_net::NetCommand;
 use aurora_net::groups::GroupTitle;
 use crossbeam_channel::Sender;
@@ -372,24 +371,18 @@ impl RegionTitles {
     /// that does not open is left alone (this session's changes stay in
     /// memory).
     pub fn load(path: PathBuf) -> Self {
-        let mut kept = Some(path.clone());
-        let saved = match crate::atomic_file::read_published(&path) {
-            Published::Bytes(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
+        let file = crate::tolerant::read_list(path.clone());
+        let saved = file.bytes.map_or_else(Saved::default, |bytes| {
+            serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
                 log::warn!("region group titles unreadable ({e}): {}", path.display());
                 crate::tolerant::backup_bytes(&path, bytes);
                 Saved::default()
-            }),
-            Published::Absent => Saved::default(),
-            Published::Refused(e) => {
-                log::warn!("region group titles not read, none saved this session ({e}): {}", path.display());
-                kept = None;
-                Saved::default()
-            }
-        };
+            })
+        });
         log::info!("region group titles: {} rule(s)", saved.rules.len());
         RegionTitles {
             saved,
-            path: kept,
+            path: file.save_to,
             ..Default::default()
         }
     }

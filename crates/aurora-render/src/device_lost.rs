@@ -259,7 +259,7 @@ pub struct DeviceLost {
     /// the device keeps its loss callback, which keeps a clone of this, and
     /// the recorder keeps the device.
     fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
-    /// That recorder writes the GPU pass markers (`AURORA_GPU_MARKERS=1`).
+    /// That recorder writes the GPU pass markers (gpu_diagnostics).
     markers: bool,
 }
 
@@ -635,17 +635,21 @@ pub fn submit_tracked(
 /// submit whole, for a single object that the card had no room for, and what
 /// the scene counts as sent is never sent again. The meshes that came with
 /// such a frame were drawn from whatever lay at their place before (#7157).
+/// Return whether the draw itself was rejected. An earlier upload failure
+/// alone does not invalidate the acceleration structures the GPU built.
 pub(crate) fn submit_frame(
     lost: &DeviceLost,
     queue: &wgpu::Queue,
     frame: u64,
     [mut begin, uploads]: [Option<wgpu::CommandBuffer>; 2],
     drawn: impl IntoIterator<Item = wgpu::CommandBuffer>,
-) -> wgpu::SubmissionIndex {
+) -> (wgpu::SubmissionIndex, bool) {
     if uploads.is_some() {
         submit_tracked(lost, queue, frame, begin.take().into_iter().chain(uploads));
     }
-    submit_tracked(lost, queue, frame, begin.into_iter().chain(drawn))
+    let before = gpu_errors();
+    let index = submit_tracked(lost, queue, frame, begin.into_iter().chain(drawn));
+    (index, gpu_errors() != before)
 }
 
 /// [`submit_tracked`]'s record around `submit`, its `queue.submit`.
@@ -838,17 +842,18 @@ fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Dura
     )
 }
 
-/// The renderers made so far in the run, for `AURORA_DEMO_GPU_LOST`'s list,
-/// and whether the demo's hang was given to one already.
+/// The renderers made so far in the run, for the lists of
+/// `AURORA_DEMO_GPU_LOST` and `AURORA_DEMO_GPU_HANG`.
 pub(crate) static DEMO_RENDERERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(crate) static DEMO_HANG_TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// `AURORA_DEMO_GPU_HANG=<frame>`: a real GPU hang, for the recovery's test
-/// on a real driver reset. One compute dispatch whose loop runs about 12 s
-/// on a recent card: the driver's watchdog resets the GPU first (a Windows
-/// TDR after 2 s, amdgpu's lockup timeout on Linux), as in the crash
-/// reports; the loop ends by itself where no watchdog does. Other programs
-/// using the GPU may lose their work in flight with it.
+/// `AURORA_DEMO_GPU_HANG=<frame>,<frame>…`: a real GPU hang, for the
+/// recovery's test on a real driver reset; one for each renderer of the run,
+/// as `AURORA_DEMO_GPU_LOST`'s list ([`demo_frame_of`]). One compute
+/// dispatch whose loop runs about 12 s on a recent card: the driver's
+/// watchdog resets the GPU first (a Windows TDR after 2 s, amdgpu's lockup
+/// timeout on Linux), as in the crash reports; the loop ends by itself where
+/// no watchdog does. Other programs using the GPU may lose their work in
+/// flight with it.
 pub(crate) fn demo_hang(device: &wgpu::Device, queue: &wgpu::Queue) {
     const SHADER: &str = "
         @group(0) @binding(0) var<storage, read_write> out: array<f32>;
@@ -1692,10 +1697,18 @@ mod tests {
         let drawn = copy(&gone, &target);
         gone.destroy();
         let (lost, errors) = (DeviceLost::default(), gpu_errors());
-        submit_frame(&lost, &queue, 1, [None, Some(uploads)], [drawn]);
+        let (_, rejected) = submit_frame(&lost, &queue, 1, [None, Some(uploads)], [drawn]);
+        assert!(rejected);
         assert!(gpu_errors() > errors, "the frame was not rejected");
         let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        submit_frame(&lost, &queue, 2, [None, None], [copy(&scene, &read)]);
+        // Conversely, a refused upload does not imply a refused draw.
+        let bad = buffer(wgpu::BufferUsages::COPY_SRC);
+        let upload = copy(&bad, &target);
+        bad.destroy();
+        let before = gpu_errors();
+        let (_, rejected) = submit_frame(&lost, &queue, 2, [None, Some(upload)], [copy(&scene, &read)]);
+        assert!(gpu_errors() > before);
+        assert!(!rejected);
         read.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         assert_eq!(read.get_mapped_range(..).expect("mapped")[..], [7; 16]);

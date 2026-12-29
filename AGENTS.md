@@ -302,7 +302,7 @@ choose the best implementation for Aurora.
     only with your human's decision, a comment included.
 - **The website lists the same people.** A new author, project, library,
   asset or licence in [NOTICE.md](NOTICE.md) also goes on the Attributions
-  page of aurora-viewer.org (repository Aurora-Viewer/Aurora-Viewer-Website),
+  page of auroraviewer.com (repository Aurora-Viewer/Aurora-Viewer-Website),
   in its own PR there, once the viewer's PR is merged. Tell your human if you
   cannot open it.
 - **Credit the authors of what you port, in the same PR.** Open the header
@@ -529,12 +529,12 @@ cargo run -p aurora-viewer -- --title "Test avatar-gaze"
   `AURORA_CAPTURE_EXIT=1`, `AURORA_CAPTURE_FRAMES=620` (after the loading
   fade). Look at your screenshots: they are your visual check.
 - The full list of `AURORA_*` variables is in
-  [docs/TESTING.md](docs/TESTING.md); the command-line arguments are in the
-  [README](README.md#command-line). **If you add, change or remove a variable
+  [docs/TESTING.md](docs/TESTING.md); the command-line arguments are in
+  [docs/COMMAND_LINE.md](docs/COMMAND_LINE.md). **If you add, change or remove a variable
   or an argument, update the file concerned in the same PR.** For a
   variable: one short line in the table of its topic, and the details (modes,
   images, what to look for) in the "Details" paragraph below, never in the
-  table nor in the README.
+  table.
 - The asset files of the disk cache (`cache/store`) are only read and
   written through `crate::cache` (`read`, `read_touch`, `reader`,
   `write`): never with an outside tool or `std::fs`. A scenario that takes
@@ -637,6 +637,11 @@ Before each significant commit, and always before the PR:
 - The wiki is generated from the guides (`scripts/build-wiki.ps1`, run by
   the Wiki workflow): never edit it, and when you add a guide to `docs/`, add
   it to the page table of that script in the same PR.
+- **The README stays one short page**: a banner, badges, buttons, pictures and
+  the legal links. What the viewer does is listed in
+  [docs/FEATURES.md](docs/FEATURES.md), and how to use it is in the guides of
+  `docs/` ([docs/WIKI_HOME.md](docs/WIKI_HOME.md) lists them): a new feature
+  goes there, in the same PR, not in the README.
 - One module = one responsibility. Keep the tree described in
   [ARCHITECTURE.md](ARCHITECTURE.md); if you add a module or a folder, update
   ARCHITECTURE.md.
@@ -652,6 +657,35 @@ Before each significant commit, and always before the PR:
   verifies it: a test (`ui/frame_output_guard.rs`) fails on a frame whose
   output is dropped. A call that is right for a reason the test cannot see
   is declared with the comment `// frame-guard: the reason`.
+- **A test passes in every system language.** The tests run in the language
+  of the PC. The CI is in English, and only the merge queue runs the viewer's
+  tests in French too: a text, a number or a width that holds in English only
+  is green on a PC in English, then red in the queue (#3861, #3902, #5106,
+  #6591, #7361). So a test expects what the interface shows through the code
+  that writes it:
+  - a text: `tr!` with its key, never the English words (`"online"`);
+  - a number: `aurora_i18n::number_text("2.0")`, `number` or `integer`,
+    never `"2.0 m"`, which French writes "2,0 m";
+  - a width, a line break or what fits in a row, which follow the length of
+    the words: each language in turn with `aurora_i18n::select`, in a test
+    process of its own, since the language is shared by every test of a run
+    (`ui/scripts.rs`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`).
+
+  A test that names its language, as those of the catalogues do
+  (`text_in("en", …)`, `format_in`), keeps its words written by hand: they
+  are what it checks.
+
+  No check sees it for Japanese, nor for French before the queue: read your
+  new tests again for this before the PR, and those of a PR you review.
+  `AURORA_SYSTEM_LANGUAGE=fr` runs the tests in French on any PC
+  ([docs/TESTING.md](docs/TESTING.md)).
+- **A test that needs a desktop goes in a module named `desktop_tests`**,
+  outside `ui::`: one that shows a real window, or reads which window is in
+  front or active. The team's Windows runner is a service, where Windows
+  shows no window: the queue's French pass, which may run there, leaves
+  these modules out, and its "rest" part runs them on GitHub's runner. They
+  hold no text. Never make such a test end early where there is no desktop:
+  it would count as passed.
 - **A helper generic over a closure is a thin shell.** Every closure is a
   type of its own, and the compiler copies a generic function, with the
   generic code it calls, once per closure it is given: in December 2026,
@@ -954,6 +988,10 @@ change to the interface:
 
    A PR with no effect on the viewer (documentation, CI, scripts) skips this
    step: simply tell the human what is going to change.
+
+   The PR's description says what the human tried, or why there was nothing
+   to try (section 9, "Tests"): a PR that says neither is not reviewed,
+   whoever wrote it. Never write that a test took place when it did not.
 6. **Warn if something is left**: if a part is not finished, tell the human
    and ask whether they want a PR now or prefer to wait.
 7. **Open the PR** (section 9) — one PR per finished and validated task,
@@ -1046,8 +1084,10 @@ in English and must be **readable by a human in two minutes**:
   applicable.` for a change a tester can't see: docs, CI, scripts, a
   refactor). Aurora Hub shows these steps to the QA on its Test bench.
 - **Screenshots**: demo mode images (section 12).
-- **Tests**: `check.ps1`, demo scenarios, human validation (date and what
-  was tested).
+- **Tests**: `check.ps1`, demo scenarios, and the `Validated by the human`
+  line, ticked: the date, demo mode or the grid, what was tried and seen.
+  `not applicable` for a PR with no effect on the viewer; `needs hardware I
+  do not have: <which>` when only that hardware can test it.
 - **Limits and follow-up**: what is not done, the AV issue of the task and
   the AV issues added for what is left.
 
@@ -1063,7 +1103,14 @@ closes or refers to an issue, or one of its steps has no `Expect:` line
 result:` count, and `Not applicable.` is enough for a change a tester can't
 see; a PR opened before 2026-12-09, UTC, is not asked for it), it posts a
 comment opening with `## Changes requested` and the `needs-description`
-label; both go away once the description is edited. Check your draft before
+label; both go away once the description is edited.
+
+Once the description is complete, the same workflow reads the `Validated by
+the human` line. When it does not say that a person tried the change in a
+viewer (box left empty, "pending", no date, nothing about what was tried), it
+posts a second kind of `## Changes requested` comment and the
+`needs-viewer-test` label, which go away in the same way. PRs opened before
+2026-12-30, UTC, are not asked for it. Check your draft for both before
 `gh pr create`:
 
 ```powershell
@@ -1097,6 +1144,13 @@ Labels (created by `scripts/setup-labels.ps1`):
   completes the description first. An outside contributor's PR that still
   carries it 3 days after the workflow's comment is closed by the
   workflow's daily sweep; the team's PRs never are.
+- **`needs-viewer-test`**, set and removed by the same workflow (above),
+  never by hand. Do not review a PR that carries it: its author tries the
+  change first. An outside contributor's PR that still carries it 7 days
+  after the workflow's comment is closed by the daily sweep, and can be
+  reopened once tried; the team's PRs never are. A draft or a PR on hold is
+  not asked, and its 7 days start again afterwards. When someone else tried
+  it (a volunteer, a maintainer), the line says who.
 - **`waiting-for-slot`**, set and removed by the Review slots workflow:
   an outside contributor has at most 10 PRs in review, the others carry
   this label and come back on their own, oldest first, when a slot frees
@@ -1174,8 +1228,8 @@ Before telling the human, review your own PR as a demanding reviewer would:
    and Alchemy, the one followed named; visible differences are justified.
 5. **Secrets and personal data**: `git diff origin/main...HEAD` contains no
    secret, capability URL, credential or personal path.
-6. **Quality**: readable code, no dead code, README / ARCHITECTURE / the AV issue
-   up to date.
+6. **Quality**: readable code, no dead code, the guides of `docs/`
+   (FEATURES.md for a new feature) / ARCHITECTURE / the AV issue up to date.
 
 **CodeRabbit** reviews every PR that is not a draft (`.coderabbit.yaml`):
 a summary comment, and one review thread per finding. It is a first reader,
@@ -1278,9 +1332,11 @@ Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
 in `.scratch/`, never committed: the review lives in the PR comment, not in
 the repository. **Someone else's PR** is reviewed only once its description
-is complete (no `needs-description` label) and its PR CI is green: an
-outside contributor's CI waits for a maintainer's "Approve and run", so ask
-your human to approve it, and do not read the code before. When you ask the
+is complete and says that a person tried it in a viewer, or why it needs no
+test (no `needs-description` nor `needs-viewer-test` label), and its PR CI is
+green: an outside contributor's CI waits for a maintainer's "Approve and
+run", so ask your human to approve it, and do not read the code before. When
+you ask the
 author of someone else's PR for changes,
 open that comment with `## Changes requested`: the PR tracking of
 `aurora-tools.cmd` lists the PR as waiting on its author until a new
@@ -1305,7 +1361,7 @@ outside contributor's own review doesn't move their PR there):
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
 | Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers, and names the contributors of the tagged or commit-credited changes it follows; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
-| Docs (README, ARCHITECTURE, AV issue) | ✅ |
+| Docs (guides of `docs/`, ARCHITECTURE, AV issue) | ✅ |
 
 ### Findings
 - Fixed: …
@@ -1542,15 +1598,17 @@ token: if it says so, give your human `gh auth refresh -s project`, to run
 once in their terminal (it opens GitHub to grant the right; never ask for a
 token). Run it alone, with no `cd` or `;`, like the `gh issue` commands.
 
-**The `Triage` Status** is the QA's sorting list. Two built-in workflows
+**The `Triage` Status** is the QA's sorting list. Three built-in workflows
 of the board fill it: "Auto-add to project" adds every new issue of the
-repository, and "Item added to project" sets its Status to `Triage`. The
-QA (and the project manager) sort it: type, areas and Priority, then
-`Todo`, or a reasoned close (duplicate, out of scope). There is no
-`triage` label.
+repository, "Item added to project" sets its Status to `Triage`, and "Item
+reopened" puts a reopened issue back in it. The QA (and the project
+manager) sort it: type, areas and Priority, then `Todo`, or a reasoned
+close (duplicate, out of scope). There is no `triage` label.
 
 - **Never move an issue out of `Triage` on your own**, and never set a
-  Priority to get it out: the list is the QA's.
+  Priority to get it out: the list is the QA's. The one exception is an
+  issue you have just reopened yourself: give it the Status its reply calls
+  for (`Waiting for user response` when you ask something back).
 - An issue in `Triage` can still be read, typed, labelled and answered
   (the rules above). Do not propose it as the next work; when your human
   asks you to work on it directly, take it as usual (`In progress`).
@@ -1641,6 +1699,16 @@ both are done:
   the "Claude permissions" choice of `aurora-tools.cmd`, which allows it
   once and for all. Run it alone, with no `cd` or `;`.
 
+- **Before you close anything**, an issue or someone's pull request, read
+  more than the item itself:
+  - all its comments, and the last ones of the issues and pull requests it
+    is linked to: an author may say there that they are still on it. Someone
+    else's draft is closed as stopped only with your human's agreement;
+  - before you answer "not a bug", what the reference viewer of that part
+    does (section 2), in its code: a report in a few words can describe a
+    real difference.
+
+  An item closed by mistake is reopened, with a comment that says so.
 - **Resolved**: close only when the solution covers the whole issue, has
   been verified (human validation if needed, or its fix released: next
   point) and, if it requires a change to
@@ -1677,12 +1745,32 @@ both are done:
   hypothesis is not enough to close it. If new evidence
   invalidates the resolution, reopen it (`gh issue reopen`), explain why and
   resume the triage.
+- **A reply on a closed issue**: the Issue reopen workflow reopens an issue
+  closed `not planned` when its reporter comments, once per issue
+  ([HUMANS.md](HUMANS.md), "Issue reopen"). The rest is yours to read and to
+  reopen when the reply calls for it: an issue closed `completed`, one closed
+  a second time, a comment from someone else. The board puts the reopened
+  issue back in `Triage` (above).
 - **No reply for a week**: when the last comment is the team's question or
   request to the reporter and nobody answered for more than 7 days, close
   the issue with `--reason "not planned"`. The comment says that we asked
   and did not hear back, and that a reply on the issue reopens it. Not when
   the last comment is from another user the team has not answered, nor
   when an open PR names the issue.
+- **Too old to tell**: a bug report last seen two releases or more before
+  the current one (0.9.13 or older once 0.9.15 is out), which nobody has
+  confirmed since, can be closed with `--reason "not planned"`, once your
+  human has agreed to the list.
+  - The comment thanks the reporter, says sorry if nobody had answered,
+    names what changed since in that part of the viewer, and says that a
+    reply reopens the issue if it still happens on the current version.
+  - **Ask instead of closing** when it was seen on a later version, or when
+    the report is good enough to be checked again (pictures side by side, a
+    measurement, a precise case): a question on the current version, Status
+    `Waiting for user response`, and the issue stays open.
+  - Not when an open PR names the issue, when its cause is known and not
+    fixed, for an epic, nor for a request (Feature, Task). Crash reports
+    have their own rule, next.
 - **Old crash reports** (sent from the crash window, the
   `<!-- aurora-crash v1 -->` marker): a report from a version older than
   0.9.4 lacks the details that tell its cause apart (the settings that were

@@ -27,8 +27,8 @@ use super::super::{
 use super::{Env, card, display_name, paint_icon, semibold};
 use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
-use crate::ui::widgets::ActionKind;
-use crate::ui::{menu, widgets};
+use crate::ui::menu;
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use crate::world::World;
 use crate::world::profiles;
 use crate::world::worldmap::WorldMap;
@@ -359,6 +359,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
     {
         items.push((Uuid::nil(), e.name.clone()));
     }
+    w.keep_listed_pick(&items);
     if items.is_empty() {
         let name = display_name(world, w.scope, &w.id);
         let count = aurora_i18n::tr!("ui-profile-aurora-picks-count", count = 0, limit = limit as i64);
@@ -387,9 +388,6 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
             start_new_pick(w, world);
         }
         return;
-    }
-    if w.pick_sel.is_none_or(|s| !items.iter().any(|(id, _)| *id == s)) {
-        w.pick_sel = items.first().map(|(id, _)| *id);
     }
     let sel = w.pick_sel.unwrap_or_default();
     // every pick's details, as Firestorm's panel of each pick asks them
@@ -1437,9 +1435,9 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                 egui::ComboBox::from_id_salt(("classified-category", window))
                     .width(ui.available_width())
                     .selected_text(current)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (id, name) in &categories {
-                            ui.selectable_value(&mut category, *id, name);
+                            widgets::choice_value(ui, &mut category, *id, name);
                         }
                     });
             });

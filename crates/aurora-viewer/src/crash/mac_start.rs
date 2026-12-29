@@ -62,6 +62,7 @@ fn held(after: Duration, tick: Duration, shown: impl Fn() -> bool) -> bool {
 /// The main thread's calls, read by `tool` through `file`. The tool is
 /// ended after `wait`: it may itself wait for what holds the viewer.
 fn sample(tool: &Path, file: &Path, wait: Duration) -> Result<String, String> {
+    // child-guard: macOS only
     let mut child = Command::new(tool)
         .arg(std::process::id().to_string())
         .args(["1", "-file"])

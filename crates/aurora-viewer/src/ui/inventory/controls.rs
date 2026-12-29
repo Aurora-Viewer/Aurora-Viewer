@@ -12,16 +12,11 @@
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
-use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
+use crate::ui::widgets::{self, ChoiceList as _, Floater, flat_button, switch, underlined_button};
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
-    ui.horizontal(|ui| {
-        let changed = switch(ui, p, value).changed();
-        ui.label(RichText::new(label).color(p.ink));
-        changed
-    })
-    .inner
+    widgets::switch_labeled(ui, p, value, RichText::new(label).color(p.ink)).changed()
 }
 
 /// A type filter's switch: the type's symbol before its name, as its items
@@ -81,6 +76,17 @@ pub(super) fn preferences_for_tab(ui: &mut egui::Ui, p: &Palette, prefs: &mut In
     changed |= check(ui, p, aurora_i18n::tr!("inventory-hover-tooltips"), &mut prefs.show_hover_tooltips);
     changed |= check(ui, p, aurora_i18n::tr!("inventory-hover-pictures"), &mut prefs.thumbnail_tooltips);
     changed |= check(ui, p, aurora_i18n::tr!("inventory-folder-colors"), &mut prefs.folder_colors_enabled);
+    if prefs.folder_colors_enabled {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            changed |= check(
+                ui,
+                p,
+                aurora_i18n::tr!("inventory-folder-colors-inherit"),
+                &mut prefs.folder_colors_inherit,
+            );
+        });
+    }
     changed |= check(ui, p, aurora_i18n::tr!("ui-inventory-controls-recent-tab"), &mut prefs.show_recent);
     if prefs.show_recent {
         ui.horizontal(|ui| {
@@ -153,13 +159,15 @@ pub fn recent_period(ui: &mut egui::Ui, hours: &mut u32) -> bool {
         } else {
             aurora_i18n::tr!("ui-inventory-recent-set-period")
         })
-        .show_ui(ui, |ui| {
-            changed |= ui
-                .selectable_value(&mut since_logout, true, aurora_i18n::tr!("ui-inventory-controls-since-last-logout"))
-                .changed();
-            changed |= ui
-                .selectable_value(&mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period"))
-                .changed();
+        .show_choices(ui, |ui| {
+            changed |= widgets::choice_value(
+                ui,
+                &mut since_logout,
+                true,
+                aurora_i18n::tr!("ui-inventory-controls-since-last-logout"),
+            )
+            .changed();
+            changed |= widgets::choice_value(ui, &mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period")).changed();
         });
     if since_logout {
         *hours = 0;
@@ -326,9 +334,9 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
                 .width(100.0)
                 .truncate()
                 .selected_text(current.unwrap_or_else(|| aurora_i18n::tr!("inventory-smart-section").to_owned()))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for s in &saved {
-                        if ui.selectable_label(Some(s.id) == st.active_smart, &s.name).clicked() {
+                        if widgets::choice_label(ui, Some(s.id) == st.active_smart, &s.name).clicked() {
                             open = Some((s.id, s.query.clone()));
                         }
                     }

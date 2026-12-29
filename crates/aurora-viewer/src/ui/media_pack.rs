@@ -20,7 +20,8 @@ pub fn card(ctx: &egui::Context, p: &Palette, icons: &Icons) -> Option<bool> {
     let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 480.0);
     let mut answer = None;
     aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(egui::Id::unique(ID)).layer());
-    let response = widgets::Modal::new(egui::Id::unique(ID)).transparent_backdrop().show(ctx, |ui| {
+    let modal = widgets::Modal::new(egui::Id::unique(ID)).transparent_backdrop().unasked();
+    let response = modal.show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 9.0);
         ui.horizontal(|ui| {

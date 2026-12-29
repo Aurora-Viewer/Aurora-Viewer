@@ -91,7 +91,13 @@ impl App {
             }
         }
         let now = Instant::now();
-        let selected = self.build.pointing_target(&self.world, now);
+        // (none in the photo mode: our avatar keeps its pose there, here and
+        // for the others; no arm, no look, no beam)
+        let selected = if self.photo_full_frame() {
+            None
+        } else {
+            self.build.pointing_target(&self.world, now)
+        };
         let previous = self.world.point_at.own.target;
         if let Some(t) = selected {
             self.set_look_at(lookat::SELECT, t.object, t.offset);
