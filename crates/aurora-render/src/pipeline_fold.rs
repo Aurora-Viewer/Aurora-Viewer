@@ -52,6 +52,7 @@
 use super::pipeline_batch::{self, Resolve as _};
 use super::{PipeDesc, SidedPipelines};
 use crate::device_lost::DeviceLost;
+use crate::packet::AvatarMarks;
 use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -81,7 +82,7 @@ pub(super) fn overridable(src: &str) -> String {
 /// Whether `src` (a scene module's) declares the fold constants: a pipeline
 /// given a constant its module lacks is refused.
 pub(super) fn foldable(src: &str) -> bool {
-    src.contains(SWITCH) && src.contains("override FOLD_AVATAR_DRY: bool")
+    src.contains(SWITCH) && src.contains("override FOLD_AVATAR_NO_WATER: bool")
 }
 
 /// `AURORA_PIPELINE_FOLD`.
@@ -206,13 +207,44 @@ impl More {
     }
 }
 
+/// `AURORA_WEATHER_APART`: whether the faces that show water or snow on an
+/// avatar are drawn apart from the rest (gpu_cull.rs `BIN_WEATHER`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Apart {
+    /// `off`: a mark on one avatar and the whole scene is drawn with the
+    /// code for it.
+    No,
+    Yes,
+    /// `all`: every face is drawn as if it showed some.
+    All,
+}
+
+impl Apart {
+    /// For a frame drawn at `now`; `alt`: off, then on, as [`Mode`]'s.
+    fn parse(value: Option<&str>, now: SystemTime) -> Self {
+        match value.map(str::trim) {
+            Some("off") => Self::No,
+            Some("all") => Self::All,
+            Some("alt") if even_five(now) => Self::No,
+            _ => Self::Yes,
+        }
+    }
+
+    pub(super) fn from_env() -> Self {
+        static APART: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let value = APART.get_or_init(|| std::env::var("AURORA_WEATHER_APART").ok());
+        Self::parse(value.as_deref(), SystemTime::now())
+    }
+}
+
 /// The words of a frame's uniforms that hold its switches (`FrameUniforms`,
 /// `Frame` in common.wgsl).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Words {
     pub blend: Blend,
     /// Also part of the frame: no effect marked in its joint palettes.
-    pub dry_avatars: bool,
+    /// What the avatars drawn with the set may show.
+    pub avatars: AvatarMarks,
     pub light_mode_w: u32,
     pub sky_ll: [f32; 4],
     pub contact: [f32; 4],
@@ -355,7 +387,7 @@ fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct Switches {
     blend: Blend,
-    dry_avatars: bool,
+    avatars: AvatarMarks,
     light_mode_w: u32,
     /// The bits of [`FLOATS`]' values.
     floats: [u32; FLOATS.len()],
@@ -407,7 +439,7 @@ impl Switches {
         }
         Some(Self {
             blend: words.blend,
-            dry_avatars: words.dry_avatars,
+            avatars: words.avatars,
             light_mode_w: words.light_mode_w,
             floats,
             more,
@@ -429,7 +461,7 @@ impl Switches {
             // Neither the transparent passes nor the avatars' weather
             // affects the water surface.
             blend: Blend::default(),
-            dry_avatars: false,
+            avatars: AvatarMarks::BOTH,
             water: Some(water),
             ..self
         }
@@ -438,7 +470,8 @@ impl Switches {
     /// The pipeline constants of a fragment stage folded for these.
     pub(super) fn constants(&self) -> Vec<(&'static str, f64)> {
         let mut constants = vec![("FOLD_FRAME", 1.0), ("FOLD_LIGHT_MODE_W", f64::from(self.light_mode_w))];
-        constants.push(("FOLD_AVATAR_DRY", f64::from(u8::from(self.dry_avatars))));
+        constants.push(("FOLD_AVATAR_NO_WATER", f64::from(u8::from(!self.avatars.water))));
+        constants.push(("FOLD_AVATAR_NO_SNOW", f64::from(u8::from(!self.avatars.snow))));
         constants.extend(
             FLOATS
                 .iter()
@@ -560,6 +593,7 @@ impl Recorder {
             water_sources: whole.then(|| Arc::from(water)),
             read,
             fold: Fold::default(),
+            weather: Fold::default(),
             water: Fold::default(),
             above: false,
             mode: Mode::from_env(),
@@ -596,6 +630,28 @@ pub(super) enum Blended {
     Stochastic(u32, SidedPipelines),
 }
 
+impl Blended {
+    fn new(made: &mut impl Iterator<Item = wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+        Some(match blend {
+            Blend::Exact => Self::Exact([made.next()?, made.next()?]),
+            Blend::Sorted => Self::Sorted {
+                colour: [made.next()?, made.next()?],
+                solid: [made.next()?, made.next()?],
+                fringe: [made.next()?, made.next()?],
+            },
+            Blend::Stochastic(samples) => Self::Stochastic(samples, [made.next()?, made.next()?]),
+        })
+    }
+
+    /// The sorted order's colour pass.
+    pub fn colour(&self) -> Option<&SidedPipelines> {
+        match self {
+            Self::Sorted { colour, .. } => Some(colour),
+            _ => None,
+        }
+    }
+}
+
 impl Set {
     fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
         let mut made = made.into_iter();
@@ -609,15 +665,30 @@ impl Set {
             mask_2s: made.next()?,
             once: made.next()?,
             once_planes: made.next()?,
-            blend: match blend {
-                Blend::Exact => Blended::Exact([made.next()?, made.next()?]),
-                Blend::Sorted => Blended::Sorted {
-                    colour: [made.next()?, made.next()?],
-                    solid: [made.next()?, made.next()?],
-                    fringe: [made.next()?, made.next()?],
-                },
-                Blend::Stochastic(samples) => Blended::Stochastic(samples, [made.next()?, made.next()?]),
-            },
+            blend: Blended::new(&mut made, blend)?,
+        };
+        made.next().is_none().then_some(set)
+    }
+}
+
+/// What draws the faces that show water or snow on an avatar, apart from
+/// the rest of a scene drawn with a set that knows neither.
+pub(super) struct WeatherSet {
+    /// In the order of the main bins (gpu_cull.rs `MAIN_BINS`).
+    pub solid: [wgpu::RenderPipeline; 4],
+    pub blend: Blended,
+}
+
+impl WeatherSet {
+    fn takes(i: usize, blend: Blend) -> bool {
+        i >= Slot::Opaque as usize && i != Slot::Once as usize && i != Slot::OncePlanes as usize && blend.includes(i)
+    }
+
+    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+        let mut made = made.into_iter();
+        let set = Self {
+            solid: [made.next()?, made.next()?, made.next()?, made.next()?],
+            blend: Blended::new(&mut made, blend)?,
         };
         made.next().is_none().then_some(set)
     }
@@ -826,14 +897,15 @@ impl Break {
 /// error: Metal's compiler failing is an internal one,
 /// `gpu_alloc::scoped_error`).
 /// `read`: the scene's module, to make the set's fragment module from.
-/// `broken`: which of them is made to be refused ([`Break`]).
+/// `broken`: which of them is made to be refused ([`Break`]); `takes`:
+/// `Job::takes`.
 fn compile(
     device: &wgpu::Device,
     what: &str,
     sources: &[Source],
     read: Option<&naga::Module>,
     switches: Switches,
-    broken: Option<usize>,
+    (broken, takes): (Option<usize>, fn(usize, Blend) -> bool),
 ) -> Option<Vec<wgpu::RenderPipeline>> {
     let constants = switches.constants();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
@@ -846,7 +918,7 @@ fn compile(
         let slots: Vec<pipeline_batch::Slot> = sources
             .iter()
             .enumerate()
-            .filter(|(i, _)| switches.water.is_some() || switches.blend.includes(*i))
+            .filter(|(i, _)| takes(*i, switches.blend))
             .map(|(i, s)| {
                 let changed;
                 let desc = if broken == Some(i) {
@@ -966,9 +1038,9 @@ impl<P> Fold<P> {
                 }
                 // (how long it took: pipeline_batch's line before this one)
                 log::info!(
-                    "pipeline fold: a set made for the frame's switches ({} kept), dry avatars: {}, blend: {:?}",
+                    "pipeline fold: a set made for the frame's switches ({} kept), avatars: {:?}, blend: {:?}",
                     self.made.len(),
-                    switches.dry_avatars,
+                    switches.avatars,
                     switches.water.is_none().then_some(switches.blend)
                 );
                 self.pending = None;
@@ -999,6 +1071,8 @@ pub(super) struct Folder {
     /// The scene's module read, for the sets' own fragment modules.
     read: Option<Arc<naga::Module>>,
     fold: Fold<Set>,
+    /// The faces with water or snow on them, where they are drawn apart.
+    weather: Fold<WeatherSet>,
     water: Fold<WaterSet>,
     /// The last frame's [`WaterSwitches::above`].
     above: bool,
@@ -1049,8 +1123,10 @@ impl Folder {
         // Off/alt retain every other folded switch for an A/B measurement.
         static DRY: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
         let mode = DRY.get_or_init(|| Mode::parse(std::env::var("AURORA_PIPELINE_FOLD_DRY").ok().as_deref()));
-        if let Some(s) = &mut now {
-            s.dry_avatars &= mode.folds(clock);
+        if let Some(s) = &mut now
+            && !mode.folds(clock)
+        {
+            s.avatars = AvatarMarks::BOTH;
         }
         if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
             return self.fold.frame_idle(now);
@@ -1061,6 +1137,7 @@ impl Folder {
                 what: "scene",
                 sources,
                 broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
+                takes: |i, blend| blend.includes(i),
             };
             let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
                 Set::new(made, switches.blend)
@@ -1069,6 +1146,48 @@ impl Folder {
             workers.push(worker);
             Some(done)
         })
+    }
+
+    /// The set that draws the faces with water or snow on them, `words` with
+    /// the scene's marks: as [`Self::frame`], after it in a frame. None for a
+    /// frame that draws none apart.
+    pub(super) fn frame_weather(
+        &mut self,
+        device: &wgpu::Device,
+        lost: &DeviceLost,
+        workers: &mut Vec<JoinHandle<()>>,
+        words: Option<&Words>,
+        settled: bool,
+    ) -> Option<Arc<WeatherSet>> {
+        if SCENE_REFUSED.load(Ordering::Relaxed) {
+            self.weather.refuse();
+            return None;
+        }
+        let sources = self.sources.as_ref()?;
+        let now = words.and_then(|w| self.switches(w, SystemTime::now()));
+        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
+            return self.weather.frame_idle(now);
+        }
+        let read = &self.read;
+        let drawn = self.weather.frame(now, |switches| {
+            let job = Job {
+                what: "avatars' weather",
+                sources,
+                broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
+                takes: WeatherSet::takes,
+            };
+            let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
+                WeatherSet::new(made, switches.blend)
+            })?;
+            workers.retain(|w| !w.is_finished());
+            workers.push(worker);
+            Some(done)
+        });
+        if self.weather.refused {
+            refuse_scene_for_session("a set's worker failed");
+            return None;
+        }
+        drawn
     }
 
     /// The set the water of the frame of `words` is drawn with, as
@@ -1119,6 +1238,7 @@ impl Folder {
                 what: "water",
                 sources,
                 broken: Break::from_env().water().then_some(0),
+                takes: |_, _| true,
             };
             let (done, worker) = start(device, lost, job, read.clone(), switches, WaterSet::new)?;
             workers.retain(|w| !w.is_finished());
@@ -1146,6 +1266,8 @@ struct Job<'a> {
     sources: &'a Arc<[Source]>,
     /// The source made to be refused ([`Break`]).
     broken: Option<usize>,
+    /// Which of the sources the set is made of, for its `Blend`.
+    takes: fn(usize, Blend) -> bool,
 }
 
 /// Starts the compiling of the set of `switches` on a thread of its own,
@@ -1160,7 +1282,7 @@ fn start<P: Send + 'static>(
     set: impl FnOnce(Vec<wgpu::RenderPipeline>) -> Option<P> + Send + 'static,
 ) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
     let (device, lost) = (device.clone(), lost.clone());
-    let (what, sources, broken) = (job.what, job.sources.clone(), job.broken);
+    let (what, sources, broken, takes) = (job.what, job.sources.clone(), job.broken, job.takes);
     // this renderer's cache, as `start_pipeline_build` takes it
     let cache = crate::pipeline_cache::capture(&device);
     start_worker(
@@ -1169,7 +1291,7 @@ fn start<P: Send + 'static>(
         move || lost.get(),
         move || {
             let _cache = crate::pipeline_cache::enter(&cache);
-            compile(&device, what, &sources, read.as_deref(), switches, broken).and_then(set)
+            compile(&device, what, &sources, read.as_deref(), switches, (broken, takes)).and_then(set)
         },
     )
 }
@@ -1244,7 +1366,7 @@ mod tests {
     fn words() -> Words {
         Words {
             blend: Blend::Exact,
-            dry_avatars: false,
+            avatars: AvatarMarks::BOTH,
             light_mode_w: 0x0903,
             sky_ll: [1.0, 0.8, 1.0, 0.0],
             contact: [1.0, 0.0, 1.0, 0.0],
@@ -1358,8 +1480,9 @@ mod tests {
         assert_eq!(value("FOLD_MISC_Y"), 1.0);
         assert_eq!(value("FOLD_SOFT_X"), 1.0);
         assert_eq!(value("FOLD_WATER_AIR_X"), 1.0);
-        assert_eq!(value("FOLD_AVATAR_DRY"), 0.0);
-        assert_eq!(constants.len(), 4 + FLOATS.len() + EXTRA.len() + WATER.len());
+        assert_eq!(value("FOLD_AVATAR_NO_WATER"), 0.0);
+        assert_eq!(value("FOLD_AVATAR_NO_SNOW"), 0.0);
+        assert_eq!(constants.len(), 5 + FLOATS.len() + EXTRA.len() + WATER.len());
         // the other switches: words whole, floats by their value
         assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
         assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
@@ -1549,9 +1672,46 @@ mod tests {
     }
 
     #[test]
+    fn the_faces_with_weather_are_drawn_apart_unless_told_not_to() {
+        let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let clocks = [at(0), at(5)];
+        for (value, wanted) in [
+            (None, [Apart::Yes; 2]),
+            (Some("something"), [Apart::Yes; 2]),
+            (Some("off"), [Apart::No; 2]),
+            (Some(" all "), [Apart::All; 2]),
+            (Some("alt"), [Apart::No, Apart::Yes]),
+        ] {
+            assert_eq!(clocks.map(|now| Apart::parse(value, now)), wanted, "{value:?}");
+        }
+    }
+
+    /// Their set: the main bins' pipelines, then the blended faces' of the
+    /// frame's method, in the order `WeatherSet::new` takes them.
+    #[test]
+    fn the_weather_set_takes_the_faces_pipelines_alone() {
+        let taken = |blend| (0..SLOTS).filter(|&i| WeatherSet::takes(i, blend)).collect::<Vec<_>>();
+        let slots = |blended: &[Slot]| {
+            let solid = [Slot::Opaque, Slot::Opaque2s, Slot::Mask, Slot::Mask2s];
+            solid.iter().chain(blended).map(|s| *s as usize).collect::<Vec<_>>()
+        };
+        assert_eq!(taken(Blend::Exact), slots(&[Slot::BlendOnce, Slot::BlendOnce2s]));
+        assert_eq!(taken(Blend::Stochastic(4)), slots(&[Slot::Colour, Slot::Colour2s]));
+        let sorted = [
+            Slot::Colour,
+            Slot::Colour2s,
+            Slot::Solid,
+            Slot::Solid2s,
+            Slot::Fringe,
+            Slot::Fringe2s,
+        ];
+        assert_eq!(taken(Blend::Sorted), slots(&sorted));
+    }
+
+    #[test]
     fn a_dry_set_never_draws_the_first_wet_frame() {
         let dry = of(&Words {
-            dry_avatars: true,
+            avatars: AvatarMarks::DRY,
             ..words()
         })
         .unwrap();
@@ -1568,19 +1728,20 @@ mod tests {
     }
 
     #[test]
-    fn dry_scene_fragments_leave_out_both_avatar_effects() {
+    fn a_set_holds_the_avatar_effects_its_scene_is_marked_with_alone() {
         use crate::shader_prune::{functions_of, prune, prune_given};
         let source = super::super::scene_shader_source(crate::blend_exact::EARLY_TEST, super::super::ShaderPaths::ALL);
         let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         prune(&mut generic);
-        for dry_avatars in [false, true] {
-            let constants = of(&Words { dry_avatars, ..words() }).unwrap().constants();
+        for (water, snow) in [(false, false), (true, false), (false, true), (true, true)] {
+            let avatars = AvatarMarks { water, snow };
+            let constants = of(&Words { avatars, ..words() }).unwrap().constants();
             let mut module = generic.clone();
             prune_given(&mut module, &constants);
             for entry in ["fs_opaque", "fs_mask_g", "fs_blend_once", "fs_blend"] {
                 let left = functions_of(&module, naga::ShaderStage::Fragment, entry, &constants);
-                for effect in ["avatar_snow_on", "avatar_wet_on"] {
-                    assert_eq!(left.iter().any(|f| f == effect), !dry_avatars, "{entry} {effect}");
+                for (effect, on) in [("avatar_snow_on", snow), ("avatar_wet_on", water)] {
+                    assert_eq!(left.iter().any(|f| f == effect), on, "{entry} {effect} {avatars:?}");
                 }
                 assert!(left.iter().any(|f| f == "eval_material_base"));
             }
