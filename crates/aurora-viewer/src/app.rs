@@ -5143,6 +5143,10 @@ impl App {
                 self.resource_material_saved(request, result);
                 return;
             }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_saved(request, result);
+                return;
+            }
             if self.env_editor.saving == Some(request) {
                 self.env_editor_saved(result);
                 return;
@@ -5189,6 +5193,10 @@ impl App {
         if let NetEvent::InventoryItemCopied { request, result } = ev {
             if self.texture_library.material_save_pending(request) {
                 self.resource_material_copied(request, result);
+                return;
+            }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_copied(request, result);
                 return;
             }
             self.wear_copied(request, result);
@@ -5756,6 +5764,9 @@ impl App {
                 if !self.demo {
                     self.world.inventory.trash_origins = crate::world::inventory::trash_origins::TrashOrigins::load(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
+                    );
+                    self.world.inventory.material_variants = crate::world::inventory::material_variants::MaterialVariants::load(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::material_variants::FILE),
                     );
                 }
                 // the environments saved for parcels, on the grid of the
@@ -13403,6 +13414,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.material_variants.poll();
         self.net_profile.events_left(self.net.events.len());
         // an unfinished host bake follows its avatar to another simulator even
         // when nothing rebuilds its faces (a rebake held back, an appearance
