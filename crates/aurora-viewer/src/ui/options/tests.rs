@@ -916,6 +916,40 @@ fn pbr_finds_the_material_switch_on_the_graphics_page() {
     assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
 }
 
+/// Quick Find was called Command Search in the betas of 0.9.16: its settings
+/// and its shortcut are found by both names, and only the new one is written.
+#[test]
+fn quick_find_is_still_found_by_its_former_name() {
+    use aurora_i18n::tr;
+    // the texts a search draws on a page
+    let searched_on = |page: Page, query: &str| -> Vec<String> {
+        let p = crate::theme::Theme::default().palette();
+        let (mut s, d) = (Settings::default(), Settings::default());
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        let texts = Frames::new().run(Vec::new(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+            run_page(&mut cx, page, None);
+        });
+        texts.into_iter().map(|t| t.source).collect()
+    };
+    let (name, former) = (tr!("command-search-title"), tr!("command-search-former-name"));
+    let opacity = tr!("ui-options-opacity-command-search-override");
+    let slider = format!("{opacity} › {name}");
+    for query in [cx::fold(former), cx::fold(name)] {
+        for (page, rows) in [
+            (Page::Shortcuts, [tr!("command-search-enable"), name]),
+            (Page::Appearance, [opacity, slider.as_str()]),
+        ] {
+            let texts = searched_on(page, &query);
+            for row in rows {
+                assert!(texts.iter().any(|t| t == row), "{query} finds {row}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|t| t.contains(former)), "{query}: {texts:?}");
+            assert!(counts(&mut Settings::default(), &query).hits(page) >= rows.len());
+        }
+    }
+}
+
 /// Power saving where no power state is reported (Windows and Linux without
 /// a launch variable): its rows are not on their page, so a search does not
 /// find them either, nor count them.
