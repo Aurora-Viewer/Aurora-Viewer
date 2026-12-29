@@ -239,39 +239,57 @@ impl History {
     /// queue drained and nothing failed.
     pub(super) fn finish_writes(&mut self, ctx: &Context, limit: Duration) -> bool {
         let started = Instant::now();
-        let mut drained = storage::flush(limit);
-        // A marker still in flight gets the rest of the budget to land;
-        // if it does and a clear was waiting on it, queue that clear and
-        // drain again within the same overall bound.
+        // Collect the marker first: its thread is independent of the
+        // writer lane, and collecting it now lets a waiting clear join
+        // the lane in time for the drain below. A publication failure
+        // queues the clear anyway (its worker-side note is then the
+        // last chance to publish); a timeout puts the marker back for
+        // one more check after the drain. Every wait shares the one
+        // overall `limit`.
+        let mut queued_clear: Option<(Scope, String)> = None;
         if let Some((scope, token, rx)) = self.marker_pending.take() {
-            // The marker thread runs independently of the writer lane, so
-            // it gets whatever is left of the exit budget — the whole
-            // wait stays within `limit` in total.
-            let remaining = limit.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                log::warn!("script history: clear marker still publishing at exit");
-            } else {
-                match rx.recv_timeout(remaining) {
-                    Ok(Ok(())) => {
-                        if std::mem::take(&mut self.clear_after_marker) {
-                            self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
-                            drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
-                        }
+            match rx.recv_timeout(limit.saturating_sub(started.elapsed())) {
+                Ok(Ok(())) => {
+                    if std::mem::take(&mut self.clear_after_marker) {
+                        queued_clear = Some((scope, token));
                     }
-                    Ok(Err(_)) => {
-                        // Publication failed, but the clear itself may
-                        // still land: queue it anyway and drain what is
-                        // left of the budget. (If it succeeds, no marker
-                        // is needed; if it fails, its worker-side note
-                        // is the last chance to publish one.)
-                        log::warn!("script history: could not publish the clear marker at exit");
-                        self.clear_failed_scope = Some(scope.clone());
-                        if std::mem::take(&mut self.clear_after_marker) {
-                            self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
-                            drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
-                        }
+                }
+                Ok(Err(_)) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    log::warn!("script history: could not publish the clear marker at exit");
+                    self.clear_failed_scope = Some(scope.clone());
+                    if std::mem::take(&mut self.clear_after_marker) {
+                        queued_clear = Some((scope, token));
                     }
-                    _ => log::warn!("script history: clear marker still publishing at exit"),
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    log::warn!("script history: clear marker still publishing at exit");
+                    self.marker_pending = Some((scope, token, rx));
+                }
+            }
+        }
+        if let Some((scope, token)) = queued_clear {
+            self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+        }
+        let mut drained = storage::flush(limit.saturating_sub(started.elapsed()));
+        if let Some((scope, token, rx)) = self.marker_pending.take() {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    if std::mem::take(&mut self.clear_after_marker) {
+                        self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+                        drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+                    }
+                }
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    log::warn!("script history: could not publish the clear marker at exit");
+                    self.clear_failed_scope = Some(scope.clone());
+                    if std::mem::take(&mut self.clear_after_marker) {
+                        self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+                        drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+                    }
+                }
+                _ => {
+                    log::warn!("script history: clear marker still publishing at exit");
+                    self.marker_pending = Some((scope, token, rx));
                 }
             }
         }
@@ -288,10 +306,10 @@ impl History {
                 false
             }
         });
-        // An unfinished clear needs no marker from here: one is queued
-        // ahead of every clear on the writer lane, and `clear_grid`
-        // re-notes it if it fails, so publication rides the lane's
-        // order instead of shutdown-thread I/O.
+        // An unfinished clear needs no marker from here: the marker
+        // thread published it ahead of the clear, and `clear_grid`
+        // re-notes it if it fails — publication never rides this
+        // shutdown thread's I/O.
         if failed > 0 {
             log::warn!("script history: {failed} queued write(s) failed at exit");
         }
