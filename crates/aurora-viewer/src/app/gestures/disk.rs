@@ -65,6 +65,10 @@ impl Disk {
                             let _ = done.send((item, asset, gesture));
                         }
                         Job::Write { path, asset, raw } => {
+                            // the first gesture kept on a grid with a store of its own
+                            if let Some(folder) = path.parent() {
+                                let _ = std::fs::create_dir_all(folder);
+                            }
                             if let Err(e) = crate::cache::write(&path, &raw) {
                                 log::debug!("gesture asset {asset} not kept: {e}");
                             }
@@ -120,11 +124,11 @@ mod tests {
     use super::*;
 
     /// #3683: a gesture downloaded once is read from the disk afterwards, by
-    /// a new session too; a missing or damaged file is a miss.
+    /// a new session too; a missing or damaged file is a miss. The store of
+    /// another grid starts without the gestures' folder.
     #[test]
     fn a_kept_gesture_is_read_back_and_a_damaged_one_is_a_miss() {
         let dir = std::env::temp_dir().join(format!("aurora-gesture-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("gesture")).expect("folder");
         let (item, kept, damaged, missing) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
         let gesture = Gesture {
             trigger: "/wave".into(),

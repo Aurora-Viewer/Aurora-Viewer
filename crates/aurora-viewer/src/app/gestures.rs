@@ -229,8 +229,12 @@ impl State {
         self.manager.active.remove(&item);
     }
 
+    fn waits_for(&self, item: Uuid, asset: Uuid) -> bool {
+        self.pending.get(&item).is_some_and(|load| load.asset == asset)
+    }
+
     fn take_load(&mut self, item: Uuid, asset: Uuid) -> Option<Load> {
-        if self.pending.get(&item).is_none_or(|p| p.asset != asset) {
+        if !self.waits_for(item, asset) {
             return None;
         }
         self.pending.remove(&item)
@@ -357,9 +361,13 @@ impl App {
     }
 
     /// The network's answer: kept on disk as it came, for the next sessions.
+    /// One that nothing waits for is not: it may be of the session before,
+    /// and the store is now that of another grid.
     pub(super) fn gesture_downloaded(&mut self, item: Uuid, asset: Uuid, raw: Vec<u8>, result: Result<Gesture, String>) {
         if result.is_ok() {
-            self.gesture_state.disk.write(self.scene.textures.cache_dir(), asset, raw);
+            if self.gesture_state.waits_for(item, asset) {
+                self.gesture_state.disk.write(self.scene.textures.cache_dir(), asset, raw);
+            }
         } else if self.gesture_state.failed_early(item, asset) {
             return;
         }
@@ -1565,6 +1573,8 @@ mod tests {
         assert!(!load.play);
         state.queue_load(item, old, true, false, None, false);
         state.queue_load(item, new, true, false, None, false);
+        assert!(!state.waits_for(item, old) && state.waits_for(item, new));
+        assert!(!State::default().waits_for(item, new), "nor does the next session");
         assert!(state.take_load(item, old).is_none());
         assert_eq!(state.take_load(item, new).expect("new load").asset, new);
     }
