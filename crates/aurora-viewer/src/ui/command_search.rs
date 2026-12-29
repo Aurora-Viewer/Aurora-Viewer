@@ -30,6 +30,10 @@ pub(crate) struct Sources<'a> {
 /// The palette's width, wider than a menu so that long paths stay readable.
 const WIDTH: f32 = 520.0;
 
+/// The rows a list of the palette shows at most, in a window with room for
+/// more; the rest scrolls.
+pub(crate) const MOST_ROWS: f32 = 16.0;
+
 pub(crate) fn popup_id() -> egui::Id {
     egui::Id::unique("command_search")
 }
@@ -85,14 +89,21 @@ fn ask_first(bar: &mut BarAction, action: &mut Option<Action>) {
 }
 
 /// The list of a sub-menu with a row per entry (places, presets): it scrolls
-/// where it is taller than most of the window. A search lists its entries in
-/// place, in the palette's own scroll area.
+/// where it is taller than [`MOST_ROWS`] rows or most of the window, and ends
+/// after a whole row. A search lists its entries in place, in the palette's
+/// own scroll area.
 fn scrolled(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     if menu::filtering() {
         body(ui);
     } else {
-        let room = ui.ctx().content_rect().height() * 0.6;
-        crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, body);
+        let row = menu::row_height(ui);
+        let room = (ui.ctx().content_rect().height() * 0.6 / row).floor().min(MOST_ROWS) * row;
+        // (egui measures a new sub-menu in 400 points, less than 16 rows of
+        // a large text)
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, body);
     }
 }
 
@@ -394,6 +405,111 @@ mod tests {
             }));
         }
         assert!(height > 100.0 && height < 420.0, "{height}");
+    }
+
+    /// 80 landmarks searched in a window `height` tall, at the text size
+    /// `font`: the palette, its landmarks in sight, and the height of a row.
+    fn searched(height: f32, font: f32, query: &str, keys: &[egui::Key]) -> (egui::Rect, Vec<(String, egui::Rect)>, f32) {
+        let mut run = crate::ui::widgets::elide_tests::Frames::new();
+        run.screen_size.y = height;
+        let ctx = run.ctx.clone();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, font);
+        let p = theme.palette();
+        let place = |n: u128| super::SavedPlace {
+            name: format!("Kelpmere {n}"),
+            asset: uuid::Uuid::from_u128(n + 1),
+            favorite: false,
+            folders: String::new(),
+        };
+        let places: Vec<_> = (0..80).map(place).collect();
+        let sources = super::Sources {
+            places: &places,
+            can_teleport: true,
+            ..Default::default()
+        };
+        let mut panels = super::Panels::from_settings(&crate::settings::Settings::default());
+        let status = crate::ui::bars::islands::tests::status(false, false);
+        let mut search = super::CommandSearch::default();
+        search.toggle(&ctx, false);
+        let mut frames = vec![vec![], vec![], vec![egui::Event::Text(query.to_owned())], vec![], vec![]];
+        frames.extend(keys.iter().map(|key| {
+            vec![egui::Event::Key {
+                key: *key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        }));
+        // (the list glides to the row lit)
+        frames.extend(std::iter::repeat_n(vec![], 60));
+        let mut texts = Vec::new();
+        for events in frames {
+            texts = run.run(events, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, sources);
+            });
+        }
+        let palette = ctx.memory(|m| m.area_rect(super::popup_id())).expect("the palette");
+        let named = |name: &str| places.iter().any(|place| place.name == name);
+        let rows: Vec<_> = texts.into_iter().filter(|t| named(&t.source)).map(|t| (t.source, t.rect)).collect();
+        let row = rows.get(1).map_or(f32::NAN, |second| second.1.top() - rows[0].1.top());
+        (palette, rows, row)
+    }
+
+    #[test]
+    fn a_searched_list_ends_after_16_rows_or_inside_a_small_window() {
+        for font in [1.0, 2.0] {
+            let (palette, rows, row) = searched(1600.0, font, "kelpmere", &[]);
+            // (over the list, the field)
+            let tall = palette.height() / row;
+            assert!(
+                (16.0..19.0).contains(&tall) && rows.len() <= 16,
+                "{font}: {tall} rows, {}",
+                rows.len()
+            );
+            // the row the arrows light is brought into sight, whole
+            let (palette, rows, _) = searched(1600.0, font, "kelpmere", &[egui::Key::ArrowUp]);
+            let last = rows.iter().find(|(name, _)| name == "Kelpmere 79").expect("the last row, lit");
+            assert!(palette.contains_rect(last.1), "{font}: {last:?} in {palette:?}");
+
+            let height = 360.0 * font;
+            let (palette, rows, row) = searched(height, font, "kelpmere", &[]);
+            assert!(palette.bottom() <= height, "{font}: {palette:?}");
+            assert!(
+                palette.bottom() > height - row && !rows.is_empty(),
+                "{font}: all of its room, {palette:?}"
+            );
+        }
+        let (palette, rows, _) = searched(1600.0, 1.0, "kelpmere 42", &[]);
+        assert!(rows.len() == 1 && palette.height() < 110.0, "a short list stays short: {palette:?}");
+    }
+
+    #[test]
+    fn a_long_list_of_a_sub_menu_ends_after_16_whole_rows_or_inside_a_small_window() {
+        for (window, font, most) in [(1600.0, 1.0, 16.0), (1600.0, 2.0, 16.0), (400.0, 1.0, 10.0)] {
+            let mut run = crate::ui::widgets::elide_tests::Frames::new();
+            run.screen_size.y = window;
+            let ctx = run.ctx.clone();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, font);
+            let p = theme.palette();
+            let (mut open, mut height, mut row) = (true, 0.0, 0.0);
+            for _ in 0..4 {
+                run.run(vec![], |ui| {
+                    super::menu::popup_at(ui.ctx(), egui::Id::unique("places"), egui::pos2(40.0, 40.0), &mut open, &p, |ui| {
+                        super::scrolled(ui, |ui| {
+                            for n in 0..80 {
+                                super::menu::item(ui, &p, "", &format!("Kelpmere {n}"));
+                            }
+                            row = ui.min_rect().height() / 80.0;
+                        });
+                        height = ui.min_rect().height();
+                    });
+                });
+            }
+            assert!((height / row - most).abs() < 0.01, "{window}, {font}: {} rows", height / row);
+        }
     }
 
     #[test]

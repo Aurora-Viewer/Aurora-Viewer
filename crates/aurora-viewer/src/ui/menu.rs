@@ -266,12 +266,18 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 /// (`popup_at`: the Command Search palette, its top fixed under the top of
 /// the screen) has the room under that top: as tall as the screen, its list
 /// would push it up to the top for a broad query and back down for a narrow
-/// one.
+/// one. The palette's list takes no more than its `MOST_ROWS` rows of it,
+/// headings included.
 fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().bottom() - ui.max_rect().top(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();
-    (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H)
+    let room = (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H);
+    if ui.layer_id() == super::command_search::layer() {
+        room.min(super::command_search::MOST_ROWS * row_height(ui))
+    } else {
+        room
+    }
 }
 
 /// Least width a row is cut to: its icon, a few letters and its right end.
@@ -999,7 +1005,7 @@ fn row_presented(
 }
 
 /// The height of a row, whose label fits its font.
-fn row_height(ui: &Ui) -> f32 {
+pub(crate) fn row_height(ui: &Ui) -> f32 {
     let line = |size: f32| ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
     ROW_H.max((line(12.5).max(line(11.5)) + 6.0).ceil())
 }
