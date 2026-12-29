@@ -310,7 +310,7 @@ mod tests {
         let response = open(&format!("{base}/public/test"), &stop).unwrap();
         assert_eq!(response.url.path(), "/listen/test/live");
         assert_eq!(response.content_type.as_deref(), Some("audio/mpeg"));
-        let mut decoder = DecodeStream::open(Box::new(ReadOnlySource::new(response.body)), Some("mp3")).unwrap();
+        let mut decoder = DecodeStream::open_stream(Box::new(ReadOnlySource::new(response.body)), Some("mp3")).unwrap();
         assert!(!decoder.next_chunk().unwrap().unwrap().samples.is_empty());
         drop(decoder);
         server.join().unwrap();
@@ -339,7 +339,7 @@ mod tests {
         let response = open(&format!("{base}/radio.m3u"), &stop).unwrap();
         let hint = hint_for_path(response.url.path());
         assert_eq!(hint, Some("mp3"));
-        let mut decoder = DecodeStream::open(Box::new(ReadOnlySource::new(response.body)), hint).unwrap();
+        let mut decoder = DecodeStream::open_stream(Box::new(ReadOnlySource::new(response.body)), hint).unwrap();
         assert!(decoder.next_chunk().unwrap().is_some());
         drop(decoder);
         server.join().unwrap();
@@ -427,7 +427,7 @@ mod tests {
                 Some(interval) => Box::new(IcyReader::new(response.body, interval, title.clone())),
                 None => response.body,
             };
-            let mut decoder = DecodeStream::open(Box::new(ReadOnlySource::new(reader)), Some("mp3")).unwrap();
+            let mut decoder = DecodeStream::open_stream(Box::new(ReadOnlySource::new(reader)), Some("mp3")).unwrap();
             let mut frames = 0;
             let mut peak = 0.0_f32;
             while frames < 44_100 {
