@@ -343,6 +343,12 @@ pub enum JobResult {
         key: GeomKey,
         build: u64,
     },
+    /// An optional follow-up did not start. Release its reservation
+    /// and queue it again only if the geometry is still pending.
+    GeometryDeferred {
+        key: GeomKey,
+        build: u64,
+    },
     /// A lighter version of a mesh's high level was tried from the disk
     /// cache alone while the scene loads, and none is kept there
     /// (`meshes::MeshEntry::tries_kept`): nothing was made.
@@ -1212,10 +1218,15 @@ impl Jobs {
         )
     }
 
-    /// Send the metadata before continuing the same job. A geometry failure
+    /// Deliver an intermediate result. A closed receiver ends the entire sequence.
+    pub(super) fn publish_mesh(&self, part: JobResult) -> bool {
+        self.tx.send(part).is_ok()
+    }
+
+    /// Deliver the first result before continuing the same job. A geometry failure
     /// after this point must retire its own build, never send a second part.
     pub(super) fn continue_mesh(&self, part: JobResult, key: GeomKey, build: u64, finish: impl FnOnce() -> JobResult) -> JobResult {
-        if self.tx.send(part).is_err() {
+        if !self.publish_mesh(part) {
             return JobResult::Done;
         }
         caught(finish).unwrap_or(JobResult::GeometryFailed { key, build })

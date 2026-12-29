@@ -3296,6 +3296,7 @@ impl Scene {
     /// share when little comes; `hidden`: a screen hides the world; `screen`:
     /// the rate of the screen, if the frames wait for it.
     pub fn share_frame(&mut self, renderer: &Renderer, usual: std::time::Duration, hidden: bool, screen: Option<f32>) {
+        self.lod_hold.end_frame();
         let frame = arrival_share::Frame {
             usual,
             waiting: self.stats.sync_backlog + self.job_rx.len() + self.geom_waiting.len() + self.removals.len(),
@@ -3438,6 +3439,7 @@ impl Scene {
                 }
                 JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
                 JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryDeferred { key, build } => self.geometry_deferred(key, build),
                 JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
                 JobResult::MeshCache { id, grid, arrival } => self.meshes.on_cache(id, grid, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),

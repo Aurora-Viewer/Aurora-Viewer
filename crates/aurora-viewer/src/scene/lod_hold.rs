@@ -97,6 +97,8 @@ pub(super) struct LodHold {
     quiet_since: Option<Instant>,
     idle_since: Option<Instant>,
     load: load::Load,
+    /// Dropped as soon as the renderer begins the next frame.
+    frame: Option<std::sync::Arc<()>>,
     longest: Duration,
     /// Meshes let go while the scene loads that the log has not told of
     /// yet, and since when.
@@ -105,6 +107,10 @@ pub(super) struct LodHold {
 }
 
 impl LodHold {
+    pub(super) fn end_frame(&mut self) {
+        self.frame = None;
+    }
+
     pub(super) fn new() -> Self {
         Self::lasting(longest().unwrap_or(LONGEST))
     }
@@ -114,6 +120,7 @@ impl LodHold {
             quiet_since: None,
             idle_since: None,
             load: load::Load::default(),
+            frame: None,
             longest,
             untold: 0,
             untold_since: None,
@@ -310,9 +317,36 @@ impl Scene {
             }
             self.idle_geometry.resident_demand(key, &self.geoms)
         };
-        let levels = self
-            .meshes
-            .dispatch_by_demand(&self.jobs, &self.avatar_lib.rig, room, Some(pace), by_demand.then_some(&users));
+        // A two-worker pool can finish a short reduction well before the
+        // next frame. Use any time left on that same worker. Leave
+        // the other worker for arrivals, and never extend a backstop job.
+        let window = if !single
+            && room == 1
+            && self.jobs.workers() == 2
+            && self.meshes.held() >= 2
+            && !self.meshes.loading()
+            && self.textures.stats.fetching + self.textures.stats.decoding <= TEXTURES_QUIET
+            && (spare_before || self.jobs.spare_workers() >= 2)
+        {
+            self.lod_hold.load.follow_up_budget().map(|(limit, budget)| {
+                let frame = self.lod_hold.frame.insert(std::sync::Arc::new(()));
+                super::meshes::FollowUp {
+                    limit,
+                    frame: std::sync::Arc::downgrade(frame),
+                    until: Instant::now() + budget,
+                }
+            })
+        } else {
+            None
+        };
+        let levels = self.meshes.dispatch_levels(
+            &self.jobs,
+            &self.avatar_lib.rig,
+            room,
+            Some(pace),
+            by_demand.then_some(&users),
+            window,
+        );
         if levels > 0 {
             if single {
                 self.lod_hold.load.started_overdue(now);
@@ -438,6 +472,15 @@ impl Scene {
         self.sets.geometry_changed(sync_plan::wait_token(&key));
     }
 
+    /// A reservation that expired or yielded to other work. No probe failed
+    /// and the original geometry is still available.
+    pub(super) fn geometry_deferred(&mut self, key: GeomKey, build: u64) {
+        let GeomKey::Mesh { id, lod, alt } = key else { return };
+        if self.meshes.on_geometry_deferred(&id, lod, alt, build) {
+            self.retry_level(key, id, lod, alt);
+        }
+    }
+
     /// The lighter version `key` of a mesh's high level, tried from the
     /// disk cache alone while the scene loads, is not kept there
     /// (`JobResult::GeometryNotKept`): while an object still waits for it,
@@ -447,12 +490,15 @@ impl Scene {
         let GeomKey::Mesh { id, lod, alt } = key else {
             return;
         };
-        if !self.meshes.on_not_kept(&id, lod, alt, build) {
-            return;
+        if self.meshes.on_not_kept(&id, lod, alt, build) {
+            self.retry_level(key, id, lod, alt);
         }
+    }
+
+    fn retry_level(&mut self, key: GeomKey, id: uuid::Uuid, lod: u8, alt: u8) {
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.meshes.want_variant(id, lod, alt);
-            // The final user may have gone during the disk probe. The
+            // The last user may have gone while the job ran. The
             // full build is now queued and can be withdrawn again.
             self.idle_geometry.check_unwanted(key);
         }

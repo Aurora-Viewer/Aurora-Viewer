@@ -20129,9 +20129,9 @@ What the inventory must show with these scenarios:
     two workers, it can build lighter versions of static and worn meshes
     already in memory while unrelated downloads continue. New scene
     arrivals and queued results take priority. While the renderer is
-    preparing its pipelines, at most one build can start. A frame taking
-    over 1.5 times the usual interval and over 25 ms pauses starts for
-    250 ms.
+    preparing its pipelines, at most one worker can start these jobs.
+    A frame taking over 1.5 times the usual interval and over 25 ms
+    pauses starts for 250 ms.
     At most half the pool, capped at four, can start optional builds.
     Each build has one owner. On a dense mesh it can borrow a worker
     to prepare the geometry and texture error terms while the owner
@@ -20150,6 +20150,17 @@ What the inventory must show with these scenarios:
     finer resident version. Meshes keep their order and overdue jobs
     keep their priority. With `AURORA_PROFILE=1`, check
     `generated levels of detail: started=N room=R cpu=P% calm=C queued=Q`.
+    On a two-worker pool, also test a long queue with the camera still.
+    An ordinary slot can reserve a second high version on another mesh
+    for the same worker if frames take at least 32 ms and total CPU
+    usage is at most 60%. It can reserve a third at 64 ms and at most
+    45%. This includes old requests, but never the single job allowed
+    when normal admission is blocked. The worker publishes each result
+    before starting the next. It stops on a new frame, after 70% of the
+    usual frame time (at most 84 ms), or when no other worker is free.
+    A skipped request needs its own slot next time. Check that the
+    original remains visible and the final versions still match.
+    Here `started=N` counts reservations, including those skipped.
     With both options on, check the last request for a lower level.
     If the original and the high mesh are resident, no high version
     is pending and the source needs only a reduction of its own

@@ -66,6 +66,19 @@ fn batch(workers: usize, busy: Option<f32>, spare: usize, spare_before: bool, fa
 }
 
 impl Load {
+    /// One regular worker can use a long frame for consecutive reductions.
+    /// Wait for a CPU sample. At higher load reserve at most one follow-up.
+    pub(super) fn follow_up_budget(&self) -> Option<(usize, Duration)> {
+        let busy = self.last_percent()?;
+        if self.frame_ms < 32. || busy > 60. {
+            return None;
+        }
+        let limit = if self.frame_ms >= 64. && busy <= 45. { 3 } else { 2 };
+        // Leave the last 30% of the usual interval for the next frame.
+        let budget = Duration::from_secs_f32(self.frame_ms.min(120.) * 0.0007);
+        Some((limit, budget))
+    }
+
     pub(super) fn last_percent(&self) -> Option<f32> {
         self.busy
     }
@@ -215,6 +228,34 @@ mod tests {
         assert_eq!(load.busy, None);
         load.record((now + STALE * 2 + SAMPLE, None));
         assert_eq!(load.busy, None);
+    }
+
+    #[test]
+    fn follow_up_requires_a_cpu_sample_and_a_long_frame() {
+        let mut load = Load {
+            frame_ms: 100.,
+            ..Load::default()
+        };
+        assert_eq!(load.follow_up_budget(), None);
+        for (frame_ms, busy, expected) in [
+            (100., 60.01, None),
+            (31.99, 10., None),
+            (32., 60., Some((2, 22.4))),
+            (100., 60., Some((2, 70.))),
+            (63.99, 20., Some((2, 44.793))),
+            (64., 45.01, Some((2, 44.8))),
+            (64., 45., Some((3, 44.8))),
+            (1000., 10., Some((3, 84.))),
+        ] {
+            load.frame_ms = frame_ms;
+            load.busy = Some(busy);
+            let budget = load.follow_up_budget();
+            assert_eq!(budget.map(|(limit, _)| limit), expected.map(|(limit, _)| limit));
+            if let Some((_, ms)) = expected {
+                let (_, duration) = budget.unwrap();
+                assert!((duration.as_secs_f32() * 1000. - ms).abs() < 0.001);
+            }
+        }
     }
 
     #[test]
