@@ -6754,11 +6754,6 @@ impl RtShadows {
         self.low_quality = low;
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let light_dir = light.normalize_or(glam::Vec3::Z);
-        let glass_mode = if low && tuning.sun_softness <= 0.0 && self.glass.forced == GlassForced::Chosen {
-            -1.0
-        } else {
-            f32::from(self.glass.sun_apart())
-        };
         let hist_ok = low
             && tuning.sun_softness <= 0.0
             && light_up
@@ -6782,14 +6777,19 @@ impl RtShadows {
             mode: sun_mode(has_normals, contact, false),
             // soft where the lights' passes average and filter it, as
             // Preferences set it (0: sharp, its ray to the sun's centre);
-            // then how the glass is traced (-1: skipped at Low RT quality)
+            // then how full-resolution rays trace glass
             // and which tiles count it
             soft: {
                 let [soft, frame] = match (&self.lights, &t.lights) {
                     (Some(l), Some(_)) => [SUN_DISC_TAN * tuning.sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
                     _ => [0.0; 2],
                 };
-                [soft, frame, glass_mode, (self.glass.frame % (1 << 20)) as f32]
+                [
+                    soft,
+                    frame,
+                    f32::from(self.glass.sun_apart()),
+                    (self.glass.frame % (1 << 20)) as f32,
+                ]
             },
             prev_clip_from_world: prev_clip.to_cols_array_2d(),
             checker: [if hist_ok { 1.0 } else { 0.0 }, parity, if has_normals { 1.0 } else { 0.0 }, 0.0],
@@ -7477,7 +7477,9 @@ impl RtShadows {
     ) {
         // after the build: the posed records' buffer may have grown
         let direct = self.sun_direct(t);
-        let half_sharp = direct && self.low_quality && !round.still() && self.glass.forced == GlassForced::Chosen;
+        // Only the generic trace records the blocker notes for the rays view.
+        let sharp = self.sun.soft[0] <= 0.0 && !rays_noted();
+        let half_sharp = sharp && direct && self.low_quality && !round.still() && self.glass.forced == GlassForced::Chosen;
         let checker_now = half_sharp && self.sun.checker[0] > 0.5 && normals.is_some();
         let cur_meta = (self.half_frame & 1) as usize;
         let prev_meta = cur_meta ^ 1;
@@ -7656,7 +7658,8 @@ impl RtShadows {
                 pass.set_pipeline(&self.pipeline_sharp_half);
                 pass.dispatch_workgroups(t.half_size.0.div_ceil(8), t.half_size.1.div_ceil(8), 1);
             }
-            self.prev_half_serial = Some(t.serial);
+            // The trace only writes non-sky metadata with prepass normals.
+            self.prev_half_serial = (self.sun.checker[2] > 0.5).then_some(t.serial);
             let upsample_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt shadows upsample"),
                 layout: &self.upsample_layout,
@@ -7720,11 +7723,7 @@ impl RtShadows {
                         end_of_pass_write_index: Some(3),
                     }),
             });
-            pass.set_pipeline(if self.sun.soft[0] <= 0.0 {
-                &self.pipeline_sharp
-            } else {
-                &self.pipeline
-            });
+            pass.set_pipeline(if sharp { &self.pipeline_sharp } else { &self.pipeline });
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);

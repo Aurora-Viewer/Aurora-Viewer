@@ -4718,9 +4718,11 @@ constructor and adds presentation data for Inventory and fresh execution checks.
 ## Life of a frame
 
 For sharp ray-traced sunlight, `rt_shadows.rs` can trace at half resolution.
-`rt_shadows_reproject.wgsl` tests the previous frame and lists pixels that
-need fresh rays. `rt_shadows.wgsl` traces those pixels and
-`rt_shadows_upsample.wgsl` reconstructs the full mask using depth and normals.
+Without checkerboard reuse or valid history, `rt_shadows.wgsl` traces the
+entire half-resolution mask. With reuse, it traces one checkerboard parity
+and the pixels that `rt_shadows_reproject.wgsl` could not recover from the
+previous frame on the other parity. In both cases, `rt_shadows_upsample.wgsl`
+reconstructs the full mask using depth and normals.
 `renderer.rs` keeps the fallback cascade matrices with the atlas tiles they
 describe, so projector updates can clear just their own tiles.
 

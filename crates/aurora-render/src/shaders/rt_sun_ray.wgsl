@@ -100,12 +100,11 @@ fn sun_ray_sharp(
     posed: bool,
     curved: bool,
     apart: bool,
-    skip_glass: bool,
 ) -> vec4<f32> {
     let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
         | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
     let own_ray = curved || apart;
-    let ride_glass = !skip_glass && !own_ray;
+    let ride_glass = !own_ray;
     glass_rode = ride_glass;
     let ray = RayDesc(flags, select(SOLID, SOLID | GLASS, ride_glass) | STRANDS, 0.0, reach, origin, dir);
     let lying = lying_on(n, dir, dist);
@@ -182,7 +181,7 @@ fn sun_ray_sharp(
             shadow = 1.0;
         }
     }
-    if (!skip_glass && shadow < 0.5 && own_ray) {
+    if (shadow < 0.5 && own_ray) {
         let pane = RayDesc(SHADOW_CULL, GLASS, 0.0, reach, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, pane);
         while (rayQueryProceed(&rq)) {

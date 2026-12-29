@@ -45,7 +45,7 @@ struct Params {
     mode: vec4<f32>,
     // x: the tangent of the disc's radius (0: sharp), y: the frame's number,
     // z: 1 when the glass has a traversal of its own on the sun's rays
-    // (rt_sun_ray.wgsl `sun_ray`), -1 to skip glass transmittance (Low RT),
+    // (rt_sun_ray.wgsl `sun_ray`),
     // w: the frame's number for the tiles that count what their rays meet
     // (`glass_tile_counts`).
     soft: vec4<f32>,
@@ -224,10 +224,9 @@ fn cs_trace_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     let world = unproject(pixel, depth);
     let dist = distance(world, params.camera.xyz);
     let origin = ray_origin(world, n, dist);
-    let skip_glass = params.soft.z < -0.5;
-    let counted = !skip_glass && glass_tile_counts(id.xy, u32(params.soft.w));
+    let counted = glass_tile_counts(id.xy, u32(params.soft.w));
     glass_weighed = 0u;
-    let sun = sun_ray_sharp(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, curved, params.soft.z > 0.5 && !counted, skip_glass);
+    let sun = sun_ray_sharp(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, curved, params.soft.z > 0.5 && !counted);
     if (counted && glass_rode) {
         let slot = 3u * (((id.x / 8u) * 7u + (id.y / 8u) * 13u) % GLASS_SLOTS);
         atomicAdd(&glass_tally[slot], 1u);
@@ -243,7 +242,7 @@ fn cs_trace_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     if (shadow < 0.5 && params.mode.y > 0.5) {
         mask = max(mask, textureLoad(contact_tex, pixel, 0).r);
     }
-    textureStore(out_glass, pixel, vec4<f32>(select(sun.rgb, vec3<f32>(1.0), skip_glass), 1.0));
+    textureStore(out_glass, pixel, vec4<f32>(sun.rgb, 1.0));
     textureStore(out_tex, pixel, vec4<f32>(mask, shadow, 0.0, 0.0));
 }
 
