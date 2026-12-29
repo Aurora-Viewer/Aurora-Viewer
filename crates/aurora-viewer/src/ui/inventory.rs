@@ -1048,6 +1048,8 @@ pub struct InventoryUi {
     pub active_smart: Option<u64>,
     /// Find similar: the chip that undoes it restores `saved_filters`.
     similar: bool,
+    /// The advanced search bar's rule being typed, or name being given.
+    smart_draft: aurora::SmartDraft,
     /// The Recent tab's filters last written to the preferences
     /// (`remember_recent_filters`): only this window's own edits write.
     recent_remembered: Option<view::Filters>,

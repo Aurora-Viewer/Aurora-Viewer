@@ -88,8 +88,8 @@ impl Scroll {
     }
 }
 
-/// What a tab searches: a new tab starts with nothing typed and the saved
-/// filters, whatever the others search. "Separate search in each tab"
+/// What a tab searches: a new tab starts with nothing typed, whatever the
+/// others search, and without filters (`Finder::on_folder`). "Separate search in each tab"
 /// (`InventoryPreferences::separate_searches`) is about the shortcuts (All,
 /// Recent, Worn…) within one of these tabs, not about them.
 #[derive(Debug, Default)]
@@ -99,6 +99,8 @@ struct Finder {
     searches: [String; 5],
     /// The filters and the advanced search of the shortcut it shows.
     shown: TabFilters,
+    /// What its advanced search bar was being given.
+    draft: super::SmartDraft,
     /// Those of its other shortcuts.
     others: [TabFilters; 5],
     /// With the filters it was read from: a tab coming back is not an edit
@@ -107,6 +109,21 @@ struct Finder {
 }
 
 impl Finder {
+    /// A new tab's, on a folder: it shows that folder, not the results of
+    /// the filters kept by default over the whole inventory (as
+    /// `InventoryUi::show_original` does). Its other shortcuts start from
+    /// their saved filters.
+    fn on_folder() -> Self {
+        Self {
+            shown: TabFilters {
+                filters_initialized: true,
+                filters: view::Filters::for_tab(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     /// The pane's finder, which is left as a new tab's.
     fn take(st: &mut InventoryUi) -> Self {
         let mut shown = TabFilters::default();
@@ -115,6 +132,7 @@ impl Finder {
             search: std::mem::take(&mut st.search),
             searches: std::mem::take(&mut st.searches),
             shown,
+            draft: std::mem::take(&mut st.smart_draft),
             others: std::mem::take(&mut st.tab_filters),
             recent_remembered: st.recent_remembered.take(),
         }
@@ -126,6 +144,7 @@ impl Finder {
         st.search = self.search;
         st.searches = self.searches;
         st.swap_filters(&mut self.shown);
+        st.smart_draft = self.draft;
         st.tab_filters = self.others;
         st.recent_remembered = self.recent_remembered;
         st.forget_fetch_walks();
@@ -391,6 +410,7 @@ pub(crate) fn open(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: U
     let at = st.tabs.list.len();
     st.tabs.list.push(Tab {
         place: Place { tab: 0, folder },
+        finder: Finder::on_folder(),
         ..Tab::default()
     });
     if show {
@@ -771,7 +791,6 @@ mod tests {
 
             open(&mut st, &prefs, id(2), true);
             assert_eq!(st.search, "", "a new tab searches nothing");
-            assert_eq!(st.filters, prefs.start_filters(0));
             assert!(!st.result_view(), "it shows its folder");
             st.search = "boots".into();
 
@@ -779,12 +798,29 @@ mod tests {
             assert_eq!((st.search.as_str(), st.filters.types), ("hat", 1 << 6));
             switch(&mut st, &prefs, 1);
             assert_eq!(st.search, "boots");
-            assert_eq!(st.filters, prefs.start_filters(0));
+            assert_eq!(st.filters, view::Filters::for_tab(0));
 
             // closing it shows the first one with its own
             close(&mut st, &prefs, 1);
             assert_eq!((st.search.as_str(), st.filters.types), ("hat", 1 << 6));
         }
+    }
+
+    #[test]
+    fn a_new_tab_shows_its_folder_under_filters_kept_by_default() {
+        let mut prefs = InventoryPreferences::default();
+        prefs.filters_for_mut(0).types = 1 << 6;
+        let mut st = InventoryUi {
+            browse: id(1),
+            ..Default::default()
+        };
+        controls::init_filters(&mut st, &prefs);
+        assert!(st.result_view(), "the inventory opens on them");
+        open(&mut st, &prefs, id(2), true);
+        assert!(!st.result_view());
+        assert_eq!(at(&st), id(2));
+        switch(&mut st, &prefs, 0);
+        assert_eq!(st.filters.types, 1 << 6, "the first keeps them");
     }
 
     #[test]
@@ -799,14 +835,17 @@ mod tests {
         st.enter_advanced(view::SearchField::default());
         let rules = st.filters.smart.clone();
         assert!(rules.is_some());
+        st.smart_draft.text = "bo".into();
 
         open(&mut st, &prefs, id(2), true);
         assert!(!st.advanced && st.filters.smart.is_none());
+        assert_eq!(st.smart_draft.text, "", "a rule half typed stays too");
         st.find_links(id(20));
 
         switch(&mut st, &prefs, 0);
         assert!(st.advanced && st.links_filter.is_none());
         assert_eq!(st.filters.smart, rules);
+        assert_eq!(st.smart_draft.text, "bo");
         st.leave_advanced();
         assert_eq!(st.search, "hat", "its quick search waited with it");
 

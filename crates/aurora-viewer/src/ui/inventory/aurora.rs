@@ -35,6 +35,7 @@ mod rights;
 pub(super) mod rows;
 mod sidebar;
 mod smart_bar;
+pub(crate) use smart_bar::Draft as SmartDraft;
 pub(super) mod tabs;
 mod toolbar;
 
