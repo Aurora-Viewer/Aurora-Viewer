@@ -74,7 +74,7 @@ const REQUIRED: [&str; 3] = [
 ];
 #[cfg(target_os = "linux")]
 const REQUIRED: [&str; 2] = ["llplugin/SLPlugin", "llplugin/libmedia_plugin_cef.so"];
-/// SLPlugin.app as the Legacy Viewer's application holds it, its plugin in
+/// SLPlugin.app as Firestorm's application holds it, its plugin in
 /// its Contents/Frameworks (DarwinManifest, viewer_manifest.py).
 #[cfg(target_os = "macos")]
 const REQUIRED: [&str; 2] = [

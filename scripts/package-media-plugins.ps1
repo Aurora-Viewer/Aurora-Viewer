@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Puts the media plugins in a folder ready to zip: the Linden Lab binaries
-    built from the Legacy Viewer sources and the CEF / Dullahan files of the
+    built from Firestorm's sources and the CEF / Dullahan files of the
     prebuilt packages, all in one llplugin folder. The web, video and sound all
     play in CEF. The "Media plugins" workflow runs it after the build.
 
@@ -12,7 +12,7 @@
     Linux (PowerShell 7 on the runner): SLPlugin and libmedia_plugin_cef.so,
     with the files of viewer_manifest.py (LinuxManifest), and the shared
     libraries of the prebuilt packages they link.
-    macOS (PowerShell 7 on the runner): SLPlugin.app as the Legacy Viewer's
+    macOS (PowerShell 7 on the runner): SLPlugin.app as Firestorm's
     application holds it (viewer_manifest.py, DarwinManifest), the plugin,
     CEF's framework and the Dullahan helpers in its Contents/Frameworks,
     signed ad hoc.

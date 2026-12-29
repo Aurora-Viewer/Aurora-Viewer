@@ -97,7 +97,7 @@ pub struct ProxySettings {
     pub direct_voice: bool,
     /// Let the web browser, which plays video and sound too, connect directly
     /// while a proxy is on and the HTTP proxy does not cover it (it cannot use
-    /// a SOCKS 5 proxy). The Legacy Viewer always lets it go direct; Aurora
+    /// a SOCKS 5 proxy). Firestorm always lets it go direct; Aurora
     /// keeps it off unless the user turns this on after a warning. Off.
     pub direct_media: bool,
 }

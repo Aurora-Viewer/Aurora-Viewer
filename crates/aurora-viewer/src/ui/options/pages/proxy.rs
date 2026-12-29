@@ -19,7 +19,7 @@
 //! - The SOCKS 5 user name and password go to the OS credential store
 //!   (`crate::credentials`), never to the settings. The password is never
 //!   read back into the window; saving it is an explicit button.
-//! - Stricter than the Legacy Viewer: voice (WebRTC) and, without the HTTP
+//! - Stricter than Firestorm: voice (WebRTC) and, without the HTTP
 //!   proxy, the web browser (which plays video and sound too) cannot go
 //!   through these proxies and show the real address, so they are off while a
 //!   proxy is on, unless the user turns them back on after a warning and a

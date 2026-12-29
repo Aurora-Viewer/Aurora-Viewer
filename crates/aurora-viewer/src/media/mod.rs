@@ -636,8 +636,8 @@ pub fn browser_settings(cache_dir: &std::path::Path, language: &str, media: &Med
     }
 }
 
-/// Why the browser may not start behind the proxy. Stricter than the
-/// Legacy Viewer, whose browser (without its HTTP proxy) and video plugin
+/// Why the browser may not start behind the proxy. Stricter than
+/// Firestorm, whose browser (without its HTTP proxy) and video plugin
 /// connect directly and show the real address: off while a proxy is on,
 /// unless the user turns direct media on (Preferences › Network › Proxy), and
 /// always while the proxy settings cannot be used.
