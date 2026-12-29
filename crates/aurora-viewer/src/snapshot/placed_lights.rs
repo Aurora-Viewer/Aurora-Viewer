@@ -90,6 +90,9 @@ const FALLOFF: f32 = 0.75 * 0.5;
 /// traced shadows compare with the faces' objects (rt_shadows.rs
 /// `emitter_key`), still followed from a frame to the next as it is moved.
 const SOURCE_ID: u32 = 1 << 24;
+/// Added to it for the lights of a Director's track (`director::lights`): past
+/// any slot, so that none is followed as the user's own of the same number.
+pub const TRACK_IDS: u32 = 1 << 8;
 
 /// What a light shines like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -724,6 +727,16 @@ pub struct PlacedLights {
 }
 
 impl PlacedLights {
+    /// Lights of the world to be shown or edited apart from the user's own (a
+    /// Director's track, `director::lights`), the one of slot `selected` open.
+    pub fn of(lights: Vec<PlacedLight>, selected: Option<u8>) -> Self {
+        Self {
+            lights,
+            selected,
+            ..Self::default()
+        }
+    }
+
     /// The stage on screen, the Avatar Studio or the world: the page shows
     /// its own light and its own switch. True when it was the other.
     pub fn show(&mut self, studio: bool) -> bool {
@@ -1029,6 +1042,11 @@ pub fn tint_linear(tint: Tint) -> Vec3 {
         Tint::Kelvin(k) => kelvin_linear(k),
         Tint::Rgb(c) => Vec3::from(c.map(egui::ecolor::linear_f32_from_gamma_u8)),
     }
+}
+
+/// The colour nearest to `linear` there is ([`tint_linear`]).
+pub fn tint_of(linear: Vec3) -> Tint {
+    Tint::Rgb(linear.to_array().map(egui::ecolor::gamma_u8_from_linear_f32))
 }
 
 /// The sRGB swatch of a colour ([`tint_linear`]).
