@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="72" viewBox="0 0 270 72" role="img" aria-label="All the features: Everything Aurora does">
+  <title>All the features</title>
+  <rect x=".5" y=".5" width="269" height="71" rx="7.5" fill="#FFFFFF" stroke="#D5D9E6"/>
+  <rect x="14" y="16" width="40" height="40" rx="6" fill="#EFEAFE"/>
+  <g transform="translate(23 25) scale(0.9167)" fill="#7C3AED"><path d="M16 19a1 1 0 0 1 0 -2a1 1 0 0 0 1 -1c0 -1.333 2 -1.333 2 0a1 1 0 0 0 1 1c1.333 0 1.333 2 0 2a1 1 0 0 0 -1 1c0 1.333 -2 1.333 -2 0a1 1 0 0 0 -1 -1"/><path d="M3 11a5 5 0 0 0 5 -5c0 -1.333 2 -1.333 2 0a5 5 0 0 0 5 5c1.333 0 1.333 2 0 2a5 5 0 0 0 -5 5a1 1 0 0 1 -2 0a5 5 0 0 0 -5 -5c-1.333 0 -1.333 -2 0 -2"/><path d="M16 7a1 1 0 0 1 0 -2a1 1 0 0 0 1 -1c0 -1.333 2 -1.333 2 0a1 1 0 0 0 1 1c1.333 0 1.333 2 0 2a1 1 0 0 0 -1 1c0 1.333 -2 1.333 -2 0a1 1 0 0 0 -1 -1"/></g>
+  <text x="68" y="32.5" textLength="114.2" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="600" fill="#0B1030">All the features</text>
+  <text x="68" y="52" textLength="144.7" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="13" fill="#59627D">Everything Aurora does</text>
+</svg>

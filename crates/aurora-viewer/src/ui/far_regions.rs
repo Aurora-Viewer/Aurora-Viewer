@@ -75,7 +75,7 @@ pub fn show(
 ) -> Vec<Cell> {
     let mut forgot = Vec::new();
     widgets::Floater::new(WINDOW, tr!("far-regions-title"), egui::pos2(480.0, 120.0), Vec2::new(520.0, 560.0))
-        .help(tr!("far-regions-help"))
+        .help(tr!("far-regions-maps-help"))
         .show(ctx, p, open, |ui| {
             let grid = match place {
                 Listed::Grid(grid) => grid,
@@ -98,7 +98,7 @@ pub fn show(
                 return;
             }
             if listing.regions.is_empty() {
-                ui.label(RichText::new(tr!("far-regions-none", grid = grid)).color(p.muted));
+                ui.label(RichText::new(tr!("far-regions-maps-none", grid = grid)).color(p.muted));
                 return;
             }
             ui.label(tr!(

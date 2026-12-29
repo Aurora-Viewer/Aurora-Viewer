@@ -478,6 +478,9 @@ pub struct OpenSimExtras {
     /// "GridURL": the grid's Hypergrid address (`host:port`, any scheme
     /// stripped), LFSimFeatureHandler::hyperGridURL.
     pub grid_url: String,
+    /// The region gives a GridURL that is not blank, whatever `grid_url`
+    /// keeps of it: a scheme alone ("http://") leaves that one empty.
+    pub grid_url_given: bool,
     /// "search-server-url": the grid's web search page.
     pub search_url: String,
     /// "map-server-url": the grid's map tile server.
@@ -513,6 +516,7 @@ impl OpenSimExtras {
     /// Read from SimulatorFeatures' "OpenSimExtras" map.
     pub fn from_llsd(extras: &aurora_llsd::Llsd) -> Self {
         let grid_url = extras["GridURL"].to_string_value();
+        let grid_url_given = !grid_url.trim().is_empty();
         // Only the scheme is stripped, the port and any path stay, as
         // LFSimFeatureHandler does.
         let grid_url = match grid_url.split_once("://") {
@@ -534,6 +538,7 @@ impl OpenSimExtras {
         };
         Self {
             grid_url: grid_url.trim().to_owned(),
+            grid_url_given,
             search_url: extras["search-server-url"].to_string_value().trim().to_owned(),
             map_url: extras["map-server-url"].to_string_value().trim().to_owned(),
             avatar_picker_url: extras
@@ -859,6 +864,13 @@ pub enum NetEvent {
     SavedObjects {
         handle: RegionHandle,
         objects: Vec<ObjectUpdate>,
+    },
+    /// Objects the region had sent and has only named again, by local id and
+    /// CRC: nothing of them has changed. Just before the `ObjectUpdates` that
+    /// repeats them from the object cache.
+    ObjectsUnchanged {
+        handle: RegionHandle,
+        local_ids: Vec<u32>,
     },
     /// What the region has at local ids of the `NetCommand::CheckObjects` of
     /// this number, just before the `ObjectUpdates` of the same message.
@@ -1447,6 +1459,10 @@ pub enum NetEvent {
         sources: Vec<Uuid>,
     },
     InventoryContents(Vec<crate::inventory::FolderContents>),
+    /// Complete UDP InventoryDescendents snapshot. Distinct from
+    /// [`Self::InventoryContents`] so stale rejection applies while a folder
+    /// refetch is in flight, without gating HTTP refetches.
+    InventoryUdpContents(Vec<crate::inventory::FolderContents>),
     /// Unsolicited server changes, distinct from snapshots fetched by the client.
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,
@@ -1455,6 +1471,15 @@ pub enum NetEvent {
         /// unpack, whose folders the viewer reads at once so they sort by
         /// their contents (#3025). Every other server change leaves it false.
         bulk: bool,
+    },
+    /// OpenSim InventoryDescendents listing (bought contents and similar).
+    /// Carries the listed folder and version so a delayed older listing is
+    /// rejected before any folder or item records are applied.
+    InventoryDescendents {
+        folder_id: Uuid,
+        version: i32,
+        folders: Vec<crate::inventory::InvFolder>,
+        items: Vec<crate::inventory::InvItem>,
     },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
@@ -1580,6 +1605,8 @@ pub enum NetEvent {
     },
     /// SaveAssetIntoInventory confirms that a detached object's asset is saved.
     AttachmentAssetSaved(Uuid),
+    /// An inventory server confirmed creation of this outfit folder.
+    OutfitFolderCreated(crate::inventory::InvFolder),
     OutfitUpdated {
         request: Uuid,
         result: Result<Vec<crate::inventory::FolderContents>, String>,
@@ -1717,6 +1744,23 @@ pub enum NetEvent {
     HoverParcel {
         handle: RegionHandle,
         parcel: std::sync::Arc<ParcelInfo>,
+    },
+    /// A bake reassembled from the simulator's UDP image packets
+    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`, or
+    /// packets that never added up to the size announced, given up after a
+    /// few tries.
+    HostImage {
+        id: Uuid,
+        region: u64,
+        generation: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A bake answered `None` above whose region is on another circuit now:
+    /// that one may have it.
+    HostImageReopened {
+        id: Uuid,
+        region: u64,
+        generation: u64,
     },
 }
 
@@ -2829,6 +2873,9 @@ pub enum NetCommand {
     DummyWearablesUpdate,
     /// Forget the in-memory object caches (the files are deleted by the viewer).
     ClearObjectCache,
+    /// Bakes to fetch from the simulator that holds them (`image_udp`).
+    /// The set replaces the previous one; an empty set cancels what was in flight.
+    SyncHostImages(Vec<crate::image_udp::Want>),
     /// Build tools: selection, moves, new prims, links, terraforming.
     Build(crate::build::BuildCmd),
 }

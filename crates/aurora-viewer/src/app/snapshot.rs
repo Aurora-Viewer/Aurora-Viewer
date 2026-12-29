@@ -247,8 +247,8 @@ impl Job {
 
     /// Drawn again from its first part, in `tiles`: a new instant, so the
     /// whole photo's depth is drawn again before them.
-    fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
-        self.context = ContextPass::plan(self.size, tiles.len(), occlusion);
+    fn restart(&mut self, tiles: Vec<TilePass>, whole: bool) {
+        self.context = ContextPass::plan(self.size, tiles.len(), whole);
         self.tiles = tiles;
         self.next = 0;
         self.pixels = Vec::new();
@@ -590,12 +590,19 @@ pub(super) struct Snapshots {
     /// (`photo_paths`) and the projectors' shadow maps last given to the
     /// renderer (`photo_render_settings`).
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
-    /// The studio lights lit the world last frame (`app::placed_lights`).
-    pub(super) placed_lit: bool,
+    /// The studio lights that lit the world last frame, by their
+    /// `source_id` (`app::placed_lights`).
+    pub(super) placed_lit: Vec<u32>,
+    /// Their window was open in the world when the Avatar Studio opened: it is
+    /// back as the Studio closes.
+    pub(super) placed_window: bool,
+    /// The file of those kept on.
+    pub(super) placed_kept: crate::snapshot::kept_lights::KeptFile,
     /// The world's lights were left out last frame (`App::placed_only`).
     pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
-    /// light was when they were grabbed (its slot, global metres).
+    /// light was when they were grabbed (its slot, in the space of what it
+    /// stays with).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
     pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
@@ -652,6 +659,17 @@ impl Snapshots {
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// The number of the photo begun last.
+    pub(super) fn begun(&self) -> u64 {
+        self.jobs
+    }
+
+    /// A part of the photo under way is asked of the renderer: false for a
+    /// photo that has just taken another's place, whose part is still there.
+    pub(super) fn part_asked(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.asked)
     }
 
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
@@ -852,7 +870,7 @@ struct DemoPhoto {
     /// viewfinder…), the setting itself left alone.
     style: Option<crate::settings::PhotoWindowStyle>,
     /// AURORA_DEMO_SNAPSHOT=viewfinder[-essential|-hidden][-menu|-help|
-    /// -drawer][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
+    /// -drawer][-pano][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
     /// viewfinder, its display, a panel open, its focus mode, and the own
     /// avatar focused (then the photo taken, or the others in view added)
     /// at AURORA_DEMO_SNAPSHOT_FRAME.
@@ -875,6 +893,8 @@ struct DemoViewfinder {
     drawer: bool,
     /// The drawer's tab.
     tab: crate::ui::snapshot::Tab,
+    /// The 360° format.
+    pano: bool,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -905,6 +925,8 @@ struct DemoViewfinder {
     inventory: bool,
     /// Edit on, with an object selected (the dock's Edit).
     edit: bool,
+    /// The dock's right-click menu open.
+    dock_menu: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1089,7 +1111,9 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
-            placed_lit: false,
+            placed_lit: Vec::new(),
+            placed_window: false,
+            placed_kept: Default::default(),
             world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
@@ -1190,7 +1214,7 @@ impl App {
         // gaming mode ends for a photo, its textures load again, #4155)
         let paused = textures.drawing_paused() || textures.wants_dropped();
         let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
-        let occlusion = self.photo_ambient_occlusion() > 0;
+        let whole = self.photo_needs_context();
         let (per_pixel, _) = self.photo_pixel_cost(renderer);
         // (again for each step: Ray Reconstruction can be refused on the way)
         let asks = self.snapshots.job.as_ref().is_some_and(|job| !job.asked);
@@ -1230,7 +1254,7 @@ impl App {
                     job.next = 0;
                     job.pixels = Vec::new();
                     job.hold = None;
-                    job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
+                    job.context = ContextPass::plan(job.size, job.tiles.len(), whole);
                     job.note_wait(per_pixel, &s.gpu_cost);
                     job.first = true;
                     return None;
@@ -1276,6 +1300,7 @@ impl App {
                 photo: (width, height),
                 cube: None,
                 id: job.timed(),
+                preview: job.purpose.quiet(),
             };
             if !job.asked {
                 job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
@@ -1307,6 +1332,7 @@ impl App {
             photo: job.size,
             cube: None,
             id: job.timed(),
+            preview: job.purpose.quiet(),
         };
         if !job.asked {
             let part = crash_photo::Step::Part(job.next as u32 + 1);
@@ -1362,7 +1388,7 @@ impl App {
             return;
         };
         // (for a photo drawn again, read before the job is borrowed)
-        let occlusion = self.photo_ambient_occlusion() > 0;
+        let whole = self.photo_needs_context();
         let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
             return;
         };
@@ -1427,7 +1453,7 @@ impl App {
             );
             if let Some(job) = self.snapshots.job.as_mut() {
                 job.noted.again += 1;
-                job.restart(tiles, occlusion);
+                job.restart(tiles, whole);
             }
             return;
         }
@@ -1469,6 +1495,7 @@ impl App {
             return;
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
+        self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -1873,8 +1900,8 @@ impl App {
                 }
             );
         }
-        // (with the ambient occlusion on: GTAO may be forced over its method)
-        let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
+        // (for the ambient occlusion and the local exposure, `photo_needs_context`)
+        let context = ContextPass::plan(size, tiles.len(), self.photo_needs_context());
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
@@ -2124,9 +2151,7 @@ impl App {
     /// interface or the HUDs (`photo_overlays`).
     fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
-        let dof = self
-            .photo_dof_max_coc(size, renderer.size())
-            .map_or(0, aurora_render::dof_tile_reach);
+        let dof = self.photo_dof_reach(size, renderer.size());
         let scale = snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent);
         let contact = aurora_render::contact_tile_reach(self.settings.contact_shadows, scale);
         let soft = aurora_render::soft_shadow_tile_reach(self.settings.soft_shadows);
@@ -3751,12 +3776,27 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
     }
 
+    /// Escape closes the right-click menu of the viewfinder's dock; true
+    /// when it was open.
+    pub(super) fn dock_menu_escape(&mut self) -> bool {
+        if !self.viewfinder_on() {
+            return false;
+        }
+        let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
+        self.snapshots.vf.escape_dock_menu(events)
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
-    /// instead of resetting the camera. In the viewfinder: a menu open
+    /// instead of resetting the camera. In the viewfinder: the dock's
+    /// right-click menu closes, before what Edit shows, then a menu open
     /// closes, then the selection, Edit and the inventory over the picture,
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        // (again here for a key other than Escape bound to this)
+        if self.dock_menu_escape() {
+            return true;
+        }
         if self.photo_edit_asks() {
             return true;
         }
@@ -3999,6 +4039,13 @@ LUT_3D_SIZE {n}
     /// The ambient occlusion the world is drawn with (`snapshot::light`).
     pub(super) fn photo_ambient_occlusion(&self) -> u8 {
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
+    }
+
+    /// Whether a photo in tiles draws the whole of it first, small: for the
+    /// ambient occlusion (GTAO may be forced over its method) and for the
+    /// local exposure, which measures the whole picture.
+    fn photo_needs_context(&self) -> bool {
+        self.photo_ambient_occlusion() > 0 || (self.settings.hdr_emissive && self.settings.local_exposure_now().on)
     }
 
     /// The render settings with the photo's levels (`snapshot::light::render_settings`).
@@ -4393,6 +4440,7 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    pano: has("pano"),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -4435,6 +4483,7 @@ LUT_3D_SIZE {n}
                     poser: has("poser"),
                     inventory: has("inventory"),
                     edit: has("edit"),
+                    dock_menu: has("dockmenu"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4460,9 +4509,10 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
-                // dof[:<f-number>[:<largest blur>[:<quality>]]]
+                // dof[:<f-number>[:<largest blur>[:<quality>[:<bokeh>]]]]
                 dof: (kind.ends_with("dof") && kind != "prefs-dof").then(|| {
                     let mut lens = mode.split(':').skip(1).map(|v| v.trim().parse::<f32>().ok());
+                    let bokeh = mode.split(':').nth(4).map_or_else(Default::default, super::dof::parse_bokeh);
                     let mut dof = crate::dof::PhotoDof {
                         enabled: true,
                         f_number: lens.next().flatten().unwrap_or(1.4),
@@ -4470,6 +4520,7 @@ LUT_3D_SIZE {n}
                         distance: 3.3,
                         max_coc: lens.next().flatten(),
                         quality: lens.next().flatten(),
+                        bokeh,
                     };
                     dof.sanitize();
                     dof
@@ -4568,6 +4619,11 @@ LUT_3D_SIZE {n}
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
+                self.snapshots.ui.set_pano(v.pano);
+                let screen = self.egui_ctx.content_rect();
+                let (inventory, edit) = (self.photo_inventory_facts().button(), self.photo_edit_button());
+                let room = crate::ui::viewfinder::windows_room(screen, &self.settings.snapshot.viewfinder, inventory, edit);
+                let dock_left_top = room.right_top() + egui::Vec2::Y * 260.0;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4577,6 +4633,10 @@ LUT_3D_SIZE {n}
                     vf.dial = crate::ui::viewfinder::Dial::Aperture;
                 }
                 vf.light = v.light;
+                if v.dock_menu {
+                    // (where a right click near its top asks it)
+                    vf.dock_menu = Some(dock_left_top);
+                }
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
                 if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)

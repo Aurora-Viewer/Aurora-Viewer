@@ -413,6 +413,8 @@ pub struct Renderer {
     rt_waiting: (u32, f32),
     /// The next frame starts the motion history again (`cut_motion_history`).
     motion_cut: bool,
+    /// `FrameParams::exposure_cut` of a frame not sent, kept for the next.
+    exposure_cut: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
     /// `rebase_world` was called since the last frame.
@@ -476,6 +478,13 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// The GPU times the frames applied brought since the last call
+    /// returned: two may be applied in one call (a photo's), and none is
+    /// lost nor given twice.
+    gpu_new: crate::gpu_times::GpuSums,
+    gpu_outside: Option<crate::gpu_outside::GpuOutside>,
+    /// Frame results come back since the start.
+    returned: u64,
     /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
     probe_slots_seen: u32,
     /// `RenderStats::probe_set` of that frame.
@@ -1155,6 +1164,7 @@ impl Renderer {
             palette_buffer,
             prev_palette_buffer,
             motion_cut: false,
+            exposure_cut: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
             rt_gathered: false,
@@ -1195,6 +1205,9 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            gpu_new: Default::default(),
+            gpu_outside: None,
+            returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
             fresh: false,
@@ -1402,7 +1415,13 @@ impl Renderer {
     /// Whether the ray tracer drew the last frame that came back: not while
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
-        self.rt_made != 0
+        self.last_stats.traced
+    }
+
+    /// The frames come back so far: the same number twice means that
+    /// [`Self::rt_tracing`] still speaks of the same frame.
+    pub fn frames_returned(&self) -> u64 {
+        self.returned
     }
 
     /// Remember the weather headers and, for ray tracing, the pose itself.
@@ -2034,6 +2053,11 @@ impl Renderer {
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        self.gpu_new.merge(&r.stats.gpu_new);
+        if let Some(outside) = &r.stats.gpu_outside {
+            self.gpu_outside.get_or_insert_default().merge(outside);
+        }
+        self.returned += 1;
         if r.stats.probe_slots != 0 {
             self.probe_slots_seen = r.stats.probe_slots;
             self.probe_set_seen = r.stats.probe_set;
@@ -2239,6 +2263,8 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
+        let mut params = params;
+        self.exposure_cut |= params.exposure_cut;
         self.far_pick = params.far_terrain.clone().map(|far| (params.camera_pos, far));
         if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
             && let Some((_, queue)) = self.demo_hang.take()
@@ -2277,6 +2303,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 ..Default::default()
             };
         }
@@ -2358,6 +2385,14 @@ impl Renderer {
             .lists
             .blend_coverage
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+        if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
+            let (slots, _) = self.records.gpu_slots();
+            spent.lists.blend_color_only.extend(
+                rigged.iter().map(|cmd| {
+                    (cmd.record as usize) < slots && self.records.get(cmd.record).is_some_and(|record| record.blend_color_only())
+                }),
+            );
+        }
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let mut film_begins = false;
@@ -2373,6 +2408,7 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    params.film_dt = film.dt;
                     film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
@@ -2387,6 +2423,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                         id: 0,
+                        preview: false,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2454,6 +2491,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
@@ -2592,6 +2630,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
@@ -2611,6 +2650,7 @@ impl Renderer {
                 far_terrain: self.last_stats.far_terrain,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_exposure: self.last_stats.gpu_exposure,
                 gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
@@ -2623,6 +2663,8 @@ impl Renderer {
                 ..Default::default()
             };
         }
+        stats.gpu_new = std::mem::take(&mut self.gpu_new);
+        stats.gpu_outside = self.gpu_outside.take();
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;
@@ -3487,9 +3529,27 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// The teleport's cut for the frame about to be sent, taken from `pending`:
+/// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
+/// picture is not the new place's, so the local exposure starts from the
+/// first frame that shows it.
+fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
+    !scene_paused && std::mem::take(pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {
+        let mut pending = true;
+        assert!(!cut_for(&mut pending, true));
+        assert!(pending);
+        assert!(cut_for(&mut pending, false));
+        assert!(!pending);
+        assert!(!cut_for(&mut pending, false));
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it

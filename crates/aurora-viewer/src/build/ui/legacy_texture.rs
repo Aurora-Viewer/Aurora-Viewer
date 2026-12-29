@@ -299,7 +299,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 ui.available_width(),
                 !water && has_alpha && opaque,
             ) {
-                tool.edit_legacy(env, world, sel, |m| m.diffuse_alpha_mode = value);
+                tool.set_alpha_mode(env, world, sel, value);
             }
         },
     );

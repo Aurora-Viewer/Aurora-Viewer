@@ -493,7 +493,7 @@ impl App {
                             &mut self.avatar_studio.lighting,
                             demo_menu.as_deref() == Some("lighting-menu") && self.frame_count == 800,
                         );
-                        let kind = if self.avatar_studio.lights {
+                        let kind = if self.panels.studio_lights {
                             crate::ui::widgets::ActionKind::SoftAccent
                         } else {
                             crate::ui::widgets::ActionKind::Flat
@@ -510,7 +510,7 @@ impl App {
                         .clicked()
                         {
                             let window = crate::ui::viewfinder::placed_lights::WINDOW;
-                            crate::ui::widgets::toggle_floater(ctx, window, &mut self.avatar_studio.lights);
+                            crate::ui::widgets::toggle_floater(ctx, window, &mut self.panels.studio_lights);
                         }
                         let animation_label = if self.avatar_studio.animation_editor {
                             aurora_i18n::tr!("avatar-studio-animation-editor-close-short")
@@ -631,7 +631,6 @@ impl App {
             let pose = self.avatar_studio.pose;
             let lighting = self.avatar_studio.lighting;
             let animation_editor = self.avatar_studio.animation_editor;
-            let lights = self.avatar_studio.lights;
             let hover_height = self.avatar_studio.hover_height;
             let (partner_hover, hover_partner) = (self.avatar_studio.partner_hover_height, self.avatar_studio.hover_partner);
             self.avatar_studio.enter(self.avatar_studio.facing, self.studio_subject().1);
@@ -640,7 +639,6 @@ impl App {
             self.avatar_studio.pose = pose;
             self.avatar_studio.lighting = lighting;
             self.avatar_studio.animation_editor = animation_editor;
-            self.avatar_studio.lights = lights;
             self.avatar_studio.hover_height = hover_height;
             self.avatar_studio.partner_hover_height = partner_hover;
             self.avatar_studio.hover_partner = hover_partner;

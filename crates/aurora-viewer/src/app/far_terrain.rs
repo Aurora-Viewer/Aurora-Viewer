@@ -50,7 +50,10 @@ impl App {
             None if self.in_world() && !sure => ui::far_regions::Listed::Unsure,
             None => ui::far_regions::Listed::Offline,
         };
-        if let Some(grid) = &place {
+        if self.disk_cache.is_clearing() {
+            // (read once the files are gone)
+            self.far_regions_ui.listing.cleared();
+        } else if let Some(grid) = &place {
             self.far_regions_ui.listing.update(grid, &crate::settings::asset_cache_dir());
         }
         let mut open = true;
@@ -76,6 +79,18 @@ impl App {
                 self.map_tiles.surveys.forget(grid, cell);
             }
             log::info!("far terrain: saved region {cell:?} forgotten");
+        }
+    }
+
+    /// Clear cache takes what the far terrain and the maps' pictures hold,
+    /// not only their files: a region seen, or a picture added to, would be
+    /// written back from it.
+    pub(super) fn far_cache_cleared(&mut self) {
+        self.scene.set_void_water(None);
+        self.map_tiles.surveys.clear();
+        self.far_regions_ui.listing.cleared();
+        if self.far_terrain.take().is_some() {
+            log::info!("far terrain: what it held is let go with the cache");
         }
     }
 
@@ -164,6 +179,12 @@ impl App {
             }
             return FarOut::default();
         }
+        if self.disk_cache.is_clearing() {
+            // (started again once the files are gone: until then it would
+            // read those still to be deleted)
+            self.far_cache_cleared();
+            return FarOut::default();
+        }
         // (as the map's own tiles: `map_tiles.configure`; before the return
         // below: the maps draw their pictures with the terrain hidden too)
         // (on OpenSim, once the region has said which grid it is on: until
@@ -180,6 +201,11 @@ impl App {
         let hidden = studio || self.settings.debug.hidden_types.terrain || !shown;
         if hidden {
             self.scene.set_void_water(None);
+            // (nothing is compared meanwhile, `prints_followed` below: a
+            // square that leaves and comes back now is not seen to leave)
+            if let Some(far) = &mut self.far_terrain {
+                far.prints_off();
+            }
             return FarOut::default();
         }
         let land = distance.is_some();
@@ -189,6 +215,12 @@ impl App {
         }
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let photo_job = self.photo_job_open().is_some();
+        // (nothing pictured during a teleport or a region crossing: what is
+        // around is being left, or still coming)
+        let between_regions = self.world.between_regions();
+        // (nor while the 3D drawing is paused, which is there to spare the
+        // graphics card)
+        let paused = self.scene_paused();
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
                 Some(distance) => log::info!("far terrain on: {distance:.0} m"),
@@ -252,7 +284,7 @@ impl App {
                 // square asked for would be waited for until it is given
                 // up, holding the others back: none is asked for, and the
                 // range is still followed)
-                survey_held: photo_job,
+                survey_held: photo_job || between_regions || paused,
                 quiet,
                 limits,
                 dt: self.prev_dt,
@@ -370,6 +402,13 @@ impl App {
         // (nothing read for the maps under a name that is not sure)
         if keep {
             feed_map_surveys(far, &mut self.map_tiles.surveys);
+        }
+        // (after the maps asked for theirs)
+        if let Some((ox, oy)) = self.world.main_origin() {
+            let eye = self.camera.position;
+            let here = (f64::from(ox) + f64::from(eye.x), f64::from(oy) + f64::from(eye.y));
+            let reach = distance.unwrap_or_default().max(self.scene.draw_distance);
+            far.let_surveys_go(here, reach, std::time::Instant::now());
         }
         FarOut {
             frame,
