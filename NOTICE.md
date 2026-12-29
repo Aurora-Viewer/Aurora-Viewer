@@ -3,17 +3,17 @@
 Copyright © 2026 the Aurora Viewer contributors (the authors in the project's
 Git history).
 
-Craeton is one of them, for code that the Git history shows under another
-name: the owner's name on the link and menu cards of scripts, the site shown on
-links and web pages, the saved objects kept per grid and the check of an object
-before paying it, the viewer side of the web pages, and the patches of the
-media plugins ("Media plugins" below).
-
 Aurora Viewer is free software: you can redistribute it and/or modify it under
 the terms of the **GNU General Public License, version 3 or (at your option) any
 later version** (see [LICENSE](LICENSE)). A modified version must keep these
 notices, including where the viewer shows them in its About window, and say
 that it was modified (sections 4 and 5 of the licence).
+
+Craeton is one of the Aurora Viewer contributors, for code that the Git history
+shows under another name: the owner's name on the link and menu cards of
+scripts, the site shown on links and web pages, the saved objects kept per grid
+and the check of an object before paying it, the viewer side of the web pages,
+and the patches of the media plugins ("Media plugins" below).
 
 The licence covers the code and Aurora's own assets (the third-party files
 named under "Second Life viewer artwork" and "Bundled assets" keep their own
