@@ -1,19 +1,26 @@
 use super::bars::{self, BarAction, StatusInfo};
+use super::menu::long_list::{Entry, LongList, Version};
 use super::options::Page;
 use super::{Panels, menu};
 use crate::theme::Palette;
 use crate::world::landmarks::SavedPlace;
 use aurora_i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use uuid::Uuid;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Preferences(Page, usize),
-    Teleport { asset: Uuid, name: String },
+    Teleport {
+        asset: Uuid,
+        name: String,
+    },
     ShowOnMap(Uuid),
     TeleportHome,
     LogOut,
     Environment(super::environment::EnvAction),
+    /// The toggle of its field: `Settings::command_search_menus`.
+    ShowMenus(bool),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -22,10 +29,18 @@ pub(crate) struct Sources<'a> {
     pub can_teleport: bool,
     pub can_show_map: bool,
     pub environments: Option<&'a crate::world::env_select::SettingsCatalog>,
+    /// Of the inventory they were read from (`Inventory::generation`).
+    pub generation: u64,
+    /// Its menus show while nothing is typed (`Settings::command_search_menus`).
+    pub menus: bool,
 }
 
 /// The palette's width, wider than a menu so that long paths stay readable.
 const WIDTH: f32 = 520.0;
+
+/// The rows a list of the palette shows at most, in a window with room for
+/// more; the rest scrolls.
+pub(crate) const MOST_ROWS: f32 = 16.0;
 
 pub(crate) fn popup_id() -> egui::Id {
     egui::Id::unique("command_search")
@@ -82,14 +97,21 @@ fn ask_first(bar: &mut BarAction, action: &mut Option<Action>) {
 }
 
 /// The list of a sub-menu with a row per entry (places, presets): it scrolls
-/// where it is taller than most of the window. A search lists its entries in
-/// place, in the palette's own scroll area.
+/// where it is taller than [`MOST_ROWS`] rows or most of the window, and ends
+/// after a whole row. A search lists its entries in place, in the palette's
+/// own scroll area.
 fn scrolled(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     if menu::filtering() {
         body(ui);
     } else {
-        let room = ui.ctx().content_rect().height() * 0.6;
-        crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, body);
+        let row = menu::row_height(ui);
+        let room = (ui.ctx().content_rect().height() * 0.6 / row).floor().min(MOST_ROWS) * row;
+        // (egui measures a new sub-menu in 400 points, less than 16 rows of
+        // a large text)
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, body);
     }
 }
 
@@ -158,23 +180,32 @@ impl CommandSearch {
     ) -> (BarAction, Option<Action>) {
         let mut bar = BarAction::None;
         let mut action = None;
+        let mut menus = demo_menus().map_or(sources.menus, |shown| shown.load(Relaxed));
+        let shown = menus;
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
-            ui.set_min_width(width);
-            menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
-                bars::main_menus(ui, p, panels, status, &mut bar, true);
-                preferences(ui, p, &mut action);
-                if let Some(catalog) = sources.environments {
-                    environments(ui, p, catalog, &mut action);
-                }
-                if !status.location_hidden {
-                    saved_places(ui, p, &sources, &mut action);
-                }
+            menu::fixed_width(ui, width, |ui| {
+                menu::searchable_with_toggle(ui, p, tr!("command-search-title"), true, Some(&mut menus), |ui| {
+                    bars::main_menus(ui, p, panels, status, &mut bar, true);
+                    preferences(ui, p, &mut action);
+                    if let Some(catalog) = sources.environments {
+                        environments(ui, p, catalog, sources.generation, &mut action);
+                    }
+                    if !status.location_hidden {
+                        saved_places(ui, p, &sources, &mut action);
+                    }
+                });
             });
         });
         ask_first(&mut bar, &mut action);
+        if menus != shown {
+            match demo_menus() {
+                Some(shown) => shown.store(menus, Relaxed),
+                None => action = Some(Action::ShowMenus(menus)),
+            }
+        }
         if !self.open {
             // a click that chose no row closed it from outside
             // (`PopupCloseBehavior::CloseOnClickOutside`); a row in a
@@ -196,10 +227,10 @@ impl CommandSearch {
         let Some(query) = demo_query().filter(|query| !matches!(*query, "closed" | "off")) else {
             return;
         };
-        let (query, run) = [",run", ",confirm"]
+        let (query, run) = [",run", ",confirm", ",menus"]
             .into_iter()
             .find_map(|suffix| query.strip_suffix(suffix))
-            .map_or((query, false), |q| (q, true));
+            .map_or((query, false), |q| (q, demo_menus().is_none()));
         match frame {
             620 => self.open = true,
             630 => input.events.push(egui::Event::Text(query.to_owned())),
@@ -218,6 +249,19 @@ impl CommandSearch {
 pub(crate) fn demo_query() -> Option<&'static str> {
     static QUERY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     QUERY.get_or_init(|| std::env::var("AURORA_DEMO_COMMAND_SEARCH").ok()).as_deref()
+}
+
+/// `,menus`: the menus show under the empty field, and the toggle switches
+/// them for this run only, not `Settings::command_search_menus`.
+fn demo_menus() -> Option<&'static AtomicBool> {
+    static SHOWN: std::sync::OnceLock<Option<AtomicBool>> = std::sync::OnceLock::new();
+    SHOWN
+        .get_or_init(|| {
+            demo_query()
+                .is_some_and(|query| query.ends_with(",menus"))
+                .then(|| AtomicBool::new(true))
+        })
+        .as_ref()
 }
 
 pub(crate) fn demo_confirm() -> bool {
@@ -244,21 +288,42 @@ fn preferences(ui: &mut egui::Ui, p: &Palette, action: &mut Option<Action>) {
     });
 }
 
-fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_select::SettingsCatalog, action: &mut Option<Action>) {
+fn environments(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    catalog: &crate::world::env_select::SettingsCatalog,
+    generation: u64,
+    action: &mut Option<Action>,
+) {
     use crate::world::env_select::SettingsKind;
-    for (kind, label, icon) in [
-        (SettingsKind::Sky, tr!("ui-environment-sky-environment"), "sun-filled"),
-        (SettingsKind::Water, tr!("ui-environment-water-environment"), "droplet-filled"),
-        (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled"),
+    for (kind, label, icon, id) in [
+        (SettingsKind::Sky, tr!("ui-environment-sky-environment"), "sun-filled", "skies"),
+        (
+            SettingsKind::Water,
+            tr!("ui-environment-water-environment"),
+            "droplet-filled",
+            "waters",
+        ),
+        (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled", "days"),
     ] {
+        let choices = catalog.list(kind);
+        let list = LongList {
+            id,
+            icon,
+            enabled: true,
+            version: Version::of(generation, choices),
+            entry: &|at| {
+                choices.get(at).map(|choice| Entry {
+                    label: &choice.name,
+                    folders: "",
+                    asset: choice.asset,
+                })
+            },
+        };
         menu::submenu(ui, p, icon, label, true, |ui| {
             scrolled(ui, |ui| {
-                for choice in catalog.list(kind) {
-                    menu::row_identity(&choice.asset.to_string(), || {
-                        if menu::item(ui, p, icon, &choice.name) {
-                            *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
-                        }
-                    });
+                if let Some(choice) = list.show(ui, p).and_then(|at| choices.get(at)) {
+                    *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
                 }
             });
         });
@@ -266,26 +331,35 @@ fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_sele
 }
 
 fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &mut Option<Action>) {
-    for (favorite, label, icon) in [
-        (true, tr!("common-favorites"), "star-filled"),
-        (false, tr!("common-landmarks"), "map-pin-filled"),
+    for (favorite, label, icon, ids) in [
+        (true, tr!("common-favorites"), "star-filled", ["favorites", "favorites_on_map"]),
+        (false, tr!("common-landmarks"), "map-pin-filled", ["landmarks", "landmarks_on_map"]),
     ] {
         if !sources.places.iter().any(|place| place.favorite == favorite) {
             continue;
         }
+        let entry = |at: usize| {
+            let place = sources.places.get(at).filter(|place| place.favorite == favorite)?;
+            Some(Entry {
+                label: &place.name,
+                folders: &place.folders,
+                asset: place.asset,
+            })
+        };
+        let list = |id, icon, enabled| LongList {
+            id,
+            icon,
+            enabled,
+            version: Version::of(sources.generation, sources.places),
+            entry: &entry,
+        };
         menu::submenu(ui, p, icon, label, true, |ui| {
-            let matching = || sources.places.iter().filter(|place| place.favorite == favorite);
             scrolled(ui, |ui| {
-                for place in matching() {
-                    menu::search_path(&place.folders, || {
-                        menu::row_identity(&place.asset.to_string(), || {
-                            if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
-                                *action = Some(Action::Teleport {
-                                    asset: place.asset,
-                                    name: place.name.clone(),
-                                });
-                            }
-                        });
+                let chosen = list(ids[0], icon, sources.can_teleport).show(ui, p);
+                if let Some(place) = chosen.and_then(|at| sources.places.get(at)) {
+                    *action = Some(Action::Teleport {
+                        asset: place.asset,
+                        name: place.name.clone(),
                     });
                 }
             });
@@ -294,14 +368,9 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
             }
             menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
                 scrolled(ui, |ui| {
-                    for place in matching() {
-                        menu::search_path(&place.folders, || {
-                            menu::row_identity(&place.asset.to_string(), || {
-                                if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
-                                    *action = Some(Action::ShowOnMap(place.asset));
-                                }
-                            });
-                        });
+                    let chosen = list(ids[1], "map", true).show(ui, p);
+                    if let Some(place) = chosen.and_then(|at| sources.places.get(at)) {
+                        *action = Some(Action::ShowOnMap(place.asset));
                     }
                 });
             });
@@ -365,6 +434,268 @@ mod tests {
             }));
         }
         assert!(height > 100.0 && height < 420.0, "{height}");
+    }
+
+    /// 80 landmarks searched in a window `height` tall, at the text size
+    /// `font`: the palette, its landmarks in sight, and the height of a row.
+    fn searched(height: f32, font: f32, query: &str, keys: &[egui::Key]) -> (egui::Rect, Vec<(String, egui::Rect)>, f32) {
+        let mut run = crate::ui::widgets::elide_tests::Frames::new();
+        run.screen_size.y = height;
+        let ctx = run.ctx.clone();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, font);
+        let p = theme.palette();
+        let place = |n: u128| super::SavedPlace {
+            name: format!("Kelpmere {n}"),
+            asset: uuid::Uuid::from_u128(n + 1),
+            favorite: false,
+            folders: String::new(),
+        };
+        let places: Vec<_> = (0..80).map(place).collect();
+        let sources = super::Sources {
+            places: &places,
+            can_teleport: true,
+            ..Default::default()
+        };
+        let mut panels = super::Panels::from_settings(&crate::settings::Settings::default());
+        let status = crate::ui::bars::islands::tests::status(false, false);
+        let mut search = super::CommandSearch::default();
+        search.toggle(&ctx, false);
+        let mut frames = vec![vec![], vec![], vec![egui::Event::Text(query.to_owned())], vec![], vec![]];
+        frames.extend(keys.iter().map(|key| {
+            vec![egui::Event::Key {
+                key: *key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        }));
+        // (the list glides to the row lit)
+        frames.extend(std::iter::repeat_n(vec![], 60));
+        let mut texts = Vec::new();
+        for events in frames {
+            texts = run.run(events, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, sources);
+            });
+        }
+        let palette = ctx.memory(|m| m.area_rect(super::popup_id())).expect("the palette");
+        let named = |name: &str| places.iter().any(|place| place.name == name);
+        let rows: Vec<_> = texts.into_iter().filter(|t| named(&t.source)).map(|t| (t.source, t.rect)).collect();
+        let row = rows.get(1).map_or(f32::NAN, |second| second.1.top() - rows[0].1.top());
+        (palette, rows, row)
+    }
+
+    #[test]
+    fn a_searched_list_ends_after_16_rows_or_inside_a_small_window() {
+        for font in [1.0, 2.0] {
+            let (palette, rows, row) = searched(1600.0, font, "kelpmere", &[]);
+            // (over the list, the field)
+            let tall = palette.height() / row;
+            assert!(
+                (16.0..19.0).contains(&tall) && rows.len() <= 16,
+                "{font}: {tall} rows, {}",
+                rows.len()
+            );
+            // the row the arrows light is brought into sight, whole
+            let (palette, rows, _) = searched(1600.0, font, "kelpmere", &[egui::Key::ArrowUp]);
+            let last = rows.iter().find(|(name, _)| name == "Kelpmere 79").expect("the last row, lit");
+            assert!(palette.contains_rect(last.1), "{font}: {last:?} in {palette:?}");
+
+            let height = 320.0 * font;
+            let (palette, rows, row) = searched(height, font, "kelpmere", &[]);
+            assert!(palette.bottom() <= height, "{font}: {palette:?}");
+            assert!(
+                palette.bottom() > height - row && !rows.is_empty(),
+                "{font}: all of its room, {palette:?}"
+            );
+        }
+        let (palette, rows, _) = searched(1600.0, 1.0, "kelpmere 42", &[]);
+        assert!(rows.len() == 1 && palette.height() < 110.0, "a short list stays short: {palette:?}");
+    }
+
+    #[test]
+    fn a_long_list_of_a_sub_menu_ends_after_16_whole_rows_or_inside_a_small_window() {
+        for (window, font, most) in [(1600.0, 1.0, 16.0), (1600.0, 2.0, 16.0), (400.0, 1.0, 10.0)] {
+            let mut run = crate::ui::widgets::elide_tests::Frames::new();
+            run.screen_size.y = window;
+            let ctx = run.ctx.clone();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, font);
+            let p = theme.palette();
+            let (mut open, mut height, mut row) = (true, 0.0, 0.0);
+            for _ in 0..4 {
+                run.run(vec![], |ui| {
+                    super::menu::popup_at(ui.ctx(), egui::Id::unique("places"), egui::pos2(40.0, 40.0), &mut open, &p, |ui| {
+                        super::scrolled(ui, |ui| {
+                            for n in 0..80 {
+                                super::menu::item(ui, &p, "", &format!("Kelpmere {n}"));
+                            }
+                            row = ui.min_rect().height() / 80.0;
+                        });
+                        height = ui.min_rect().height();
+                    });
+                });
+            }
+            assert!((height / row - most).abs() < 0.01, "{window}, {font}: {} rows", height / row);
+        }
+    }
+
+    /// The palette open in a window, over `places`, as the app shows it.
+    struct Bench {
+        run: crate::ui::widgets::elide_tests::Frames,
+        search: super::CommandSearch,
+        panels: super::Panels,
+        /// `Settings::command_search_menus`.
+        menus: bool,
+        /// What it ran, its toggle apart.
+        ran: Vec<Action>,
+    }
+
+    impl Bench {
+        fn new(menus: bool) -> Self {
+            let run = crate::ui::widgets::elide_tests::Frames::new();
+            crate::theme::Theme::default().apply(&run.ctx, 1.0);
+            let mut search = super::CommandSearch::default();
+            search.toggle(&run.ctx, false);
+            let mut bench = Self {
+                run,
+                search,
+                panels: super::Panels::from_settings(&crate::settings::Settings::default()),
+                menus,
+                ran: Vec::new(),
+            };
+            bench.frames(vec![]);
+            bench
+        }
+
+        /// A frame of `events` and three more; the texts of the last.
+        fn frames(&mut self, events: Vec<egui::Event>) -> Vec<String> {
+            let p = crate::theme::Theme::default().palette();
+            let status = crate::ui::bars::islands::tests::status(false, false);
+            let mut texts = Vec::new();
+            for events in [events, vec![], vec![], vec![]] {
+                let sources = super::Sources {
+                    menus: self.menus,
+                    ..Default::default()
+                };
+                let Self {
+                    run,
+                    search,
+                    panels,
+                    menus,
+                    ran,
+                } = self;
+                texts = run.run(events, |ui| {
+                    if search.is_open() {
+                        match search.show(ui.ctx(), &p, panels, &status, sources) {
+                            (_, Some(Action::ShowMenus(on))) => *menus = on,
+                            (super::BarAction::None, action) => ran.extend(action),
+                            _ => panic!("a command ran"),
+                        }
+                    }
+                });
+            }
+            // (an icon not loaded is drawn as its name)
+            let icon = |text: &str| text.is_empty() || text == "menu-2-filled";
+            texts.into_iter().map(|t| t.source).filter(|text| !icon(text)).collect()
+        }
+
+        fn key(&mut self, key: egui::Key) -> Vec<String> {
+            self.frames(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+
+        /// A press and its release there, twice for a double click.
+        fn click(&mut self, pos: egui::Pos2, times: usize) -> Vec<String> {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut texts = self.frames(vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..times {
+                self.frames(vec![press(true)]);
+                texts = self.frames(vec![press(false)]);
+            }
+            texts
+        }
+
+        fn focus(&self) -> Option<egui::Id> {
+            self.run.ctx.memory(|m| m.focused())
+        }
+
+        fn height(&self) -> f32 {
+            let palette = self.run.ctx.memory(|m| m.area_rect(super::popup_id()));
+            palette.expect("the palette").height()
+        }
+    }
+
+    /// The palette opens as its field alone; its menus stand under it once
+    /// they are asked for, and a search finds the same either way.
+    #[test]
+    fn the_menus_show_under_the_empty_field_only_when_asked_for() {
+        let found = [false, true].map(|menus| {
+            let mut bench = Bench::new(menus);
+            let texts = bench.frames(vec![]);
+            let preferences = texts.iter().any(|text| text == super::tr!("common-preferences"));
+            assert_eq!(preferences, menus, "{texts:?}");
+            if !menus {
+                assert_eq!(texts, [super::tr!("command-search-title")], "the field alone");
+                assert!(bench.height() < 50.0, "nothing under it: {}", bench.height());
+                bench.key(egui::Key::Enter);
+                bench.key(egui::Key::ArrowDown);
+                assert!(bench.search.is_open() && bench.ran.is_empty(), "Enter has nothing to run");
+            }
+            bench.frames(vec![egui::Event::Text("e".into())]);
+            crate::ui::menu::listed()
+        });
+        assert!(!found[0].is_empty(), "the search finds something");
+        assert_eq!(found[0], found[1]);
+    }
+
+    #[test]
+    fn the_toggle_and_the_clear_button_keep_their_places_and_the_keyboard() {
+        let mut bench = Bench::new(false);
+        let field = bench.focus().expect("the field has the keyboard");
+        let rect = |bench: &Bench, id: egui::Id| bench.run.ctx.read_response(id).map(|r| r.rect);
+        let right = rect(&bench, field).expect("the field").right();
+        let toggle = egui::pos2(right + 13.0, rect(&bench, field).unwrap().center().y);
+        bench.click(toggle, 1);
+        assert!(bench.menus, "shown");
+        assert_eq!(bench.focus(), Some(field), "the next letter is a query");
+        bench.click(toggle, 1);
+        assert!(!bench.menus, "hidden again");
+
+        // under a text it has nothing to show, and stays where it was
+        bench.frames(vec![egui::Event::Text("e".into())]);
+        assert_eq!(rect(&bench, field).unwrap().right(), right);
+        bench.click(toggle, 1);
+        assert!(!bench.menus && bench.search.is_open());
+        // two clicks on the clear button empty the field, and flip nothing
+        let clear = rect(&bench, field.with("clear")).expect("the clear button");
+        assert!(!clear.contains(toggle) && clear.right() <= right);
+        let texts = bench.click(clear.center(), 2);
+        assert_eq!(texts, [super::tr!("command-search-title")], "empty, the menus still hidden");
+        assert!(!bench.menus && bench.search.is_open());
+        assert_eq!(bench.focus(), Some(field));
+
+        // Tab reaches the toggle: Enter is its own there
+        bench.key(egui::Key::Tab);
+        let there = bench.focus();
+        assert!(there.is_some() && there != Some(field), "{there:?}");
+        bench.key(egui::Key::Enter);
+        assert!(bench.menus);
+        bench.key(egui::Key::Enter);
+        assert!(!bench.menus);
+        assert_eq!(bench.focus(), there, "it keeps the keyboard");
+        assert!(bench.ran.is_empty() && bench.search.is_open());
     }
 
     #[test]

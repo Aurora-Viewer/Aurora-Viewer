@@ -905,6 +905,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Graphics › Light on the nearby lights, their
+    /// shadows under them (the studio lights' page).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);

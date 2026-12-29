@@ -1806,6 +1806,9 @@ pub struct Settings {
     pub classic_bars: bool,
     /// Keyboard search for viewer actions, enabled by default.
     pub command_search: bool,
+    /// Its menus stand under the empty field, to browse them; off by
+    /// default, it opens as the field alone. The toggle in the field.
+    pub command_search_menus: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2698,7 +2701,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 60;
+const SETTINGS_VERSION: u32 = 61;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3443,6 +3446,7 @@ impl Default for Settings {
             legacy_money_tracker: false,
             classic_bars: false,
             command_search: true,
+            command_search_menus: false,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -4619,8 +4623,10 @@ impl Settings {
         // version 58 included, which reads it as newer, to keep these values
         // when it saves. An earlier Aurora that changes a shortcut writes its
         // own whole table, without Command Search; its key comes back from
-        // `command_search_keys`, which it keeps
-        if self.settings_version < 60 && self.chat_style == ChatStyle::Legacy {
+        // `command_search_keys`, which it keeps. Version 60
+        // (`command_search_menus`) migrates nothing either, for the same
+        // reason: version 59 is in a beta without it
+        if self.settings_version < 61 && self.chat_style == ChatStyle::Legacy {
             // the Lines style's plain text messages (#6086) are on for a
             // new install, as in Firestorm; an earlier file that has the
             // Lines style keeps the header strips it shows, and the
@@ -5886,6 +5892,19 @@ mod tests {
         assert_eq!(old.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
         let broken: super::Settings = serde_json::from_str(r#"{"command_search_opacity":7.0}"#).unwrap();
         assert_eq!(broken.sanitized().command_search_opacity, 1.0);
+    }
+
+    #[test]
+    fn command_search_opens_without_its_menus_and_keeps_the_choice() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.command_search_menus);
+        let shown = super::Settings {
+            command_search_menus: true,
+            ..old
+        };
+        let saved = serde_json::to_string(&shown).unwrap();
+        let restored: super::Settings = serde_json::from_str(&saved).unwrap();
+        assert!(restored.sanitized().command_search_menus);
     }
 
     #[test]
@@ -7754,14 +7773,14 @@ mod tests {
     }
 
     /// The Lines style's plain text messages are on for a new install since
-    /// version 60 (#6086): an earlier file with the Lines style keeps its
+    /// version 61 (#6086): an earlier file with the Lines style keeps its
     /// header strips, one with another style takes the new default, and a
     /// choice saved since stays.
     #[test]
     fn plain_text_messages_are_on_for_new_installs_only() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         assert!(Settings::default().sanitized().conversation_options.plain_text);
-        for version in [0, 50, 53, 55, 56, 57, 58, 59] {
+        for version in [0, 50, 53, 55, 56, 57, 58, 59, 60] {
             let lines = read(serde_json::json!({ "settings_version": version, "chat_style": "Legacy" }));
             assert!(!lines.conversation_options.plain_text, "Lines, version {version}");
             let saved = read(serde_json::json!({
@@ -7782,7 +7801,7 @@ mod tests {
             assert_eq!(current.conversation_options.plain_text, chosen);
         }
         assert_eq!(
-            read(serde_json::json!({ "settings_version": 59 })).settings_version,
+            read(serde_json::json!({ "settings_version": 60 })).settings_version,
             SETTINGS_VERSION
         );
     }

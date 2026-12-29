@@ -1850,6 +1850,8 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
         }
+        // Aurora's own: lights for a picture, or to keep on
+        window_entry(ui, p, panels, action, "studio_lights");
         // the Director (camera tracks and films), Aurora's own, beside the
         // photo: it was only on the toolbar
         if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
@@ -3315,6 +3317,8 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "director" => toggle(super::director::WINDOW, &mut panels.director),
         // Aurora's own: the second camera's window
         "second_camera" => toggle(super::second_camera::WINDOW, &mut panels.second_camera),
+        // Aurora's own: the studio lights without the photo mode
+        "studio_lights" => toggle(super::viewfinder::placed_lights::WINDOW, &mut panels.studio_lights),
         // Floater.ToggleOrBringToFront settings_debug
         "settings_debug" => toggle(super::debug_settings::WINDOW, &mut panels.debug_settings),
         // Avatar.TogglePicks: our profile on its Picks tab
@@ -3450,6 +3454,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "quickprefs" => panels.quick_prefs,
         "director" => panels.director,
         "second_camera" => panels.second_camera,
+        "studio_lights" => panels.studio_lights,
         "settings_debug" => panels.debug_settings,
         "preferences" => panels.settings,
         "move" => panels.movement_controls,
@@ -5519,6 +5524,9 @@ mod tests {
             ("quickprefs", super::super::quick_prefs::WINDOW, |p| p.quick_prefs),
             ("director", super::super::director::WINDOW, |p| p.director),
             ("second_camera", super::super::second_camera::WINDOW, |p| p.second_camera),
+            ("studio_lights", super::super::viewfinder::placed_lights::WINDOW, |p| {
+                p.studio_lights
+            }),
             ("settings_debug", super::super::debug_settings::WINDOW, |p| p.debug_settings),
             ("statistics", "perf", |p| p.perf),
             ("voice", super::super::voice_controls::WINDOW, |p| p.voice_controls),

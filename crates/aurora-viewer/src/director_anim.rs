@@ -1,8 +1,8 @@
 //! The animations a Director track plays on our own avatar: a keyframe
-//! starts one when the playback passes it (`KeyExtra::start`), a later one
-//! may stop it (`KeyExtra::stop`); whatever the track started stops when
-//! the playback ends, however it ends (its end, Escape, a teleport, the
-//! window closed). This is the schedule alone; the app plays each one as
+//! starts one when the playback or a render passes it (`KeyExtra::start`),
+//! a later one may stop it (`KeyExtra::stop`); whatever the track started
+//! stops when the playback or the render ends, however it ends (its end,
+//! Escape, a teleport, the window closed). This is the schedule alone; the app plays each one as
 //! the inventory's "Play in world" does (`app/director_anim.rs`).
 //!
 //! Aurora's own: the Legacy Viewer has no camera path tool.
@@ -26,6 +26,8 @@ pub struct Schedule {
     playing: Vec<Uuid>,
     /// The playhead last frame while the track ran; `None` before it ran.
     at: Option<f32>,
+    /// The track runs for a render, not for a playback.
+    film: bool,
 }
 
 impl Schedule {
@@ -42,13 +44,28 @@ impl Schedule {
     /// plays what the keyframes before the playhead left playing; a loop
     /// stops everything at its end and starts over. Anything but the track
     /// running stops all it started.
-    pub fn update(&mut self, d: &Director) -> Vec<Cue> {
-        let running = matches!(d.mode, Mode::Playing { wait, .. } if wait <= 0.0);
-        if !running || d.track.len() < 2 {
-            return self.stop_all();
-        }
-        let time = d.time;
+    ///
+    /// `film`: the track's time a render shows (`RenderJob::time`). A render
+    /// holds the playhead at each of its frames, as a drag on the timeline
+    /// does, so `Director::mode` does not tell it. Its time never loops: the
+    /// steps back it takes (motion blur, where a frame's shutter may close
+    /// after the next one's opens, and a frame drawn again) pass nothing.
+    pub fn update(&mut self, d: &Director, film: Option<f32>) -> Vec<Cue> {
         let mut cues = Vec::new();
+        if film.is_some() != self.film {
+            // a render begun during a playback starts over from its first frame
+            self.film = film.is_some();
+            cues = self.stop_all();
+        }
+        let running = film.is_some() || matches!(d.mode, Mode::Playing { wait, .. } if wait <= 0.0);
+        if !running || d.track.len() < 2 {
+            cues.extend(self.stop_all());
+            return cues;
+        }
+        let time = match film {
+            Some(film) => self.at.map_or(film, |at| at.max(film)),
+            None => d.time,
+        };
         match self.at {
             None => self.resume(&d.track, time, &mut cues),
             Some(at) if time + 1e-4 < at => {
@@ -209,7 +226,7 @@ mod tests {
         let mut cues = Vec::new();
         for _ in 0..(seconds * 10.0).round() as usize {
             d.tick(0.1);
-            cues.extend(s.update(d));
+            cues.extend(s.update(d, None));
         }
         cues
     }
@@ -220,7 +237,7 @@ mod tests {
         d.time = 0.0;
         assert!(d.play());
         // the start delay: the first view held, nothing plays yet
-        assert!(s.update(&d).is_empty());
+        assert!(s.update(&d, None).is_empty());
         assert!(run(&mut d, &mut s, 0.5).is_empty());
         // the camera leaves: the first keyframe's dance starts with it
         assert_eq!(run(&mut d, &mut s, 0.6), [Cue::Start(item(1))]);
@@ -236,6 +253,23 @@ mod tests {
     }
 
     #[test]
+    fn a_render_begun_during_a_playback_starts_its_animations_over() {
+        let (mut d, mut s) = (track(), Schedule::default());
+        d.start_delay = 0.0;
+        d.play();
+        run(&mut d, &mut s, 4.0);
+        assert_eq!(s.playing(), [item(1), item(2)]);
+        // the first frame of the film: dance 2 is for later
+        d.stop();
+        d.scrub(0.0);
+        let cues = s.update(&d, Some(0.0));
+        assert_eq!(cues, [Cue::Stop(item(2)), Cue::Stop(item(1)), Cue::Start(item(1))]);
+        // the render over (or cancelled), its last frame's playhead held
+        assert_eq!(s.update(&d, None), [Cue::Stop(item(1))]);
+        assert!(s.update(&d, None).is_empty());
+    }
+
+    #[test]
     fn escape_or_a_teleport_stops_what_the_track_started() {
         let (mut d, mut s) = (track(), Schedule::default());
         d.time = 0.0;
@@ -245,8 +279,8 @@ mod tests {
         assert_eq!(s.playing(), [item(1), item(2)]);
         // (the app stops the playback on Escape, a teleport, the window closed)
         d.stop();
-        assert_eq!(s.update(&d), [Cue::Stop(item(2)), Cue::Stop(item(1))]);
-        assert!(s.update(&d).is_empty(), "once");
+        assert_eq!(s.update(&d, None), [Cue::Stop(item(2)), Cue::Stop(item(1))]);
+        assert!(s.update(&d, None).is_empty(), "once");
     }
 
     #[test]
@@ -255,17 +289,17 @@ mod tests {
         d.start_delay = 0.0;
         // held on the timeline: no animation for a scrub
         d.scrub(7.0);
-        assert!(s.update(&d).is_empty());
+        assert!(s.update(&d, None).is_empty());
         d.end_scrub();
         d.play();
         // at 7 s: dance 1 and dance 2 started, neither stopped yet
-        assert_eq!(s.update(&d), [Cue::Start(item(1)), Cue::Start(item(2))]);
+        assert_eq!(s.update(&d, None), [Cue::Start(item(1)), Cue::Start(item(2))]);
         d.stop();
-        s.update(&d);
+        s.update(&d, None);
         // at 10 s: dance 1 stopped at 9 s, so only dance 2
         d.time = 10.0;
         d.play();
-        assert_eq!(s.update(&d), [Cue::Start(item(2))]);
+        assert_eq!(s.update(&d, None), [Cue::Start(item(2))]);
     }
 
     #[test]
@@ -275,7 +309,7 @@ mod tests {
         d.looping = true;
         d.time = 11.0;
         d.play();
-        assert_eq!(s.update(&d), [Cue::Start(item(2))]);
+        assert_eq!(s.update(&d, None), [Cue::Start(item(2))]);
         // past the end (12 s) and back at 0.5 s: dance 2 stops, dance 1
         // (first keyframe) starts again
         let cues = run(&mut d, &mut s, 1.5);
@@ -296,7 +330,7 @@ mod tests {
         d.start_delay = 0.0;
         d.time = 4.0;
         d.play();
-        s.update(&d);
+        s.update(&d, None);
         assert_eq!(run(&mut d, &mut s, 2.5), [Cue::Stop(item(2)), Cue::Start(item(2))]);
         assert_eq!(s.playing(), [item(1), item(2)]);
     }

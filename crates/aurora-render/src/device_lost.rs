@@ -635,17 +635,21 @@ pub fn submit_tracked(
 /// submit whole, for a single object that the card had no room for, and what
 /// the scene counts as sent is never sent again. The meshes that came with
 /// such a frame were drawn from whatever lay at their place before (#7157).
+/// Return whether the draw itself was rejected. An earlier upload failure
+/// alone does not invalidate the acceleration structures the GPU built.
 pub(crate) fn submit_frame(
     lost: &DeviceLost,
     queue: &wgpu::Queue,
     frame: u64,
     [mut begin, uploads]: [Option<wgpu::CommandBuffer>; 2],
     drawn: impl IntoIterator<Item = wgpu::CommandBuffer>,
-) -> wgpu::SubmissionIndex {
+) -> (wgpu::SubmissionIndex, bool) {
     if uploads.is_some() {
         submit_tracked(lost, queue, frame, begin.take().into_iter().chain(uploads));
     }
-    submit_tracked(lost, queue, frame, begin.into_iter().chain(drawn))
+    let before = gpu_errors();
+    let index = submit_tracked(lost, queue, frame, begin.into_iter().chain(drawn));
+    (index, gpu_errors() != before)
 }
 
 /// [`submit_tracked`]'s record around `submit`, its `queue.submit`.
@@ -1693,10 +1697,18 @@ mod tests {
         let drawn = copy(&gone, &target);
         gone.destroy();
         let (lost, errors) = (DeviceLost::default(), gpu_errors());
-        submit_frame(&lost, &queue, 1, [None, Some(uploads)], [drawn]);
+        let (_, rejected) = submit_frame(&lost, &queue, 1, [None, Some(uploads)], [drawn]);
+        assert!(rejected);
         assert!(gpu_errors() > errors, "the frame was not rejected");
         let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        submit_frame(&lost, &queue, 2, [None, None], [copy(&scene, &read)]);
+        // Conversely, a refused upload does not imply a refused draw.
+        let bad = buffer(wgpu::BufferUsages::COPY_SRC);
+        let upload = copy(&bad, &target);
+        bad.destroy();
+        let before = gpu_errors();
+        let (_, rejected) = submit_frame(&lost, &queue, 2, [None, Some(upload)], [copy(&scene, &read)]);
+        assert!(gpu_errors() > before);
+        assert!(!rejected);
         read.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         assert_eq!(read.get_mapped_range(..).expect("mapped")[..], [7; 16]);

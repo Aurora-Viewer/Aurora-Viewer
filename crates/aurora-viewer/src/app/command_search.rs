@@ -40,6 +40,10 @@ impl App {
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
             }
+            Action::ShowMenus(on) => {
+                self.settings.command_search_menus = on;
+                self.settings.save();
+            }
             // the exit dialog, where Enter then logs out as was chosen
             Action::LogOut => {
                 self.request_exit();
@@ -136,6 +140,12 @@ impl App {
             // the menus opened by hand (right-click menus, the text field's,
             // the mic panel), which egui's own list of popups leaves out
             && !crate::ui::menu::menu_open_recently(&self.egui_ctx)
+    }
+
+    /// Whether the palette's key opens or closes it now: elsewhere (the login
+    /// screen, under a dialog or a menu) the key still types its character.
+    pub(super) fn command_search_here(&self) -> bool {
+        (self.command_search.is_open() && self.windows_drawn()) || self.command_search_reachable()
     }
 
     /// `command_search_reachable` without its open menus: the toolbar's
