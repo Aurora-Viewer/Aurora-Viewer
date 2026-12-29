@@ -348,27 +348,21 @@ fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// Replaces `line_fft` + `cs_rows`/`cs_columns` with a subgroup-shuffle variant
+/// Replaces `cs_rows`/`cs_columns` with a subgroup-shuffle variant
 /// when the device supports `Features::SUBGROUP`: stages up to `2 * sg_size`
 /// (stages 2..=64 on Apple Silicon / NVIDIA, 2..=128 on AMD) run in registers
 /// via `subgroupShuffleXor` with no workgroup barriers or shared-memory traffic,
-/// cutting 9 barriers per 256-point FFT down to 3 on Apple Silicon.
-fn ocean_shader_source(base: std::borrow::Cow<'static, str>, subgroups: bool) -> std::borrow::Cow<'static, str> {
+/// leaving only the scatter and the cross-subgroup stages to synchronize.
+pub(crate) fn ocean_shader_source(base: std::borrow::Cow<'static, str>, subgroups: bool) -> std::borrow::Cow<'static, str> {
     if !subgroups {
         return base;
     }
     const START: &str = "// --- line_fft ---";
     const END: &str = "// --- line_fft end ---";
-    const SUBGROUP_FFT: &str = r#"fn line_fft_subgroup(t: u32, sg_size: u32) {
+    const SUBGROUP_FFT: &str = r#"fn line_fft_subgroup(t: u32, sg_size: u32, first: vec2<f32>, second: vec2<f32>) {
     // Stage len = 2 (half = 1): w = (1, 0), already in registers.
-    var v0 = line[2u * t];
-    var v1 = line[2u * t + 1u];
-    {
-        let a = v0;
-        let b = v1;
-        v0 = a + b;
-        v1 = a - b;
-    }
+    var v0 = first + second;
+    var v1 = first - second;
     // Stages half = 2, 4, ..., sg_size stay within a single subgroup:
     // each step swaps one value with lane (t ^ m) where m = half / 2 < sg_size.
     let reg_max_half = min(sg_size, N >> 1u);
@@ -414,15 +408,26 @@ fn cs_rows(
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(subgroup_size) sg_size: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(subgroup_invocation_id) lane: u32,
+    @builtin(num_subgroups) count: u32,
 ) {
-    let t = local.x;
+    // A shuffle pairs lanes, independent of the order of local invocations.
+    // If any subgroup is partial, use the shared-memory FFT for the whole line.
+    let full = count * sg_size == 128u;
+    let t = select(local.x, sg_id * sg_size + lane, full);
     let y = group.x;
     let slot = group.y;
     let base = (slot * N + y) * N;
-    line[reverse8(t)] = fields[base + t];
-    line[reverse8(t + 128u)] = fields[base + t + 128u];
-    workgroupBarrier();
-    line_fft_subgroup(t, sg_size);
+    if (full) {
+        let i = reverse8(2u * t);
+        line_fft_subgroup(t, sg_size, fields[base + i], fields[base + (i + 128u)]);
+    } else {
+        line[reverse8(t)] = fields[base + t];
+        line[reverse8(t + 128u)] = fields[base + (t + 128u)];
+        workgroupBarrier();
+        line_fft(t);
+    }
     spare[base + t] = line[t];
     spare[base + t + 128u] = line[t + 128u];
 }
@@ -433,15 +438,26 @@ fn cs_columns(
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(subgroup_size) sg_size: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(subgroup_invocation_id) lane: u32,
+    @builtin(num_subgroups) count: u32,
 ) {
-    let t = local.x;
+    // A shuffle pairs lanes, independent of the order of local invocations.
+    // If any subgroup is partial, use the shared-memory FFT for the whole line.
+    let full = count * sg_size == 128u;
+    let t = select(local.x, sg_id * sg_size + lane, full);
     let x = group.x;
     let slot = group.y;
     let base = slot * N * N + x;
-    line[reverse8(t)] = spare[base + t * N];
-    line[reverse8(t + 128u)] = spare[base + (t + 128u) * N];
-    workgroupBarrier();
-    line_fft_subgroup(t, sg_size);
+    if (full) {
+        let i = reverse8(2u * t);
+        line_fft_subgroup(t, sg_size, spare[base + i * N], spare[base + (i + 128u) * N]);
+    } else {
+        line[reverse8(t)] = spare[base + t * N];
+        line[reverse8(t + 128u)] = spare[base + (t + 128u) * N];
+        workgroupBarrier();
+        line_fft(t);
+    }
     fields[base + t * N] = line[t];
     fields[base + (t + 128u) * N] = line[t + 128u];
 }"#;
@@ -670,6 +686,7 @@ mod tests {
         for i in (0..portable.len()).step_by(2) {
             let a = half(u16::from_le_bytes([portable[i], portable[i + 1]]));
             let b = half(u16::from_le_bytes([subgroup[i], subgroup[i + 1]]));
+            assert!(a.is_finite() && b.is_finite(), "non-finite ocean sample at {i}");
             worst = worst.max((a - b).abs());
         }
         assert!(worst < 1e-3, "subgroup vs portable FFT diff: {worst} ({n}x{n})");

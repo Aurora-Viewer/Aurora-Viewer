@@ -86,7 +86,6 @@ fn reverse8(i: u32) -> u32 {
     return reverseBits(i) >> 24u;
 }
 
-// --- line_fft ---
 // One inverse FFT of 256 in workgroup memory (water_fft.rs inverse_fft:
 // e^{+i}, no 1/n), 128 threads a butterfly each per stage.
 fn line_fft(t: u32) {
@@ -105,6 +104,7 @@ fn line_fft(t: u32) {
     }
 }
 
+// --- line_fft ---
 // Rows: `fields` into `spare`. One workgroup per row of each field.
 @compute @workgroup_size(128, 1, 1)
 fn cs_rows(@builtin(local_invocation_id) local: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {

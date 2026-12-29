@@ -916,8 +916,8 @@ mod tests {
         (
             "shaders/exposure.wgsl",
             "for (var n = 128u; n > 0u; n >>= 1u)",
-            2,
-            "the count halves from 128: eight passes (pass 1 and pass 2)",
+            1,
+            "the count halves from 128: eight passes shared by both reductions",
         ),
         (
             "exposure.rs",
@@ -935,7 +935,7 @@ mod tests {
             "water_ocean_gpu.rs",
             "for (var half = 2u; half <= reg_max_half; half = half << 1u)",
             1,
-            "half doubles from 2 up to reg_max_half <= 64",
+            "half doubles from 2 up to reg_max_half <= 128",
         ),
         (
             "water_ocean_gpu.rs",

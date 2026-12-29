@@ -530,7 +530,7 @@ impl Exposure {
 /// `exposure.wgsl`, switching its 256-thread reduction to `subgroupAdd`
 /// (one workgroup barrier instead of nine) when the device supports
 /// `Features::SUBGROUP`.
-fn shader_source(subgroups: bool) -> std::borrow::Cow<'static, str> {
+pub(crate) fn shader_source(subgroups: bool) -> std::borrow::Cow<'static, str> {
     const BASE: &str = include_str!("shaders/exposure.wgsl");
     if !subgroups {
         return std::borrow::Cow::Borrowed(BASE);
@@ -550,7 +550,17 @@ fn cs_exposure_reduce(
     }
     let lx = li & 15u;
     let ly = li >> 4u;
-    let sg_sum = subgroupAdd(cell_levels(vec2<u32>(wg.x * SIDE + lx, wg.y * SIDE + ly)));
+    let levels = cell_levels(vec2<u32>(wg.x * SIDE + lx, wg.y * SIDE + ly));
+    // A partial subgroup can have inactive lanes in the final reduction.
+    if (sg_count * sg_size != 256u) {
+        partial[li] = levels;
+        reduce_partials(li);
+        if (li == 0u) {
+            state.partials[wg.y * SIDE + wg.x] = partial[0];
+        }
+        return;
+    }
+    let sg_sum = subgroupAdd(levels);
     if (sg_lane == 0u) {
         partial[sg_id] = sg_sum;
     }
@@ -580,6 +590,14 @@ fn cs_exposure_finish(
         // the exposure held; Preferences' may still change
         if (li == 0u) {
             state.values[3] = state.values[0] * p.c.x;
+        }
+        return;
+    }
+    if (sg_count * sg_size != 256u) {
+        partial[li] = state.partials[li];
+        reduce_partials(li);
+        if (li == 0u) {
+            finish_exposure(partial[0]);
         }
         return;
     }
@@ -757,7 +775,7 @@ mod tests {
             eprintln!("adapter lacks SUBGROUP: skipped");
             return;
         }
-        let run = |features: wgpu::Features| -> [f32; 4] {
+        let run = |features: wgpu::Features| -> [f32; 6] {
             let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 required_features: features,
                 ..Default::default()
@@ -834,7 +852,7 @@ mod tests {
             });
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("exposure test readback"),
-                size: crate::readback::readback_size(16),
+                size: crate::readback::readback_size(STATE_BYTES),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
@@ -879,7 +897,7 @@ mod tests {
                 &post,
                 0,
             );
-            encoder.copy_buffer_to_buffer(&exp.state, 0, &readback, 0, 16);
+            encoder.copy_buffer_to_buffer(&exp.state, 0, &readback, 0, STATE_BYTES);
             queue.submit([encoder.finish()]);
             readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("readback"));
             device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
@@ -889,12 +907,14 @@ mod tests {
                 f32::from_le_bytes(bytes[4..8].try_into().expect("f32")),
                 f32::from_le_bytes(bytes[8..12].try_into().expect("f32")),
                 f32::from_le_bytes(bytes[12..16].try_into().expect("f32")),
+                f32::from_le_bytes(bytes[16..20].try_into().expect("f32")),
+                f32::from_le_bytes(bytes[20..24].try_into().expect("f32")),
             ]
         };
         let portable = run(wgpu::Features::empty());
         let subgroup = run(wgpu::Features::SUBGROUP);
         assert!(portable[2] > 0.05 && portable[2].is_finite(), "{portable:?}");
-        for i in 0..4 {
+        for i in 0..portable.len() {
             assert!(
                 (portable[i] - subgroup[i]).abs() < 1e-5,
                 "field {i}: portable {} vs subgroup {}",

@@ -144,6 +144,16 @@ fn finish_exposure(total: vec2<f32>) {
     state.values[5] = kept;
 }
 
+fn reduce_partials(li: u32) {
+    workgroupBarrier();
+    for (var n = 128u; n > 0u; n >>= 1u) {
+        if (li < n) {
+            partial[li] += partial[li + n];
+        }
+        workgroupBarrier();
+    }
+}
+
 // --- exposure entry ---
 @compute @workgroup_size(16, 16)
 fn cs_exposure_reduce(
@@ -155,13 +165,7 @@ fn cs_exposure_reduce(
         return;
     }
     partial[li] = cell_levels(vec2<u32>(wg.x * SIDE + lid.x, wg.y * SIDE + lid.y));
-    workgroupBarrier();
-    for (var n = 128u; n > 0u; n >>= 1u) {
-        if (li < n) {
-            partial[li] += partial[li + n];
-        }
-        workgroupBarrier();
-    }
+    reduce_partials(li);
     if (li == 0u) {
         state.partials[wg.y * SIDE + wg.x] = partial[0];
     }
@@ -177,13 +181,7 @@ fn cs_exposure_finish(@builtin(local_invocation_index) li: u32) {
         return;
     }
     partial[li] = state.partials[li];
-    workgroupBarrier();
-    for (var n = 128u; n > 0u; n >>= 1u) {
-        if (li < n) {
-            partial[li] += partial[li + n];
-        }
-        workgroupBarrier();
-    }
+    reduce_partials(li);
     if (li == 0u) {
         finish_exposure(partial[0]);
     }
