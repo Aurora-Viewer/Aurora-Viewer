@@ -146,7 +146,10 @@ impl BuildTool {
                 };
                 let original = match target {
                     ColorTarget::Diffuse => Original::Diffuse([te.color[0], te.color[1], te.color[2]]),
-                    ColorTarget::Specular => Original::Specular(self.face_legacy(env, world, idx, face, te)),
+                    ColorTarget::Specular => {
+                        self.ui.color_opened_on.insert((object.full_id, face), te.material_id);
+                        Original::Specular(self.face_legacy(env, world, idx, face, te))
+                    }
                     ColorTarget::PbrBase | ColorTarget::PbrEmissive => {
                         let Some(asset) = Self::gltf_asset(world, idx, face) else {
                             continue;
@@ -218,6 +221,7 @@ impl BuildTool {
         let Some(session) = session else {
             self.ui.color_materials.clear();
             self.ui.before_preview.clear();
+            self.ui.color_opened_on.clear();
             return;
         };
         let mut changed_elsewhere = false;
@@ -389,7 +393,13 @@ impl BuildTool {
                         self.say_material_left();
                         continue;
                     };
-                    let current = current.or_else(|| original.clone());
+                    // (no frame may have passed since the picker was opened)
+                    let opened_on = self.ui.color_opened_on.get(&(saved.object, saved.face));
+                    let current = current.or_else(|| original.clone().filter(|_| opened_on == Some(&te.material_id)));
+                    if rgb.is_none() && original.is_some() && current.is_none() {
+                        // taken away since: no colour to restore
+                        continue;
+                    }
                     let mut material = current.clone().unwrap_or_default();
                     let color = bytes.unwrap_or_else(|| {
                         original
@@ -1221,6 +1231,60 @@ mod tests {
                         let now = shown(&mut tool, &world, &scene, prims[changed]);
                         assert_eq!(now.as_ref(), Some(&theirs), "{case}");
                     }
+                }
+            }
+        }
+    }
+
+    /// The face's material is taken away, or replaced by one the region does
+    /// not know, while the picker is open: a colour starts from an empty one,
+    /// not from the one the picker was opened on, and Cancel leaves the face.
+    #[test]
+    fn a_specular_colour_does_not_bring_back_a_material_taken_away_elsewhere() {
+        let green = [0, 255, 0];
+        let images = HashMap::new();
+        let mut media = crate::media::MediaManager::default();
+        for id in [0, 760] {
+            for event in [Event::Preview([0.0, 1.0, 0.0]), Event::Accept([0.0, 1.0, 0.0]), Event::Cancel] {
+                for taken_away in [true, false] {
+                    let case = format!("material {id}, {event:?}, taken away: {taken_away}");
+                    let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                    tool.ui.color_edit = None;
+                    frame(&mut tool, &mut world, &scene);
+                    let mut env = Env {
+                        images: &images,
+                        media: &mut media,
+                        scene: &mut scene,
+                        zoom_fraction: 0.0,
+                        property_lines: &mut false,
+                        demo: true,
+                    };
+                    tool.toggle_color_picker(&mut world, &mut env, ColorTarget::Specular, [1.0; 3]);
+                    assert!(tool.ui.color_edit.is_some(), "{case}");
+                    // a colour is sent at once, before the next frame
+                    tool.color_event(&mut world, Event::Preview([0.0, 0.0, 1.0]));
+                    tool.commit_color_edit();
+                    let mut sent = materials_put(&mut tool).1;
+                    sent.sort();
+                    assert_eq!(sent, [(0, [0, 0, 255]), (1, [0, 0, 255])], "{case}");
+
+                    if taken_away {
+                        scene.legacy_mats.unknown_to_the_region(Uuid::from_u128(760));
+                        give(&mut world, prims[0], id);
+                    }
+                    frame(&mut tool, &mut world, &scene);
+                    tool.color_event(&mut world, event);
+                    tool.commit_color_edit();
+                    let mut sent = materials_put(&mut tool).1;
+                    sent.sort();
+                    let empty = LegacyMaterial::default().specular_exp;
+                    let expected = match (event, taken_away) {
+                        (Event::Cancel, true) => vec![(1, [40, 50, 60])],
+                        (Event::Cancel, false) => vec![(0, [40, 50, 60]), (1, [40, 50, 60])],
+                        (_, true) => vec![(1, green), (empty, green)],
+                        (_, false) => vec![(0, green), (1, green)],
+                    };
+                    assert_eq!(sent, expected, "{case}");
                 }
             }
         }
