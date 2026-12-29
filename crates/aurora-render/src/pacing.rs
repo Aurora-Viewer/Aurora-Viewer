@@ -608,7 +608,8 @@ mod tests {
     /// `gpu` ms a frame after a few quick frames (the viewer's first, with
     /// next to nothing to draw), its time measured as `measured` of that.
     /// `disturbed`: what the main thread takes more in a frame, and the least
-    /// the frame limiter lets it last; those frames' own steps are left out.
+    /// the frame limiter lets it last. The steps of the frames that take more
+    /// are left out, those of the limited frames are kept.
     fn steps_after_quick_frames(gpu: f32, measured: f32, disturbed: impl Fn(usize) -> (f32, f32)) -> Vec<f32> {
         let (build, render) = (3.0, 2.0);
         let mut gate = Gate::default();
@@ -620,7 +621,7 @@ mod tests {
             p.gpu = if i < 8 { 1.0 } else { gpu };
             match last {
                 Some((input, false)) => gate.unpaced_period(p.now - input),
-                Some((input, true)) if disturbed(i - 1) == (0.0, 0.0) => steps.push(p.now - input),
+                Some((input, true)) if disturbed(i - 1).0 == 0.0 => steps.push(p.now - input),
                 _ => {}
             }
             let (more, limit) = disturbed(i);
@@ -657,7 +658,9 @@ mod tests {
             let smooth = |what: &str, disturbed: &dyn Fn(usize) -> (f32, f32)| {
                 let steps = steps_after_quick_frames(gpu, measured, disturbed);
                 let worst = steps.iter().copied().fold(0.0, f32::max);
-                assert!(worst < 1.5 * gpu, "{what}: {worst} on a {gpu} ms card: {steps:?}");
+                assert!(!steps.is_empty(), "{what}: no paced step on a {gpu} ms card");
+                // (a limited frame lasts 1.5 times the card's by itself)
+                assert!(worst <= 1.5 * gpu + 0.01, "{what}: {worst} on a {gpu} ms card: {steps:?}");
             };
             for frame in 4..60 {
                 for hitch in [gpu, 100.0, 300.0] {
