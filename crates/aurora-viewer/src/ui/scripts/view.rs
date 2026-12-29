@@ -3076,23 +3076,22 @@ fn console_panel(
                         // title reads as the panel's heading next
                         // to the 20pt icon buttons.
                         let title_size = ui.style().text_styles.get(&egui::TextStyle::Small).map_or(11.0, |font| font.size) + 2.0;
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(aurora_i18n::tr!("script-output-title")).size(title_size))
-                                    .selected(!state.problems),
-                            )
-                            .clicked()
-                        {
-                            state.problems = false;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(aurora_i18n::tr!("script-problems-title")).size(title_size))
-                                    .selected(state.problems),
-                            )
-                            .clicked()
-                        {
-                            state.problems = true;
+                        // Flat titles, as the Output heading was before
+                        // Problems joined it: the current view is strong,
+                        // the other muted, with no tab face or pill.
+                        for (title, problems) in [
+                            (aurora_i18n::tr!("script-output-title"), false),
+                            (aurora_i18n::tr!("script-problems-title"), true),
+                        ] {
+                            let text = RichText::new(title).size(title_size);
+                            let text = if state.problems == problems {
+                                text.strong()
+                            } else {
+                                text.color(p.muted)
+                            };
+                            if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                                state.problems = problems;
+                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if bare_icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true, false, 20.0) {
