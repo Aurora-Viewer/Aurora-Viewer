@@ -104,15 +104,16 @@ fn in_scene(px: vec2<i32>) -> vec2<i32> {
     return vec2<i32>(share * vec2<f32>(textureDimensions(t_lights)));
 }
 
-// Whether the scene has a light in the four pixels of the half pixel `px`, or
-// right beside them: a thin one falls between the pixels of its mask.
-fn lamp_at(px: vec2<i32>) -> f32 {
+// The scene's light in the four pixels of the half pixel `px`, or right beside
+// them, as a thin one falls between the pixels of its mask: how much there is one,
+// and how bright the own light of an emissive face is.
+fn lamp_at(px: vec2<i32>) -> vec2<f32> {
     let at = in_scene(px);
     let last = vec2<i32>(textureDimensions(t_lights)) - 1;
-    var lamp = 0.0;
+    var lamp = vec2<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let q = clamp(at + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), last);
-        lamp = max(lamp, textureLoad(t_lights, q, 0).r);
+        lamp = max(lamp, textureLoad(t_lights, q, 0).rg);
     }
     return lamp;
 }
@@ -128,7 +129,8 @@ fn around_it(at: vec2<f32>) -> vec2<f32> {
         let r = sqrt((f32(i) + 0.5) / 16.0) * AROUND * bokeh.look.w;
         let px = clamp(vec2<i32>(at + vec2<f32>(cos(a), sin(a)) * r), vec2<i32>(0), last);
         sum.x += clamp(largest(textureLoad(t_b, px, 0).rgb), 0.0, BRIGHT);
-        sum.y += textureLoad(t_lights, min(in_scene(px), last_lit), 0).r;
+        let lamp = textureLoad(t_lights, min(in_scene(px), last_lit), 0);
+        sum.y += max(lamp.r, smoothstep(DIM, LIT, lamp.g));
     }
     return max(sum / 16.0, vec2<f32>(1e-4, 0.0));
 }
@@ -175,6 +177,9 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         // (a full bright room or sky dome is no lamp: its discs, all over the
         // image, would add up to what is there already)
         let apart = 1.0 - smoothstep(0.45, 0.75, around.y);
+        // (and a bright panel is as bright as it is drawn: a lamp alone among
+        // pale things is not)
+        let alone = 1.0 - smoothstep(0.05, 0.2, around.y);
         let blurred = smoothstep(1.5, 4.0, circle);
         // Its pixels of the image: a lamp of two or three is lost in the mean of
         // four, more or less as it falls between them.
@@ -188,7 +193,8 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             }
             // (its light, not how bright it is: a lamp between pixels has as much)
             let lit = min(peak, BRIGHT);
-            let known = max(lamp, smoothstep(0.02, 0.1, c.a)) * apart * smoothstep(DIM, LIT, peak);
+            let shines = max(lamp.x, smoothstep(0.4, 0.8, lamp.y / peak));
+            let known = max(shines, smoothstep(0.02, 0.1, c.a)) * apart * smoothstep(DIM, LIT, peak);
             let glint = GLINT * smoothstep(4.0, 10.0, min(peak, 64.0) / around.x) * smoothstep(1.0, 2.0, peak);
             let w = 0.25 * lit * blurred * share(max(known, glint));
             color[side] += c.rgb * (w / peak);
@@ -196,7 +202,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             light[side] += w;
             wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;
             if (w > 0.0) {
-                most[side] = max(most[side], lit * mix(1.0, clamp(LIFT * around.x / lit, 1.0, LIFTED), known));
+                most[side] = max(most[side], lit * mix(1.0, clamp(LIFT * around.x / lit, 1.0, LIFTED), known * alone));
             }
         }
     }

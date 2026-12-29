@@ -13,8 +13,9 @@ use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The mask of the scene's lights (`Targets::lights`).
-pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The mask of the scene's lights (`Targets::lights`): how much of a light there
+/// is, and the own light of an emissive face.
+pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 /// Half pixels per tile whose bright points are one disc, in the window.
 const TILE: u32 = 4;
 /// The largest, in a photo of many more pixels: a tile of 64 of its pixels,
@@ -348,6 +349,8 @@ mod tests {
         circle: f32,
         /// The scene says it is a light.
         lamp: bool,
+        /// It is an emissive face, whose own light is this bright (to 1).
+        own: Option<f32>,
     }
 
     fn lamp(x: f32, y: f32, size: f32) -> Square {
@@ -358,6 +361,7 @@ mod tests {
             light: 1.0,
             circle: -FAR,
             lamp: true,
+            own: None,
         }
     }
 
@@ -451,21 +455,19 @@ mod tests {
             1,
             read | wgpu::TextureUsages::COPY_DST,
         );
-        let lit: Vec<u8> = (0..side * side)
-            .map(|i| {
-                if square_at(i % side, i / side).is_some_and(|s| s.lamp) {
-                    255
-                } else {
-                    0
-                }
+        let lit: Vec<[u8; 2]> = (0..side * side)
+            .map(|i| match square_at(i % side, i / side) {
+                Some(Square { own: Some(own), .. }) => [0, (own * 255.0) as u8],
+                Some(Square { lamp: true, .. }) => [255, 0],
+                _ => [0, 0],
             })
             .collect();
         queue.write_texture(
             lights.as_image_copy(),
-            &lit,
+            bytemuck::cast_slice(&lit),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(side),
+                bytes_per_row: Some(side * 2),
                 rows_per_image: None,
             },
             lights.size(),
@@ -810,6 +812,26 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(most < 0.01, "{most} apart");
     }
 
+    /// An emissive face is a light by its own light: the part of a screen that
+    /// shines is one, its edge that the sun lights is not.
+    #[test]
+    fn an_emissive_face_is_a_light_by_its_own_light() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let around = |own: f32| {
+            let face = [Square {
+                own: Some(own),
+                lamp: false,
+                ..lamp(MIDDLE - 2.0, MIDDLE - 2.0, 4.0)
+            }];
+            drawn(&gpu, &whole(0.05, &face), &discs(0, 0.0)).around(45.0, 16.0)
+        };
+        assert!(around(0.9) > 0.8, "{}", around(0.9));
+        assert!(around(0.2) < 0.1, "{}", around(0.2));
+    }
+
     /// The sun on water or metal has a disc of its own: no face is a light
     /// there, but it is many times brighter than white.
     #[test]
@@ -936,6 +958,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             light: 0.3,
             circle: 0.0,
             lamp: false,
+            own: None,
         };
         let behind = [lamp(MIDDLE - 2.0, 88.0, 4.0), subject];
         let (plain, with) = (
@@ -1013,6 +1036,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 circle: 0.0,
                 // (worn full bright, it is a light itself)
                 lamp: true,
+                own: None,
             });
             let scene = whole(0.02, &squares);
             let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));

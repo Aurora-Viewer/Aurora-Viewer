@@ -6344,8 +6344,13 @@ both open states and the selection count. Capture at frame 620.
   the near ones dim smudges) with `1.4:4:48:bokeh=80` (each one an even disc
   with a clean edge, the crossing ones brighter), `bokeh=80,6` (hexagons, a
   corner up) and `bokeh=80,0,60` (a bright ring), `bokeh=80,0,-100` (no edge).
-  The houses and the sky are those of the plain blur: no disc on what is
-  evenly bright. By day (`day`) nothing changes but around the lamps.
+  The houses and the sky are those of the plain blur: only lights have discs
+  (what glows, is full bright or emissive, and light prims), and glints many
+  times brighter than white. By day (`day`) every lamp has its disc too, and
+  the strips of sky between the houses none. With `AURORA_DEMO_LAMP_ROWS=1`
+  and `0.5:1:64:bokeh=100,6,30`, each small lamp is a hexagon brighter than
+  the pale floor behind it, and the pale panels have none, but the one named
+  Emissive mask, which shines on all its faces.
 - **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:

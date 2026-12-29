@@ -10045,7 +10045,7 @@ impl Backend {
                 },
                 alpha: wgpu::BlendComponent::REPLACE,
             }),
-            write_mask: wgpu::ColorWrites::RED,
+            write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             depth_bias: wgpu::DepthBiasState {

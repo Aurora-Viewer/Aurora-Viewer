@@ -5165,10 +5165,11 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     return a;
 }
 
-// How much of a light the face is here, into the mask the discs of the lens are
-// drawn from (bokeh.wgsl). Only the faces that are lights are drawn (glowing,
-// full bright, of a light prim: `DrawLists::lens_lights`): what is left to tell
-// is where their texture lets through, and which part of an emissive one shines.
+// The light the face is here, into the mask the discs of the lens are drawn from
+// (bokeh.wgsl). Only the faces that are lights are drawn (glowing, full bright,
+// emissive, of a light prim: `DrawLists::lens_lights`). Red: how much of one it
+// is, by what its texture lets through. Green, of an emissive one: how bright its
+// own light is, since the sun on its edge is no light of its own.
 @fragment
 fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
@@ -5183,18 +5184,25 @@ fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
     let base = sample_tex(rec.tex.x, in.uv);
     let alpha = base.a * rec.base_color.a;
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < mask_cutoff(rec)) { discard; }
-    var light = select(1.0, alpha, blended);
-    if ((rec.flags.x & FLAG_PBR) != 0u) {
+    let through = select(1.0, alpha, blended);
+    var light = vec2<f32>(through, 0.0);
+    if (rec.emissive.w <= 0.0 && (rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
         // (a lamp post of one material shines by its bulb alone)
-        if (rec.legacy.w >= 0.0 && any(rec.emissive.rgb > vec3<f32>(0.0))) {
-            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
-            light *= smoothstep(0.05, 0.3, max(e.r, max(e.g, e.b)));
+        var own = vec3<f32>(-1.0);
+        if ((rec.flags.x & FLAG_PBR) != 0u) {
+            if (rec.legacy.w >= 0.0 && any(rec.emissive.rgb > vec3<f32>(0.0))) {
+                own = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb) * through;
+            }
+        } else if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
+            own = srgb_to_linear(base.rgb) * rec.base_color.rgb * base.a;
         }
-    } else if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
-        light = base.a;
+        let most = max(own.r, max(own.g, own.b));
+        if (most >= 0.0) {
+            light = vec2<f32>(0.0, most);
+        }
     }
-    if (light <= 0.0) { discard; }
-    return vec4<f32>(light, 0.0, 0.0, 1.0);
+    if (light.x + light.y <= 0.0) { discard; }
+    return vec4<f32>(light, 0.0, 1.0);
 }
 
 // Debug overlays ("Show transparency", wireframe): one flat
