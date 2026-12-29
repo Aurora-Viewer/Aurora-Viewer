@@ -639,3 +639,143 @@ fn a_broken_saved_center_width_comes_back_to_the_default() {
     .sanitized();
     assert_eq!(s.notification_width, 540.0);
 }
+
+#[test]
+fn only_dialogs_and_text_boxes_become_floaters() {
+    let mut list = Notifications::default();
+    let scripted = scripted_windows(&mut list);
+    let dialog = list.push(
+        Kind::Script,
+        "Menu",
+        "Choose a button",
+        Data::Dialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object: Uuid::from_u128(99),
+            object_name: "Menu".into(),
+            own_object: false,
+            channel: -7,
+            buttons: vec!["Continue".into()],
+        },
+    );
+    let floated: Vec<u64> = list.list.iter().filter(|n| floats_script_dialog(n, false)).map(|n| n.id).collect();
+    assert_eq!(floated, vec![scripted[0], dialog]);
+    assert!(list.list.iter().all(|n| !floats_script_dialog(n, true)));
+}
+
+#[test]
+fn script_dialog_floater_moves_and_collapses_without_answering() {
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut frames = super::super::widgets::elide_tests::Frames::new();
+    theme.apply(&frames.ctx, 1.0);
+    let ctx = frames.ctx.clone();
+    let icons = Icons::default();
+    let pics = std::collections::HashMap::new();
+    let images = std::collections::HashMap::new();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let mut list = Notifications::default();
+    let id = list.push(
+        Kind::Script,
+        "Menu",
+        "Choose a button",
+        Data::Dialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object: Uuid::from_u128(99),
+            object_name: "Menu".into(),
+            own_object: false,
+            channel: -7,
+            buttons: vec!["Continue".into()],
+        },
+    );
+    let mut nui = NotifUi::default();
+    update(&list, &mut nui.center, at(0.0), 30.0);
+    let key = format!("script_dialog_{id}");
+    let window = egui::Id::unique(key.as_str());
+    let mut frame = |events| {
+        let mut answers = Vec::new();
+        frames.run(events, |ui| {
+            let mut env = ToastEnv {
+                pics: &pics,
+                images: &images,
+                emoji: &mut emoji,
+                hidden: false,
+                scripts_in_view: false,
+                message_seconds: 30.0,
+                tip_seconds: 10.0,
+                restart: None,
+                presence_at: Default::default(),
+                classic_bars: false,
+                toast_gap: crate::settings::TOAST_GAP,
+            };
+            show_script_dialogs(
+                ui.ctx(),
+                &p,
+                &icons,
+                &world,
+                &mut list,
+                &mut nui,
+                &mut env,
+                egui::pos2(900.0, 200.0),
+                360.0,
+                &mut answers,
+            );
+        });
+        assert!(answers.is_empty(), "Moving or collapsing must not answer a script");
+        ctx.memory(|m| m.area_rect(window).expect("script dialog window"))
+    };
+    for _ in 0..8 {
+        frame(vec![]);
+    }
+    let before = frame(vec![]);
+    assert!((before.right() - 900.0).abs() < 2.0, "actual right edge: {before:?}");
+    let minimize = || {
+        ctx.read_response(egui::Id::unique(("script_dialog_minimize", id)))
+            .unwrap()
+            .rect
+            .center()
+    };
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let from = before.min + egui::vec2(20.0, 20.0);
+    let delta = egui::vec2(80.0, 60.0);
+    frame(vec![egui::Event::PointerMoved(from)]);
+    frame(vec![press(from, true)]);
+    frame(vec![egui::Event::PointerMoved(from + delta)]);
+    frame(vec![press(from + delta, false)]);
+    let moved = frame(vec![]);
+    assert!((moved.min - before.min - delta).length() < 2.0, "{before:?} -> {moved:?}");
+    for _ in 0..40 {
+        frame(vec![]);
+    }
+    let pos = minimize();
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    frame(vec![press(pos, true)]);
+    frame(vec![press(pos, false)]);
+    let collapsed = frame(vec![]);
+    assert!(ctx.data_mut(|d| d.get_temp::<bool>(window.with("minimized"))).unwrap());
+    assert!(collapsed.height() < moved.height());
+    for _ in 0..40 {
+        frame(vec![]);
+    }
+    let pos = minimize();
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    frame(vec![press(pos, true)]);
+    frame(vec![press(pos, false)]);
+    let restored = frame(vec![]);
+    assert!(!ctx.data_mut(|d| d.get_temp::<bool>(window.with("minimized"))).unwrap());
+    assert!((restored.min - moved.min).length() < 2.0);
+    assert!((restored.height() - moved.height()).abs() < 2.0);
+}
+
+#[test]
+fn new_script_dialog_starts_next_to_the_right_bell() {
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let bell = Rect::from_min_size(egui::pos2(1390.0, 10.0), egui::vec2(40.0, 30.0));
+    let p = script_dialog_position(screen, bell, 46.0, false);
+    assert_eq!(p, egui::pos2(1378.0, 46.0));
+}

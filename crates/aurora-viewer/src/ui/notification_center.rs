@@ -91,6 +91,8 @@ pub struct CenterUi {
     pub peek: Vec<Peek>,
     pub tab: Tab,
     pub query: String,
+    /// Dialogs already opened as independent floaters in this session.
+    script_floater_ids: std::collections::HashSet<u64>,
     last_seen: u64,
     last_time: Option<f64>,
     /// The panel's rectangle last frame (hovering it pauses the cards).
@@ -460,9 +462,21 @@ pub fn show(
     nui.center.inner_width = inner;
     let (anchor_y, above, available) = super::widgets::popup_vertical(screen, bell, screen.height() * 0.65 + 80.0, 6.0);
     let pos = egui::pos2(x, anchor_y);
+    // Keep the notification center anchored to the bell; only the actionable
+    // script menus get independent windows with their native move/collapse UI.
+    let script_pos = script_dialog_position(screen, bell, anchor_y, above);
+    show_script_dialogs(ctx, p, icons, world, list, nui, env, script_pos, span.span(), &mut answers);
+    let (shown, behind) = visible(&nui.center);
+    let other_cards = behind > 0
+        || shown.iter().any(|peek| {
+            list.list
+                .iter()
+                .find(|n| n.id == peek.id)
+                .is_none_or(|n| !floats_script_dialog(n, env.hidden))
+        });
     let unroll = ctx.animate_bool_with_time_and_easing(
         egui::Id::unique("notification_center_unroll"),
-        nui.open || !nui.center.peek.is_empty(),
+        nui.open || other_cards,
         UNROLL,
         egui::emath::easing::cubic_out,
     );
@@ -600,6 +614,137 @@ fn width_grip(ui: &mut egui::Ui, panel: Rect, base: f32, nui: &mut NotifUi) {
     }
 }
 
+/// New script dialogs start at the outer edge, beside the notification bell.
+/// Existing floaters keep their remembered position when moved.
+fn script_dialog_position(screen: Rect, bell: Rect, anchor_y: f32, above: bool) -> egui::Pos2 {
+    let right = if bell.right() > screen.right() - 100.0 {
+        bell.left() - 12.0
+    } else {
+        screen.right() - SCREEN_INSET
+    };
+    let x = right.clamp(screen.left() + SCREEN_INSET, screen.right() - SCREEN_INSET);
+    let y = if above {
+        (anchor_y - 200.0).max(screen.top() + SCREEN_INSET)
+    } else {
+        anchor_y
+    };
+    egui::pos2(x, y)
+}
+/// Ordinary script menus and text boxes get their own local, movable floater.
+/// Permission, URL, inventory and other notices keep their existing presentation.
+/// In mouselook the original compact overlay remains available.
+fn floats_script_dialog(n: &Notification, hidden: bool) -> bool {
+    !hidden && matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. })
+}
+
+/// The opened script dialogs have the usual viewer window controls; collapsing
+/// or moving them is presentation only and never sends an answer to the script.
+#[allow(clippy::too_many_arguments)]
+fn show_script_dialogs(
+    ctx: &egui::Context,
+    p: &Palette,
+    icons: &Icons,
+    world: &World,
+    list: &mut Notifications,
+    nui: &mut NotifUi,
+    env: &mut ToastEnv<'_>,
+    pos: egui::Pos2,
+    width: f32,
+    answers: &mut Vec<(u64, Response)>,
+) {
+    nui.center.script_floater_ids.retain(|id| list.list.iter().any(|n| n.id == *id));
+    if env.hidden || nui.open {
+        return;
+    }
+    let (shown, _) = visible(&nui.center);
+    let mut slot = 0;
+    for peek in shown.iter().rev() {
+        let Some(n) = list.list.iter_mut().find(|n| n.id == peek.id && floats_script_dialog(n, false)) else {
+            continue;
+        };
+        let id = egui::Id::unique(format!("script_dialog_{}", n.id));
+        let default_pos = pos + Vec2::new(-24.0 * slot as f32, 24.0 * slot as f32);
+        slot += 1;
+        let fresh = nui.center.script_floater_ids.insert(n.id);
+        let mut minimized = if fresh {
+            false
+        } else {
+            ctx.data_mut(|d| d.get_temp::<bool>(id.with("minimized"))).unwrap_or(false)
+        };
+        let mut local_width = if fresh {
+            width
+        } else {
+            ctx.data_mut(|d| d.get_temp::<f32>(id.with("width"))).unwrap_or(width)
+        };
+        local_width = local_width.clamp(250.0, ctx.content_rect().width().max(250.0));
+        let mut area = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .movable(true)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(default_pos)
+            .constrain(true);
+        if fresh {
+            area = area.current_pos(default_pos);
+        }
+        let shown = area.show(ctx, |ui| {
+            let overlay = super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
+                ui.set_width((local_width - 12.0).max(1.0));
+                ui.spacing_mut().item_spacing.y = super::notifications::CARD_ROW_SPACING;
+                if cards::close_script_prompt(ui.ctx(), n, true) {
+                    return Some(Response::Dismiss);
+                }
+                let inner = ui.scope(|ui| {
+                    cards::movable_script_card(
+                        ui,
+                        p,
+                        icons,
+                        world,
+                        env.images,
+                        env.emoji,
+                        &mut nui.wanted_images,
+                        n,
+                        &mut minimized,
+                    )
+                });
+                cards::script_prompt_drawn(ui, n, inner.response.rect);
+                if !n.read {
+                    let r = inner.response.rect;
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
+                        0.0,
+                        p.violet,
+                    );
+                }
+                inner.inner
+            });
+            let panel = overlay.response.rect;
+            let grip = Rect::from_min_max(
+                egui::pos2(panel.right() - GRIP, panel.top() + 6.0),
+                egui::pos2(panel.right(), panel.bottom() - 6.0),
+            );
+            let handle = ui.interact(grip, id.with("width_grip"), egui::Sense::click_and_drag());
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if handle.dragged() {
+                local_width = (panel.width() + handle.drag_delta().x).clamp(250.0, ctx.content_rect().width().max(250.0));
+            }
+            if handle.double_clicked() {
+                local_width = width;
+            }
+            overlay.inner
+        });
+        ctx.data_mut(|d| {
+            d.insert_temp(id.with("minimized"), minimized);
+            d.insert_temp(id.with("width"), local_width);
+        });
+        if let Some(response) = shown.inner {
+            answers.push((n.id, response));
+        }
+    }
+}
+
 /// The new cards under the bell, each with its time left, folding away.
 #[allow(clippy::too_many_arguments)]
 fn rolled_out(
@@ -621,6 +766,9 @@ fn rolled_out(
         let Some(n) = list.list.iter_mut().find(|n| n.id == peek.id) else {
             continue;
         };
+        if floats_script_dialog(n, env.hidden) {
+            continue;
+        }
         let fold = peek.folding.map_or(0.0, |t| (((now - t) / FOLD) as f32).clamp(0.0, 1.0));
         let full_h = nui.center.heights.get(&peek.id).copied().unwrap_or(0.0);
         let keep = 1.0 - fold;
