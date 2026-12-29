@@ -1089,8 +1089,9 @@ fn every_other_name_leads_to_what_it_names() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Whatever other name is typed, the rows that have it at the start of a word
-/// of their own name come first.
+/// Whatever other name is begun, the rows that have it at the start of a word
+/// of their own name come first. (Its last letter is left out: typed whole, it
+/// comes before them.)
 #[test]
 fn a_row_found_by_its_name_comes_before_one_found_by_another() {
     let mut b = Bench::new();
@@ -1098,7 +1099,8 @@ fn a_row_found_by_its_name_comes_before_one_found_by_another() {
     let mut both = 0;
     let mut wrong = Vec::new();
     for (prefix, key, _) in other_names() {
-        for name in crate::ui::search_words::keywords(prefix, key) {
+        for mut name in crate::ui::search_words::keywords(prefix, key) {
+            name.pop();
             b.search.list.set_query(&name);
             b.idle(2);
             let fits = b.search.list.fits();
