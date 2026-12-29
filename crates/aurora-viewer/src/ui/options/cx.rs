@@ -426,6 +426,8 @@ const GAP: f32 = 24.0;
 const TWO_COLUMNS: f32 = 660.0;
 /// The gutter of the modified dot, left of the label.
 const GUTTER: f32 = 18.0;
+/// Room between a row's control and the row's right edge.
+const EDGE: f32 = 10.0;
 /// Indent of the rows under a cog.
 const SUB_INDENT: f32 = 18.0;
 /// Width of a row's cog.
@@ -1206,6 +1208,11 @@ impl<'a> Cx<'a> {
         if self.grid.width >= TWO_COLUMNS { 2 } else { 1 }
     }
 
+    /// The width a control under its label has in a wide row.
+    pub fn control_room(&self) -> f32 {
+        self.ui.available_width() - self.grid.indent - GUTTER - EDGE
+    }
+
     /// The rect of the next cell: one column, or the whole width.
     fn cell(&mut self, wide: bool) -> Rect {
         if (wide || self.columns() == 1) && self.grid.open && self.grid.col > 0 {
@@ -1389,7 +1396,7 @@ impl<'a> Cx<'a> {
             .map(|(_, size)| *size)
             .unwrap_or(vec2((cell.width() * 0.45).min(240.0), 24.0));
         let left = cell.left() + GUTTER;
-        let right = cell.right() - 10.0;
+        let right = cell.right() - EDGE;
         let cog_w = if cog.is_some() { COG_W + 8.0 } else { 0.0 };
         let go_w = if search { 26.0 } else { 0.0 };
         let mark_w = if next.experimental { 19.0 } else { 0.0 };

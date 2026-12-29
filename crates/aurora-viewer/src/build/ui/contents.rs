@@ -155,6 +155,17 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
 
     let font_size = if super::legacy::active(ui) { 11.0 } else { 12.0 };
     ui.horizontal(|ui| {
+        // one line in every language: beside the buttons, the filters' icon
+        // and the choice of the language
+        let gap = ui.spacing().item_spacing.x;
+        let beside = 20.0 + if lua_region { 56.0 + gap } else { 0.0 };
+        let labels = [
+            aurora_i18n::tr!("common-new-script"),
+            aurora_i18n::tr!("build-ui-contents-reset-scripts"),
+            aurora_i18n::tr!("build-ui-contents-refresh"),
+        ];
+        let room = ui.available_width() - beside;
+        let font_size = crate::ui::widgets::fit_buttons(ui, &labels, font_size, room);
         if ui
             .add_enabled(
                 editable && single,

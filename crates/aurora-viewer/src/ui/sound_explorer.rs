@@ -220,7 +220,11 @@ impl SoundExplorer {
                     }
                 }
             });
-            let height = (ui.available_height() - 110.0).max(50.0);
+            // The list leaves the lines of buttons their room, measured last
+            // frame: how many they take follows their words.
+            let below = ui.scope_id().with("below_the_list");
+            let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below)).unwrap_or(0.0).max(110.0);
+            let height = (ui.available_height() - reserved).max(50.0);
             let out = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("sound_rows")
                 .max_height(height)
@@ -280,6 +284,7 @@ impl SoundExplorer {
                     }
                 });
             widgets::remember_scroll_bar(ui, ui.scope_id().with("sound_rows"), &out);
+            let list_bottom = out.inner_rect.bottom();
             let selected = !self.selected.is_empty();
             ui.horizontal_wrapped(|ui| {
                 for (label, enabled, act) in [
@@ -312,6 +317,11 @@ impl SoundExplorer {
                     action = Some(Action::BlacklistWindow);
                 }
             });
+            let taken = ui.min_rect().bottom() - list_bottom;
+            if (taken.max(110.0) - reserved).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(below, taken));
         });
         action
     }
