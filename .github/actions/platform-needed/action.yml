@@ -32,10 +32,11 @@ runs:
           # files that reach this platform's build whatever they contain,
           # besides the dependencies, toolchain, build scripts and CI
           # actions (below). macOS: the renderer and its shaders (Apple's
-          # Metal compiler is the one that refused a shader Vulkan took)
-          # and the app bundle. Linux: its packaging.
+          # Metal compiler is the one that refused a shader Vulkan took),
+          # the comparison of its demo frames and the app bundle. Linux:
+          # its packaging.
           macos)
-            own='^(crates/aurora-render/|packaging/macos/|\.github/workflows/macos\.yml$)|\.wgsl$' ;;
+            own='^(crates/aurora-render/|packaging/macos/|scripts/compare-demo-frames\.py$|\.github/workflows/macos\.yml$)|\.wgsl$' ;;
           linux)
             own='^(packaging/linux/|\.github/workflows/ci\.yml$)' ;;
           *)

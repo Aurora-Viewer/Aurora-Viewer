@@ -1,0 +1,84 @@
+# Photo mode
+
+<img width="1920" height="1025" alt="The photo viewfinder: rule of thirds, the autofocus point locked on an avatar's face, the camera pad, the focal ring and the exposure readouts" src="screenshots/viewfinder.webp" />
+
+## The viewfinder
+
+Open the photo mode from the toolbar or with **Ctrl+Shift+S**. It opens in
+the **viewfinder**: the world full screen under a camera's overlay, its
+display switched between Full, Essential and Hidden with **I**. Click the
+subject to focus: the lens hunts, the AF point turns green on the avatar's
+face and beeps twice. **Enter** is a two-stage shutter (held: the focus,
+released: the photo), the wheel zooms the camera as usual, Alt + wheel
+drives the underlined value of the bottom bar (the focal length at first,
+the distance for manual focus with focus peaking), Alt + Shift + wheel the
+aperture and Alt + Ctrl + wheel the exposure; Alt + click and the camera's
+drags work as everywhere. **N** switches AF-S, AF-C and MF, **V** the
+avatar or point area, **Tab** opens the quick menu, **H** the help, and
+the dock on the right holds the same for the mouse, with every setting of
+the photo panel in a drawer of three tabs. Without the keyboard: the value chosen in the
+bottom bar becomes a lens ring to drag (or − and +), the focus mode and
+area are choices at the start of the bar, and the dock's joystick button
+shows a camera pad (turn, slide, a spring-loaded zoom rocker, the tilt, and
+orbit, free or first person). **L** or the AE-L button holds the automatic
+exposure, and the quick menu has a 2 s or 10 s self-timer. The photo panel anchored on the right and the
+Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
+
+## Destination and size
+
+In the panel, choose a
+destination (disk, inventory or profile feed), an aspect ratio and a
+resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
+Inventory uploads use the grid's upload charge; the profile destination
+offers a caption and an optional location.
+
+## Photo quality
+
+**Photo quality** temporarily raises graphics settings and uses 8× MSAA
+for the capture. The window also offers depth of field (aperture, largest
+blur, quality, focus), exposure, time of day, cloud pause and worn-light
+controls. Closing it restores your ordinary
+graphics and lighting settings.
+
+## Filters and effects
+
+**Filters and effects**: the dock's three-circle button (or the **Filters**
+section of the photo window) opens the effects panel. Its tabs hold the
+Legacy Viewer's 30 photo filters, Aurora's 36 effects in five sections
+(film, colour, lens, creative, depth) and **My LUTs**, where **Import a
+.cube file…** adds a 3D LUT from Lightroom, DaVinci Resolve or Photoshop;
+the search looks in all three. Point at an effect to try it live, click to
+use it. **Replace the chosen one** swaps the selected effect, **Add on top**
+stacks a new one (up to six): each line of **Active looks** can be switched
+off, moved up or down, or taken out. The selected effect's **Strength** and
+its own sliders (a glitch's amplitude and bands, a grain's size, a haze's
+distance and colour…) are under the list, with **Default values**; your
+settings are kept for each effect. **Before / after** puts a line on the
+frame that you drag. The depth effects (Haze, Miniature 3D, Background blur,
+Subject spotlight) focus where the depth of field focuses, or on the middle
+of the photo. The photo is drawn with the same effects, at its resolution.
+
+## Isolate your subject
+
+**Isolate**: the dock's button under the shutter shows **All**, **My
+avatar** (alone) or **My choice**: click avatars and objects in the scene to
+add or remove them (a whole avatar with its attachments, a whole linkset),
+listed by name with a cross each. With a transparent background (the
+default) the photo has no sky, ground or water and is saved as a PNG whose
+transparency follows the real edges, soft hair included.
+
+## Free camera
+
+Enable **Free camera** to move the camera with the movement keys while your
+avatar stays put. Hold the right mouse button to look, use Shift to move
+faster or Ctrl to move slower, and press Escape to return. The **Controls**
+window provides camera and movement pads, saved camera positions and free
+camera controls. A classic Legacy photo layout is available in
+Preferences › Aurora.
+
+<img width="1600" height="900" alt="The photo mode's filter panel: three effects stacked (silver black and white, old lens, glitch), the glitch's sliders, and the Aurora tab with its sections" src="screenshots/photo-looks.webp" />
+
+Everything the photo mode can do is listed in
+[All the features](FEATURES.md#a-photo-mode-like-a-real-camera). To pose
+avatars for the picture, see the [poser](POSER.md).

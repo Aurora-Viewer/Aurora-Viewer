@@ -1,10 +1,11 @@
-//! The media plugins (SLPlugin, CEF, LibVLC or GStreamer) are published as a
-//! pack of their own, once per version of those binaries and not inside every
-//! viewer package: they weigh more than the viewer and seldom change. A
-//! viewer is built for one pack of its system, named here with its size and
-//! SHA-256, and installs it in the user's data folder: nothing downloaded is
-//! kept unless it is that exact archive, and a folder only gets its final
-//! name once complete.
+//! The media plugins (SLPlugin, CEF, and a video plugin on macOS and Linux:
+//! on Windows the browser plays video too) are published as a pack of their
+//! own, once per version of those binaries and not inside every viewer
+//! package: they weigh more than the viewer and seldom change. A viewer is
+//! built for one pack of its system, named here with its size and SHA-256,
+//! and installs it in the user's data folder: nothing downloaded is kept
+//! unless it is that exact archive, and a folder only gets its final name
+//! once complete.
 
 use crate::{
     Cancel, Failure, Progress,
@@ -64,11 +65,10 @@ const MANIFEST: &str = "aurora-media-plugins.json";
 /// that archive. A pack rebuilt under the same version is installed again.
 const ORIGIN: &str = "archive.sha256";
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-const REQUIRED: [&str; 4] = [
+const REQUIRED: [&str; 3] = [
     "llplugin/SLPlugin.exe",
     "llplugin/media_plugin_cef.exe",
     "llplugin/media_plugin_cef.dll",
-    "llplugin/media_plugin_libvlc.dll",
 ];
 /// Video through the system's GStreamer, as in the Legacy Viewer: no
 /// LibVLC plugin is built for Linux.

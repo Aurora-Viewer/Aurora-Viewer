@@ -29,6 +29,7 @@ $steps = @(
     @{ Name = 'PR panel rules'; Run = { & "$PSScriptRoot\test-prs.ps1" } },
     @{ Name = 'CodeRabbit thread rules'; Run = { & "$PSScriptRoot\test-review-threads.ps1" } },
     @{ Name = 'Issue lure guard rules'; Run = { & "$PSScriptRoot\test-issue-lure-guard.ps1" } },
+    @{ Name = 'Issue reopen rules'; Run = { & "$PSScriptRoot\test-issue-reopen.ps1" } },
     @{ Name = 'Runner job hook rules'; Run = { & "$PSScriptRoot\test-runner-job-hook.ps1" } },
     @{ Name = 'Release build of a PR rules'; Run = { & "$PSScriptRoot\test-build-release.ps1" } },
     @{ Name = 'Formatting (rustfmt)'; Run = { cargo fmt --all -- --check } },

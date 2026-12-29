@@ -905,6 +905,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Graphics › Light on the nearby lights, their
+    /// shadows under them (the studio lights' page).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
@@ -1755,7 +1762,9 @@ fn binding_cell(
         .as_ref()
         .map(|b| kb.rivals(a, b).into_iter().map(crate::keybinds::label).collect())
         .unwrap_or_default();
-    let tip = if capturing {
+    let tip = if capturing && a == crate::keybinds::Action::CommandSearch {
+        aurora_i18n::tr!("common-press-a-key").to_owned()
+    } else if capturing {
         aurora_i18n::tr!("ui-options-key-combination-ctrl-shift-alt-or-mouse-button-wheel").to_owned()
     } else if others.is_empty() {
         aurora_i18n::tr!("ui-options-click-change-right-click-clear").to_owned()
