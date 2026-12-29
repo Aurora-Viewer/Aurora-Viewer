@@ -2,7 +2,9 @@
 //! tab of the build floater can be tried offline (properties of selected
 //! objects, contents, land impact, weights, physics data, parcel).
 
+use crate::scene::legacy_mat::{self, LegacyMaterial};
 use crate::world::World;
+use crate::world::objects::ObjKey;
 use aurora_llsd::{Llsd, llsd_map};
 use aurora_net::NetEvent;
 use aurora_net::build::{BuildCmd, ObjectProps, PhysicsParams, TaskItem, perm, perm_field};
@@ -1312,6 +1314,42 @@ impl DemoSim {
     #[cfg(test)]
     pub(crate) fn stored_links(&self, item: Uuid) -> Option<&Vec<Vec<TaskItem>>> {
         self.stored_links.get(&item)
+    }
+
+    /// A RenderMaterials PUT as the simulator stores it: each face it names
+    /// gets a new material id in its texture entry (nil without a material).
+    /// Returns those materials, which a region would serve from its cap.
+    pub fn store_materials(world: &mut World, body: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
+        let mut stored = Vec::new();
+        let Some(region) = world.main_region else { return stored };
+        let Some(list) = legacy_mat::unzip_llsd(body.get("Zipped").as_binary()) else {
+            return stored;
+        };
+        for entry in list.get("FullMaterialsPerFace").as_array() {
+            let key = ObjKey {
+                region,
+                local_id: entry.get("ID").as_i32() as u32,
+            };
+            let Some(object) = world.objects.index_of(&key).and_then(|idx| world.objects.get_mut(idx)) else {
+                continue;
+            };
+            let Some(mut te) = object.te.as_deref().cloned() else { continue };
+            let Some(face) = te.faces.get_mut(entry.get("Face").as_i32() as usize) else {
+                continue;
+            };
+            let material = entry.get("Material");
+            face.material_id = if material.as_map().is_some() {
+                let id = Uuid::new_v4();
+                stored.push((id, LegacyMaterial::from_llsd(material)));
+                id
+            } else {
+                Uuid::nil()
+            };
+            object.te = Some(std::sync::Arc::new(te));
+            object.material_dirty = true;
+            object.render.needs_records = true;
+        }
+        stored
     }
 
     /// Capability answers: costs from the prim counts, default physics.

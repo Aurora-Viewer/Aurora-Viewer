@@ -62,7 +62,9 @@ impl Traveller {
         let (place, file) = place(GRID, &self.b.dir, region).expect("a grid");
         let until = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(kept) = crate::cache::read(&file) {
+            // (a file is there, empty, a moment before it is written, and the
+            // tests take what is not sealed as it is: only a whole one counts)
+            if let Ok((kept, _)) = crate::cache::read_versioned(&file) {
                 let ahead = Ahead::new(&place, &kept, 1 << 30, self.now, |_| None);
                 return ahead.expect("a list").asks().to_vec();
             }
@@ -398,6 +400,23 @@ fn what_a_place_shows_is_written_when_it_is_left() {
     assert_eq!(list, [3]);
     assert_eq!(t.held([1, 2, 3, 4]), [(0, None), (0, None), (1, None), (1, None)]);
     assert!(t.b.s.places.here.is_none() && t.b.s.places.trip.is_none());
+}
+
+/// A grid with a store of its own has no folder for the lists there: they are
+/// in the one that all the grids share, which the cache makes.
+#[test]
+fn a_list_is_written_on_every_grid() {
+    let mut t = Traveller::new();
+    let store = t.b.dir.join("grids").join("ab");
+    t.b.s.change_grid(store.clone(), &t.b.jobs);
+    let (_, file) = place(GRID, &store, HERE).expect("a grid");
+    assert_eq!(file, place(GRID, &t.b.dir, HERE).expect("a grid").1);
+    let mut visit = Visit::begin(b"a place", None, t.now);
+    visit.look(t.now + Duration::from_secs(70), [shown(1, 0, 100)]);
+    let saved = Mutex::default();
+    keep(&visit, &file, &saved);
+    assert!(saved.into_inner().expect("a lock").is_some(), "written");
+    assert!(file.is_file() && !store.join("objects").exists());
 }
 
 #[test]
