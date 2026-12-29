@@ -39,6 +39,8 @@ pub enum Lens {
     Off,
     /// The photo mode is closed.
     Away,
+    /// The picture is of its subject alone, on an empty background.
+    CutOut,
 }
 
 /// What the section is given of the stage on screen, its places in render
@@ -614,6 +616,7 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
             Lens::Plain => hint(ui, p, tr!("photo-placed-cloud-plain")),
             Lens::Off => hint(ui, p, tr!("photo-placed-cloud-off")),
             Lens::Away => hint(ui, p, tr!("photo-placed-cloud-away")),
+            Lens::CutOut => hint(ui, p, tr!("photo-placed-cloud-cut-out")),
         }
     }
 }
@@ -1760,7 +1763,7 @@ mod tests {
         let orbit = |page: &Page| page.lights.lights[0].orbit(eye());
         let behind = orbit(&page);
         assert!(behind.around.abs() > 179.0 && behind.distance > 5.0, "{behind:?}");
-        for lens in [Lens::Discs, Lens::Plain, Lens::Off, Lens::Away] {
+        for lens in [Lens::Discs, Lens::Plain, Lens::Off, Lens::Away, Lens::CutOut] {
             let view = PlacedView { lens, ..VIEW };
             page.frame(&view, Vec::new());
             page.frame(&view, Vec::new());
@@ -1768,6 +1771,7 @@ mod tests {
                 (tr!("photo-placed-cloud-plain"), Lens::Plain),
                 (tr!("photo-placed-cloud-off"), Lens::Off),
                 (tr!("photo-placed-cloud-away"), Lens::Away),
+                (tr!("photo-placed-cloud-cut-out"), Lens::CutOut),
             ] {
                 assert_eq!(page.has(text), lens == of, "{lens:?}: {text}");
             }

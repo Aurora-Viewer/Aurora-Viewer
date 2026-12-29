@@ -8909,6 +8909,7 @@ photo-placed-bokeh-tip = 被写体の後ろに置く小さな光の集まりで�
 photo-placed-cloud-plain = 明るい玉にするには、「すべての設定」›「被写界深度」の「光の強さ」を上げてください。
 photo-placed-cloud-off = 被写界深度がオフのため、小さな点にしか見えません。「すべての設定」›「被写界深度」でオンにしてください。
 photo-placed-cloud-away = ここでは小さな点にしか見えません。写真モードの被写界深度で玉ボケになります。
+photo-placed-cloud-cut-out = この写真は背景が透明なので、写りません。
 photo-placed-cloud-mix = 色の混ざり
 photo-placed-cloud-count = 光の数
 photo-placed-cloud-spread = 広がり

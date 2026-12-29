@@ -270,9 +270,12 @@ impl App {
 
     /// What the lens makes of the points of a bokeh light now.
     fn placed_lens(&self) -> Lens {
-        if self.lens_draws_discs() {
+        if self.world.photo_isolation.empty_background() {
+            Lens::CutOut
+        } else if self.lens_draws_discs() {
             Lens::Discs
-        } else if !self.viewfinder_on() {
+        } else if !self.viewfinder_on() || self.pano_open() {
+            // (a 360° picture has no depth of field)
             Lens::Away
         } else if self.settings.snapshot.dof.enabled {
             Lens::Plain
@@ -351,9 +354,10 @@ impl App {
     }
 
     /// The studio lights over the scene while their page is open: a bulb, or
-    /// the mark of a cloud, where each one in view stands, and the build tools' move handles on
-    /// the one the panel shows. Drawn with the viewfinder, the Avatar
-    /// Studio's bar or the world's windows, so in no photo.
+    /// the mark of a cloud, where each one in view stands, and the build
+    /// tools' move handles on the one the panel shows. Drawn with the
+    /// viewfinder, the Avatar Studio's bar or the world's windows, so in no
+    /// photo.
     /// The Poser's handles come first while it poses.
     pub(super) fn placed_handles(&mut self, ctx: &egui::Context, p: &Palette, projector: &Projector) {
         let posing = self.ik_editor.open && self.ik_editor.posing();
@@ -808,8 +812,12 @@ impl App {
         lights
     }
 
-    /// The points of the bokeh lights that shine here.
+    /// The points of the bokeh lights that shine here. None in a picture of its
+    /// subject alone, cut out: they are a part of what is behind it.
     pub(super) fn placed_glows(&self) -> Vec<Glow> {
+        if self.world.photo_isolation.empty_background() {
+            return Vec::new();
+        }
         match (self.placed_shine(), self.placed_on()) {
             (Some(shine), Some(stage)) => self.snapshots.ui.placed.glows(&stage, shine == Shine::Kept),
             _ => Vec::new(),

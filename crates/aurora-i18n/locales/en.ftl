@@ -9028,6 +9028,7 @@ photo-placed-bokeh-tip = A cloud of small lights behind the subject, which the d
 photo-placed-cloud-plain = For bright discs, raise Highlights in All settings › Depth of field.
 photo-placed-cloud-off = The points are only small dots: the depth of field is off. Turn it on in All settings › Depth of field.
 photo-placed-cloud-away = The points are only small dots here. The depth of field of photo mode turns them into discs.
+photo-placed-cloud-cut-out = Not in this photo: its background is transparent.
 photo-placed-cloud-mix = Color mix
 photo-placed-cloud-count = Points
 photo-placed-cloud-spread = Spread
