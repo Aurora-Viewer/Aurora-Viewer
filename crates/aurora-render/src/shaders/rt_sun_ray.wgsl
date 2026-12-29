@@ -67,8 +67,242 @@ fn sun_ray(
     stopped_at: ptr<function, f32>,
     shift: ptr<function, f32>,
 ) -> vec4<f32> {
-    // a triangle turned from the sun on a rounded mesh: rt_common.wgsl `shadows`
-    let curved = dot(n, dir) <= 0.0;
+    return sun_ray_curved(origin, n, dir, dist, reach, posed, dot(n, dir) <= 0.0, apart, stopped_at, shift);
+}
+
+// Sun visibility with caller-supplied `curved` flag (rt_shadows.wgsl narrows
+// `curved` using smooth mesh normals so back-facing pixels do not force
+// RAY_FLAG_FORCE_NO_OPAQUE).
+fn sun_ray_curved(
+    origin: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    dist: f32,
+    reach: f32,
+    posed: bool,
+    curved: bool,
+    apart: bool,
+    stopped_at: ptr<function, f32>,
+    shift: ptr<function, f32>,
+) -> vec4<f32> {
+    return sun_ray_impl(origin, n, dir, dist, reach, posed, curved, apart, stopped_at, shift);
+}
+
+// Sharp sun ray specialization (`cs_trace_sharp`): omits `stopped_at`,
+// `caster_shift`, and `sun_met_mask` bookkeeping while preserving curved-surface
+// `facet_rule` and `layer_passes` glass parity.
+fn sun_ray_sharp(
+    origin: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    dist: f32,
+    reach: f32,
+    posed: bool,
+    curved: bool,
+    apart: bool,
+    skip_glass: bool,
+) -> vec4<f32> {
+    let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
+        | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
+    let own_ray = curved || apart;
+    let ride_glass = !skip_glass && !own_ray;
+    glass_rode = ride_glass;
+    let ray = RayDesc(flags, select(SOLID, SOLID | GLASS, ride_glass) | STRANDS, 0.0, reach, origin, dir);
+    let lying = lying_on(n, dir, dist);
+    lain = 0.0;
+    var shadow = 0.0;
+    var glass = vec3<f32>(1.0);
+    if (curved) {
+        turned_ray_starts();
+    }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, scene_tlas, ray);
+    while (rayQueryProceed(&rq)) {
+        if (sun_meets_sharp(rayQueryGetCandidateIntersection(&rq), false, dir, n, lying, curved, &glass)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    var met = rayQueryGetCommittedIntersection(&rq);
+    if (met.kind == RAY_QUERY_INTERSECTION_NONE && lain > 0.0) {
+        rayQueryInitialize(
+            &rq,
+            scene_tlas,
+            RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir),
+        );
+        while (rayQueryProceed(&rq)) {
+            if (way_in(rayQueryGetCandidateIntersection(&rq), dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        met = rayQueryGetCommittedIntersection(&rq);
+    }
+    if (met.kind != RAY_QUERY_INTERSECTION_NONE) {
+        shadow = 1.0;
+    } else if (posed) {
+        let glass_before = glass;
+        let weighed_before = glass_weighed;
+        let way_before = way;
+        rayQueryInitialize(&rq, posed_tlas, ray);
+        while (rayQueryProceed(&rq)) {
+            if (sun_meets_sharp(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved, &glass)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        var worn = rayQueryGetCommittedIntersection(&rq);
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(worn.instance_custom_data, worn.t)) {
+            let body = caster_body(worn.instance_custom_data);
+            // As in sun_ray_impl, retry only on the same body, with no floor or wall in front.
+            rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -n));
+            while (rayQueryProceed(&rq)) {
+            }
+            let under = rayQueryGetCommittedIntersection(&rq);
+            var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+            if (own) {
+                rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));
+                while (rayQueryProceed(&rq)) {
+                }
+                own = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+            }
+            if (own) {
+                glass = glass_before;
+                glass_weighed = weighed_before;
+                way = way_before;
+                late_own = body;
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));
+                while (rayQueryProceed(&rq)) {
+                    if (sun_meets_sharp(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved, &glass)) {
+                        rayQueryConfirmIntersection(&rq);
+                    }
+                }
+                late_own = 0u;
+                worn = rayQueryGetCommittedIntersection(&rq);
+            }
+        }
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
+            shadow = 1.0;
+        }
+    }
+    if (!skip_glass && shadow < 0.5 && own_ray) {
+        let pane = RayDesc(SHADOW_CULL, GLASS, 0.0, reach, origin, dir);
+        rayQueryInitialize(&rq, scene_tlas, pane);
+        while (rayQueryProceed(&rq)) {
+            let c = rayQueryGetCandidateIntersection(&rq);
+            glass *= layer_passes(c, false, dir, n, lying).rgb;
+        }
+        if (posed) {
+            rayQueryInitialize(&rq, posed_tlas, pane);
+            while (rayQueryProceed(&rq)) {
+                let c = rayQueryGetCandidateIntersection(&rq);
+                glass *= layer_passes(c, true, dir, n, lying).rgb;
+            }
+        }
+    }
+    turned_ray_ends();
+    return vec4<f32>(select(glass, vec3<f32>(0.0), shadow > 0.5), 1.0 - shadow);
+}
+
+// Sharp sun ray without glass transmittance (`cs_trace_sharp_half`, Low RT
+// quality): skips `GLASS` instances in the BVH mask and omits glass loops and
+// `layer_passes` to minimize register pressure and thread-local stack spill.
+// Kept flat (no outer loop around `ray_query`) so Apple Metal does not spill
+// duplicate intersection query state to thread-private memory.
+// Returns 1.0 in shadow, 0.0 lit.
+fn sun_ray_sharp_solid(
+    origin: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    dist: f32,
+    reach: f32,
+    posed: bool,
+    curved: bool,
+) -> f32 {
+    let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
+        | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
+    let lying = lying_on(n, dir, dist);
+    lain = 0.0;
+    var shadow = 0.0;
+    if (curved) {
+        turned_ray_starts();
+    }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, scene_tlas, RayDesc(flags, SOLID, 0.0, reach, origin, dir));
+    while (rayQueryProceed(&rq)) {
+        if (sun_meets_solid(rayQueryGetCandidateIntersection(&rq), false, dir, n, lying, curved)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    var met = rayQueryGetCommittedIntersection(&rq);
+    if (met.kind == RAY_QUERY_INTERSECTION_NONE && lain > 0.0) {
+        rayQueryInitialize(
+            &rq,
+            scene_tlas,
+            RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir),
+        );
+        while (rayQueryProceed(&rq)) {
+            if (way_in(rayQueryGetCandidateIntersection(&rq), dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        met = rayQueryGetCommittedIntersection(&rq);
+    }
+    if (met.kind != RAY_QUERY_INTERSECTION_NONE) {
+        shadow = 1.0;
+    } else if (posed) {
+        let way_before = way;
+        rayQueryInitialize(&rq, posed_tlas, RayDesc(flags, SOLID | STRANDS, 0.0, reach, origin, dir));
+        while (rayQueryProceed(&rq)) {
+            if (sun_meets_solid(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        var worn = rayQueryGetCommittedIntersection(&rq);
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(worn.instance_custom_data, worn.t)) {
+            let body = caster_body(worn.instance_custom_data);
+            // As in sun_ray_impl, retry only on the same body, with no floor or wall in front.
+            rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -n));
+            while (rayQueryProceed(&rq)) {
+            }
+            let under = rayQueryGetCommittedIntersection(&rq);
+            var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+            if (own) {
+                rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));
+                while (rayQueryProceed(&rq)) {
+                }
+                own = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+            }
+            if (own) {
+                way = way_before;
+                late_own = body;
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, SOLID | STRANDS, 0.0, reach, origin, dir));
+                while (rayQueryProceed(&rq)) {
+                    if (sun_meets_solid(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved)) {
+                        rayQueryConfirmIntersection(&rq);
+                    }
+                }
+                late_own = 0u;
+                worn = rayQueryGetCommittedIntersection(&rq);
+            }
+        }
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
+            shadow = 1.0;
+        }
+    }
+    turned_ray_ends();
+    return shadow;
+}
+
+fn sun_ray_impl(
+    origin: vec3<f32>,
+    n: vec3<f32>,
+    dir: vec3<f32>,
+    dist: f32,
+    reach: f32,
+    posed: bool,
+    curved: bool,
+    apart: bool,
+    stopped_at: ptr<function, f32>,
+    shift: ptr<function, f32>,
+) -> vec4<f32> {
     // the faces turned from the sun let it through (#3895, rt_common.wgsl
     // `SHADOW_CULL`), but on a curved pixel, whose own mesh `shadows` sorts
     // (and lets those faces through itself: `shadows_at`)
@@ -187,7 +421,7 @@ fn sun_ray(
         if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
             shadow = 1.0;
             *stopped_at = worn.t;
-        sun_ray_noted(worn, true, curved, dist);
+            sun_ray_noted(worn, true, curved, dist);
             *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
         }
     }
@@ -279,7 +513,7 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let blended = (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u;
     if (blended && is_strand(h)) {
-        let stops = strand_stops(c, h, lying);
+        let stops = strand_stops_alpha(c, h, lying);
         if (stops) {
             stop_note(5u);
         }
@@ -296,7 +530,7 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {
         return true;
     }
-    if (lies_on(c, posed, dir, flat, lying)) {
+    if (lies_on_at(c, h, dir, flat, lying)) {
         // (`sun_ray` asks for the front this ray entered by, which the
         // culling left out; not with `AURORA_RT_AB`'s `fold` taken out)
         if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
@@ -306,6 +540,66 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     }
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
         sun_met_mask = true;
+    }
+    return shadows_at(c, h, dir, curved, 0.0);
+}
+
+// Candidate test for `sun_ray_sharp` without writing `sun_met_mask`.
+fn sun_meets_sharp(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    // (the old pose of the pixel's own body, near the ray's start)
+    if (posed && late_passes(c.instance_custom_data, c.t)) {
+        return false;
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let blended = (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u;
+    if (blended && is_strand(h)) {
+        return strand_stops_alpha(c, h, lying);
+    }
+    if (blended) {
+        let pane = layer_passes(c, posed, dir, flat, lying);
+        *glass *= pane.rgb;
+        glass_weighed += u32(pane.a > 0.0);
+        return false;
+    }
+    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {
+        return true;
+    }
+    if (lies_on_at(c, h, dir, flat, lying)) {
+        if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
+            lain = max(lain, c.t);
+        }
+        return false;
+    }
+    return shadows_at(c, h, dir, curved, 0.0);
+}
+
+// Candidate test for `sun_ray_sharp_solid`: omits glass transmittance to keep
+// register pressure minimal (`48 B` spill on Apple Silicon). Single function
+// shared across `scene_tlas` (`SOLID` mask) and `posed_tlas` (`SOLID | STRANDS`)
+// so Metal does not inline two copies of `shadows_at`.
+fn sun_meets_solid(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    // (the old pose of the pixel's own body, near the ray's start)
+    if (posed && late_passes(c.instance_custom_data, c.t)) {
+        return false;
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    if (posed && (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
+        return is_strand(h) && strand_stops_alpha(c, h, lying);
+    }
+    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {
+        return true;
+    }
+    if (lies_on_at(c, h, dir, flat, lying)) {
+        if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
+            lain = max(lain, c.t);
+        }
+        return false;
     }
     return shadows_at(c, h, dir, curved, 0.0);
 }

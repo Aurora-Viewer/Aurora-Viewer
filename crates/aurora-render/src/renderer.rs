@@ -1984,6 +1984,122 @@ fn covered_runs<'a>(
     })
 }
 
+/// Minimal vertex-only shader that clears an individual sub-tile of the
+/// shadow atlas to depth `1.0` so projector spots can refresh without clearing
+/// cached fallback CSM cascades (`LoadOp::Load`).
+const SHADOW_TILE_CLEAR_WGSL: &str = "\
+@vertex
+fn vs_shadow_tile_clear(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(vi & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 1.0, 1.0);
+}
+";
+
+/// Maximum frames between fallback CSM refreshes while RT sun shadows are active
+/// and fallback consumers (deep blended faces, water, etc.) are visible.
+const FALLBACK_CSM_REFRESH_FRAMES: u64 = 6;
+/// Camera translation threshold (m) forcing a fallback CSM refresh.
+const FALLBACK_CSM_MOVE_M: f32 = 1.0;
+/// Sun direction cosine threshold forcing a fallback CSM refresh (~0.8 deg).
+const FALLBACK_CSM_SUN_DOT: f32 = 0.9999;
+/// Camera forward cosine threshold forcing a fallback CSM refresh (~5 deg).
+const FALLBACK_CSM_TURN_DOT: f32 = 0.996;
+/// Stretched fallback CSM cadence at Low RT quality (where only deep blended
+/// layers or distant water read CSM cascades), avoiding periodic 4 ms spikes.
+const FALLBACK_CSM_LOW_REFRESH_FRAMES: u64 = 30;
+const FALLBACK_CSM_LOW_MOVE_M: f32 = 4.0;
+const FALLBACK_CSM_LOW_SUN_DOT: f32 = 0.999;
+const FALLBACK_CSM_LOW_TURN_DOT: f32 = 0.96;
+
+/// Cached fallback CSM cascade state held while hardware RT sun shadows are active.
+#[derive(Clone, Copy, Debug)]
+struct FallbackCsmCache {
+    cascades: [Mat4; CASCADES],
+    splits: [f32; CASCADES],
+    sun_dir: Vec3,
+    camera_pos: Vec3,
+    camera_forward: Vec3,
+    shadow_size: u32,
+    shadow_far: f32,
+    drawn_frame: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallbackCsmAction {
+    /// Draw the 3 sun cascades and refresh the cache.
+    Draw,
+    /// Reuse cached cascade tiles and matrices without redrawing cascades 0..2.
+    ReuseCached,
+    /// No consumer reads cascades 0..2 this frame: skip sun cascades completely.
+    SkipUnused,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FallbackCsmQuery {
+    rt_active: bool,
+    rt_low: bool,
+    rt_still: bool,
+    shelter: bool,
+    immediate_consumer: bool,
+    has_fallback_consumer: bool,
+    motion_cut: bool,
+    sun_dir: Vec3,
+    camera_pos: Vec3,
+    camera_forward: Vec3,
+    shadow_size: u32,
+    shadow_far: f32,
+    frame_index: u64,
+}
+
+/// Decides whether the 3 fallback CSM sun cascades need to be rasterized this
+/// frame when shadows are enabled.
+fn fallback_csm_action(query: &FallbackCsmQuery, cache: Option<&FallbackCsmCache>) -> FallbackCsmAction {
+    if !query.rt_active || query.rt_still || query.shelter || query.immediate_consumer {
+        return FallbackCsmAction::Draw;
+    }
+    if !query.has_fallback_consumer {
+        return FallbackCsmAction::SkipUnused;
+    }
+    if query.motion_cut {
+        return FallbackCsmAction::Draw;
+    }
+    let Some(c) = cache else {
+        return FallbackCsmAction::Draw;
+    };
+    if c.shadow_size != query.shadow_size || (c.shadow_far - query.shadow_far).abs() > 1e-3 {
+        return FallbackCsmAction::Draw;
+    }
+    let (refresh_frames, move_m, sun_dot, turn_dot) = if query.rt_low {
+        (
+            FALLBACK_CSM_LOW_REFRESH_FRAMES,
+            FALLBACK_CSM_LOW_MOVE_M,
+            FALLBACK_CSM_LOW_SUN_DOT,
+            FALLBACK_CSM_LOW_TURN_DOT,
+        )
+    } else {
+        (
+            FALLBACK_CSM_REFRESH_FRAMES,
+            FALLBACK_CSM_MOVE_M,
+            FALLBACK_CSM_SUN_DOT,
+            FALLBACK_CSM_TURN_DOT,
+        )
+    };
+    if query.frame_index.wrapping_sub(c.drawn_frame) >= refresh_frames {
+        return FallbackCsmAction::Draw;
+    }
+    if c.sun_dir.dot(query.sun_dir) < sun_dot {
+        return FallbackCsmAction::Draw;
+    }
+    if c.camera_pos.distance_squared(query.camera_pos) > move_m * move_m {
+        return FallbackCsmAction::Draw;
+    }
+    if c.camera_forward.dot(query.camera_forward) < turn_dot {
+        return FallbackCsmAction::Draw;
+    }
+    FallbackCsmAction::ReuseCached
+}
+
 /// The three layers of drop rings, two RGBA32F texels per cell. The
 /// 1x1 stand-in selects the original procedural path in env.wgsl.
 struct RainRings {
@@ -2264,6 +2380,9 @@ struct Pipelines {
     shadow_terrain: wgpu::RenderPipeline,
     /// The same without the slope's bias: the sun's cascades.
     shadow_terrain_exact: wgpu::RenderPipeline,
+    /// Depth-only fullscreen triangle clearing one spot sub-tile to 1.0 when
+    /// cached fallback CSM cascades are preserved via `LoadOp::Load`.
+    shadow_tile_clear: wgpu::RenderPipeline,
     /// The rain's shelter map: `shadow` and `shadow_terrain` without the
     /// depth bias. It is a height map, not a shadow: the slope's bias set
     /// each slope's surface lower than it is, by twice its rise over a
@@ -4039,6 +4158,8 @@ pub(crate) struct Backend {
     /// when (kept in the atlas, which nothing else draws then; drawn again
     /// when it follows the camera, or after `SHELTER_REFRESH`).
     shelter_drawn: Option<(Mat4, Instant)>,
+    /// Cached fallback CSM cascades used while hardware RT sun shadows are active.
+    fallback_csm: Option<FallbackCsmCache>,
     /// Deep snow's base map as it was last drawn: the shelter map it read,
     /// its corner, and when (drawn again after `SHELTER_REFRESH`).
     snow_base_drawn: Option<(Option<(Mat4, Instant)>, [f32; 2], Instant)>,
@@ -9531,6 +9652,7 @@ impl Backend {
             shadow_count: 2,
             shelter_slot: 2,
             shelter_drawn: None,
+            fallback_csm: None,
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
@@ -11890,6 +12012,41 @@ impl Backend {
                 ..exact_desc("shadow terrain exact", Some("fs_shadow_terrain"))
             },
         );
+        let shadow_tile_clear_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow tile clear"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_TILE_CLEAR_WGSL.into()),
+        });
+        let shadow_tile_clear_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow tile clear"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let shadow_tile_clear = batch.add(
+            &shadow_tile_clear_module,
+            &shadow_tile_clear_pl,
+            PipeDesc {
+                label: "shadow tile clear",
+                vs: "vs_shadow_tile_clear",
+                fs: None,
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+                depth_write: true,
+                depth_compare: wgpu::CompareFunction::Always,
+                a2c: false,
+                samples: 1,
+                format: None,
+                gbuf: None,
+                albedo: false,
+                range: None,
+                depth_format: Some(SHADOW_FORMAT),
+                depth_bias: level,
+                constants: &[],
+                polygon_line: false,
+                unclipped_depth: false,
+            },
+        );
         let shelter = batch.add(
             &module,
             &shadow_pl,
@@ -12137,6 +12294,7 @@ impl Backend {
             shadow_depth_sided: shadow_depth_sided.resolve(&mut done),
             shadow_terrain: shadow_terrain.resolve(&mut done),
             shadow_terrain_exact: shadow_terrain_exact.resolve(&mut done),
+            shadow_tile_clear: shadow_tile_clear.resolve(&mut done),
             shelter: shelter.resolve(&mut done),
             shelter_terrain: shelter_terrain.resolve(&mut done),
             canopy: canopy.resolve(&mut done),
@@ -13416,6 +13574,7 @@ impl Backend {
             log::info!("shadow atlas: made after a refusal");
         }
         self.shadow_view = view;
+        self.fallback_csm = None;
         self.shadow_dims = (width, height);
         self.shadow_size = res;
         self.shadow_count = count;
@@ -17893,6 +18052,7 @@ impl Backend {
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
+            self.fallback_csm = None;
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
             if let Some(o) = &mut self.shadow_occlusion {
@@ -19057,7 +19217,6 @@ impl Backend {
         let place = compared(f.sum, f.strobe).or(through_lens(f.lens));
         self.anim_now = of_the_first(place, &mut self.compared_anim, clocks);
         self.shadow_path = crate::shadow_cull::current_path();
-        let (cascades, splits) = self.cascade_matrices(f);
         let unjittered_vp = f.proj * f.view;
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
@@ -19501,6 +19660,73 @@ impl Backend {
         } else if !self.compared {
             self.lamp_casters.clear();
         }
+        let rt_still = still;
+        let shelter = self.rain_shelter(f);
+        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
+        // When hardware RT sun shadows are active, main-view solid/masked/terrain
+        // faces read the RT mask and never sample CSM cascades 0..2. Only planar
+        // mirrors, debug shadow views, volumetric fog, deep blended layers behind
+        // the front 2 RT translucent layers, water glints/caustics, and deep snow
+        // still read them. Reuse cached world-locked cascades across nearby frames
+        // or skip cascades completely when no consumer is present.
+        let (cascades, splits, draw_sun_cascades) = if !sun_shadows {
+            self.fallback_csm = None;
+            let (c, s) = self.cascade_matrices(f);
+            (c, s, false)
+        } else {
+            let sun_dir = f.sun_dir.normalize_or(Vec3::Z);
+            let camera_forward = crate::light_tiles::view_forward(f.view);
+            let shadow_far = f.far.min(f.shadow_distance).max(16.0);
+            let immediate_consumer = mirror.is_some() || cascades_asked || f.debug.shadows || self.fog_volume_now;
+            let has_fallback_consumer = !lists.blend.is_empty()
+                || !lists.blend_under_water.is_empty()
+                || (!lists.water.is_empty() && !f.hide_water)
+                || (f.rain_look.deep_snow && snow_about && !f.cutout);
+            let query = FallbackCsmQuery {
+                rt_active: self.rt_now,
+                rt_low: crate::rt_shadows::is_low_quality(self.settings.rt_tuning),
+                rt_still,
+                shelter,
+                immediate_consumer,
+                has_fallback_consumer,
+                motion_cut: self.motion_cut,
+                sun_dir,
+                camera_pos: f.camera_pos,
+                camera_forward,
+                shadow_size: self.shadow_size,
+                shadow_far,
+                frame_index: self.frame_index,
+            };
+            match fallback_csm_action(&query, self.fallback_csm.as_ref()) {
+                FallbackCsmAction::Draw => {
+                    let (c, s) = self.cascade_matrices(f);
+                    if rt_still {
+                        self.fallback_csm = None;
+                    } else {
+                        self.fallback_csm = Some(FallbackCsmCache {
+                            cascades: c,
+                            splits: s,
+                            sun_dir,
+                            camera_pos: f.camera_pos,
+                            camera_forward,
+                            shadow_size: self.shadow_size,
+                            shadow_far,
+                            drawn_frame: self.frame_index,
+                        });
+                    }
+                    (c, s, true)
+                }
+                FallbackCsmAction::ReuseCached => {
+                    let cached = self.fallback_csm.expect("ReuseCached requires cache");
+                    (cached.cascades, cached.splits, false)
+                }
+                FallbackCsmAction::SkipUnused => {
+                    let (c, s) = self.cascade_matrices(f);
+                    (c, s, false)
+                }
+            }
+        };
         let sky_air = crate::rt_hit_light::sky_air(&f.sky);
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits, &sky_air);
         main.cam_up[3] = camera_water_level;
@@ -19711,8 +19937,6 @@ impl Backend {
         // the view shown instead of the image (debug_view in common.wgsl):
         // the cascade each pixel reads and its shadow (AURORA_DEBUG_SHADOWS
         // too), or the ambient occlusion
-        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
         main.light_sets.mode[2] = match (cascades_asked || f.debug.shadows, f.debug.ambient_occlusion) {
             (true, _) => 1,
             (false, true) => 2,
@@ -19754,9 +19978,17 @@ impl Backend {
         self.blend_ao_depth = blend_ao == BlendAo::New;
         // The RT mask replaces the contact mask. A solid texel of a blended
         // face can receive it even when screen-space contact shadows are off.
+        // At Low RT quality, skip the separate translucent-layer receiver &
+        // direct-light trace passes (`TRACED_BLEND_DEPTH` / `rt_layer_direct`)
+        // while keeping `ao_depth` & smooth normals matched for solid blended
+        // faces (`rt_blend_receiver`).
         let rt_blend_receiver = self.rt_now && self.blend_ao_depth && (!self.contact_now || contact_blend);
+        let rt_low = crate::rt_shadows::is_low_quality(self.settings.rt_tuning);
+        let rt_layer_direct = rt_blend_receiver && !rt_low;
         if rt_blend_receiver {
             main.contact[1] = 1.0;
+        }
+        if rt_layer_direct {
             main.light_sets.mode[3] |= 0x400;
         }
         // AURORA_LEGACY_GLARE=0: the blended legacy faces without the glare
@@ -19940,7 +20172,6 @@ impl Backend {
         // is traced once in full (clouds.rs `StillSpec`), with no history.
         // Until the noise is made the sky shader keeps the Legacy layer.
         // (nor in a plain frame of a sum, whose sky is not looked at)
-        let rt_still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         let still = rt_still.then(|| {
             let photo = self.gtao.photo.unwrap_or((self.config.width, self.config.height));
             crate::clouds::StillSpec {
@@ -20427,8 +20658,12 @@ impl Backend {
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
+        let any_spots = spot_vp.iter().any(Option::is_some);
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
+            if i < CASCADES && !draw_sun_cascades {
+                continue;
+            }
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
@@ -20594,16 +20829,30 @@ impl Backend {
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
         let fu_camera = fu.camera_pos;
+        // Prepass smooth normals match `rt_mask_depth` unless a diagnostic override
+        // puts blended depths into `rt_mask_depth` (or normals) without the other.
+        let rt_normals_match_mask = rt_blend_receiver || (!contact_blend && !self.blend_ao_depth);
+        let rt_shadows_has_normals = rt_normals_match_mask
+            && motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            )
+            .is_some();
         if let (true, Some(rt), Some(t)) = (self.rt_now, &mut self.rt, &self.targets.rt) {
             rt.write(
                 &self.queue,
                 t,
                 fu.proj * fu.view,
+                unjittered_vp,
                 fu.camera_pos,
                 f.sun_dir,
                 traced_light_up(f.sun_dir),
+                rt_shadows_has_normals,
                 self.contact_now,
-                self.settings.rt_tuning.sun_softness,
+                f.far,
+                self.settings.rt_tuning,
             );
             rt.write_texture_clock(&self.queue, [self.anim_now[2], self.anim_now[3]]);
         }
@@ -20670,7 +20919,7 @@ impl Backend {
         let mut receivers = None;
         let caster_planes = if f.projector_shadows_only {
             [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
-        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        } else if draw_sun_cascades && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -20709,7 +20958,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if draw_sun_cascades && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -20730,7 +20979,7 @@ impl Backend {
         let mut shadow_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_alpha_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
-        if f.shadows {
+        if draw_sun_cascades {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
@@ -20858,7 +21107,7 @@ impl Backend {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
             for (on, bit) in [
-                (g.shadows && f.shadows, frame_flags::SHADOWS),
+                (g.shadows && (draw_sun_cascades || (f.shadows && any_spots)), frame_flags::SHADOWS),
                 (g.reflections || do_water_air, frame_flags::REFLECTIONS),
                 (do_water_refl, frame_flags::WATER),
                 (do_water_air, frame_flags::WATER_AIR),
@@ -21535,11 +21784,10 @@ impl Backend {
         };
         // ---- shadows
         mark(&mut encoder, MARK_SHADOW_BEGIN);
-        if !f.shadows {
+        if !draw_sun_cascades {
             mark(&mut encoder, MARK_SHADOW_C0_END);
             mark(&mut encoder, MARK_SHADOW_C1_END);
         }
-        let shelter = self.rain_shelter(f);
         let shelter_only = !f.shadows && shelter;
         // shadows off: the shelter map alone, kept while it still holds this
         // square (snapped to the metre) and what stands in it, not every
@@ -21559,7 +21807,9 @@ impl Backend {
         let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
-        if f.shadows || shelter_only {
+        // Projector spots still run even when RT sun shadows skip/reuse cascades 0..2.
+        let spots_only = shelter_only || (!draw_sun_cascades && f.shadows && any_spots);
+        if draw_sun_cascades || spots_only {
             // What the atlas passes draw, in order: each cascade in its
             // tile, then the projectors' maps. One pass, unless the
             // cascades are merged: the pass then ends after the opaque
@@ -21583,15 +21833,16 @@ impl Backend {
             ];
             let size = self.shadow_size;
             let half = size / 2;
-            // (shadows off: the rain's shelter map alone)
+            // (shadows off, or fallback CSM cascades skipped/cached: spots only)
             const SHELTER_ONLY: &[&[Step]] = &[&[Spots]];
-            let passes = if shelter_only {
+            let passes = if spots_only {
                 SHELTER_ONLY
             } else if merges.is_some() {
                 MERGED
             } else {
                 ONE_PASS
             };
+            let preserve_cached_cascades = !draw_sun_cascades && !shelter_only;
             let begin_pass = |encoder: &mut wgpu::CommandEncoder, label, load, ts| {
                 let mut pass = encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -21644,7 +21895,7 @@ impl Backend {
             // are not behind them (shadow_occlusion.rs): the passes below add
             // those in place of the whole bins.
             use crate::shadow_occlusion::List;
-            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| draw_sun_cascades && o.on());
             if let Some(o) = occluded {
                 let casters = cull.casters(&scene.faces, &scene.objects);
                 o.encode_first(&self.device, &mut encoder, casters);
@@ -21660,7 +21911,7 @@ impl Backend {
             }
             for (i, steps) in passes.iter().enumerate() {
                 let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
-                let load = if i == 0 && occluded.is_none() {
+                let load = if i == 0 && occluded.is_none() && !preserve_cached_cascades {
                     wgpu::LoadOp::Clear(1.0)
                 } else {
                     wgpu::LoadOp::Load
@@ -21710,6 +21961,24 @@ impl Backend {
                             }
                         }
                         Spots => {
+                            if preserve_cached_cascades {
+                                // Clear only active spot sub-tiles to 1.0 so cached cascade
+                                // tiles 0..2 stay intact, then re-bind scene groups.
+                                pass.set_pipeline(&self.pipelines.shadow_tile_clear);
+                                for (k, vp) in spot_vp.iter().enumerate() {
+                                    if vp.is_none() {
+                                        continue;
+                                    }
+                                    let (x, y) = crate::projector_shadows::map_origin(size, k);
+                                    pass.set_viewport(x as f32, y as f32, half as f32, half as f32, 0.0, 1.0);
+                                    pass.set_scissor_rect(x, y, half, half);
+                                    pass.draw(0..3, 0..1);
+                                }
+                                if gpu_on || rg.spot.iter().chain(&rg.spot_terrain).any(|r| r.1 > 0) {
+                                    pass.set_bind_group(1, &self.records_bind_group, &[]);
+                                    pass.set_bind_group(2, &scene.textures, &[]);
+                                }
+                            }
                             // projector shadow maps: the halves of the top
                             // row of the atlas's fourth tile, every caster
                             // with the alpha test
@@ -22527,7 +22796,12 @@ impl Backend {
         // (with those under the water, drawn before it: unclipped here, a
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
-        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
+        // Skip the occlusion-depth blended prepasses when neither AO, contact,
+        // RT, nor soft shadows run this frame (`fsr_blend_normal` still populates
+        // `ao_depth` and `normals` directly for FSR/TAA/MetalFX/DLSS motion).
+        let ao_depth_needed = self.targets.gtao_shown || self.targets.ao.is_some() || self.contact_now || self.rt_now || self.soft_now;
+        let blend_in_ao_depth =
+            self.blend_ao_depth && ao_depth_needed && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -22604,83 +22878,114 @@ impl Backend {
                 tex.as_image_copy(),
                 self.targets.depth_ss_tex.size(),
             );
+            let fast_occlusion = self.rt_now && rt_low && !self.contact_now && !self.soft_now && !rt_layer_direct;
             if blend_in_ao_depth {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("occlusion depth"),
-                    color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                // With AO, FSR or contact shadows, keep the solid texels
-                // apart for fading layers below. RT alone only needs the
-                // nearest receiver opaque to the eye (alpha >= 0.88): no
-                // solid depth is kept, and a layer lying on the surface
-                // behind it stands in this depth (object.wgsl `texel_lies`
-                // measures against nothing), which the occlusion and the
-                // contact shadows alone would show.
-                let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
-                    (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
-                    (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
-                    (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
-                    (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
-                };
-                bind_mesh(&mut pass, group);
-                draw_receivers(&mut pass, pipeline);
-            }
-            if let (true, Some((solid_tex, _))) = (blend_in_ao_depth, &self.targets.solid_depth) {
-                encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
-                // then those opaque to the eye, with their normals
-                if normals.is_some() {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("occlusion depth, fading texels"),
-                        color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                if let (true, Some((solid_tex, _)), true) = (fast_occlusion, &self.targets.solid_depth, normals.is_some()) {
+                    // At Low RT quality without screen-space contact/soft
+                    // shadows or translucent layer receivers, draw the single
+                    // `occlusion depth` pass (alpha >= 0.88 + smooth
+                    // normals/motion) and copy into `solid_depth`, skipping
+                    // `pre_solid` and the rising-texel passes.
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("occlusion depth (low rt)"),
+                            color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: None,
                             }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    // (with the solid depth, against which they are
-                    // measured: object.wgsl `texel_lies`)
-                    bind_mesh(&mut pass, &self.groups.blend);
-                    draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        bind_mesh(&mut pass, &self.groups.a);
+                        draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
+                    }
+                    encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
+                } else {
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("occlusion depth"),
+                            color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        // With AO, FSR or contact shadows, keep the solid texels
+                        // apart for fading layers below. RT alone only needs the
+                        // nearest receiver opaque to the eye (alpha >= 0.88): no
+                        // solid depth is kept, and a layer lying on the surface
+                        // behind it stands in this depth (object.wgsl `texel_lies`
+                        // measures against nothing), which the occlusion and the
+                        // contact shadows alone would show.
+                        let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
+                            (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
+                            (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
+                            (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
+                            (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
+                        };
+                        bind_mesh(&mut pass, group);
+                        draw_receivers(&mut pass, pipeline);
+                    }
+                    if let Some((solid_tex, _)) = &self.targets.solid_depth {
+                        encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
+                        // then those opaque to the eye, with their normals
+                        if normals.is_some() {
+                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("occlusion depth, fading texels"),
+                                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                    view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                }),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            // (with the solid depth, against which they are
+                            // measured: object.wgsl `texel_lies`)
+                            bind_mesh(&mut pass, &self.groups.blend);
+                            draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
+                        }
+                        // and the fainter ones that rise out of a solid surface,
+                        // which they read (object.wgsl `risen_depth`): the depth
+                        // alone, the surface keeps its normal (without normals,
+                        // those opaque to the eye are drawn here too)
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("occlusion depth, rising texels"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        bind_mesh(&mut pass, &self.groups.blend);
+                        draw_receivers(&mut pass, &self.pipelines.pre_contact);
+                    }
                 }
-                // and the fainter ones that rise out of a solid surface,
-                // which they read (object.wgsl `risen_depth`): the depth
-                // alone, the surface keeps its normal (without normals,
-                // those opaque to the eye are drawn here too)
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("occlusion depth, rising texels"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.blend);
-                draw_receivers(&mut pass, &self.pipelines.pre_contact);
             }
         }
         // ---- SSAO
@@ -22844,7 +23149,7 @@ impl Backend {
             .rt
             .as_ref()
             .map(|t| &t.layer)
-            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
+            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_layer_direct || rt_gi_now));
         if let Some(g) = layer {
             let mut draw_layer = |label, color, depth, pipes, range, under| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -22890,7 +23195,7 @@ impl Backend {
             // (the rigged ones come first)
             let rigged = (lists.blend_depth as u32).min(rg.blend.1);
             if let Some(pipes) = &self.pipelines.pre_far_layer
-                && rt_blend_receiver
+                && rt_layer_direct
                 && rigged + rg.blend_under.1 > 0
                 && !crate::rt_shadows::ab_strands_off()
             {
@@ -22909,7 +23214,26 @@ impl Backend {
                 (true, Some(c)) => &c.result,
                 _ => &self.dummies.black,
             };
-            rt.encode(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, faces);
+            // moved surfaces keep their history through the prepass's motion
+            let rt_motion_drawn = motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            );
+            let rt_shadows_normals = rt_motion_drawn.filter(|_| rt_normals_match_mask);
+            rt.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                t,
+                rt_mask_depth,
+                contact,
+                rt_shadows_normals,
+                &self.dummies.black,
+                &scene,
+                faces,
+            );
             // A photo (a tile of one, a 360° face, an offline film's frame)
             // has no frame before it: its passes run their rounds over its
             // view (rt_shadows.rs `STILL_ROUNDS`). The small frame that
@@ -22929,13 +23253,6 @@ impl Backend {
             if !rt_still && !rt_gi_now {
                 rt.release_screen();
             }
-            // moved surfaces keep their history through the prepass's motion
-            let rt_motion_drawn = motion_view(
-                self.motion_now,
-                &self.targets,
-                self.taa.as_ref(),
-                self.prepass_motion.as_ref().map(|(_, v)| v),
-            );
             // (the sun's soft shadow too, whether the lights are traced or not)
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
@@ -22965,7 +23282,18 @@ impl Backend {
                     crate::rt_shadows::Round::Live
                 };
                 if n > 0 {
-                    rt.retrace(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, round);
+                    rt.retrace(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        round,
+                    );
                 }
                 rt.encode_lights(
                     &self.device,
@@ -22976,7 +23304,7 @@ impl Backend {
                     &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                     &self.lamp_casters,
                     rt_mask_depth,
-                    layer.is_some() && rt_blend_receiver,
+                    layer.is_some() && rt_layer_direct,
                     if self.targets.ao.is_some() && !self.targets.gtao_shown {
                         self.settings.ssao
                     } else {
@@ -31829,5 +32157,136 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
         assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
         assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
+    }
+
+    #[test]
+    fn shadow_tile_clear_shader_validates_and_emits_msl() {
+        let module = naga::front::wgsl::parse_str(SHADOW_TILE_CLEAR_WGSL).expect("shadow tile clear parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+        let info = validator.validate(&module).expect("shadow tile clear validates");
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        let pipeline = naga::back::msl::PipelineOptions {
+            entry_point: Some((naga::ShaderStage::Vertex, "vs_shadow_tile_clear".to_owned())),
+            ..Default::default()
+        };
+        let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline).expect("shadow tile clear MSL");
+        assert!(msl.contains("vs_shadow_tile_clear"));
+    }
+
+    #[test]
+    fn fallback_csm_refresh_predicate_covers_all_cases() {
+        let sun = Vec3::new(0.3, 0.4, 0.866).normalize();
+        let fwd = Vec3::Y;
+        let cache = FallbackCsmCache {
+            cascades: [Mat4::IDENTITY; CASCADES],
+            splits: [8.0, 30.0, 100.0],
+            sun_dir: sun,
+            camera_pos: Vec3::new(10.0, 20.0, 30.0),
+            camera_forward: fwd,
+            shadow_size: 2048,
+            shadow_far: 100.0,
+            drawn_frame: 100,
+        };
+        let base = FallbackCsmQuery {
+            rt_active: true,
+            rt_low: false,
+            rt_still: false,
+            shelter: false,
+            immediate_consumer: false,
+            has_fallback_consumer: true,
+            motion_cut: false,
+            sun_dir: sun,
+            camera_pos: Vec3::new(10.0, 20.0, 30.0),
+            camera_forward: fwd,
+            shadow_size: 2048,
+            shadow_far: 100.0,
+            frame_index: 103,
+        };
+        // Stationary within frame budget and thresholds: reuse cached cascades.
+        assert_eq!(fallback_csm_action(&base, Some(&cache)), FallbackCsmAction::ReuseCached);
+        // No fallback consumer (no blended faces, water, snow, mirror, etc.): skip completely.
+        assert_eq!(
+            fallback_csm_action(
+                &FallbackCsmQuery {
+                    has_fallback_consumer: false,
+                    ..base
+                },
+                Some(&cache)
+            ),
+            FallbackCsmAction::SkipUnused
+        );
+        // Non-RT, still photo, shelter map, or immediate consumer (mirror/debug/fog): draw.
+        for q in [
+            FallbackCsmQuery { rt_active: false, ..base },
+            FallbackCsmQuery { rt_still: true, ..base },
+            FallbackCsmQuery { shelter: true, ..base },
+            FallbackCsmQuery {
+                immediate_consumer: true,
+                has_fallback_consumer: false,
+                ..base
+            },
+            FallbackCsmQuery { motion_cut: true, ..base },
+            FallbackCsmQuery { shadow_size: 4096, ..base },
+            FallbackCsmQuery { shadow_far: 128.0, ..base },
+            FallbackCsmQuery {
+                frame_index: cache.drawn_frame + FALLBACK_CSM_REFRESH_FRAMES,
+                ..base
+            },
+            FallbackCsmQuery {
+                camera_pos: cache.camera_pos + Vec3::new(FALLBACK_CSM_MOVE_M + 0.05, 0.0, 0.0),
+                ..base
+            },
+            FallbackCsmQuery {
+                sun_dir: (sun + Vec3::new(0.03, 0.0, 0.0)).normalize(),
+                ..base
+            },
+            FallbackCsmQuery {
+                camera_forward: (fwd + Vec3::new(0.15, 0.0, 0.0)).normalize(),
+                ..base
+            },
+        ] {
+            assert_eq!(fallback_csm_action(&q, Some(&cache)), FallbackCsmAction::Draw, "{q:?}");
+        }
+        // Empty cache with fallback consumers must draw.
+        assert_eq!(fallback_csm_action(&base, None), FallbackCsmAction::Draw);
+        // Small camera drift below 1 m within budget keeps cached cascades.
+        assert_eq!(
+            fallback_csm_action(
+                &FallbackCsmQuery {
+                    camera_pos: cache.camera_pos + Vec3::new(0.5, 0.0, 0.0),
+                    frame_index: cache.drawn_frame + FALLBACK_CSM_REFRESH_FRAMES - 1,
+                    ..base
+                },
+                Some(&cache)
+            ),
+            FallbackCsmAction::ReuseCached
+        );
+        // Low RT quality stretches fallback CSM cadence to avoid periodic spikes.
+        assert_eq!(
+            fallback_csm_action(
+                &FallbackCsmQuery {
+                    rt_low: true,
+                    camera_pos: cache.camera_pos + Vec3::new(2.5, 0.0, 0.0),
+                    frame_index: cache.drawn_frame + FALLBACK_CSM_LOW_REFRESH_FRAMES - 1,
+                    ..base
+                },
+                Some(&cache)
+            ),
+            FallbackCsmAction::ReuseCached
+        );
+        assert_eq!(
+            fallback_csm_action(
+                &FallbackCsmQuery {
+                    rt_low: true,
+                    frame_index: cache.drawn_frame + FALLBACK_CSM_LOW_REFRESH_FRAMES,
+                    ..base
+                },
+                Some(&cache)
+            ),
+            FallbackCsmAction::Draw
+        );
     }
 }

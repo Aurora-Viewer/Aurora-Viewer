@@ -17815,6 +17815,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps\|rays[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame, or with `rays` what stopped the sun's first ray of each pixel (see Details) |
 | `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows, the traced indirect light or GTAO's accumulation on and off in one launch, to see one place with and without each (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
+| `AURORA_RT_CHECKER=0` or `1` | Disable or enable checkerboard reuse for half-resolution sharp sun shadows for one launch |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_LAMP_FADE=0` | With fewer traced lamps than the scene has: the lamps that gain or lose their traced shadows do so in one frame, as before, instead of over a second |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -17888,6 +17889,12 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
 ### Details
+
+- **`AURORA_RT_CHECKER=0|1`** (`rt_shadows.rs`) overrides the checkerboard
+  preference for this launch. With ray-traced sun shadows at half resolution,
+  zero softness and local light shadows off, compare a slow pan past a fence
+  with reuse off and on. Newly revealed pixels should get fresh shadows.
+  This switch does not enable ray tracing or change the resolution on its own.
 
 - **`AURORA_LOW_POWER_MODE=1|0`**,
   **`AURORA_THERMAL_STATE=nominal|fair|serious|critical`** and

@@ -535,7 +535,7 @@ fn without_shared(mut src: String) -> String {
         &mut src,
         "    // ---- early out of a wavefront",
         "    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n",
-        "    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
+        "    let skip_pixel = sampling_depth_0 >= NEAR_DEPTH || sampling_depth_0 <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
     );
     let read = "depth_data[";
     assert_eq!(src.matches(read).count(), 5, "contact shadows variant: the shared reads");

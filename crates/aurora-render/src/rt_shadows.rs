@@ -523,6 +523,31 @@ const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// (2026-12-06) it gave 10.3 million vertices a frame: the far ones waited
 /// 5 to 14 frames, and nothing of it was seen.
 const POSE_SHARE: f64 = 0.15;
+/// Tighter frame-time share cap for skeleton pose/BLAS rebuilds at Low RT
+/// quality so Apple Silicon GPUs do not burn 10–15% of frame time rebuilding
+/// animated BLAS trees.
+const LOW_POSE_SHARE: f64 = 0.06;
+/// Distance (m) below which Low RT quality keeps tight idle drift pacing so
+/// close-up avatar faces do not self-shadow.
+const LOW_SKELETON_CLOSE_DIST: f32 = 3.0;
+/// Gentle joint drift threshold (m) paced to every 2nd frame for close-up
+/// already-built skeletons at Low RT quality.
+const LOW_SKELETON_IDLE_DRIFT: f32 = 0.015;
+/// Mid-range (3–12 m) drift thresholds paced to every 3rd (own) or 4th (other)
+/// frame at Low RT quality.
+const LOW_SKELETON_MID_OWN_DRIFT: f32 = 0.035;
+const LOW_SKELETON_MID_OTHER_DRIFT: f32 = 0.05;
+/// Distance (m) beyond which non-own already-built skeletons at Low RT quality
+/// pace slow-motion rebuilds to every 5th frame.
+const LOW_SKELETON_FAR_DIST: f32 = 12.0;
+const LOW_SKELETON_FAR_DRIFT: f32 = 0.12;
+/// Drift above which an already-built skeleton bypasses Low-quality per-frame
+/// staggering and rebuilds immediately (fast walking, jumps, big gestures).
+const LOW_FAST_DRIFT: f32 = 0.08;
+/// Maximum number of already-built gentle-motion skeletons rebuilt in a single
+/// frame at Low RT quality so multi-attachment avatars stagger BLAS refits
+/// smoothly across frames instead of firing 16+ BLAS builds on one frame.
+const LOW_MAX_PACED_SKELETONS: usize = 3;
 
 /// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
 /// compare (1 to 50).
@@ -2423,6 +2448,7 @@ pub(crate) fn gather(
     far: f32,
     shifted: bool,
     ceiling: u64,
+    low_quality: bool,
     whole: bool,
     tracker: &mut PoseTracker,
     out: &mut Faces,
@@ -2589,7 +2615,17 @@ pub(crate) fn gather(
     }
     let budget = frame_budget(whole, ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
-    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
+    choose_rebuilds_with_quality(
+        palettes,
+        written,
+        camera,
+        tracker.own,
+        ceiling,
+        budget,
+        low_quality,
+        &mut tracker.skeletons,
+        out,
+    );
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2662,6 +2698,8 @@ struct Unit {
 /// order and apart ([`merge`]): only those are read, the other joints are
 /// as they were last measured (a skeleton's are 277 matrices, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],
     written: &[std::ops::Range<usize>],
@@ -2669,6 +2707,21 @@ fn choose_rebuilds(
     own: Option<u32>,
     ceiling: u64,
     budget: u64,
+    skeletons: &mut BTreeMap<u32, Skeleton>,
+    out: &mut Faces,
+) {
+    choose_rebuilds_with_quality(palettes, written, camera, own, ceiling, budget, false, skeletons, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_rebuilds_with_quality(
+    palettes: &[[[f32; 4]; 4]],
+    written: &[std::ops::Range<usize>],
+    camera: glam::Vec3,
+    own: Option<u32>,
+    ceiling: u64,
+    budget: u64,
+    low_quality: bool,
     skeletons: &mut BTreeMap<u32, Skeleton>,
     out: &mut Faces,
 ) {
@@ -2687,6 +2740,31 @@ fn choose_rebuilds(
     for (&key, s) in skeletons.iter_mut() {
         let distance = s.origin(key, palettes).distance(camera);
         let allowed = drift_allowed(distance);
+        let is_own = own.is_some_and(|base| key / stride as u32 == base / stride as u32);
+        let pace_cap = if low_quality && s.built {
+            if !is_own && distance > LOW_SKELETON_FAR_DIST && s.waited < 4 {
+                LOW_SKELETON_FAR_DRIFT
+            } else if !is_own && distance >= LOW_SKELETON_CLOSE_DIST && s.waited < 3 {
+                LOW_SKELETON_MID_OTHER_DRIFT
+            } else if is_own && distance >= LOW_SKELETON_CLOSE_DIST && s.waited < 2 {
+                LOW_SKELETON_MID_OWN_DRIFT
+            } else if s.waited < 1 {
+                LOW_SKELETON_IDLE_DRIFT
+            } else {
+                allowed
+            }
+        } else {
+            allowed
+        };
+        let check_cap = allowed.max(pace_cap);
+        // At Low RT quality, keep measuring joint drift up to `LOW_FAST_DRIFT`
+        // so moderate motion (between `check_cap` and `LOW_FAST_DRIFT`) stays
+        // distinguishable from fast motion for per-frame stagger capping.
+        let measure_cap = if low_quality && s.built {
+            check_cap.max(LOW_FAST_DRIFT)
+        } else {
+            check_cap
+        };
         let joints = joints_of(key);
         let first = key as usize;
         while written.get(next).is_some_and(|w| w.end <= first) {
@@ -2698,35 +2776,81 @@ fn choose_rebuilds(
         // (its anchor's moves are followed, [`Skeleton::follow`])
         let posing = s.posing(joints.len());
         let mut at = next;
-        while s.drifted <= allowed
+        while s.drifted <= measure_cap
             && let Some(w) = written.get(at).filter(|w| w.start < first + joints.len())
         {
             let (a, b) = (w.start.max(first) - first, w.end.min(first + joints.len()) - first);
             for part in &posing {
                 let (a, b) = (a.max(part.start), b.min(part.end));
                 if a < b {
-                    s.drifted = s.drifted.max(joint_drift(&s.joints[a..b], &joints[a..b], allowed));
+                    s.drifted = s.drifted.max(joint_drift(&s.joints[a..b], &joints[a..b], measure_cap));
                 }
             }
             at += 1;
         }
-        if !s.built || s.moved > allowed || s.drifted > allowed {
+        if !s.built || s.moved > check_cap || s.drifted > check_cap {
             must.push(key);
-            let slot = key / stride as u32;
-            let triangles: u64 = s.faces.iter().map(|f| f.index_count as u64 / 3).sum();
-            match units.last_mut().filter(|u| u.slot == slot) {
-                Some(u) => {
-                    u.distance = u.distance.min(distance);
-                    u.waited = u.waited.max(s.waited);
-                    u.triangles += triangles;
-                }
-                None => units.push(Unit {
-                    slot,
-                    distance,
-                    waited: s.waited,
-                    triangles,
-                }),
+        } else if s.moved > allowed || s.drifted > allowed {
+            // Deliberately paced idle/distant motion at Low RT quality: count
+            // the skipped frame so the skeleton rebuilds on its next paced turn
+            // without triggering global `LIFT_LATE` ray detachment.
+            s.waited += 1;
+        }
+    }
+    // Stagger already-built gentle-motion skeletons across frames at Low RT
+    // quality so a multi-attachment avatar does not trigger 16+ BLAS refits in
+    // one frame. Unbuilt skeletons and fast motion (> LOW_FAST_DRIFT) always
+    // build immediately.
+    if low_quality && must.len() > LOW_MAX_PACED_SKELETONS {
+        let mut urgent: Vec<u32> = Vec::with_capacity(must.len());
+        let mut paced: Vec<(u32, u32, bool, f32)> = Vec::new();
+        for &key in &must {
+            let Some(s) = skeletons.get(&key) else { continue };
+            let fast = !s.built || s.moved > LOW_FAST_DRIFT || s.drifted > LOW_FAST_DRIFT;
+            if fast {
+                urgent.push(key);
+            } else {
+                let is_own = own.is_some_and(|base| key / stride as u32 == base / stride as u32);
+                let dist = s.origin(key, palettes).distance(camera);
+                paced.push((key, s.waited, is_own, dist));
             }
+        }
+        if paced.len() > LOW_MAX_PACED_SKELETONS {
+            paced.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            for &(key, _, _, _) in &paced[..LOW_MAX_PACED_SKELETONS] {
+                urgent.push(key);
+            }
+            for &(key, _, _, _) in &paced[LOW_MAX_PACED_SKELETONS..] {
+                if let Some(s) = skeletons.get_mut(&key) {
+                    s.waited += 1;
+                }
+            }
+            urgent.sort_unstable();
+            must = urgent;
+        }
+    }
+    for &key in &must {
+        let Some(s) = skeletons.get(&key) else { continue };
+        let distance = s.origin(key, palettes).distance(camera);
+        let slot = key / stride as u32;
+        let triangles: u64 = s.faces.iter().map(|f| f.index_count as u64 / 3).sum();
+        match units.last_mut().filter(|u| u.slot == slot) {
+            Some(u) => {
+                u.distance = u.distance.min(distance);
+                u.waited = u.waited.max(s.waited);
+                u.triangles += triangles;
+            }
+            None => units.push(Unit {
+                slot,
+                distance,
+                waited: s.waited,
+                triangles,
+            }),
         }
     }
     units.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -2843,6 +2967,8 @@ pub(crate) struct ParamsU {
     pub screen: [f32; 4],
     pub mode: [f32; 4],
     pub soft: [f32; 4],
+    pub prev_clip_from_world: [[f32; 4]; 4],
+    pub checker: [f32; 4],
 }
 
 impl ParamsU {
@@ -3169,11 +3295,24 @@ struct Mover<'a> {
 /// traced reflections SSR's composite reads.
 pub(crate) struct Targets {
     size: (u32, u32),
+    half_size: (u32, u32),
     /// Which targets these are: a pass's history is the one it wrote to
     /// them, and new ones of the same size hold none (a photo's tiles are
     /// made one after the other, at one size).
     serial: u64,
     pub result: wgpu::TextureView,
+    /// Half-resolution sharp sun trace `(shadow, ox, oy, valid)` written by
+    /// `cs_trace_sharp_half` and bilaterally upsampled into [`Self::result`]
+    /// at Low RT quality.
+    sun_half: wgpu::TextureView,
+    /// Ping-pong half-res metadata `(depth, packed_oct_n, shadow, age)` for
+    /// 2-frame checkerboard temporal reuse (`cs_reproject_sharp_half`).
+    sun_half_meta: [wgpu::TextureView; 2],
+    /// Indirect dispatch args `[groups_x, groups_y, groups_z, count]` written by
+    /// `cs_reproject_sharp_half` and consumed by `cs_trace_sharp_misses`.
+    sun_half_miss_ctrl: wgpu::Buffer,
+    /// Compacted list of packed `(hp.x | hp.y << 16)` half-res reprojection misses.
+    sun_half_miss_list: wgpu::Buffer,
     /// What the glass leaves of the traced sun's red, green and blue, 1
     /// where it meets none (rt_shadows.wgsl `out_glass`): the frame's
     /// binding 31 (common.wgsl `sun_glass`).
@@ -3866,11 +4005,16 @@ struct Lights {
     filter_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
     reuse: wgpu::ComputePipeline,
+    /// Sun-only reuse pipelines (`with_points == false`), dispatched when
+    /// `points` is off so local-light ReSTIR registers are eliminated.
+    reuse_sun: wgpu::ComputePipeline,
     /// The sun's further rays in a pass of their own (rt_lights.wgsl
     /// `cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`).
     ask: wgpu::ComputePipeline,
+    ask_sun: wgpu::ComputePipeline,
     more: wgpu::ComputePipeline,
     reuse_list: wgpu::ComputePipeline,
+    reuse_list_sun: wgpu::ComputePipeline,
     /// Which of the two traces them, and this frame's choice.
     sun_pass: SunMorePass,
     own_pass: bool,
@@ -4652,6 +4796,21 @@ pub(crate) struct RtShadows {
     /// A buffer past the device's binding size was logged.
     warned: bool,
     pipeline: wgpu::ComputePipeline,
+    pipeline_sharp: wgpu::ComputePipeline,
+    pipeline_sharp_half: wgpu::ComputePipeline,
+    pipeline_trace_misses: wgpu::ComputePipeline,
+    reproject_layout: wgpu::BindGroupLayout,
+    pipeline_reproject_half: wgpu::ComputePipeline,
+    upsample_layout: wgpu::BindGroupLayout,
+    pipeline_upsample: wgpu::ComputePipeline,
+    /// Low RT quality (`LampQuality::LOW`), updated each frame by [`Self::write`].
+    low_quality: bool,
+    /// History for 2-frame checkerboard half-res sharp sun trace.
+    prev_half_unjittered: glam::Mat4,
+    prev_half_camera: glam::Vec3,
+    prev_half_light: glam::Vec3,
+    prev_half_serial: Option<u64>,
+    half_frame: u32,
     buffer: wgpu::Buffer,
     bottoms: HashMap<Key, Bottom>,
     /// The making of the levels, which a full video memory refuses
@@ -5185,6 +5344,20 @@ impl RtShadows {
                     count: None,
                 },
                 storage_entry(7, false),
+                texture_entry(8, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(9, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                storage_entry(11, true),
+                storage_entry(12, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5200,6 +5373,145 @@ impl RtShadows {
             compilation_options: Default::default(),
             cache: None,
         });
+        let pipeline_sharp = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows sharp"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_trace_sharp"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let pipeline_sharp_half = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows sharp half"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_trace_sharp_half"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let pipeline_trace_misses = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows trace misses"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_trace_sharp_misses"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+        let reproject_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt shadows reproject"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_shadows_reproject.wgsl").into()),
+        });
+        let reproject_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt shadows reproject"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ParamsU>() as u64),
+                    },
+                    count: None,
+                },
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(3, unfiltered),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RESULT_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                storage_entry(6, false),
+                storage_entry(7, false),
+            ],
+        });
+        let reproject_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rt shadows reproject"),
+            bind_group_layouts: &[Some(&reproject_layout)],
+            immediate_size: 0,
+        });
+        let pipeline_reproject_half = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows reproject half"),
+            layout: Some(&reproject_pipeline_layout),
+            module: &reproject_module,
+            entry_point: Some("cs_reproject_sharp_half"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let upsample_f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt shadows upsample"),
+            source: wgpu::ShaderSource::Wgsl(upsample_source(upsample_f16)),
+        });
+        let upsample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt shadows upsample"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ParamsU>() as u64),
+                    },
+                    count: None,
+                },
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(3, unfiltered),
+                texture_entry(4, unfiltered),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RESULT_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RESULT_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rt shadows upsample"),
+            bind_group_layouts: &[Some(&upsample_layout)],
+            immediate_size: 0,
+        });
+        let pipeline_upsample = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows upsample"),
+            layout: Some(&upsample_pipeline_layout),
+            module: &upsample_module,
+            entry_point: Some("cs_upsample_sharp"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt shadows"),
             size: std::mem::size_of::<ParamsU>() as u64,
@@ -5210,6 +5522,19 @@ impl RtShadows {
         Self {
             layout,
             pipeline,
+            pipeline_sharp,
+            pipeline_sharp_half,
+            pipeline_trace_misses,
+            reproject_layout,
+            pipeline_reproject_half,
+            upsample_layout,
+            pipeline_upsample,
+            low_quality: false,
+            prev_half_unjittered: glam::Mat4::IDENTITY,
+            prev_half_camera: glam::Vec3::ZERO,
+            prev_half_light: glam::Vec3::Z,
+            prev_half_serial: None,
+            half_frame: 0,
             buffer,
             bottoms: HashMap::new(),
             making: crate::rt_levels::Making::new(),
@@ -5864,19 +6189,20 @@ impl Targets {
             return None;
         }
         let size = (width.max(1), height.max(1));
+        let half_size = (size.0.div_ceil(2), size.1.div_ceil(2));
         // (AURORA_GPU_OOM_RT)
         let mask_usage = if crate::gpu_alloc::rt_targets_refused() {
             wgpu::TextureUsages::empty()
         } else {
             wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING
         };
-        let mask = |label: &'static str| {
+        let mask_sized = |label: &'static str, (w, h): (u32, u32)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
+                        width: w,
+                        height: h,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -5888,8 +6214,41 @@ impl Targets {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let result = mask("rt shadows");
-        let glass = mask("rt sun glass");
+        let result = mask_sized("rt shadows", size);
+        let sun_half = mask_sized("rt shadows half", half_size);
+        let meta_half = |label: &'static str| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: half_size.0,
+                        height: half_size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba32Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let sun_half_meta = [meta_half("rt shadows half meta 0"), meta_half("rt shadows half meta 1")];
+        let sun_half_miss_ctrl = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt shadows half miss ctrl"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let max_misses = (u64::from(half_size.0.div_ceil(2)) * u64::from(half_size.1)).max(4);
+        let sun_half_miss_list = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt shadows half miss list"),
+            size: max_misses * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let glass = mask_sized("rt sun glass", size);
         let reflect = options.reflections.then(|| {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
             let view = |label: &'static str, (width, height): (u32, u32), format: wgpu::TextureFormat| {
@@ -6069,8 +6428,13 @@ impl Targets {
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Some(Targets {
             size,
+            half_size,
             serial: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             result,
+            sun_half,
+            sun_half_meta,
+            sun_half_miss_ctrl,
+            sun_half_miss_list,
             glass,
             reflect,
             layer,
@@ -6090,8 +6454,13 @@ impl Targets {
     pub(crate) fn bytes(&self) -> u64 {
         let Targets {
             size: _,
+            half_size: _,
             serial: _,
             result,
+            sun_half,
+            sun_half_meta,
+            sun_half_miss_ctrl,
+            sun_half_miss_list,
             glass,
             reflect,
             layer,
@@ -6105,7 +6474,8 @@ impl Targets {
             direct,
             lamps,
         } = layer;
-        let mut views = vec![result, glass, surface, depth, direct, lamps];
+        let mut views = vec![result, sun_half, glass, surface, depth, direct, lamps];
+        views.extend(sun_half_meta);
         if let Some(ReflectTargets {
             sharp,
             base,
@@ -6160,7 +6530,8 @@ impl Targets {
             views.extend([share, guide, ping, tint, tint_ping, glass].into_iter().flatten());
             views.extend(note);
         }
-        views.into_iter().map(|view| crate::rt_aside::texture_bytes(view.texture())).sum()
+        let textures: u64 = views.into_iter().map(|view| crate::rt_aside::texture_bytes(view.texture())).sum();
+        textures + sun_half_miss_ctrl.size() + sun_half_miss_list.size()
     }
 }
 
@@ -6292,6 +6663,67 @@ fn scene_slots(faces: usize, cells: usize) -> usize {
     (faces + cells).max(1).next_power_of_two().max(1024)
 }
 
+/// Whether `tuning` asks for the Low ray-tracing quality tier (`LampQuality::LOW`).
+/// Checks `lamp_reuse` and `sun_more` (which `Settings::rt_tuning` always sets
+/// from `rt_quality` / `AURORA_RT_LAMPS`, unlike `lamps` which can be
+/// independently overridden by the `rt_shadow_lamps` slider).
+pub(crate) fn is_low_quality(tuning: crate::RtTuning) -> bool {
+    let q = LampQuality::of(tuning);
+    q.reuse <= LampQuality::LOW.reuse && q.sun_more <= LampQuality::LOW.sun_more
+}
+
+/// RT sun ray reach (m), clamped from the viewer's draw distance so rays do
+/// not traverse 512 m of BVH geometry far beyond the visible scene.
+pub(crate) fn sun_reach(draw_distance: f32) -> f32 {
+    if draw_distance.is_finite() && draw_distance > 0.0 {
+        (draw_distance * 1.25).clamp(128.0, REACH)
+    } else {
+        REACH
+    }
+}
+
+/// Packs `Params.mode` (`[has_normals, has_contact, reach, has_posed]`) for
+/// `rt_shadows.wgsl`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn sun_mode(has_normals: bool, contact: bool, posed_live: bool) -> [f32; 4] {
+    sun_mode_with_reach(has_normals, contact, REACH, posed_live)
+}
+
+fn sun_mode_with_reach(has_normals: bool, contact: bool, reach: f32, posed_live: bool) -> [f32; 4] {
+    [
+        if has_normals { 1.0 } else { 0.0 },
+        if contact { 1.0 } else { 0.0 },
+        reach,
+        if posed_live { 1.0 } else { 0.0 },
+    ]
+}
+
+const UPSAMPLE_F32_ALIASES: &str = "alias fh = f32;\nalias fh2 = vec2<f32>;\nalias fh3 = vec3<f32>;";
+const UPSAMPLE_F16_ALIASES: &str = "alias fh = f16;\nalias fh2 = vec2<f16>;\nalias fh3 = vec3<f16>;";
+
+fn upsample_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    let raw = include_str!("shaders/rt_shadows_upsample.wgsl");
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(
+        normalized.contains(UPSAMPLE_F32_ALIASES),
+        "rt_shadows_upsample.wgsl missing f16 alias block"
+    );
+    std::borrow::Cow::Owned(format!(
+        "enable f16;\n{}",
+        normalized.replacen(UPSAMPLE_F32_ALIASES, UPSAMPLE_F16_ALIASES, 1)
+    ))
+}
+
+/// `AURORA_RT_CHECKER=0`: disable 2-frame checkerboard temporal reuse on
+/// half-res Low sharp RT sun shadows (enabled by default).
+fn checker_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_RT_CHECKER").ok().as_deref().map(str::trim) != Some("0"))
+}
+
 impl RtShadows {
     /// Decide before writing the uniforms that select the traced mask.
     /// Without a scene the frame must use the shadow maps, including on
@@ -6317,20 +6749,44 @@ impl RtShadows {
     }
 
     /// The constants of this frame's pass: the projection the depth prepass
-    /// was drawn with, the eye, the light (w: whether it is up), and whether
-    /// the contact mask is read.
+    /// was drawn with, the eye, the light (w: whether it is up), whether
+    /// smooth prepass normals are bound, and whether the contact mask is read.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write(
         &mut self,
         queue: &wgpu::Queue,
         t: &Targets,
         clip_from_world: glam::Mat4,
+        unjittered_clip_from_world: glam::Mat4,
         camera: glam::Vec3,
         light: glam::Vec3,
         light_up: bool,
+        has_normals: bool,
         contact: bool,
-        sun_softness: f32,
+        draw_distance: f32,
+        tuning: crate::RtTuning,
     ) {
+        let low = is_low_quality(tuning);
+        self.low_quality = low;
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        let light_dir = light.normalize_or(glam::Vec3::Z);
+        let glass_mode = if low && tuning.sun_softness <= 0.0 && self.glass.forced == GlassForced::Chosen {
+            -1.0
+        } else {
+            f32::from(self.glass.sun_apart())
+        };
+        let hist_ok = low
+            && tuning.sun_softness <= 0.0
+            && light_up
+            && has_normals
+            && self.glass.forced == GlassForced::Chosen
+            && checker_enabled()
+            && self.prev_half_serial == Some(t.serial)
+            && self.prev_half_light.dot(light_dir) > 0.9999
+            && self.prev_half_camera.distance_squared(camera) < 100.0;
+        let next_frame = self.half_frame.wrapping_add(1);
+        let parity = (next_frame & 1) as f32;
+        let prev_clip = history_projection(clip_from_world, unjittered_clip_from_world, self.prev_half_unjittered);
         let u = ParamsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
             camera: camera.extend(view_word(1.0)).to_array(),
@@ -6339,29 +6795,32 @@ impl RtShadows {
                 .extend(if light_up { 1.0 } else { 0.0 })
                 .to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
-            mode: [0.0, if contact { 1.0 } else { 0.0 }, REACH, 0.0],
+            mode: sun_mode_with_reach(has_normals, contact, sun_reach(draw_distance), false),
             // soft where the lights' passes average and filter it, as
             // Preferences set it (0: sharp, its ray to the sun's centre);
-            // then how the glass is traced and which tiles count it
+            // then how the glass is traced (-1: skipped at Low RT quality)
+            // and which tiles count it
             soft: {
                 let [soft, frame] = match (&self.lights, &t.lights) {
-                    (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
+                    (Some(l), Some(_)) => [SUN_DISC_TAN * tuning.sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
                     _ => [0.0; 2],
                 };
-                [
-                    soft,
-                    frame,
-                    f32::from(self.glass.sun_apart()),
-                    (self.glass.frame % (1 << 20)) as f32,
-                ]
+                [soft, frame, glass_mode, (self.glass.frame % (1 << 20)) as f32]
             },
+            prev_clip_from_world: prev_clip.to_cols_array_2d(),
+            checker: [if hist_ok { 1.0 } else { 0.0 }, parity, if has_normals { 1.0 } else { 0.0 }, 0.0],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         self.sun = u;
+        self.half_frame = next_frame;
+        self.prev_half_unjittered = unjittered_clip_from_world;
+        self.prev_half_camera = camera;
+        self.prev_half_light = light_dir;
     }
 
     /// A later round of a photo: the sun's mask traced again, its ray to
     /// another point of the disc (the frame number the lights' pass counts).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn retrace(
         &mut self,
         device: &wgpu::Device,
@@ -6370,6 +6829,8 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
     ) {
@@ -6377,14 +6838,15 @@ impl RtShadows {
             self.sun.soft[1] = (l.frame % (1 << 20)) as f32;
         }
         put(device, queue, encoder, &self.buffer, bytemuck::bytes_of(&self.sun), round);
-        self.trace(device, encoder, t, depth, contact, scene, round);
+        self.trace(device, encoder, t, depth, contact, normals, black, scene, round);
     }
 
     /// Poses the posed faces, builds what is missing of the bottom levels
     /// (within a budget), the scene's top level when the still faces' set
     /// changed, and the top level of the skeletons and of the moving faces,
     /// then traces the mask from `depth` (and `contact`, the contact
-    /// shadows' mask, or a black texture).
+    /// shadows' mask, or a black texture; and `normals`, the prepass smooth
+    /// mesh normals, or `black`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -6394,6 +6856,8 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         faces: &Faces,
     ) {
@@ -6441,13 +6905,18 @@ impl RtShadows {
                 let paced = std::mem::replace(&mut self.paced, Paced::new(started));
                 let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+                let share = if self.low_quality {
+                    pose_share().min(LOW_POSE_SHARE)
+                } else {
+                    pose_share()
+                };
                 let next = next_budget(
                     budget,
                     // (of the frames those times are of, [`Weighed`])
                     timer.weight as f64 / f64::from((*samples).max(1)),
                     ms[0] + ms[1],
                     frame_ms,
-                    pose_share(),
+                    share,
                     self.poser.ceiling,
                 );
                 POSE_BUDGET.store(next, std::sync::atomic::Ordering::Relaxed);
@@ -6944,7 +7413,7 @@ impl RtShadows {
             skeletons,
             skeletons_built,
         };
-        self.trace(device, encoder, t, depth, contact, scene, Round::Live);
+        self.trace(device, encoder, t, depth, contact, normals, black, scene, Round::Live);
         part(4);
         let us = started.elapsed().as_micros() as u64;
         self.cpu.frames += 1;
@@ -7006,6 +7475,7 @@ impl RtShadows {
     }
 
     /// The trace of the mask through the top level as it stands.
+    #[allow(clippy::too_many_arguments)]
     fn trace(
         &mut self,
         device: &wgpu::Device,
@@ -7013,10 +7483,17 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
     ) {
         // after the build: the posed records' buffer may have grown
+        let direct = self.sun_direct(t);
+        let half_sharp = direct && self.low_quality && !round.still() && self.glass.forced == GlassForced::Chosen;
+        let checker_now = half_sharp && self.sun.checker[0] > 0.5 && normals.is_some();
+        let cur_meta = (self.half_frame & 1) as usize;
+        let prev_meta = cur_meta ^ 1;
         let scene_group = self.scene_group(device, scene);
         let Some(tlas) = self.tlas.as_ref() else {
             return;
@@ -7043,8 +7520,17 @@ impl RtShadows {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    // with the traced lights, their filter writes the mask
-                    resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.result, |l| &l.sun)),
+                    // with half-res Low sharp sun, trace writes half-res `sun_half`
+                    // then `cs_upsample_sharp` reconstructs full-res `t.result`;
+                    // with full-res sharp sun (`direct`), `cs_trace_sharp` writes
+                    // `t.result` directly; otherwise the filter reads `l.sun`.
+                    resource: wgpu::BindingResource::TextureView(if half_sharp {
+                        &t.sun_half
+                    } else if direct {
+                        &t.result
+                    } else {
+                        t.lights.as_ref().map_or(&t.result, |l| &l.sun)
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -7053,19 +7539,188 @@ impl RtShadows {
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    // with the traced lights, their passes average it
-                    resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)),
+                    // with soft sun shadows or traced lights, their passes average it;
+                    // with a sharp sun alone (`direct`), cs_trace writes the final glass directly
+                    resource: wgpu::BindingResource::TextureView(if direct {
+                        &t.glass
+                    } else {
+                        t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: self.glass.counts.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(normals.unwrap_or(black)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&t.sun_half_meta[prev_meta]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&t.sun_half_meta[cur_meta]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: t.sun_half_miss_ctrl.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: t.sun_half_miss_list.as_entire_binding(),
+                },
             ],
         });
-        if round.first() {
+        if round.first() && self.sun.soft[2] >= -0.5 {
             self.glass.frame(encoder);
         }
-        {
+        if half_sharp {
+            if checker_now {
+                encoder.clear_buffer(&t.sun_half_miss_ctrl, 0, Some(16));
+                let reproject_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt shadows reproject"),
+                    layout: &self.reproject_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(normals.unwrap_or(black)),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&t.sun_half_meta[prev_meta]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&t.sun_half),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&t.sun_half_meta[cur_meta]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: t.sun_half_miss_ctrl.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: t.sun_half_miss_list.as_entire_binding(),
+                        },
+                    ],
+                });
+                let half_cols = t.half_size.0.div_ceil(2);
+                let gx = half_cols.div_ceil(8);
+                let gy = t.half_size.1.div_ceil(8);
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("rt shadows reproject"),
+                        timestamp_writes: self
+                            .timer
+                            .as_ref()
+                            .filter(|_| round.first())
+                            .map(|timer| wgpu::ComputePassTimestampWrites {
+                                query_set: &timer.queries,
+                                beginning_of_pass_write_index: Some(2),
+                                end_of_pass_write_index: None,
+                            }),
+                    });
+                    pass.set_pipeline(&self.pipeline_reproject_half);
+                    pass.set_bind_group(0, &reproject_group, &[]);
+                    pass.dispatch_workgroups(gx, gy, 1);
+                }
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("rt shadows"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.set_bind_group(1, &scene_group, &[]);
+                    pass.set_bind_group(2, &scene.textures, &[]);
+                    pass.set_pipeline(&self.pipeline_sharp_half);
+                    pass.dispatch_workgroups(gx, gy, 1);
+                    pass.set_pipeline(&self.pipeline_trace_misses);
+                    pass.dispatch_workgroups_indirect(&t.sun_half_miss_ctrl, 0);
+                }
+            } else {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt shadows"),
+                    timestamp_writes: self
+                        .timer
+                        .as_ref()
+                        .filter(|_| round.first())
+                        .map(|timer| wgpu::ComputePassTimestampWrites {
+                            query_set: &timer.queries,
+                            beginning_of_pass_write_index: Some(2),
+                            end_of_pass_write_index: None,
+                        }),
+                });
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.set_pipeline(&self.pipeline_sharp_half);
+                pass.dispatch_workgroups(t.half_size.0.div_ceil(8), t.half_size.1.div_ceil(8), 1);
+            }
+            self.prev_half_serial = Some(t.serial);
+            let upsample_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt shadows upsample"),
+                layout: &self.upsample_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(contact),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(normals.unwrap_or(black)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&t.sun_half),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&t.result),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&t.glass),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt shadows upsample"),
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .filter(|_| round.first())
+                    .map(|timer| wgpu::ComputePassTimestampWrites {
+                        query_set: &timer.queries,
+                        beginning_of_pass_write_index: None,
+                        end_of_pass_write_index: Some(3),
+                    }),
+            });
+            pass.set_pipeline(&self.pipeline_upsample);
+            pass.set_bind_group(0, &upsample_group, &[]);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+        } else {
+            self.prev_half_serial = None;
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows"),
                 timestamp_writes: self
@@ -7078,7 +7733,11 @@ impl RtShadows {
                         end_of_pass_write_index: Some(3),
                     }),
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(if self.sun.soft[0] <= 0.0 {
+                &self.pipeline_sharp
+            } else {
+                &self.pipeline
+            });
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -8342,10 +9001,20 @@ impl Lights {
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse",
         );
+        let reuse_sun = pipeline(
+            "rt lights reuse sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_sun",
+        );
         let ask = pipeline(
             "rt lights ask",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_ask",
+        );
+        let ask_sun = pipeline(
+            "rt lights ask sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_ask_sun",
         );
         let more = pipeline(
             "rt lights sun more",
@@ -8356,6 +9025,11 @@ impl Lights {
             "rt lights reuse list",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse_list",
+        );
+        let reuse_list_sun = pipeline(
+            "rt lights reuse list sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_list_sun",
         );
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8378,9 +9052,12 @@ impl Lights {
             filter_layout,
             trace,
             reuse,
+            reuse_sun,
             ask,
+            ask_sun,
             more,
             reuse_list,
+            reuse_list_sun,
             sun_pass: SunMorePass::new(device),
             own_pass: false,
             filter,
@@ -8651,6 +9328,10 @@ fn columns_of(mut columns: [[u32; 4]; crate::light_tiles::TILES / 2], set: [u32;
     columns
 }
 
+fn is_sun_direct(soft: f32, points: bool, noted: bool, noise: bool, target_note: bool) -> bool {
+    soft <= 0.0 && !points && !noted && !noise && !target_note
+}
+
 impl RtShadows {
     /// Follows `options` with what it has: drops what an effect turned off
     /// held. What an effect turned on lacks is made apart
@@ -8722,6 +9403,21 @@ impl RtShadows {
         self.lights.as_ref().is_some_and(|l| l.points)
     }
 
+    /// True when the traced sun shadow is sharp (`soft == 0`), local lights
+    /// are not traced, and no diagnostic/noise overlay needs the temporal
+    /// reuse buffers: `rt_shadows.wgsl` writes the final mask and glass
+    /// directly into `t.result` / `t.glass`, so the temporal reuse, SVGF
+    /// denoise, and filter passes can be skipped completely.
+    fn sun_direct(&self, t: &Targets) -> bool {
+        is_sun_direct(
+            self.sun.soft[0],
+            self.lights.as_ref().is_some_and(|l| l.points),
+            self.lights.as_ref().is_some_and(|l| l.noted),
+            self.noise.is_some(),
+            t.lights.as_ref().is_some_and(|lt| lt.note.is_some()),
+        )
+    }
+
     /// Averages and filters the sun's soft shadow and, with the traced
     /// lights, traces the point lights' share by colour into the mask's
     /// `.gba`: after
@@ -8785,9 +9481,89 @@ impl RtShadows {
                 put(device, queue, encoder, &l.casters, bytemuck::cast_slice(&l.listed), round);
             }
         }
+        let direct = self.sun_direct(t);
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
         };
+        if direct {
+            // `rt_shadows.wgsl` already wrote the final sharp mask and glass
+            // directly into `t.result` and `t.glass`. Only run the translucent
+            // layer sun pass if a translucent layer was drawn, and drop
+            // temporal history so enabling soft sun or traced lights later
+            // starts clean.
+            l.listed.clear();
+            l.history_for = None;
+            if layer_drawn && round.first() {
+                let (clip_from_world, camera) = (light.clip_from_world, light.camera);
+                let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+                let u = LightsU {
+                    world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
+                    prev_clip_from_world: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                    prev_clip_from_clip: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                    camera: camera.extend(round.normal_mode(motion.is_some(), ab_smooth_off())).to_array(),
+                    prev_camera: [0.0; 4],
+                    screen: [w, h, 1.0 / w, 1.0 / h],
+                    mode: [0.0, if self.posed_live { 1.0 } else { 0.0 }, (l.frame % (1 << 20)) as f32, 0.0],
+                    changed: [[0.0; 4]; 8],
+                    changes: [
+                        0.0,
+                        0.0,
+                        0.0,
+                        f32::from(
+                            u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off()),
+                        ),
+                    ],
+                    sets: [0.0; 4],
+                    columns: [[0; 4]; 16],
+                    rows: [[0; 4]; 16],
+                    slices: [[0; 4]; 16],
+                    tuning: [0.0; 4],
+                    sun: self.sun.light,
+                    history: [history_cap(), 0.0, self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
+                };
+                put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt translucent direct light"),
+                    layout: &l.layer_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: l.buffer.as_entire_binding(),
+                        },
+                        view(1, depth),
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.lamps.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                        },
+                        view(27, &t.layer.surface),
+                        view(28, &t.layer.direct),
+                        wgpu::BindGroupEntry {
+                            binding: 30,
+                            resource: self.glass.counts.as_entire_binding(),
+                        },
+                        view(32, &t.layer.lamps),
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt translucent direct light"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&l.layer);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+            }
+            return;
+        }
         let mesh_normals = motion.is_some();
         let motion = motion.unwrap_or(black);
         if let Some(timer) = l.timer.as_mut().filter(|_| round.first())
@@ -9077,9 +9853,9 @@ impl RtShadows {
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
             if list.is_some() {
-                pass.set_pipeline(&l.ask);
+                pass.set_pipeline(if l.points { &l.ask } else { &l.ask_sun });
             } else {
-                pass.set_pipeline(&l.reuse);
+                pass.set_pipeline(if l.points { &l.reuse } else { &l.reuse_sun });
             }
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
@@ -9100,7 +9876,7 @@ impl RtShadows {
                 label: Some("rt lights reuse list"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&l.reuse_list);
+            pass.set_pipeline(if l.points { &l.reuse_list } else { &l.reuse_list_sun });
             pass.set_bind_group(0, &reuse_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -9206,7 +9982,11 @@ impl RtShadows {
     /// The rounds of a photo's traced passes into `t`: one when none of
     /// them averages over frames (the sun's hard shadow alone).
     pub(crate) fn still_rounds(&self, t: &Targets) -> u32 {
-        if t.lights.is_some() || t.gi.is_some() { STILL_ROUNDS } else { 1 }
+        if (t.lights.is_some() && !self.sun_direct(t)) || t.gi.is_some() {
+            STILL_ROUNDS
+        } else {
+            1
+        }
     }
 
     /// A frame of the view that traces no indirect light: the screen kept
@@ -11105,9 +11885,10 @@ mod tests {
         );
         assert!(!common.contains("way.z &&"));
         assert_eq!(ab_of("lying").map(|ab| (ab.lying, ab.facet)), Ok((true, false)));
-        // (the sun's rays alone, and each hands the rule back as it ends)
-        assert_eq!(sun.matches("turned_ray_starts();").count(), 1);
-        assert_eq!(sun.matches("turned_ray_ends();").count(), 1);
+        // (the sun's rays alone — soft, sharp, and sharp-solid — and each hands
+        // the rule back as it ends)
+        assert_eq!(sun.matches("turned_ray_starts();").count(), 3);
+        assert_eq!(sun.matches("turned_ray_ends();").count(), 3);
         assert!(common.contains("return way.z > 0.0 && (tex_clock.w & 2u) == 0u;"));
         assert!(!lamps.contains("turned_ray_starts"));
         assert_eq!(ab_of("facet").map(|ab| (ab.facet, ab.own)), Ok((true, false)));
@@ -11153,8 +11934,9 @@ mod tests {
         assert!(view.contains("return vec4<f32>(mix(vec3<f32>(1.0), leaves, casts), casts);"));
         assert!(include_str!("shaders/rt_common.wgsl").contains("fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {"));
         let sun = include_str!("shaders/rt_sun_ray.wgsl");
-        // the ray's own panes and the two levels of the glass's own ray
-        assert_eq!(sun.matches("layer_passes(c, ").count(), 3);
+        // the ray's own panes and the two levels of the glass's own ray, across
+        // both `sun_ray_impl` and `sun_ray_sharp`
+        assert_eq!(sun.matches("layer_passes(c, ").count(), 6);
         assert_eq!(sun.matches("glass_passes(c").count(), 0);
         assert_eq!(ab_of("layer").map(|ab| (ab.layer, ab.facet)), Ok((true, false)));
     }
@@ -11178,12 +11960,14 @@ mod tests {
             "    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n        return false;\n    }\n    let s = surface_at("
         ));
         assert!(view.contains("return abs(dot(s.normal, flat)) > LAYER_TURN;"));
-        // (the sun's rays alone weigh the masked faces by it)
+        // (the sun's rays alone weigh the masked faces by it: sun_meets,
+        // sun_meets_sharp, and sun_meets_solid reuse the decoded hit via
+        // `lies_on_at`)
         assert_eq!(
             include_str!("shaders/rt_sun_ray.wgsl")
-                .matches("lies_on(c, posed, dir, flat, lying)")
+                .matches("lies_on_at(c, h, dir, flat, lying)")
                 .count(),
-            1
+            3
         );
         assert_eq!(ab_of("fold").map(|ab| (ab.fold, ab.layer)), Ok((true, false)));
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
@@ -11504,7 +12288,15 @@ fn rule(v: vec4<f32>) -> f32 {{
                 .contains("    sun_met_mask = true;\n    return !masked_out(h.record, s.uv);")
         );
         assert!(sun.contains("if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {"));
-        assert_eq!(sun.matches("var rq: ray_query;").count(), 1);
+        for func in ["sun_ray_impl", "sun_ray_sharp", "sun_ray_sharp_solid"] {
+            assert_eq!(
+                crate::blend_tests::shader_function(&sun, func, &[])
+                    .matches("var rq: ray_query;")
+                    .count(),
+                1,
+                "{func} must reuse a single ray_query"
+            );
+        }
     }
 
     // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
@@ -13089,7 +13881,12 @@ fn rule(v: vec4<f32>) -> f32 {{
         let meets = "    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {\n        return false;\n    }\n    // (the old pose of the pixel's own body, near the ray's start)\n    if (posed && late_passes(c.instance_custom_data, c.t)) {\n        return false;\n    }\n";
         let sun = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
         let lamps = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
-        for (shader, name) in [(&sun, "fn sun_meets("), (&lamps, "fn lamp_meets(")] {
+        for (shader, name) in [
+            (&sun, "fn sun_meets("),
+            (&sun, "fn sun_meets_sharp("),
+            (&sun, "fn sun_meets_solid("),
+            (&lamps, "fn lamp_meets("),
+        ] {
             let body = &shader[shader.find(name).expect("the candidates' test")..];
             let first = body.find("    if (c.kind").expect("its first test");
             assert!(body[first..].starts_with(meets), "{name}");
@@ -13115,14 +13912,25 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(sun.contains(
             "                glass = glass_before;\n                glass_weighed = weighed_before;\n                way = way_before;\n                late_own = body;\n                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));"
         ));
-        assert_eq!(sun.matches("late_own = 0u;").count(), 1);
+        for name in ["sun_ray_impl", "sun_ray_sharp", "sun_ray_sharp_solid"] {
+            let ray = crate::blend_tests::shader_function(&sun, name, &[]);
+            assert!(ray.contains("late_lets_by(worn.instance_custom_data, worn.t)"), "{name}");
+            assert!(ray.contains("under.t + ray_lift(dist)"), "{name}");
+            assert!(ray.contains("way = way_before;\n                late_own = body;"), "{name}");
+            assert_eq!(ray.matches("late_own = 0u;").count(), 1, "{name}");
+            if name != "sun_ray_sharp_solid" {
+                assert!(
+                    ray.contains("glass = glass_before;\n                glass_weighed = weighed_before;"),
+                    "{name}"
+                );
+            }
+        }
         // and on that traversal a face the level holds opaque stops the
         // sun's ray before the rule of the layers is put to it, as on the
         // first, where it was no candidate (a lamp's ray puts no such
         // rule to an opaque face: rt_common.wgsl `shadows_at`)
-        assert!(sun.contains(
-            "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on(c, posed, dir, flat, lying)) {\n"
-        ));
+        let opaque = "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on_at(c, h, dir, flat, lying)) {\n";
+        assert_eq!(sun.matches(opaque).count(), 3);
         assert!(common.contains(
             "fn late_stops(flags: u32, asked: bool) -> bool {\n    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;\n}"
         ));
@@ -15754,6 +16562,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn sharp_sun_without_traced_lights_uses_direct_output_path() {
+        assert!(is_sun_direct(0.0, false, false, false, false));
+        assert!(!is_sun_direct(0.004, false, false, false, false));
+        assert!(!is_sun_direct(0.0, true, false, false, false));
+        assert!(!is_sun_direct(0.0, false, true, false, false));
+        assert!(!is_sun_direct(0.0, false, false, true, false));
+        assert!(!is_sun_direct(0.0, false, false, false, true));
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        assert!(lights.contains("fn cs_lights_reuse_sun("));
+        assert!(lights.contains("fn cs_lights_ask_sun("));
+        assert!(lights.contains("fn cs_lights_reuse_list_sun("));
+    }
+
+    #[test]
     fn rt_shadows_row_major_keeps_the_translation_last() {
         let m = glam::Mat4::from_scale_rotation_translation(
             glam::Vec3::new(2.0, 3.0, 4.0),
@@ -15887,5 +16709,349 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let ms = sum / f64::from(timer.samples);
             assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");
         }
+    }
+
+    #[test]
+    fn rt_shadows_smooth_normal_binding_and_mode_flag() {
+        assert_eq!(sun_mode(false, false, false), [0.0, 0.0, REACH, 0.0]);
+        assert_eq!(sun_mode(true, false, false), [1.0, 0.0, REACH, 0.0]);
+        assert_eq!(sun_mode(true, true, true), [1.0, 1.0, REACH, 1.0]);
+        assert_eq!(sun_mode(false, true, true), [0.0, 1.0, REACH, 1.0]);
+
+        let src = source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]);
+        let module = naga::front::wgsl::parse_str(&src).expect("rt_shadows parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        let info = validator.validate(&module).expect("rt_shadows validates");
+        let has_normal_binding = module
+            .global_variables
+            .iter()
+            .any(|(_, g)| g.name.as_deref() == Some("normal_tex") && g.binding == Some(naga::ResourceBinding { group: 0, binding: 8 }));
+        assert!(has_normal_binding, "normal_tex must be bound at @group(0) @binding(8)");
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        for entry in ["cs_trace", "cs_trace_sharp"] {
+            let pipeline = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, entry.to_owned())),
+                ..Default::default()
+            };
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                .unwrap_or_else(|e| panic!("rt_shadows {entry} MSL failed: {e:?}"));
+            assert!(msl.contains("normal_tex"), "{entry} MSL should reference normal_tex");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_low_quality_half_sharp_and_upsample_validate_and_emit_msl() {
+        let default = crate::RtTuning::default();
+        assert!(!is_low_quality(default));
+        assert!(!is_low_quality(LampQuality::MEDIUM.apply(default)));
+        assert!(is_low_quality(LampQuality::LOW.apply(default)));
+        // `rt_shadow_lamps` can stay at 64 when `rt_quality = 0` is set in JSON/Nix
+        assert!(is_low_quality(crate::RtTuning {
+            lamps: 64,
+            ..LampQuality::LOW.apply(default)
+        }));
+
+        assert_eq!(sun_reach(64.0), 128.0);
+        assert_eq!(sun_reach(96.0), 128.0);
+        assert_eq!(sun_reach(128.0), 160.0);
+        assert_eq!(sun_reach(256.0), 320.0);
+        assert_eq!(sun_reach(512.0), REACH);
+        assert_eq!(sun_reach(0.0), REACH);
+        assert_eq!(sun_reach(f32::NAN), REACH);
+
+        // cs_trace_sharp_half parses, validates, and compiles to MSL without glass traversal
+        let src = source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]);
+        let module = naga::front::wgsl::parse_str(&src).expect("rt_shadows parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        let info = validator.validate(&module).expect("rt_shadows validates");
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        for ep_name in ["cs_trace_sharp_half", "cs_trace_sharp_misses"] {
+            let pipeline = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, ep_name.to_owned())),
+                ..Default::default()
+            };
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                .unwrap_or_else(|e| panic!("{ep_name} MSL failed: {e:?}"));
+            assert!(msl.contains("normal_tex"), "{ep_name} should read normal_tex");
+            let helper_start = msl.find("void trace_sharp_half_at(").expect("trace_sharp_half_at helper");
+            let ep_start = msl
+                .find(&format!("kernel void {ep_name}("))
+                .unwrap_or_else(|| panic!("{ep_name} kernel"));
+            let helper_and_ep = &msl[helper_start..];
+            assert!(
+                helper_and_ep.contains("sun_ray_sharp_solid"),
+                "{ep_name} should call sun_ray_sharp_solid"
+            );
+            assert!(
+                msl[ep_start..].contains("trace_sharp_half_at"),
+                "{ep_name} should call trace_sharp_half_at"
+            );
+            assert!(
+                !helper_and_ep.contains("layer_passes")
+                    && !helper_and_ep.contains("glass_passes_at")
+                    && !helper_and_ep.contains("sun_ray_sharp("),
+                "{ep_name} should omit glass traversal"
+            );
+        }
+
+        // Zero-spill reprojection shader validates and compiles to MSL with no ray queries
+        let rsrc = include_str!("shaders/rt_shadows_reproject.wgsl");
+        let rmod =
+            naga::front::wgsl::parse_str(rsrc).unwrap_or_else(|e| panic!("rt_shadows_reproject parse failed:\n{}", e.emit_to_string(rsrc)));
+        let mut rval = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+        let rinfo = rval
+            .validate(&rmod)
+            .unwrap_or_else(|e| panic!("rt_shadows_reproject validation failed:\n{}", e.emit_to_string(rsrc)));
+        let rpipe = naga::back::msl::PipelineOptions {
+            entry_point: Some((naga::ShaderStage::Compute, "cs_reproject_sharp_half".to_owned())),
+            ..Default::default()
+        };
+        let (rmsl, _) = naga::back::msl::write_string(&rmod, &rinfo, &options, &rpipe)
+            .unwrap_or_else(|e| panic!("rt_shadows_reproject MSL failed: {e:?}"));
+        assert!(
+            !rmsl.contains("intersection_query") && !rmsl.contains("acceleration_structure"),
+            "cs_reproject_sharp_half must stay ray-query-free for 0 B stack spill"
+        );
+
+        // Bilateral upsample shader validates in both f32 and f16 modes
+        for (f16, caps) in [
+            (false, naga::valid::Capabilities::empty()),
+            (true, naga::valid::Capabilities::SHADER_FLOAT16),
+        ] {
+            let usrc = upsample_source(f16);
+            let umod = naga::front::wgsl::parse_str(&usrc)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) parse failed:\n{}", e.emit_to_string(&usrc)));
+            let mut uval = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let uinfo = uval
+                .validate(&umod)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) validation failed:\n{}", e.emit_to_string(&usrc)));
+            let upipe = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, "cs_upsample_sharp".to_owned())),
+                ..Default::default()
+            };
+            let (umsl, _) = naga::back::msl::write_string(&umod, &uinfo, &options, &upipe)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) MSL failed: {e:?}"));
+            assert_eq!(umsl.contains("half3"), f16, "rt_shadows_upsample (f16={f16}) half usage mismatch");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_low_quality_paces_idle_and_distant_skeleton_rebuilds() {
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let anchor = crate::types::SKELETON_ANCHOR as usize;
+        let eye = glam::Vec3::ZERO;
+        let id = glam::Mat4::IDENTITY.to_cols_array_2d();
+        let at = |x: f32| glam::Mat4::from_translation(glam::Vec3::new(x, 0.0, 0.0)).to_cols_array_2d();
+
+        let make_skeleton = |key: u32, x: f32| {
+            let mut s = Skeleton::default();
+            s.read(std::iter::once((
+                Posed {
+                    record: key,
+                    base_vertex: 0,
+                    first_index: 0,
+                    index_count: 300,
+                    opaque: true,
+                    strands: false,
+                },
+                at(x),
+                flags::SKINNED,
+            )));
+            s
+        };
+
+        // Own avatar at 2 m (slot 0) and distant avatar at 20 m (slot 1)
+        let own_key = 0u32;
+        let far_key = stride as u32;
+        let mut palettes = vec![id; 2 * stride];
+        palettes[own_key as usize + anchor] = at(2.0);
+        palettes[far_key as usize + anchor] = at(20.0);
+
+        let mut skels = BTreeMap::new();
+        skels.insert(own_key, make_skeleton(own_key, 2.0));
+        skels.insert(far_key, make_skeleton(far_key, 20.0));
+        let mut out = Faces::default();
+
+        // Frame 1: unbuilt skeletons always build immediately even at Low quality
+        choose_rebuilds_with_quality(
+            &palettes,
+            &[],
+            eye,
+            Some(own_key),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut skels,
+            &mut out,
+        );
+        assert!(out.groups.iter().all(|g| g.rebuild), "initial build must run immediately");
+        assert_eq!(out.late, None);
+
+        // Frame 2: gentle breathing drift (4 mm on own, 3 cm on distant) -> both paced, no LIFT_LATE
+        palettes[own_key as usize + 1] = at(0.004);
+        palettes[far_key as usize + 1] = at(0.03);
+        let written = [
+            own_key as usize + 1..own_key as usize + 2,
+            far_key as usize + 1..far_key as usize + 2,
+        ];
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &palettes,
+            &written,
+            eye,
+            Some(own_key),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut skels,
+            &mut out,
+        );
+        assert!(
+            !out.groups.iter().find(|g| g.key == own_key).unwrap().rebuild,
+            "own gentle breathing paced on frame 2"
+        );
+        assert!(
+            !out.groups.iter().find(|g| g.key == far_key).unwrap().rebuild,
+            "distant slow motion paced on frame 2"
+        );
+        assert_eq!(out.late, None, "paced skips should not engage LIFT_LATE");
+
+        // Frame 3: own rebuilds (every 2nd frame), distant still paced (waited=1 < 2)
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &palettes,
+            &written,
+            eye,
+            Some(own_key),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut skels,
+            &mut out,
+        );
+        assert!(
+            out.groups.iter().find(|g| g.key == own_key).unwrap().rebuild,
+            "own rebuilds on 2nd frame"
+        );
+        assert!(
+            !out.groups.iter().find(|g| g.key == far_key).unwrap().rebuild,
+            "distant still paced on 2nd skipped frame"
+        );
+
+        // Frame 4..5: distant still paced (every 5th frame); large motion (>1.5 cm) on own rebuilds immediately
+        palettes[own_key as usize + 1] = at(0.03);
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &palettes,
+            &written,
+            eye,
+            Some(own_key),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut skels,
+            &mut out,
+        );
+        assert!(
+            out.groups.iter().find(|g| g.key == own_key).unwrap().rebuild,
+            "large motion rebuilds own immediately"
+        );
+        assert!(
+            !out.groups.iter().find(|g| g.key == far_key).unwrap().rebuild,
+            "distant still paced on 3rd skipped frame"
+        );
+        for _ in 0..2 {
+            out.groups.clear();
+            choose_rebuilds_with_quality(
+                &palettes,
+                &written,
+                eye,
+                Some(own_key),
+                NEAREST_VERTICES,
+                POSED_VERTICES,
+                true,
+                &mut skels,
+                &mut out,
+            );
+        }
+        assert!(
+            out.groups.iter().find(|g| g.key == far_key).unwrap().rebuild,
+            "distant rebuilds on 5th frame"
+        );
+        assert_eq!(out.late, None, "paced skips should not engage LIFT_LATE");
+
+        // Multi-attachment stagger cap: 6 already-built skeletons with moderate drift (5 cm)
+        // stagger to at most LOW_MAX_PACED_SKELETONS per frame without triggering LIFT_LATE.
+        let mut many_palettes = vec![id; 6 * stride];
+        let mut many_skels = BTreeMap::new();
+        for i in 0..6u32 {
+            let k = i * stride as u32;
+            many_palettes[k as usize + anchor] = at(4.0 + i as f32 * 0.5);
+            many_skels.insert(k, make_skeleton(k, 4.0 + i as f32 * 0.5));
+        }
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &many_palettes,
+            &[],
+            eye,
+            Some(0),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut many_skels,
+            &mut out,
+        );
+        assert_eq!(
+            out.groups.iter().filter(|g| g.rebuild).count(),
+            6,
+            "all unbuilt skeletons build immediately"
+        );
+        let mut many_written = Vec::new();
+        for i in 0..6u32 {
+            let k = i * stride as u32;
+            many_palettes[k as usize + 1] = at(0.06);
+            many_written.push(k as usize + 1..k as usize + 2);
+        }
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &many_palettes,
+            &many_written,
+            eye,
+            Some(0),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut many_skels,
+            &mut out,
+        );
+        let first_batch = out.groups.iter().filter(|g| g.rebuild).count();
+        assert_eq!(
+            first_batch, LOW_MAX_PACED_SKELETONS,
+            "moderate drift staggers to LOW_MAX_PACED_SKELETONS per frame"
+        );
+        assert_eq!(out.late, None, "staggered skeletons should not engage LIFT_LATE");
+        out.groups.clear();
+        choose_rebuilds_with_quality(
+            &many_palettes,
+            &many_written,
+            eye,
+            Some(0),
+            NEAREST_VERTICES,
+            POSED_VERTICES,
+            true,
+            &mut many_skels,
+            &mut out,
+        );
+        assert_eq!(
+            out.groups.iter().filter(|g| g.rebuild).count(),
+            LOW_MAX_PACED_SKELETONS,
+            "remaining staggered skeletons rebuild on next frame"
+        );
     }
 }

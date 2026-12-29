@@ -534,30 +534,24 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     // ---- the depths along the ray
     let direction = -params.light.w;
     let z_sign = select(1.0, -1.0, NEAR_DEPTH > FAR_DEPTH);
-    var sampling_depth: array<f32, READ_COUNT>;
-    var shadowing_depth: array<f32, READ_COUNT>;
-    var sample_distance: array<f32, READ_COUNT>;
+    // Two fixed reads avoid dynamically indexed local arrays on Metal.
     let write_xy = vec2<i32>(floor(pixel_xy));
-    for (var i = 0; i < READ_COUNT; i++) {
-        let read = read_depth(pixel_xy, x_axis_major, z_sign);
-        // the pixel starts at its own depth and casts from the further of
-        // its two reads (BilinearSamplingOffsetMode off)
-        sampling_depth[i] = read.x;
-        shadowing_depth[i] = read.y;
-        sample_distance[i] = pixel_distance + f32(WAVE_SIZE * i) * direction;
-        pixel_xy += xy_delta * direction;
-    }
-    let depth_thickness_scale = abs(FAR_DEPTH - sampling_depth[0]);
+    let first_read = read_depth(pixel_xy, x_axis_major, z_sign);
+    let sampling_depth_0 = first_read.x;
+    pixel_xy += xy_delta * direction;
+    let second_read = read_depth(pixel_xy, x_axis_major, z_sign);
+    pixel_xy += xy_delta * direction;
+    let depth_thickness_scale = abs(FAR_DEPTH - sampling_depth_0);
     // the greatest depth of a caster along the image, in pixels (a surface
     // thickness is as many pixels at any distance), and how much longer than
     // its samples the march is (no guess: no limit and Bend's march)
     let guessed = params.tuning.w > 0.0;
-    let far = select(1e10, params.tuning.w * sampling_depth[0] * params.tuning.x / params.lens.y, guessed);
+    let far = select(1e10, params.tuning.w * sampling_depth_0 * params.tuning.x / params.lens.y, guessed);
     let stretch = select(1.0, stretch_of(far), guessed);
 
     // ---- early out of a wavefront with nothing but sky (DepthBounds 0, 1),
     // its pixels lit
-    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;
+    let skip_pixel = sampling_depth_0 >= NEAR_DEPTH || sampling_depth_0 <= FAR_DEPTH;
     if (!skip_pixel) {
         atomicOr(&any_live, select(1u, 3u, stretch > 1.0));
     }
@@ -568,14 +562,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     }
 
     // ---- share the depths, made perspective-correct towards the light
-    for (var i = 0; i < READ_COUNT; i++) {
-        var stored_depth = (shadowing_depth[i] - params.light.z) / sample_distance[i];
-        if (i != 0) {
-            // reads that overshoot the light point are ignored
-            stored_depth = select(1e10, stored_depth, sample_distance[i] > 0.0);
-        }
-        depth_data[i * WAVE_SIZE + i32(tid)] = stored_depth;
-    }
+    depth_data[i32(tid)] = (first_read.y - params.light.z) / pixel_distance;
+    let second_at = pixel_distance + f32(WAVE_SIZE) * direction;
+    let second_depth = (second_read.y - params.light.z) / second_at;
+    depth_data[WAVE_SIZE + i32(tid)] = select(1e10, second_depth, second_at > 0.0);
     if ((live & 2u) != 0u) {
         // a pixel of the wavefront looks further on than these
         for (var i = READ_COUNT; i < READ_MOST; i++) {
@@ -591,17 +581,17 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         return;
     }
 
-    let start_depth = (sampling_depth[0] - params.light.z) / sample_distance[0];
+    let start_depth = (sampling_depth_0 - params.light.z) / pixel_distance;
     let sample_index = i32(tid) + 1;
     // the shadowing window, in units of SurfaceThickness of the depth left
     // to the far plane (at least one pixel near the light point)
-    let depth_scale = min(sample_distance[0] + direction, 1.0 / params.tuning.x) * sample_distance[0] / depth_thickness_scale;
+    let depth_scale = min(pixel_distance + direction, 1.0 / params.tuning.x) * pixel_distance / depth_thickness_scale;
     let window = ShadowWindow(
         start_depth * depth_scale,
         depth_scale,
         z_sign,
         params.caster.x,
-        max(1.0, params.tuning.w * sampling_depth[0]),
+        max(1.0, params.tuning.w * sampling_depth_0),
         far,
         stretch,
         2.0 * (stretch - 1.0) / f32(SAMPLE_COUNT),
@@ -631,14 +621,14 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
     }
     if (entry < NO_ENTRY && (params.wave_offset.z & 1) == 0) {
-        let plane = own_plane(write_xy, sampling_depth[0]);
+        let plane = own_plane(write_xy, sampling_depth_0);
         if (plane.z > 0.5) {
-            if (turned_from_light(write_xy, sampling_depth[0], plane)) {
+            if (turned_from_light(write_xy, sampling_depth_0, plane)) {
                 result = 0.0;
                 guess = vec2<f32>(0.0);
                 turned = true;
             } else if ((params.wave_offset.z & 2) == 0) {
-                let n = normalize(plane_normal(write_xy, sampling_depth[0], plane));
+                let n = normalize(plane_normal(write_xy, sampling_depth_0, plane));
                 if (abs(dot(n, light_way())) <= ROUNDING_SIN) {
                     // a face the light reaches casts whatever its place:
                     // told by the plane read round the sample
@@ -646,7 +636,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                     // (`march_side`, the diagnosis's `march`)
                     var side = 0;
                     if ((params.wave_offset.z & 4) != 0) {
-                        let ahead = sample_distance[0] + f32(entry + 1) * direction;
+                        let ahead = pixel_distance + f32(entry + 1) * direction;
                         side = march_side(
                             depth_data[sample_index + entry] * ahead + params.light.z,
                             depth_data[sample_index + entry + 1] * (ahead + direction) + params.light.z,
