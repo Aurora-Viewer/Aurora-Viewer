@@ -469,6 +469,10 @@ impl Editors {
     pub fn open_debug(&mut self) {
         self.debug.open = true;
     }
+    /// Show the console panel's Problems view (the demo's diagnostics scene).
+    pub fn show_problems(&mut self) {
+        self.console_panel.problems = true;
+    }
 
     /// Copy the unsaved scripts (backup.rs), at most every
     /// `backup::INTERVAL`, off the frame thread.

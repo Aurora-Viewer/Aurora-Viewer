@@ -597,6 +597,10 @@ impl App {
                 // inventory that opened it from covering it.
                 self.panels.inventory = false;
             }
+            if mode == "live-diagnostics" {
+                // Open on Problems so the demo shows the local warning.
+                self.script_editors.show_problems();
+            }
             if matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach") {
                 // An inventory script, then a script of the plaza torus
                 // and of another object: all three take tabs in the one

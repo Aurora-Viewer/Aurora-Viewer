@@ -1573,7 +1573,7 @@ pub(super) struct TabBarState {
 pub(super) struct ConsolePanelState {
     pub(super) open: bool,
     pub(super) all: bool,
-    problems: bool,
+    pub(super) problems: bool,
     pub(super) filter: String,
     /// The filter popup below its icon is open; closing it clears
     /// the filter.
@@ -2706,6 +2706,40 @@ fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut 
         true
     } else {
         false
+    }
+}
+
+/// Underline a problem line in segments: one run under each stretch of
+/// non-whitespace, so the leading tabs (the indentation) and the spaces
+/// between words stay unmarked.
+fn paint_problem_line(painter: &egui::Painter, output: &egui::text_edit::TextEditOutput, shown: &str, line: usize, color: egui::Color32) {
+    let Some(text) = shown.split('\n').nth(line) else { return };
+    let text = text.trim_end_matches('\r');
+    let mut start: Option<usize> = None;
+    let underline = |from: usize, to: usize| {
+        let a = editing::line_cursor(shown, line, from);
+        let b = editing::line_cursor(shown, line, to);
+        for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, a..b) {
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom() - 1.0),
+                ],
+                egui::Stroke::new(1.0, color),
+            );
+        }
+    };
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                underline(s, i);
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        underline(s, text.chars().count());
     }
 }
 
@@ -3934,22 +3968,13 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
                                                 if processed != e.tools.processed { continue; }
                                                 if let Some((line, _)) = editing::error_location(error) {
-                                                    let line = line.saturating_sub(1);
-                                                    let start = editing::line_cursor(shown, line, 0);
-                                                    let end = editing::line_cursor(shown, line, usize::MAX);
-                                                    for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, start..end) {
-                                                        painter.line_segment([egui::pos2(rect.left(), rect.bottom() - 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0)], egui::Stroke::new(1.0, p.danger));
-                                                    }
+                                                    paint_problem_line(&painter, &output, shown, line.saturating_sub(1), p.danger);
                                                 }
                                             }
                                             if e.tools.live_diagnostics.matches(shown, lua, e.tools.processed) {
                                                 let painter = ui.painter().with_clip_rect(output.text_clip_rect);
                                                 for diagnostic in &e.tools.live_diagnostics.diagnostics {
-                                                    let start = editing::line_cursor(shown, diagnostic.line, 0);
-                                                    let end = editing::line_cursor(shown, diagnostic.line, usize::MAX);
-                                                    for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, start..end) {
-                                                        painter.line_segment([egui::pos2(rect.left(), rect.bottom() - 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0)], egui::Stroke::new(1.0, p.warn));
-                                                    }
+                                                    paint_problem_line(&painter, &output, shown, diagnostic.line, p.warn);
                                                 }
                                             }
                                         }
