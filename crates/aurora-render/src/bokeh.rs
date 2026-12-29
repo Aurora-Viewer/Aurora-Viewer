@@ -843,6 +843,36 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!((with.at(MIDDLE + 90.0, 90.0) - 0.3).abs() < 0.02);
     }
 
+    /// A lamp of several tiles is one disc: its light falls evenly across its
+    /// edge, as wide as the lamp, with no step where the disc of a tile ends.
+    #[test]
+    fn a_lamp_of_several_tiles_has_one_edge() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let lamps = [lamp(MIDDLE - 10.0, MIDDLE - 10.0, 20.0)];
+        for (scale, blades) in [(1, 0), (4, 0), (4, 6)] {
+            let scene = Scene {
+                scale,
+                part: (0, SIDE * scale),
+                ..whole(0.0, &lamps)
+            };
+            let lens = DepthOfField {
+                highlights: 0.4,
+                ..discs(blades, 0.0)
+            };
+            let image = drawn(&gpu, &scene, &lens);
+            let edge: Vec<f32> = (0..60).map(|i| image.around(90.0, 14.0 + i as f32 * 0.5)).collect();
+            let step = edge.windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max);
+            assert!(step < 0.09, "photo x{scale}, {blades} sides: a step of {step} in {edge:?}");
+            assert!(
+                edge.windows(2).all(|w| w[1] < w[0] + 0.02),
+                "photo x{scale}, {blades} sides: {edge:?}"
+            );
+        }
+    }
+
     /// The outline of a bright subject in focus is antialiased: a row of pixels
     /// of its light, as far as what is behind it. It is no row of lamps.
     #[test]

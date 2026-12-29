@@ -63,7 +63,8 @@ struct Points {
     // their colour, and how much light they are: its sum over their pixels
     @location(0) color: vec4<f32>,
     // their middle (half pixels from the tile's corner), their circle (pixels
-    // of the image, positive in front of the focus)
+    // of the image, positive in front of the focus), how far they go around
+    // their middle (half pixels)
     @location(1) place: vec4<f32>,
 };
 
@@ -113,6 +114,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     var place: array<vec3<f32>, 2>;
     var light: array<f32, 2>;
     var most: array<f32, 2>;
+    var wide: array<f32, 2>;
     var around = 0.0;
     for (var i = 0; i < tile * tile; i++) {
         let at = vec2<i32>(i % tile, i / tile);
@@ -154,6 +156,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             color[side] += c * (w / peak);
             place[side] += vec3<f32>(vec2<f32>(at) + 0.5, s.a) * w;
             light[side] += w;
+            wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;
             if (w > 0.0) {
                 most[side] = max(most[side], lit);
             }
@@ -165,7 +168,10 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     if (w > 0.0) {
         // their hue, as bright as the brightest: the others hold a part of a lamp
         o.color = vec4<f32>(color[side] * (most[side] / max(largest(color[side]), 1e-6)), w);
-        o.place = vec4<f32>(place[side] / w, 0.0);
+        let middle = place[side] / w;
+        // (half the side of a square whose points are as far from its middle)
+        let half_side = sqrt(max(wide[side] / w - dot(middle.xy, middle.xy), 0.0) * 1.5);
+        o.place = vec4<f32>(middle, half_side);
     }
     return o;
 }
@@ -175,9 +181,9 @@ struct Disc {
     // from the disc's middle (half pixels)
     @location(0) at: vec2<f32>,
     @location(1) @interpolate(flat) light: vec4<f32>,
-    // its radius (half pixels), its circle as the image has it, and how much
-    // of the lens's bright rim it shows
-    @location(2) @interpolate(flat) size: vec3<f32>,
+    // its radius (half pixels), its circle as the image has it, how much of
+    // the lens's bright rim it shows, and half the width of its edge
+    @location(2) @interpolate(flat) size: vec4<f32>,
 };
 
 // t_a and t_b: the points and their places. t_c: the half-resolution image.
@@ -219,7 +225,11 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     let spread = bokeh.look.x / area;
     let amount = spread * color.a * FULL / (spread * around + FULL);
     let corner = vec2<f32>(f32((0x32u >> vi) & 1u), f32((0x2cu >> vi) & 1u)) * 2.0 - 1.0;
-    let at = corner * (radius + 1.0);
+    // The edge of a lamp's disc is as wide as the lamp. A lamp over several
+    // tiles is several discs side by side: with an edge each as wide as its part
+    // of it, they add up to one; with clean ones, they showed as many outlines.
+    let edge = max(place.w, 0.5);
+    let at = corner * (radius + edge + 1.0);
     let half_size = vec2<f32>(textureDimensions(t_c));
     let uv = (vec2<f32>(tile) * bokeh.look.z + place.xy + at) / half_size;
     o.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
@@ -230,7 +240,7 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     // A lamp nearly as large as its disc is many of them side by side: its rim
     // is lost in their middle, where each had drawn its own.
     let large = sqrt(apart / max(around, 1e-6)) / radius;
-    o.size = vec3<f32>(radius, place.z, 1.0 - smoothstep(0.12, 0.35, large));
+    o.size = vec4<f32>(radius, place.z, 1.0 - smoothstep(0.12, 0.35, large), edge);
     return o;
 }
 
@@ -259,7 +269,7 @@ fn seen(own: f32, circle: f32) -> f32 {
 fn fs_disc(in: Disc) -> @location(0) vec4<f32> {
     let r = length(in.at);
     let edge = in.size.x * iris_edge(bokeh.iris, atan2(in.at.y, in.at.x));
-    let inside = clamp(edge - r + 0.5, 0.0, 1.0);
+    let inside = clamp((edge - r) / (2.0 * in.size.w) + 0.5, 0.0, 1.0);
     if (inside <= 0.0) {
         return vec4<f32>(0.0);
     }
