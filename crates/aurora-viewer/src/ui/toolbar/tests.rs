@@ -1040,6 +1040,7 @@ fn water_mode_toolbar_buttons_are_opt_in_and_preserve_saved_placements() {
     let mut toolbar = ToolbarSettings {
         vr_button_migrated: true,
         director_button_migrated: true,
+        command_search_button_migrated: true,
         ..Default::default()
     };
     let mut state = ToolbarUi::default();
@@ -1110,9 +1111,9 @@ fn toolbar_migration_uses_the_first_connected_accounts_layout_not_another_accoun
     assert_eq!(
         common.buttons(&layout()).iter().map(|b| b.command.as_str()).collect::<Vec<_>>(),
         if cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
-            vec!["inventory", "vr_view", "director"]
+            vec!["inventory", "vr_view", "director", "command_search"]
         } else {
-            vec!["inventory", "director"]
+            vec!["inventory", "director", "command_search"]
         }
     );
     assert!(common.locked);
