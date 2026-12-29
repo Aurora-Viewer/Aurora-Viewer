@@ -774,11 +774,21 @@ impl App {
                         )
                         && self.texture_library.pending.is_none()
                     {
-                        let request = Uuid::new_v4();
-                        self.texture_library.pending = Some(request);
-                        self.texture_library.pending_refresh.clone_from(&change.refresh);
-                        self.texture_library.close_texture(item);
-                        self.send(NetCommand::EditInventory { request, change });
+                        if !self.inventory_ui.external_edit_ready() {
+                            let reason = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish");
+                            self.texture_library.material_message(item, reason.into());
+                            continue;
+                        }
+                        // the inventory's own Delete: the listing questions of
+                        // LLInventoryAction::doToSelected (Firestorm,
+                        // indra/newview/llinventoryfunctions.cpp) come first
+                        let deletion =
+                            ui::inventory::DeleteRequest::from_elsewhere(&self.world.inventory, &self.inventory_ui, item, change);
+                        self.apply_inventory_action(ui::inventory::InvAction::Delete(Box::new(deletion)));
+                        // (a texture's window stays while the question is open)
+                        if !self.listings_ui.asking() {
+                            self.texture_library.close_texture(item);
+                        }
                     }
                 }
             }
@@ -930,19 +940,14 @@ impl App {
             }
         }
     }
-    /// The variant made: linked to its original in this viewer's own
-    /// settings, per account, never in the item (AGENTS.md, "No data of our
-    /// own in shared places"). The demo keeps it in memory only: the
-    /// settings are shared by every viewer of the PC.
+    /// The variant made: linked to its original in the account's own file,
+    /// never in the item (`world::inventory::material_variants`).
     fn material_variant_created(&mut self, request: Uuid, copy: Uuid) {
         if let Some(item) = self.world.inventory.items.get(&copy) {
             log::info!("material variant created: {}", item.name);
         }
-        if let Some(original) = self.texture_library.material_variant_answered(request, Ok(copy))
-            && !self.demo
-        {
-            self.settings.texture_library.link_variant(self.world.agent_id, copy, original);
-            self.settings.save();
+        if let Some(original) = self.texture_library.material_variant_answered(request, Ok(copy)) {
+            self.world.inventory.material_variants.link(copy, original);
         }
     }
     pub(super) fn resource_material_copied(&mut self, request: Uuid, result: Result<aurora_net::inventory::InvItem, String>) {

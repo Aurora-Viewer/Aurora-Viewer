@@ -342,16 +342,9 @@ impl LibraryUi {
     pub(crate) fn material_variant(&self, request: Uuid) -> Option<Option<&aurora_assets::PbrMaterial>> {
         self.variant_creation.as_ref()?.material(request)
     }
-    /// Ends the variant; once made, links it to its original in memory and
-    /// returns the original, for the settings.
+    /// Ends the variant; once made, returns the original to link it to.
     pub(crate) fn material_variant_answered(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<Uuid> {
-        let copy = result.as_ref().ok().copied();
-        let original = self.variant_creation.as_mut()?.answer(request, result)?;
-        if let Some(copy) = copy {
-            self.variant_links.insert(copy, original);
-            self.links_revision += 1;
-        }
-        Some(original)
+        self.variant_creation.as_mut()?.answer(request, result)
     }
     pub(crate) fn export_texture(&mut self, item: Uuid, png: bool) {
         if let Some(window) = self.windows.iter_mut().find(|w| w.id == item) {
@@ -632,7 +625,7 @@ impl LibraryUi {
                         .previews
                         .material_model(key, material, editor.shape, scene, &mut self.wanted_images, ctx);
                     let thumbnails = self.previews.thumbnails(item.id);
-                    let family = editor.family(world, &self.variant_links, self.links_revision, &item);
+                    let family = editor.family(world, &item);
                     // The open variant shows its draft; the others as saved,
                     // which also asks for the ones not loaded yet.
                     let swatches: HashMap<Uuid, material_variants::Swatch> = family
@@ -688,9 +681,7 @@ impl LibraryUi {
             && editor.switch_to.is_none()
             && let Some(creation) = &self.variant_creation
             && let material_variants::Outcome::Created(id) = creation.outcome
-            && editor
-                .family(world, &self.variant_links, self.links_revision, &item)
-                .contains(creation.source)
+            && editor.family(world, &item).contains(creation.source)
         {
             editor.switch_to = Some(id);
             self.variant_creation = None;

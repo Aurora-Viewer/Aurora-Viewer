@@ -16,11 +16,11 @@
 //! LLMaterialEditor::onSaveAsMsgCallback (indra/newview/llmaterialeditor.cpp):
 //! copy the item next to the original, then save its asset when it differs.
 //!
-//! Which materials are variants of which is kept by this viewer only, per
-//! account ([`Links`]): never in the items' names or descriptions, where the
-//! grid keeps it for every viewer (AGENTS.md, "No data of our own in shared
-//! places"). Another computer or another viewer sees separate materials.
+//! Which materials are variants of which is kept on this PC only, in a file
+//! of the account (`world/inventory/material_variants.rs`), never in the
+//! items.
 use super::*;
+use crate::world::inventory::material_variants::Links;
 use aurora_assets::PbrMaterial;
 
 /// The inventory name limit applied by `rules::clean_name`.
@@ -44,11 +44,22 @@ pub(crate) struct Panel {
     /// The name of a duplicate asked for this frame: the editor saves its
     /// draft into it once this frame's edits are in.
     pub duplicate: Option<String>,
+    /// The variant Delete was asked for: the window moves to another of its
+    /// family once it is in the trash.
+    deleting: Option<Uuid>,
 }
-
-/// One account's variants: each variant's item and the item of its original,
-/// written when + or Duplicate creates the variant.
-pub(crate) type Links = HashMap<Uuid, Uuid>;
+impl Panel {
+    /// The member to open once the variant deleted here is in the trash, not
+    /// before: the listing question of a Marketplace item may be cancelled,
+    /// or the server refuse, and the variant then stays open.
+    fn deleted(&mut self, inv: &crate::world::inventory::Inventory, family: &Family, open: Uuid) -> Option<Uuid> {
+        if self.deleting != Some(open) || !rules::in_type(inv, open, 14) {
+            return None;
+        }
+        self.deleting = None;
+        family.members.iter().map(|m| m.id).find(|id| *id != open)
+    }
+}
 
 /// A material's family: its original and the materials linked to it,
 /// wherever they are, out of the trash.
@@ -287,48 +298,21 @@ pub(crate) fn card(panel: &mut Panel, ui: &mut egui::Ui, p: &Palette, card: Card
                     .data_mut(|d| d.insert_temp(egui::Id::unique(("resource_material_variants_select", root)), button.rect));
                 // Narrower than the selector, like the mockup of #1372.
                 let popup = (width * 0.55).max(width.min(200.0));
-                egui::Popup::menu(&button).width(popup).show(|ui| {
-                    ui.set_min_width(popup);
-                    for (index, member) in family.members.iter().enumerate() {
-                        let (rect, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), egui::Sense::click());
-                        let open = member.id == item.id;
-                        let visuals = ui.visuals();
-                        if open || row.hovered() {
-                            let fill = if open {
-                                visuals.selection.bg_fill
-                            } else {
-                                visuals.widgets.hovered.weak_bg_fill
-                            };
-                            ui.painter().rect_filled(rect, visuals.widgets.inactive.corner_radius, fill);
+                crate::ui::menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    crate::ui::menu::fixed_width(ui, popup, |ui| {
+                        for (index, member) in family.members.iter().enumerate() {
+                            let open = member.id == item.id;
+                            let row = crate::ui::menu::painted_row(ui, p, &label(member), open, &|ui, at| paint(ui, member.id, at));
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("resource_material_variant_row", index)), row.rect));
+                            if row.hovered() {
+                                preview = Some((member.id, member.asset));
+                            }
+                            if row.clicked() && !open {
+                                switch = Some(member.id);
+                            }
                         }
-                        let side = Vec2::splat(26.0);
-                        let at = egui::Rect::from_min_size(rect.left_center() - egui::vec2(-4.0, side.y * 0.5), side);
-                        paint(ui, member.id, at);
-                        let text = one_line(ui, label(member), visuals.text_color(), rect.width() - side.x - 44.0);
-                        ui.painter().galley(
-                            egui::pos2(at.right() + 8.0, rect.center().y - text.size().y * 0.5),
-                            text,
-                            visuals.text_color(),
-                        );
-                        if open && let Some(check) = crate::ui::icons::global("check") {
-                            let mark = egui::Rect::from_center_size(rect.right_center() - egui::vec2(14.0, 0.0), Vec2::splat(16.0));
-                            ui.painter().image(
-                                check.id(),
-                                mark,
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                p.ink,
-                            );
-                        }
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::unique(("resource_material_variant_row", index)), rect));
-                        if row.hovered() {
-                            preview = Some((member.id, member.asset));
-                        }
-                        if row.clicked() && !open {
-                            switch = Some(member.id);
-                            ui.close();
-                        }
-                    }
+                    });
                 });
             });
             add |= keyed_button(ui, p, "plus", new, can_new, "resource_material_variants_add", root);
@@ -355,10 +339,13 @@ pub(crate) fn card(panel: &mut Panel, ui: &mut egui::Ui, p: &Palette, card: Card
             }
             let deletable = !is_root && !rules::library(inv, item.id) && !rules::in_type(inv, item.id, 14) && !running;
             if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("material-variants-delete"), deletable) {
-                switch = family.members.iter().map(|m| m.id).find(|id| *id != item.id);
+                panel.deleting = Some(item.id);
                 actions.push(Action::Discard(item.id));
             }
         });
+    }
+    if let Some(next) = panel.deleted(inv, family, item.id) {
+        switch = Some(next);
     }
     if add && let Some(original) = family.members.first() {
         actions.push(Action::SaveMaterialVariant {
@@ -570,6 +557,44 @@ mod tests {
         let family = family(&world.inventory, &links, &items[0]);
         assert_eq!(family.free_name("Coat", "Variant"), "Coat Variant 3");
         assert_eq!(family.free_name("Coat Variant", "Copy"), "Coat Variant Copy");
+    }
+
+    #[test]
+    fn the_window_leaves_a_deleted_variant_only_once_it_is_in_the_trash() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let trash = Uuid::from_u128(14);
+        world.inventory.folders.insert(
+            trash,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: trash,
+                    type_default: 14,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: crate::world::inventory::FetchState::Fetched,
+                library: false,
+            },
+        );
+        let (coat, red) = (material(1, 9, "Coat"), material(2, 9, "Red"));
+        world.inventory.add_items(vec![coat.clone(), red.clone()]);
+        let links: Links = [(red.id, coat.id)].into();
+        let of = |world: &World| family(&world.inventory, &links, &world.inventory.items[&red.id]);
+        let mut panel = Panel {
+            deleting: Some(red.id),
+            ..Default::default()
+        };
+        // asked, not answered yet, or cancelled: nothing moves
+        assert_eq!(panel.deleted(&world.inventory, &of(&world), red.id), None);
+        world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+            parent: trash,
+            ..red.clone()
+        }]);
+        assert_eq!(panel.deleted(&world.inventory, &of(&world), red.id), Some(coat.id));
+        assert_eq!(panel.deleted(&world.inventory, &of(&world), red.id), None, "once");
+        // the trash takes it out of the family seen from the original
+        assert_eq!(family(&world.inventory, &links, &coat).members.len(), 1);
     }
 
     #[test]

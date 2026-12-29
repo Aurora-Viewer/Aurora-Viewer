@@ -9055,7 +9055,7 @@ over the swatch, after 770 for the replaced map and its name). `preview-controls
 material's Variants card. Alone, the material shows only the card's title and + (capture at 730); + at frame 740 creates "Wood 01 · PBR Variant" and opens it in the same window
 (capture at 760), a red tint at 770 then Duplicate at 780 save "… Variant Copy" with that tint and open it
 (capture at 800; the log lists `material variant saved` and each `material variant created`). The
-links between variants stay in memory in the demo, which never saves them to the shared settings. At 820 the selector opens, a list
+links between variants stay in memory in the demo, which never writes the account's `material_variants.json`. At 820 the selector opens, a list
 narrower than the selector with a small material ball per variant, and at 825 the pointer rests on "… Variant":
 capture at 830 for the wood preview of the hovered variant and "3 variants" in the header. At 860 it picks the
 original: after 900 the same window, in place, edits it again. All four assigned maps must show their pixels in the large

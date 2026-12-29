@@ -3354,8 +3354,8 @@ from their cached sources, so an already resident scene map needs no new GPU upl
 shape and factor changes reuse unchanged map pixels and thumbnails.
 `material_variants.rs` draws the editor's Variants card: the family of a material
 (its original and the materials linked to it), its selector with small material balls,
-new, duplicate, rename and delete. The links are this viewer's own, per account, in the
-library's preferences (`material_variants`), never in the items. It also holds the
+new, duplicate, rename and delete. The links stay on this PC, in a file of the account
+(`world/inventory/material_variants.rs`, `material_variants.json`), never in the items. It also holds the
 library's single variant creation (copy, then asset save when it differs), so closing
 the editor does not stop it. A window keeps the floater of the item it first opened
 while the selector, a new variant or Save As moves it to another item.

@@ -5759,6 +5759,9 @@ impl App {
                     self.world.inventory.trash_origins = crate::world::inventory::trash_origins::TrashOrigins::load(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
                     );
+                    self.world.inventory.material_variants = crate::world::inventory::material_variants::MaterialVariants::load(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::material_variants::FILE),
+                    );
                 }
                 // the environments saved for parcels, on the grid of the
                 // login; the demo keeps them in memory
@@ -13357,6 +13360,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.material_variants.poll();
         self.net_profile.events_left(self.net.events.len());
         // an unfinished host bake follows its avatar to another simulator even
         // when nothing rebuilds its faces (a rebake held back, an appearance

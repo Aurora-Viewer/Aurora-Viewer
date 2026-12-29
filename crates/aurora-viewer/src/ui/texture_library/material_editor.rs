@@ -71,18 +71,14 @@ impl Editor {
     }
     /// The item's variant family, kept until the inventory or the links
     /// change.
-    pub fn family(
-        &mut self,
-        world: &World,
-        links: &super::material_variants::Links,
-        revision: u64,
-        item: &aurora_net::inventory::InvItem,
-    ) -> Arc<super::material_variants::Family> {
+    pub fn family(&mut self, world: &World, item: &aurora_net::inventory::InvItem) -> Arc<super::material_variants::Family> {
         let generation = world.inventory.generation;
+        let variants = &world.inventory.material_variants;
+        let revision = variants.revision();
         match &self.family {
             Some((id, at, seen, family)) if *id == item.id && *at == generation && *seen == revision => family.clone(),
             _ => {
-                let family = Arc::new(super::material_variants::family(&world.inventory, links, item));
+                let family = Arc::new(super::material_variants::family(&world.inventory, variants.links(), item));
                 self.family = Some((item.id, generation, revision, family.clone()));
                 family
             }
