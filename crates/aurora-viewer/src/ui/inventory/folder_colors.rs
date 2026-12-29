@@ -293,6 +293,11 @@ fn swatches(ui: &mut egui::Ui, p: &Palette, current: Option<[u8; 3]>) -> Option<
     let mut clicked = None;
     for row in PRESETS.chunks(PER_ROW) {
         ui.horizontal(|ui| {
+            // the height the row has once shown, for the pass that measures the
+            // sub-menu too: egui gives it there its content's height alone, and
+            // in a window outside the viewer, whose menus scroll past the
+            // height measured, "Custom color…" was under the edge
+            ui.set_min_height(ui.spacing().interact_size.y);
             for &color in row {
                 if swatch(ui, p, color, current == Some(color)).clicked() {
                     clicked = Some(color);

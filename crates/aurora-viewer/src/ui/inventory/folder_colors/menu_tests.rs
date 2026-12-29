@@ -22,6 +22,9 @@ struct Bench {
     open: bool,
     /// The menu is in an inventory window outside the viewer's.
     outside: bool,
+    /// The size of the window the menu is in.
+    screen: Vec2,
+    /// The texts shown, where they are.
     texts: Vec<(String, Pos2)>,
 }
 
@@ -43,6 +46,8 @@ impl Bench {
             on: selection[0],
             open: true,
             outside: false,
+            // tall: the menu lists every command while it is arranged
+            screen: Vec2::new(1200.0, 4000.0),
             texts: Vec::new(),
         }
     }
@@ -75,8 +80,7 @@ impl Bench {
     fn frame(&mut self, events: Vec<Event>) {
         self.st.folder_color_menu.swatches = None;
         self.st.folder_color_menu.switch = None;
-        // tall: the menu lists every command while it is arranged
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 4000.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, self.screen);
         let input = egui::RawInput {
             screen_rect: Some(screen),
             focused: true,
@@ -131,7 +135,10 @@ impl Bench {
         };
         self.texts.clear();
         for clipped in crate::ui::login::test_output(output).shapes {
-            collect(&clipped.shape, &mut self.texts);
+            let mut texts = Vec::new();
+            collect(&clipped.shape, &mut texts);
+            self.texts
+                .extend(texts.into_iter().filter(|(_, pos)| clipped.clip_rect.contains(*pos)));
         }
     }
 
@@ -386,6 +393,33 @@ fn a_rearranged_entry_opens_the_same_submenu() {
             assert!(!b.open, "{place}, outside={outside}");
         }
     }
+}
+
+/// In a window outside the viewer a menu scrolls past the height it was
+/// measured at: the sub-menu, shown taller than measured, got a scroll bar
+/// over "Custom color…", with room left in the window.
+#[test]
+fn the_submenu_shows_all_it_has_in_a_small_window_outside() {
+    let custom = aurora_i18n::tr!("ui-minimap-custom-marker");
+    let mut b = Bench::new(&[PERSONAL]);
+    b.outside = true;
+    b.ctx.set_embed_viewports(false);
+    b.screen = Vec2::new(550.0, 710.0);
+    b.opened();
+    let line = b.st.folder_color_menu.switch.expect("the switch").height();
+    assert!(line < 25.0, "the switch's label is on one line: {line}");
+    for text in [restore(), custom] {
+        assert!(b.texts.iter().any(|(shown, _)| shown == text), "{text:?} is not shown");
+    }
+    // narrower than the label: it goes onto more lines, never past the edge
+    b = Bench::new(&[PERSONAL]);
+    b.outside = true;
+    b.ctx.set_embed_viewports(false);
+    b.screen = Vec2::new(200.0, 710.0);
+    b.opened();
+    let switch = b.st.folder_color_menu.switch.expect("the switch");
+    assert!(switch.right() <= b.screen.x, "past the edge: {switch:?}");
+    assert!(switch.height() > 25.0, "on more lines: {switch:?}");
 }
 
 /// While the menu is arranged the entry moves as a command does, and opens
