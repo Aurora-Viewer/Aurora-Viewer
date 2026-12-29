@@ -240,19 +240,27 @@ impl Dof {
 
     /// Whether the targets of an image of `size` through `lens` are made
     /// (`ensure_targets` would make nothing).
-    pub(crate) fn has_targets(&self, size: (u32, u32), lens: &DepthOfField, cutout: bool) -> bool {
-        let tile = disc_tile(lens, cutout);
+    pub(crate) fn has_targets(&self, size: (u32, u32), scene: (u32, u32), lens: &DepthOfField, cutout: bool) -> bool {
+        let made = disc_tile(lens, cutout).map(|tile| (tile, scene));
         self.targets
             .as_ref()
-            .is_some_and(|t| t.size == size && t.discs.as_ref().map(bokeh::Targets::tile) == tile)
+            .is_some_and(|t| t.size == size && t.discs.as_ref().map(bokeh::Targets::made_for) == made)
+    }
+
+    /// The mask of the scene's lights, while the lens draws discs: the renderer
+    /// draws them into it before `encode`.
+    pub(crate) fn lights(&self) -> Option<&wgpu::TextureView> {
+        Some(&self.targets.as_ref()?.discs.as_ref()?.lights)
     }
 
     /// The targets of an image of `size` through `lens`, made if needed (the
-    /// renderer makes them first, checked: renderer.rs `first_use`).
+    /// renderer makes them first, checked: renderer.rs `first_use`). `scene`: the
+    /// size the scene is drawn at, smaller with an upscaler.
     pub(crate) fn ensure_targets(
         &mut self,
         device: &wgpu::Device,
         size: (u32, u32),
+        scene: (u32, u32),
         lens: &DepthOfField,
         cutout: bool,
         hdr: wgpu::TextureFormat,
@@ -298,11 +306,11 @@ impl Dof {
                 post_bg,
             });
         }
-        let tile = disc_tile(lens, cutout);
+        let made = disc_tile(lens, cutout).map(|tile| (tile, scene));
         let t = self.targets.as_mut().expect("targets made above");
-        if t.discs.as_ref().map(bokeh::Targets::tile) != tile {
+        if t.discs.as_ref().map(bokeh::Targets::made_for) != made {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-            t.discs = tile.map(|tile| bokeh::Targets::new(device, half, tile));
+            t.discs = made.map(|(tile, scene)| bokeh::Targets::new(device, half, tile, scene));
         }
     }
 
@@ -310,6 +318,7 @@ impl Dof {
     /// frame; returns the post pass's bind group reading the result, and the
     /// result itself for the pass that follows (the motion blur, which read
     /// `input` again and so drew the image without this effect, #5762).
+    /// `lights`: a mask of the lights in place of `Dof::lights`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -324,6 +333,7 @@ impl Dof {
         hdr: wgpu::TextureFormat,
         post: &PostInputs,
         cutout: bool,
+        lights: Option<&wgpu::TextureView>,
     ) -> (&wgpu::BindGroup, &wgpu::TextureView) {
         let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
         let max_coc = params.max_coc.max(0.5);
@@ -350,7 +360,13 @@ impl Dof {
             iris: bokeh::iris(params.blades),
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
-        self.ensure_targets(device, size, params, cutout, hdr, post);
+        // (the renderer's are made already, its mask of the scene's own size)
+        let scene = self
+            .targets
+            .as_ref()
+            .and_then(|t| Some(t.discs.as_ref()?.made_for().1))
+            .unwrap_or(size);
+        self.ensure_targets(device, size, scene, params, cutout, hdr, post);
         if bokeh::drawn(params, cutout) && self.bokeh.is_none() {
             self.bokeh = Some(Bokeh::new(device));
         }
@@ -431,6 +447,7 @@ impl Dof {
                 half: &t.half,
                 far,
                 near,
+                lights: lights.unwrap_or(&discs.lights),
             };
             bokeh.encode(device, queue, encoder, &blurred, discs, params);
             (far, near) = (&discs.far, &discs.near);
@@ -664,6 +681,7 @@ fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
                 glow: &input_view,
             },
             scene.cutout,
+            None,
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,

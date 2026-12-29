@@ -890,6 +890,10 @@ pub struct DrawLists {
     /// each first dims the glow under it by its alpha, then adds its own,
     /// so stacked body / clothing layers do not add up.
     pub glow_alpha: Vec<DrawCmd>,
+    /// The faces that are lights (glowing, full bright, of a light prim), while
+    /// the lens draws discs (`DepthOfField::highlights`): drawn once more into
+    /// the mask it knows them by (bokeh.rs). Empty otherwise.
+    pub lens_lights: Vec<DrawCmd>,
     /// Debug "Show transparency" (LLDrawPoolAlpha::renderDebugAlpha):
     /// blended, alpha-masked and invisible faces in translucent red...
     pub debug_red: Vec<DrawCmd>,
@@ -1083,6 +1087,7 @@ impl DrawLists {
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
+        self.lens_lights.clone_from(&src.lens_lights);
         self.debug_red.clone_from(&src.debug_red);
         self.debug_blue.clone_from(&src.debug_blue);
         self.debug_green.clone_from(&src.debug_green);
@@ -1160,6 +1165,7 @@ impl DrawLists {
         self.blend_double_sided.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
+        self.lens_lights.clear();
         self.debug_red.clear();
         self.debug_blue.clear();
         self.debug_green.clear();

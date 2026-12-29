@@ -103,6 +103,16 @@ impl App {
         aurora_render::dof_tile_reach(lens.max_coc, lens.pixel, lens.highlights > 0.0)
     }
 
+    /// Whether this frame's lens may draw discs: the scene then lists its lights
+    /// for it (`Scene::lens_lights`).
+    pub(super) fn lens_draws_discs(&self) -> bool {
+        if let Some(demo) = self.demo.then(demo_lens).flatten() {
+            return demo.bokeh.highlights > 0;
+        }
+        let photo = &self.settings.snapshot.dof;
+        self.panels.snapshot && photo.enabled && photo.bokeh.highlights > 0
+    }
+
     /// The lens of this frame, None when the effect is off (or in edit mode
     /// without RenderDepthOfFieldInEditMode), for the image `view` (the
     /// window's, or a photo's).

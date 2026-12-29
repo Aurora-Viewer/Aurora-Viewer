@@ -102,6 +102,7 @@ pub(crate) mod joint_overrides;
 pub mod land_map;
 pub mod legacy_bump;
 pub mod legacy_mat;
+mod lens_lights;
 mod level_cache;
 pub mod light_beam;
 pub mod light_pillars;
@@ -540,6 +541,9 @@ pub struct FaceDraw {
     pub repeats: f32,
     /// TE glow > 0: also drawn in the glow pass.
     pub glow: bool,
+    /// Full bright, or with an emissive material: a light of its own
+    /// (lens_lights.rs).
+    pub shines: bool,
     /// Pass from the alpha classification (`face_mode`), redone when a
     /// texture changes alpha class (`TextureStreamer::generation`).
     pub pass: Pass,
@@ -1487,6 +1491,9 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
+    /// The lens draws discs this frame: the lights are listed for it
+    /// (`DrawLists::lens_lights`, lens_lights.rs).
+    pub lens_lights: bool,
     beacon_highlights: HashSet<usize>,
     pub beacon_markers: Vec<(Vec3, crate::world::beacons::Kind)>,
     /// The lights' boxes while Beacons > Bounding boxes for lights is on.
@@ -2623,6 +2630,7 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
+            lens_lights: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
             light_boxes: Vec::new(),
@@ -6120,6 +6128,7 @@ impl Scene {
                 two_sided,
                 repeats,
                 glow: rec.emissive[3] > 0.0,
+                shines: lens_lights::shines(rec.flags[0], rec.emissive),
                 pass: Pass::Hidden,
                 glow_pool: false,
                 rez_glow: false,
@@ -6612,6 +6621,7 @@ impl Scene {
                     two_sided: false,
                     repeats: 1.0,
                     glow: false,
+                    shines: false,
                     pass: Pass::Hidden,
                     glow_pool: false,
                     rez_glow: false,
@@ -7284,6 +7294,13 @@ impl Scene {
         }
         let mut fresh = std::mem::take(&mut self.fresh_usage);
         let usage_due = |i: usize| i % 30 == usage_phase || fresh.contains(&i);
+        // (looked for in all of them, for the photo's lens alone)
+        let lens_lamps: Vec<usize> = if self.lens_lights && gpu_mode && by_index {
+            let lamp = |(i, g): (usize, &ObjGpu)| (!g.hud && g.is_lamp()).then_some(i);
+            self.gpu.iter().enumerate().filter_map(lamp).collect()
+        } else {
+            Vec::new()
+        };
         let mut visit = std::mem::take(&mut self.visit_tmp);
         visit.clear();
         if gpu_mode {
@@ -7307,6 +7324,7 @@ impl Scene {
                     .chain(&self.photo_marks)
                     .chain(&self.give_marks.1)
                     .chain(&self.beacon_highlights)
+                    .chain(&lens_lamps)
                     .copied();
                 let inspect = !plan.capture.is_empty() || self.poser_part.is_some() || self.fit_clip.is_some();
                 self.list_index.visits(
@@ -7332,6 +7350,7 @@ impl Scene {
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
                         || self.beacon_highlights.contains(&i)
+                        || (self.lens_lights && g.is_lamp())
                         || captured(g, i)
                         || posed(g, i)
                     {
@@ -7422,6 +7441,7 @@ impl Scene {
             blend_under: Vec<blend_order::BlendEntry>,
             glow: Vec<DrawCmd>,
             glow_alpha: Vec<DrawCmd>,
+            lens_lights: Vec<DrawCmd>,
             /// Draws of the avatars pictured for their impostor: (capture slot, draw).
             impostor: Vec<(usize, DrawCmd)>,
             /// Their blended faces, with what orders them in the picture.
@@ -7460,6 +7480,7 @@ impl Scene {
             blend_under: Vec::new(),
             glow: Vec::new(),
             glow_alpha: Vec::new(),
+            lens_lights: Vec::new(),
             impostor: Vec::new(),
             impostor_blend: Vec::new(),
             debug_red: Vec::new(),
@@ -7692,6 +7713,9 @@ impl Scene {
                         l.glow.push(cmd);
                     }
                 }
+                if self.lens_lights && in_view && f.is_light(g) {
+                    l.lens_lights.push(cmd);
+                }
                 // debug "Show transparency" (renderDebugAlpha): blended,
                 // masked and invisible faces in red, material masks in blue;
                 // rigged faces only when asked (Firestorm sShowDebugAlphaRigged)
@@ -7914,6 +7938,7 @@ impl Scene {
             a.blend_under.append(&mut b.blend_under);
             a.glow.append(&mut b.glow);
             a.glow_alpha.append(&mut b.glow_alpha);
+            a.lens_lights.append(&mut b.lens_lights);
             a.impostor.append(&mut b.impostor);
             a.impostor_blend.append(&mut b.impostor_blend);
             a.debug_red.append(&mut b.debug_red);
@@ -8025,6 +8050,7 @@ impl Scene {
         self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
+        self.lists.lens_lights = result.lens_lights;
         for (slot, cmd) in result.impostor {
             if let Some(c) = plan.captures.get_mut(slot) {
                 c.opaque.push(cmd);
@@ -11996,6 +12022,7 @@ mod tests {
             two_sided: false,
             repeats: 1.0,
             glow,
+            shines: false,
             pass: p,
             glow_pool: false,
             rez_glow: false,

@@ -17,9 +17,13 @@
 // what the user gets. How it is drawn is Aurora's: a gather of 60 samples
 // misses a lamp of a few pixels in most of its disc, which comes out as grain,
 // so each point is drawn as a disc of its own, at half resolution, over the
-// blurred image. Four steps:
-//   fs_points   the points of each tile of half pixels: what stands out of what
-//               is around it, summed up as one point (its light, middle, circle)
+// blurred image. And an image does not tell a lamp from a pale wall: the scene
+// says what is a light (t_lights, object.wgsl `fs_lens_light`: what glows, is
+// full bright or belongs to a light prim), so that neither has to be guessed by
+// how bright it is. Only a glint is: the sun on water or metal, many times
+// brighter than white. Four steps:
+//   fs_points   the lights of each tile of half pixels, summed up as one point
+//               (its light, middle, circle)
 //   vs_far, vs_near, fs_disc   one disc per tile that has one, added up
 //   fs_far, fs_near   the sum laid over the blurred fields
 // The composite (dof.wgsl) then reads these fields in place of the blurred ones.
@@ -37,14 +41,21 @@ struct Bokeh {
 @group(0) @binding(1) var t_b: texture_2d<f32>;
 @group(0) @binding(2) var t_c: texture_2d<f32>;
 @group(0) @binding(3) var t_full: texture_2d<f32>;
-@group(0) @binding(4) var<uniform> bokeh: Bokeh;
+@group(0) @binding(4) var t_lights: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> bokeh: Bokeh;
 
 // The light a disc takes: none under the first, all of it from the second, and
 // a glint counts no more over the third.
 const DIM: f32 = 0.08;
 const LIT: f32 = 0.5;
 const BRIGHT: f32 = 8.0;
-// How far around a point it is looked whether it stands out (half pixels of the
+// A lamp over a background as pale as itself is really far brighter: its disc is
+// this many times as bright as what is around it, up to `LIFTED` times itself.
+const LIFT: f32 = 1.6;
+const LIFTED: f32 = 3.0;
+// A glint is no lamp: the highlights count for this much of theirs.
+const GLINT: f32 = 0.6;
+// How far around a point it is looked at what it stands among (half pixels of the
 // window): farther than its own blur, whose grain would show in the disc.
 const AROUND: f32 = 100.0;
 // How much a disc hides what is behind it at most (`through`): 1 - e^-3.
@@ -70,7 +81,7 @@ struct Points {
 
 // How much of the highlights' gain what is a light by `much` (0 to 1) has: the
 // gain of as much less highlights. A share of the gain itself is still hundreds
-// of times the light: a strip of sky between two houses was a bright blob.
+// of times the light: what is hardly a light was as bright a disc as a lamp.
 fn share(much: f32) -> f32 {
     return (pow(1.0 + bokeh.look.x, much) - 1.0) / bokeh.look.x;
 }
@@ -87,17 +98,39 @@ fn beside_nearer(px: vec2<i32>, own: f32) -> bool {
     return nearest > 0.6 * own;
 }
 
-// How bright it is around the half pixel `at`, blurred (t_b).
-fn bright_around(at: vec2<f32>) -> f32 {
+// The place in t_lights, of the scene's own size, of the half pixel `px`.
+fn in_scene(px: vec2<i32>) -> vec2<i32> {
+    let share = (vec2<f32>(px) * 2.0 + 1.0) / vec2<f32>(textureDimensions(t_full));
+    return vec2<i32>(share * vec2<f32>(textureDimensions(t_lights)));
+}
+
+// Whether the scene has a light in the four pixels of the half pixel `px`, or
+// right beside them: a thin one falls between the pixels of its mask.
+fn lamp_at(px: vec2<i32>) -> f32 {
+    let at = in_scene(px);
+    let last = vec2<i32>(textureDimensions(t_lights)) - 1;
+    var lamp = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let q = clamp(at + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), last);
+        lamp = max(lamp, textureLoad(t_lights, q, 0).r);
+    }
+    return lamp;
+}
+
+// Around the half pixel `at`: how bright it is, blurred (t_b), and how much of it
+// is lights.
+fn around_it(at: vec2<f32>) -> vec2<f32> {
     let last = vec2<i32>(textureDimensions(t_b)) - 1;
-    var sum = 0.0;
+    let last_lit = vec2<i32>(textureDimensions(t_lights)) - 1;
+    var sum = vec2<f32>(0.0);
     for (var i = 0; i < 16; i++) {
         let a = f32(i) * 2.39996323;
         let r = sqrt((f32(i) + 0.5) / 16.0) * AROUND * bokeh.look.w;
         let px = clamp(vec2<i32>(at + vec2<f32>(cos(a), sin(a)) * r), vec2<i32>(0), last);
-        sum += clamp(largest(textureLoad(t_b, px, 0).rgb), 0.0, BRIGHT);
+        sum.x += clamp(largest(textureLoad(t_b, px, 0).rgb), 0.0, BRIGHT);
+        sum.y += textureLoad(t_lights, min(in_scene(px), last_lit), 0).r;
     }
-    return max(sum / 16.0, 1e-4);
+    return max(sum / 16.0, vec2<f32>(1e-4, 0.0));
 }
 
 // t_a: the half-resolution image and its circles, t_b: its far field once
@@ -115,7 +148,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     var light: array<f32, 2>;
     var most: array<f32, 2>;
     var wide: array<f32, 2>;
-    var around = 0.0;
+    var around = vec2<f32>(0.0);
     for (var i = 0; i < tile * tile; i++) {
         let at = vec2<i32>(i % tile, i / tile);
         let px = base + at;
@@ -135,30 +168,35 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         if (s.a < 0.0 && beside_nearer(px, s.a)) {
             continue;
         }
-        // A light is much brighter than what is around it: a white wall, a
-        // lit front or the sky over the roofs is not, and stays as it is. The
-        // sky seen between leaves is.
-        if (around == 0.0) {
-            around = bright_around(vec2<f32>(base) + 0.5 * bokeh.look.z);
+        if (around.x == 0.0) {
+            around = around_it(vec2<f32>(base) + 0.5 * bokeh.look.z);
         }
+        let lamp = lamp_at(px);
+        // (a full bright room or sky dome is no lamp: its discs, all over the
+        // image, would add up to what is there already)
+        let apart = 1.0 - smoothstep(0.45, 0.75, around.y);
         let blurred = smoothstep(1.5, 4.0, circle);
         // Its pixels of the image: a lamp of two or three is lost in the mean of
         // four, more or less as it falls between them.
         for (var j = 0; j < 4; j++) {
-            let c = textureLoad(t_full, min(px * 2 + vec2<i32>(j & 1, j >> 1u), last), 0).rgb;
-            let peak = largest(c);
+            // (its alpha is its glow: what glows without a face of its own, as
+            // particles do, is in no mask)
+            let c = textureLoad(t_full, min(px * 2 + vec2<i32>(j & 1, j >> 1u), last), 0);
+            let peak = largest(c.rgb);
             if (!(peak > DIM && c.r + c.g + c.b < 65504.0)) {
                 continue;
             }
             // (its light, not how bright it is: a lamp between pixels has as much)
             let lit = min(peak, BRIGHT);
-            let w = 0.25 * lit * blurred * share(smoothstep(2.5, 5.0, lit / around) * smoothstep(DIM, LIT, peak));
-            color[side] += c * (w / peak);
+            let known = max(lamp, smoothstep(0.02, 0.1, c.a)) * apart * smoothstep(DIM, LIT, peak);
+            let glint = GLINT * smoothstep(4.0, 10.0, min(peak, 64.0) / around.x) * smoothstep(1.0, 2.0, peak);
+            let w = 0.25 * lit * blurred * share(max(known, glint));
+            color[side] += c.rgb * (w / peak);
             place[side] += vec3<f32>(vec2<f32>(at) + 0.5, s.a) * w;
             light[side] += w;
             wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;
             if (w > 0.0) {
-                most[side] = max(most[side], lit);
+                most[side] = max(most[side], lit * mix(1.0, clamp(LIFT * around.x / lit, 1.0, LIFTED), known));
             }
         }
     }

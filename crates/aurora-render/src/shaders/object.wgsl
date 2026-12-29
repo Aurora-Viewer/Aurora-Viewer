@@ -5165,6 +5165,38 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     return a;
 }
 
+// How much of a light the face is here, into the mask the discs of the lens are
+// drawn from (bokeh.wgsl). Only the faces that are lights are drawn (glowing,
+// full bright, of a light prim: `DrawLists::lens_lights`): what is left to tell
+// is where their texture lets through, and which part of an emissive one shines.
+@fragment
+fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) { discard; }
+    portal_clip(rec, in.world_pos);
+    if (edge_out(in.record, in.clip.xy)) { discard; }
+    let blended = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u;
+    if (!blended) {
+        lod_fade_clip(rec, in.clip.xy);
+    }
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    let base = sample_tex(rec.tex.x, in.uv);
+    let alpha = base.a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < mask_cutoff(rec)) { discard; }
+    var light = select(1.0, alpha, blended);
+    if ((rec.flags.x & FLAG_PBR) != 0u) {
+        // (a lamp post of one material shines by its bulb alone)
+        if (rec.legacy.w >= 0.0 && any(rec.emissive.rgb > vec3<f32>(0.0))) {
+            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+            light *= smoothstep(0.05, 0.3, max(e.r, max(e.g, e.b)));
+        }
+    } else if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
+        light = base.a;
+    }
+    if (light <= 0.0) { discard; }
+    return vec4<f32>(light, 0.0, 0.0, 1.0);
+}
+
 // Debug overlays ("Show transparency", wireframe): one flat
 // translucent color per pipeline.
 override debug_r: f32 = 1.0;

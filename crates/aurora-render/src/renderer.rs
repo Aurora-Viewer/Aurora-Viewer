@@ -1932,6 +1932,8 @@ struct Pipelines {
     glow_water: wgpu::RenderPipeline,
     glow_max: wgpu::RenderPipeline,
     glow_suppress: wgpu::RenderPipeline,
+    /// The lens's lights in their mask (`DrawLists::lens_lights`).
+    lens_light: wgpu::RenderPipeline,
     /// Debug "Show transparency": red and blue translucent faces.
     debug_red: wgpu::RenderPipeline,
     land_overlay: wgpu::RenderPipeline,
@@ -6355,17 +6357,18 @@ fn dof_targets(
     device: &wgpu::Device,
     post: &crate::dof::PostInputs,
     size: (u32, u32),
+    scene: (u32, u32),
     (lens, cutout): (&crate::DepthOfField, bool),
     lost: bool,
 ) -> bool {
     let d = dof.get_or_insert_with(|| crate::dof::Dof::new(device, HDR_FORMAT));
-    if d.has_targets(size, lens, cutout) {
+    if d.has_targets(size, scene, lens, cutout) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, lens, cutout, HDR_FORMAT, post));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, scene, lens, cutout, HDR_FORMAT, post));
     if first_use(oom, "depth of field", false, refused && !lost) {
         d.release();
         return false;
@@ -7250,6 +7253,7 @@ struct Ranges {
     blend_under: (u64, u32),
     glow: (u64, u32),
     glow_alpha: (u64, u32),
+    lens_lights: (u64, u32),
     debug_red: (u64, u32),
     land_overlay: (u64, u32),
     debug_blue: (u64, u32),
@@ -10028,6 +10032,31 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             ..base("parcel overlays", "vs_land_overlay", "fs_land_overlay")
         });
+        // what is a light, for the discs of the lens: into their own mask, over
+        // the scene's single-sample depth. Pulled a little toward the camera:
+        // that depth is the prepass's, and the mask is no colour to show
+        let lens_light = pipe(PipeDesc {
+            cull: None,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Max,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+            write_mask: wgpu::ColorWrites::RED,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            depth_bias: wgpu::DepthBiasState {
+                constant: 16,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+            samples: 1,
+            format: Some(crate::bokeh::LIGHTS_FORMAT),
+            ..base("lens lights", "vs_main", "fs_lens_light")
+        });
         let debug_red = debug(
             "debug red",
             &[("debug_r", 1.0), ("debug_g", 0.0), ("debug_b", 0.0), ("debug_a", 0.35)],
@@ -10909,6 +10938,7 @@ impl Backend {
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
             glow_suppress: glow_suppress.resolve(&mut done),
+            lens_light: lens_light.resolve(&mut done),
             debug_red: debug_red.resolve(&mut done),
             land_overlay: land_overlay.resolve(&mut done),
             debug_blue: debug_blue.resolve(&mut done),
@@ -18768,6 +18798,7 @@ impl Backend {
         let hud_outline_root = push(cpu, &lists.hud_select_outline_root);
         let hud_outline_child = push(cpu, &lists.hud_select_outline_child);
         let hud_select_pattern_range = push(cpu, &lists.hud_select_pattern);
+        rg.lens_lights = push(cpu, &lists.lens_lights);
         rg.debug_red = push(cpu, &lists.debug_red);
         rg.land_overlay = push(cpu, &lists.land_overlay);
         rg.debug_blue = push(cpu, &lists.debug_blue);
@@ -23123,11 +23154,35 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     post_size,
+                    world_size,
                     (params, f.cutout),
                     self.lost.get(),
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
+                // the lights of the scene, which its discs are drawn for
+                if let Some(lights) = dof.lights() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("lens lights"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: lights,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.targets.depth_ss,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    bind_mesh(&mut pass, &self.groups.b);
+                    draw(&mut pass, &self.pipelines.lens_light, rg.lens_lights);
+                }
                 (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
@@ -23145,6 +23200,7 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     f.cutout,
+                    None,
                 );
             }
             // (refused by a full video memory: the frame goes without it)

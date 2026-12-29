@@ -13,6 +13,8 @@ use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The mask of the scene's lights (`Targets::lights`).
+pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Half pixels per tile whose bright points are one disc, in the window.
 const TILE: u32 = 4;
 /// The largest, in a photo of many more pixels: a tile of 64 of its pixels,
@@ -55,7 +57,8 @@ pub(crate) fn drawn(lens: &DepthOfField, cutout: bool) -> bool {
 /// as many tiles as in the window, or a photo of four times its rows would
 /// draw 256 times as much.
 pub(crate) fn tile(pixel: f32) -> u32 {
-    let times = pixel.max(1.0).min(64.0) as u32;
+    // (what is no number is 0 once cast)
+    let times = (pixel.clamp(1.0, 64.0) as u32).max(1);
     (TILE << times.ilog2()).min(LARGEST_TILE)
 }
 
@@ -80,6 +83,10 @@ pub(crate) struct Targets {
     /// Half pixels per tile they were made for.
     tile: u32,
     tiles: (u32, u32),
+    /// The size of the scene's own image.
+    scene: (u32, u32),
+    /// Where the scene has a light, at that size (object.wgsl `fs_lens_light`).
+    pub lights: wgpu::TextureView,
     color: wgpu::TextureView,
     place: wgpu::TextureView,
     sum: wgpu::TextureView,
@@ -89,14 +96,17 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
-    /// Those of a half-resolution image of `half` pixels.
-    pub(crate) fn new(device: &wgpu::Device, half: (u32, u32), tile: u32) -> Targets {
+    /// Those of a half-resolution image of `half` pixels, of a scene drawn at
+    /// `scene` pixels.
+    pub(crate) fn new(device: &wgpu::Device, half: (u32, u32), tile: u32, scene: (u32, u32)) -> Targets {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let view = |label: &str, (w, h): (u32, u32)| crate::renderer::make_view(device, label, w, h, FORMAT, 1, usage).1;
         let tiles = (half.0.div_ceil(tile), half.1.div_ceil(tile));
         Targets {
             tile,
             tiles,
+            scene,
+            lights: crate::renderer::make_view(device, "bokeh lights", scene.0, scene.1, LIGHTS_FORMAT, 1, usage).1,
             color: view("bokeh points", tiles),
             place: view("bokeh places", tiles),
             sum: view("bokeh discs", half),
@@ -105,15 +115,17 @@ impl Targets {
         }
     }
 
-    pub(crate) fn tile(&self) -> u32 {
-        self.tile
+    /// The tile and the scene's size they were made for.
+    pub(crate) fn made_for(&self) -> (u32, (u32, u32)) {
+        (self.tile, self.scene)
     }
 }
 
-/// The image, and the blur's half-resolution ones: the image with its circles,
-/// and its far and near fields.
+/// The image, the mask of its lights, and the blur's half-resolution images: the
+/// image with its circles, and its far and near fields.
 pub(crate) struct Blurred<'a> {
     pub image: &'a wgpu::TextureView,
+    pub lights: &'a wgpu::TextureView,
     pub half: &'a wgpu::TextureView,
     pub far: &'a wgpu::TextureView,
     pub near: &'a wgpu::TextureView,
@@ -154,8 +166,9 @@ impl Bokeh {
                 tex(1),
                 tex(2),
                 tex(3),
+                tex(4),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                    binding: 5,
                     visibility,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -269,6 +282,10 @@ impl Bokeh {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
+                        resource: wgpu::BindingResource::TextureView(blurred.lights),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
                         resource: self.buffer.as_entire_binding(),
                     },
                 ],
@@ -329,6 +346,8 @@ mod tests {
         light: f32,
         /// Positive in front of the focus.
         circle: f32,
+        /// The scene says it is a light.
+        lamp: bool,
     }
 
     fn lamp(x: f32, y: f32, size: f32) -> Square {
@@ -338,6 +357,7 @@ mod tests {
             size,
             light: 1.0,
             circle: -FAR,
+            lamp: true,
         }
     }
 
@@ -422,6 +442,34 @@ mod tests {
             pixels.extend([light, light, light, 0.0]);
         }
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let (lights, lights_view) = crate::renderer::make_view(
+            device,
+            "test lights",
+            side,
+            side,
+            LIGHTS_FORMAT,
+            1,
+            read | wgpu::TextureUsages::COPY_DST,
+        );
+        let lit: Vec<u8> = (0..side * side)
+            .map(|i| {
+                if square_at(i % side, i / side).is_some_and(|s| s.lamp) {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        queue.write_texture(
+            lights.as_image_copy(),
+            &lit,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side),
+                rows_per_image: None,
+            },
+            lights.size(),
+        );
         let (input, input_view) = crate::renderer::make_view(
             device,
             "test night",
@@ -630,6 +678,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 glow: &copy,
             },
             false,
+            Some(&lights_view),
         );
         let reader = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
             label: None,
@@ -736,6 +785,73 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(steps[4] <= 1.01, "{steps:?}");
     }
 
+    /// A lamp is known by the scene, not by how bright it is: over a floor as
+    /// pale as itself it has its disc, and the pale edge of a panel in the dark
+    /// has none.
+    #[test]
+    fn a_light_is_what_the_scene_says_it_is() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let over_pale = drawn(&gpu, &whole(0.8, &small_lamp()), &discs(0, 0.0));
+        let (disc, floor) = (over_pale.around(45.0, 16.0), over_pale.around(45.0, 60.0));
+        assert!(disc > 1.3 * floor, "a disc of {disc} over a floor of {floor}");
+        let panel: Vec<Square> = (0..12)
+            .map(|i| Square {
+                light: 0.9,
+                lamp: false,
+                ..lamp(80.0 + i as f32 * 8.0, 124.0, 8.0)
+            })
+            .collect();
+        let dark = whole(0.05, &panel);
+        let (plain, with) = (drawn(&gpu, &dark, &PLAIN), drawn(&gpu, &dark, &discs(0, 0.0)));
+        let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.01, "{most} apart");
+    }
+
+    /// The sun on water or metal has a disc of its own: no face is a light
+    /// there, but it is many times brighter than white.
+    #[test]
+    fn a_glint_has_a_disc_too() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let glint = |light: f32| {
+            let spot = [Square {
+                light,
+                lamp: false,
+                ..lamp(MIDDLE - 2.0, MIDDLE - 2.0, 4.0)
+            }];
+            drawn(&gpu, &whole(0.2, &spot), &discs(0, 0.0)).around(45.0, 16.0)
+        };
+        assert!(glint(30.0) > 2.0, "{}", glint(30.0));
+        assert!(glint(1.0) < 0.25, "a white spot: {}", glint(1.0));
+    }
+
+    /// A room or a sky dome that is full bright all over is no lamp.
+    #[test]
+    fn a_full_bright_room_gives_no_disc() {
+        let _gpu = crate::test_gpu::lock();
+        let Some(gpu) = crate::test_gpu::device() else {
+            return;
+        };
+        let room = [
+            lamp(0.0, 0.0, SIDE as f32),
+            Square {
+                light: 0.5,
+                ..lamp(90.0, 90.0, 40.0)
+            },
+        ];
+        let (plain, with) = (
+            drawn(&gpu, &whole(0.0, &room), &PLAIN),
+            drawn(&gpu, &whole(0.0, &room), &discs(0, 0.0)),
+        );
+        let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.01, "{most} apart");
+    }
+
     /// A white wall or a bright sky stands out of nothing: no disc, whatever
     /// its light, and the image is that of the plain lens.
     #[test]
@@ -747,6 +863,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         for wall in [0.5, 1.0, 20.0] {
             let shade = Square {
                 light: wall * 0.75,
+                lamp: false,
                 ..lamp(100.0, 60.0, 90.0)
             };
             let scene = whole(wall, std::slice::from_ref(&shade));
@@ -818,6 +935,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             size: 100.0,
             light: 0.3,
             circle: 0.0,
+            lamp: false,
         };
         let behind = [lamp(MIDDLE - 2.0, 88.0, 4.0), subject];
         let (plain, with) = (
@@ -882,13 +1000,19 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         };
         for left in [120.0, 121.0] {
-            let mut squares: Vec<Square> = (0..100).map(|y| lamp(left - 1.0, 60.0 + y as f32, 1.0)).collect();
+            let edge = |y: i32| Square {
+                lamp: false,
+                ..lamp(left - 1.0, 60.0 + y as f32, 1.0)
+            };
+            let mut squares: Vec<Square> = (0..100).map(edge).collect();
             squares.push(Square {
                 x: left,
                 y: 60.0,
                 size: 100.0,
                 light: 1.0,
                 circle: 0.0,
+                // (worn full bright, it is a light itself)
+                lamp: true,
             });
             let scene = whole(0.02, &squares);
             let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));
