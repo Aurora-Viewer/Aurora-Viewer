@@ -117,9 +117,8 @@ impl Bench {
     }
 
     fn press_with(&mut self, pressed: Key, modifiers: Modifiers) {
-        self.frame(vec![key(pressed, modifiers)]);
-        self.let_go(pressed);
-        self.idle(3);
+        self.frame(stroke(pressed, modifiers).to_vec());
+        self.idle(4);
     }
 
     /// (egui takes a key that never went up as held down)

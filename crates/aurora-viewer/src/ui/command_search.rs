@@ -358,13 +358,6 @@ impl CommandSearch {
         if let Some(at) = frame.checked_sub(660).filter(|at| at % 20 == 0)
             && let Some(pressed) = demo_keys().get(at as usize / 20)
         {
-            let press = |key, modifiers| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            };
             use egui::{Key, Modifiers};
             let key = match pressed.as_str() {
                 "enter" => Key::Enter,
@@ -375,11 +368,11 @@ impl CommandSearch {
                 "tab" => Key::Tab,
                 "escape" => Key::Escape,
                 "page" => {
-                    input.events.push(press(Key::Enter, Modifiers::COMMAND));
+                    input.events.extend(stroke(Key::Enter, Modifiers::COMMAND));
                     return;
                 }
                 "clear" => {
-                    input.events.push(press(Key::A, Modifiers::COMMAND));
+                    input.events.extend(stroke(Key::A, Modifiers::COMMAND));
                     Key::Backspace
                 }
                 other => {
@@ -387,21 +380,26 @@ impl CommandSearch {
                     return;
                 }
             };
-            input.events.push(press(key, Modifiers::NONE));
+            input.events.extend(stroke(key, Modifiers::NONE));
         }
         match frame {
             620 => self.open = true,
             630 => input.events.push(egui::Event::Text(query.to_owned())),
-            650 if run => input.events.push(egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }),
+            650 if run => input.events.extend(stroke(egui::Key::Enter, egui::Modifiers::NONE)),
             _ => {}
         }
     }
+}
+
+/// A key pressed and let go: one that never goes up counts as held down.
+fn stroke(key: egui::Key, modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    })
 }
 
 pub(crate) fn demo_query() -> Option<&'static str> {
