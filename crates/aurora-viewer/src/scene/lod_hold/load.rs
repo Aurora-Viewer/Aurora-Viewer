@@ -78,12 +78,24 @@ impl Load {
         });
     }
 
-    /// Keep a sample ready between nearby requests. Never queue another
-    /// read behind a delayed one or block the frame waiting for a worker.
-    fn sample(&mut self, now: Instant, jobs: &Jobs) -> Option<f32> {
+    fn tracking(&self, now: Instant) -> bool {
+        self.demanded.is_some_and(|at| now.saturating_duration_since(at) < STALE)
+    }
+
+    fn sample(&mut self, now: Instant) -> Option<f32> {
         if let Some(sample) = self.pending.as_ref().and_then(|p| p.get()).copied() {
             self.pending = None;
             self.record(sample);
+        }
+        self.busy
+            .filter(|_| self.last.is_some_and(|(at, _)| now.saturating_duration_since(at) <= STALE))
+    }
+
+    /// Keep a sample ready between nearby requests. Never queue another
+    /// read behind a delayed one or block the frame waiting for a worker.
+    pub(super) fn request_sample(&mut self, now: Instant, jobs: &Jobs) {
+        if !self.tracking(now) {
+            return;
         }
         let age = self.last.map(|(at, _)| now.saturating_duration_since(at));
         if self.pending.is_none() && age.is_none_or(|d| d >= SAMPLE) {
@@ -94,7 +106,6 @@ impl Load {
                 let _ = next.set((Instant::now(), counters));
             });
         }
-        self.busy.filter(|_| age.is_some_and(|d| d <= STALE))
     }
 
     /// A stable slow frame on a modest card is still a usable frame.
@@ -118,11 +129,11 @@ impl Load {
         let steady = self.steady(now);
         if demand {
             self.demanded = Some(now);
-        } else if self.demanded.is_none_or(|at| now.saturating_duration_since(at) >= STALE) {
+        } else if !self.tracking(now) {
             return (0, false);
         }
         let (workers, free) = (jobs.workers(), jobs.spare_workers());
-        let busy = self.sample(now, jobs);
+        let busy = self.sample(now);
         if !demand {
             return (0, false);
         }
@@ -173,6 +184,14 @@ impl Load {
             ..Load::without_readings()
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn with_spare_cpu(start: Instant) -> Self {
+        let mut load = Load::without_readings();
+        load.record((start, Some((800, 900))));
+        load.record((start + SAMPLE, Some((880, 1000))));
+        load
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +215,42 @@ mod tests {
         assert_eq!(load.busy, None);
         load.record((now + STALE * 2 + SAMPLE, None));
         assert_eq!(load.busy, None);
+    }
+
+    #[test]
+    fn a_due_cpu_probe_leaves_both_workers_free_for_the_admission_check() {
+        let (jobs, _) = Jobs::with_parallelism(4);
+        let mut load = Load::default();
+        let start = Instant::now();
+        let now = start + SAMPLE * 2;
+        load.request_sample(start, &jobs);
+        assert!(load.pending.is_none());
+        load.record((start, Some((800, 900))));
+        load.record((start + SAMPLE, Some((880, 1000))));
+        assert_eq!(load.capacity(now, &jobs, true, false, false).0, 1);
+        assert_eq!(jobs.spare_workers(), 2);
+        assert!(load.pending.is_none());
+
+        load.request_sample(now, &jobs);
+        let first = load.pending.clone().unwrap();
+        load.request_sample(now + SAMPLE, &jobs);
+        assert!(Arc::ptr_eq(load.pending.as_ref().unwrap(), &first));
+    }
+
+    #[test]
+    fn only_a_recent_pair_of_readings_can_admit_more_work() {
+        let mut load = Load::default();
+        let start = Instant::now();
+        load.record((start, Some((800, 900))));
+        let ready = start + SAMPLE;
+        load.record((ready, Some((880, 1000))));
+        assert_eq!(load.sample(ready + STALE), Some(20.));
+        let late = ready + STALE + Duration::from_nanos(1);
+        assert_eq!(load.sample(late), None);
+        load.record((late, Some((900, 1100))));
+        assert_eq!(load.sample(late), None);
+        load.record((late + SAMPLE, Some((950, 1200))));
+        assert_eq!(load.sample(late + SAMPLE), Some(50.));
     }
 
     #[test]

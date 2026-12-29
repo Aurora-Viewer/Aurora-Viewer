@@ -2190,15 +2190,36 @@ fn mesh_pool_closing() -> bool {
     MESH_POOL.with_borrow(|p| p.as_ref().is_some_and(|p| p.closing.load(Ordering::Relaxed)))
 }
 
+pub(super) fn idle_mesh_workers() -> usize {
+    let Some(jobs) = MESH_POOL.with_borrow(|p| {
+        p.as_ref()
+            .filter(|p| !p.closing.load(Ordering::Relaxed))
+            .map(|p| p.in_flight.load(Ordering::Relaxed))
+    }) else {
+        return 0;
+    };
+    rayon::current_num_threads().saturating_sub(jobs.max(1))
+}
+
+/// Count jobs without a result (e.g. picking) too. A lone reduction can
+/// borrow even the second worker of a small pool. Otherwise divide the
+/// slack, leaving some room for arrivals. Helpers check between batches.
+pub(super) fn idle_lighten_workers() -> usize {
+    BESIDE.with_borrow(|slot| {
+        let Some(pool) = slot.as_ref().filter(|p| !p.closing.load(Ordering::Relaxed)) else {
+            return 0;
+        };
+        let demand = pool.load.jobs().max(pool.in_flight.load(Ordering::Relaxed)).max(1);
+        let free = pool.load.workers.saturating_sub(demand);
+        if demand == 1 { free } else { free.saturating_sub(1) / demand }
+    })
+}
+
 fn mesh_helpers(faces: &[aurora_assets::MeshFace]) -> usize {
     if faces.len() < 2 {
         return 0;
     }
-    let Some(jobs) = MESH_POOL.with_borrow(|p| p.as_ref().map(|p| p.in_flight.load(Ordering::Relaxed))) else {
-        return 0;
-    };
-    let idle = rayon::current_num_threads().saturating_sub(jobs.max(1));
-    mesh_helper_limit(faces, idle)
+    mesh_helper_limit(faces, idle_mesh_workers())
 }
 
 /// Bound the extra MikkTSpace scratch space per mesh, even when the
@@ -2660,6 +2681,28 @@ mod tests {
         assert_eq!(mesh_helper_limit(&large, 2), 1);
         large.push(face(1, 0));
         assert_eq!(mesh_helper_limit(&large, 2), 0);
+    }
+
+    #[test]
+    fn lighten_helpers_share_idle_capacity_and_yield_to_other_jobs() {
+        assert_eq!(idle_lighten_workers(), 0);
+        for (threads, shared) in [(4, 0), (6, 0), (10, 2)] {
+            let (jobs, _rx) = Jobs::with_parallelism(threads);
+            let owner = Busy::new(&jobs.busy);
+            let free = jobs.workers() - 1;
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            let other = Busy::new(&jobs.busy);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            assert_eq!(jobs.pool.install(idle_mesh_workers), free);
+            drop(other);
+            jobs.in_flight.store(2, Ordering::Relaxed);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            jobs.in_flight.store(0, Ordering::Relaxed);
+            drop(owner);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            assert!(jobs.finish_for_exit(std::time::Duration::from_secs(5)));
+            assert_eq!(jobs.pool.install(idle_lighten_workers), 0);
+        }
     }
 
     #[test]

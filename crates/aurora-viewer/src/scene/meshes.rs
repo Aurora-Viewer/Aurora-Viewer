@@ -420,6 +420,47 @@ impl MeshEntry {
         matches!(repair::plan(lod & 3, self.lod_block(lod)?.1, high.1), Plan::Rebuild | Plan::Check).then_some(high)
     }
 
+    /// Only a dense lower level that reduces its own local triangles.
+    /// A check, a reconstruction or a missing block keeps its usual wait.
+    fn lone_lighten(&self) -> Option<u8> {
+        if self.held.len() != 1 || !self.repair || !self.after_load || self.skin_bad {
+            return None;
+        }
+        let code = *self.held.iter().next()?;
+        if !(4..=6).contains(&code) || !self.generates(code) || self.kept_tries & (1 << code) != 0 {
+            return None;
+        }
+        let lod = code & 3;
+        let header = self.header.as_ref()?;
+        let actual = header.actual_lod(usize::from(lod))?;
+        (self.made(lod, 1) == MADE_NONE
+            && actual == usize::from(lod)
+            && header.actual_lod(3) == Some(3)
+            && planned(lod, actual, header).0 == Plan::Lighten
+            && self.holds_level(code))
+        .then_some(lod)
+    }
+
+    fn next_local(&self, id: Uuid, paced: bool, users: Option<&dyn Fn(GeomKey) -> usize>) -> Option<u8> {
+        let eligible = self
+            .held
+            .iter()
+            .copied()
+            .filter(|&c| self.generates(c) && self.holds_level(c) && (!paced || c & 3 == 3));
+        let Some(users) = users else { return eligible.min() };
+        // Rank only requests for this same high level. Do not jump a
+        // gap: a negative answer would introduce an unasked-for fallback.
+        eligible.min_by_key(|&c| {
+            let alt = c >> 2;
+            let demand = if (1..alt).all(|a| self.held.contains(&wanted_code(3, a)) || self.made(3, a) != MADE_NONE) {
+                users(GeomKey::Mesh { id, lod: 3, alt })
+            } else {
+                0
+            };
+            (std::cmp::Reverse(demand), c)
+        })
+    }
+
     /// What the job that builds geometry `wanted` (a `wanted_code`) is
     /// given.
     fn level(
@@ -452,6 +493,10 @@ impl MeshEntry {
             shared_high: None,
             probe,
             probe_faces: self.face_count.map_or(0, |(_, n)| n as u8),
+            passed_finer: lod == 3
+                && alt > 1
+                && self.early & (1 << wanted) != 0
+                && (1..alt).any(|a| self.held.contains(&wanted_code(3, a))),
             lod,
             alt,
             max_error,
@@ -1300,6 +1345,17 @@ impl MeshStreamer {
         room: usize,
         pace: Option<super::lod_hold::Pace>,
     ) -> usize {
+        self.dispatch_by_demand(jobs, rig, room, pace, None)
+    }
+
+    pub(super) fn dispatch_by_demand(
+        &mut self,
+        jobs: &Jobs,
+        rig: &Arc<super::anim::Rig>,
+        room: usize,
+        pace: Option<super::lod_hold::Pace>,
+        users: Option<&dyn Fn(GeomKey) -> usize>,
+    ) -> usize {
         let building = if pace.is_some() { self.generated_builds() } else { 0 };
         let room = room.saturating_sub(building);
         if room == 0 && pace.is_some_and(|p| !p.calm && self.held.front().is_none_or(|&(_, at)| !p.expired(at))) {
@@ -1359,14 +1415,20 @@ impl MeshStreamer {
             // Even two workers can start one of several levels. The
             // others keep their original place and maximum wait. A mesh
             // has at most 16 codes. Pick them in a stable order.
+            // Once all high builds are finished, the very last request
+            // may be a reduction of an already displayed lower level.
+            // Use one free slot on the same terms, never the backstop.
+            let lower = queued == 1
+                && self.repair
+                && building == 0
+                && !single
+                && !overdue
+                && pace.is_some_and(|p| !p.calm)
+                && users.is_some_and(|count| e.lone_lighten().is_some_and(|lod| count(GeomKey::Mesh { id, lod, alt: 1 }) > 0))
+                && jobs.spare_workers() > 1;
+            let users = users.filter(|_| jobs.workers() == 2 && !overdue && e.held.len() > 1);
             while started < slots {
-                let Some(code) = e
-                    .held
-                    .iter()
-                    .copied()
-                    .filter(|&c| e.generates(c) && e.holds_level(c) && (pace.is_none() || c & 3 == 3))
-                    .min()
-                else {
+                let Some(code) = e.next_local(id, pace.is_some() && !lower, users) else {
                     break;
                 };
                 e.held.remove(&code);
@@ -1391,7 +1453,7 @@ impl MeshStreamer {
                 rig,
                 self.staging.as_ref(),
                 (self.budgets, self.worn_budgets),
-                (&self.tangents, &mut self.first_builds, &mut self.builds),
+                (&self.tangents, &mut self.first_builds, &mut self.builds, lower),
             );
             self.paced += self.builds - before;
             self.admission.depth.also_started(self.builds - before);
@@ -2000,7 +2062,7 @@ impl MeshStreamer {
                             rig,
                             self.staging.as_ref(),
                             (self.budgets, self.worn_budgets),
-                            (&self.tangents, &mut self.first_builds, &mut self.builds),
+                            (&self.tangents, &mut self.first_builds, &mut self.builds, false),
                         );
                     }
                     break 'visit;
@@ -2069,7 +2131,7 @@ impl MeshStreamer {
                             rig,
                             self.staging.as_ref(),
                             (self.budgets, self.worn_budgets),
-                            (&self.tangents, &mut self.first_builds, &mut self.builds),
+                            (&self.tangents, &mut self.first_builds, &mut self.builds, false),
                         );
                     }
                     break 'visit;
@@ -2121,7 +2183,7 @@ impl MeshStreamer {
                         rig,
                         self.staging.as_ref(),
                         (self.budgets, self.worn_budgets),
-                        (&self.tangents, &mut self.first_builds, &mut self.builds),
+                        (&self.tangents, &mut self.first_builds, &mut self.builds, false),
                     );
                 }
             }
@@ -2193,7 +2255,7 @@ impl MeshStreamer {
         rig: &Arc<super::anim::Rig>,
         staging: Option<&Arc<StagingPool>>,
         (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
-        (tangents, first_builds, builds): (&Arc<tangent_cache::Store>, &mut usize, &mut usize),
+        (tangents, first_builds, builds, paced_lower): (&Arc<tangent_cache::Store>, &mut usize, &mut usize, bool),
     ) {
         if !e.ready() {
             return;
@@ -2232,7 +2294,7 @@ impl MeshStreamer {
             let rig = rig.clone();
             let pool = staging.cloned();
             let workers = jobs.clone();
-            let single_worker = lod == 3 && e.early & (1 << wanted) != 0;
+            let single_worker = (lod == 3 || paced_lower) && e.early & (1 << wanted) != 0;
             jobs.spawn_or(
                 move || {
                     let timer = crate::deep_profile::timer();
@@ -2844,6 +2906,8 @@ struct Level {
     probe: u8,
     /// Number of texture-entry slots in the original high level.
     probe_faces: u8,
+    /// This job went ahead of finer requests. Leave their choices open.
+    passed_finer: bool,
     lod: u8,
     alt: u8,
     /// Generated faces are tried, within this error.
@@ -2874,7 +2938,7 @@ impl Level {
     fn record_choice(&self, generated: bool) {
         let choice = self.alt.max(self.probe);
         self.made[made_slot(self.lod, choice)].store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
-        if !generated && self.lod == 3 {
+        if !generated && self.lod == 3 && !self.passed_finer {
             // A finer version keeps more triangles still: not worth its
             // job either. Leave any choice already made for it alone.
             for finer in 1..choice {
@@ -3039,7 +3103,7 @@ fn repaired<'a>(
             })
         })
     } else {
-        repair::lighten(&faces, max_error)
+        repair::lighten_with_helpers(&faces, max_error, super::jobs::idle_lighten_workers)
     };
     // (the lighter versions of the high levels are counted apart: they
     // take triangles away where the repaired levels mostly add some)
@@ -3210,8 +3274,8 @@ fn build_mesh_lod(
     let finish = |target: Option<MeshTarget>, faces: Vec<MeshFace>, first_high: u8| {
         let cache = level.tangents.clone();
         let pool = target.as_ref().and_then(|t| t.pool.clone());
-        // A spare slot covers the complete level. Avoid recruiting
-        // tangent helpers or handing off to another worker on a small CPU.
+        // Once simplification has returned any borrowed workers, keep
+        // face preparation on the owner. No tangent helpers or handoff.
         if target.as_ref().is_some_and(|t| t.single_worker) {
             let built = super::jobs::serial_faces(&faces, xform, joints, Some(&cache));
             return JobResult::mesh_geometry(key, build, first_high, built, pool.as_deref());
@@ -4709,6 +4773,7 @@ mod tests {
                 shared_high: None,
                 probe: 0,
                 probe_faces: 0,
+                passed_finer: false,
                 lod: 3,
                 alt: 1,
                 max_error: Some(0.00053),
@@ -5123,6 +5188,7 @@ mod tests {
             shared_high: None,
             probe: 0,
             probe_faces: 0,
+            passed_finer: false,
             lod: 3,
             alt: 3,
             max_error: Some(0.001),
@@ -5166,6 +5232,7 @@ mod tests {
             shared_high: Some(Arc::default()),
             probe: 3,
             probe_faces: high.len() as u8,
+            passed_finer: false,
             lod: 3,
             alt: 0,
             max_error: level.max_error,
@@ -5260,6 +5327,7 @@ mod tests {
             shared_high: Some(shared.clone()),
             probe: 0,
             probe_faces: 0,
+            passed_finer: false,
             lod: 3,
             alt: 3,
             max_error: Some(0.001),
@@ -5430,6 +5498,178 @@ mod tests {
         drop((a, b));
         assert!(weak.upgrade().is_none());
         assert!(shared.decode(&bytes.block((0, 0)).unwrap()).is_err());
+    }
+
+    #[test]
+    fn skipping_a_finer_request_preserves_its_choice_even_after_a_negative_answer() {
+        let id = Uuid::from_u128(62);
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = mesh_streamer();
+        known_mesh(&mut s, id, &header);
+        s.test_uploaded_level(id, 3);
+        let e = s.entries.get_mut(&id).unwrap();
+        e.bytes = MeshBytes::whole(Arc::new(asset));
+        let [near, mid, far] = [1, 2, 3].map(|alt| wanted_code(3, alt));
+        let users = |key| match key {
+            GeomKey::Mesh { alt, .. } => [0, 8, 24, 28][usize::from(alt)],
+            _ => unreachable!(),
+        };
+        e.held.extend([near, far]);
+        // A missing band would become a new fallback after a rejection.
+        assert_eq!(e.next_local(id, true, Some(&users)), Some(near));
+        for decided in [MADE_GENERATED, MADE_SAME] {
+            e.made[made_slot(3, 2)].store(decided, Ordering::Relaxed);
+            assert_eq!(e.next_local(id, true, Some(&users)), Some(far));
+        }
+        e.made[made_slot(3, 2)].store(MADE_NONE, Ordering::Relaxed);
+        e.held.insert(mid);
+        assert_eq!(e.next_local(id, true, None), Some(near));
+        assert_eq!(e.next_local(id, true, Some(&|_| 3)), Some(near));
+        assert_eq!(e.next_local(id, true, Some(&users)), Some(far));
+        e.held.remove(&far);
+        e.early |= 1 << far;
+        let level = e.level(&id, far, (&s.budgets, &s.worn_budgets), &s.tangents);
+        e.held.remove(&mid);
+        level.record_choice(false);
+        assert_eq!([1, 2, 3].map(|alt| e.made(3, alt)), [MADE_NONE, MADE_NONE, MADE_SAME]);
+        assert_eq!(s.variant_wanted(&id, 3, 2), 2);
+        // No earlier request: ordinary inference still applies.
+        let e = s.entries.get_mut(&id).unwrap();
+        e.held.remove(&near);
+        e.early |= 1 << mid;
+        e.level(&id, mid, (&s.budgets, &s.worn_budgets), &s.tangents).record_choice(false);
+        assert_eq!(s.variant_wanted(&id, 3, 3), 0);
+    }
+
+    #[test]
+    fn only_a_requested_local_reduction_can_take_the_last_spare_slot() {
+        use super::super::lod_hold::Pace;
+        let (jobs, rx) = Jobs::with_parallelism(4);
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(false).expect("dense mesh");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let medium = header.lods[2].expect("medium");
+        let id = Uuid::from_u128(65);
+        let key = GeomKey::Mesh { id, lod: 2, alt: 1 };
+        let mut s = mesh_streamer();
+        s.repair = true;
+        s.set_hold(true, Instant::now());
+        known_mesh(&mut s, id, &header);
+        s.test_uploaded_level(id, 2);
+        s.test_uploaded_level(id, 3);
+        s.want_variant(id, 2, 1);
+        let e = s.entries.get_mut(&id).unwrap();
+        assert_eq!(planned(2, 2, &header).0, Plan::Lighten);
+        assert_eq!(e.lone_lighten(), None, "missing medium block");
+
+        // For these two header sizes both inputs are held. The plan
+        // itself excludes them, even though neither needs a download.
+        let only_medium = block_of(&asset, medium);
+        e.bytes = MeshBytes::whole(Arc::new(asset));
+        for (size, plan) in [(1, Plan::Rebuild), (medium.1 / 4, Plan::Check)] {
+            e.header.as_mut().unwrap().lods[2] = Some((medium.0, size));
+            assert_eq!(planned(2, 2, e.header.as_ref().unwrap()).0, plan);
+            assert!(e.holds_level(wanted_code(2, 1)));
+            assert_eq!(e.lone_lighten(), None);
+        }
+        e.header = Some(header);
+        e.bytes = only_medium;
+        assert_eq!(e.lone_lighten(), Some(2));
+
+        let pace = Some(Pace {
+            calm: false,
+            overdue: false,
+            limit: None,
+        });
+        let users = |k| usize::from(k == key);
+        assert_eq!(s.dispatch_local(&jobs, &rig, 1, pace), 0);
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, pace, Some(&|_| 0)), 0);
+        assert!(s.cancel_queued_level(key));
+        assert_eq!(s.held(), 0);
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, pace, Some(&users)), 0);
+        s.want_variant(id, 2, 1);
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 0, pace, Some(&users)), 0);
+        assert_eq!(s.dispatch_by_demand(&Jobs::single_worker().0, &rig, 1, pace, Some(&users)), 0);
+        {
+            // A job without a pending result still needs its worker.
+            let (occupied, _) = Jobs::with_parallelism(4);
+            let (_release, wait) = std::sync::mpsc::channel::<()>();
+            occupied.run(move || {
+                let _ = wait.recv();
+            });
+            assert_eq!(s.dispatch_by_demand(&occupied, &rig, 1, pace, Some(&users)), 0);
+        }
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, pace, Some(&users)), 1);
+        assert_eq!((s.held(), s.builds, s.first_builds, s.paced), (0, 1, 0, 1));
+        assert!(s.held_back(&id, 2, 1));
+        let JobResult::Geometry { key: built, geom, .. } = next_geometry(&rx) else {
+            panic!("missing build")
+        };
+        assert_eq!(built, key);
+        assert!(s.on_geometry_done(&id, 2, 1, geom.mesh_build));
+        assert!(s.level_replaced(&id, 2));
+        assert_eq!((s.builds, s.paced, s.requests), (0, 0, 0));
+        assert!(s.todo.is_empty() && s.by_key.is_empty() && !s.held_back(&id, 2, 1));
+    }
+
+    #[test]
+    fn one_slot_serves_current_demand_and_preserves_the_original_wait_and_ticket() {
+        use super::super::lod_hold::Pace;
+        let (jobs, rx) = Jobs::with_parallelism(4);
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(63);
+        s.set_hold(true, Instant::now());
+        known_mesh(&mut s, id, &header);
+        s.test_uploaded_level(id, 3);
+        s.entries.get_mut(&id).unwrap().bytes = MeshBytes::whole(Arc::new(asset));
+        for alt in 1..=3 {
+            s.want_variant(id, 3, alt);
+        }
+        let since = s.held_since().expect("held");
+        let band = |alt| GeomKey::Mesh { id, lod: 3, alt };
+        let users = |key| if key == band(3) { 28 } else { 8 };
+        let pace = Some(Pace {
+            calm: false,
+            overdue: false,
+            limit: None,
+        });
+        s.set_hold(true, since + std::time::Duration::from_secs(1));
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, pace, Some(&users)), 1);
+        assert_eq!((s.builds, s.first_builds, s.paced), (1, 0, 1));
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, pace, Some(&users)), 0);
+        let JobResult::Geometry { key, geom, .. } = next_geometry(&rx) else {
+            panic!("missing build")
+        };
+        assert_eq!(key, band(3));
+        assert!(s.on_geometry_done(&id, 3, 3, geom.mesh_build));
+        assert_eq!((s.builds, s.first_builds, s.paced), (0, 0, 0));
+        s.set_hold(true, since + std::time::Duration::from_secs(2));
+        assert_eq!(s.held_since(), Some(since));
+        assert!(s.cancel_queued_level(band(2)));
+        s.want_variant(id, 3, 2);
+        assert_eq!(s.held_since(), Some(since));
+        // Once the wait expires, even a new surge of demand cannot pass the near band.
+        let users = |key| usize::from(key == band(2));
+        let expired = Some(Pace {
+            calm: false,
+            overdue: true,
+            limit: Some(since),
+        });
+        assert_eq!(s.dispatch_by_demand(&jobs, &rig, 1, expired, Some(&users)), 1);
+        let JobResult::Geometry { key, geom, .. } = next_geometry(&rx) else {
+            panic!("missing build")
+        };
+        assert_eq!(key, band(1));
+        s.gpu_reset();
+        let ticket = s.test_build(id, 3, 1);
+        assert!(!s.on_geometry_done(&id, 3, 1, geom.mesh_build));
+        assert!(s.on_geometry_done(&id, 3, 1, ticket));
+        assert!(s.cancel_queued_level(band(2)));
+        assert_eq!((s.held(), s.builds, s.paced), (0, 0, 0));
     }
 
     #[test]
@@ -6054,6 +6294,7 @@ mod tests {
             shared_high: None,
             probe: 0,
             probe_faces: 0,
+            passed_finer: false,
             lod: 1,
             alt: 0,
             max_error: None,
