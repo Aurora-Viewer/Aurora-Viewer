@@ -32,21 +32,38 @@
 //! Windows start the handler, a packaged one included.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Starts `command` without waiting for it.
 pub fn spawn(command: &mut Command) -> std::io::Result<()> {
-    spawn_waited(command).map(|_| ())
+    // (the exit status says nothing here: Explorer ends with 1 when it works)
+    spawn_waited(command, |_| ()).map(|_| ())
 }
 
-/// The child's process id.
-fn spawn_waited(command: &mut Command) -> std::io::Result<u32> {
+/// Starts a link's launcher (`xdg-open`, `open`) without waiting for it. One
+/// that starts, then fails (no default browser set) is only known by its
+/// exit status: the log says so, without the link.
+#[cfg(unix)]
+fn spawn_launcher(command: &mut Command) -> std::io::Result<()> {
+    spawn_waited(command, |status| {
+        if !status.success() {
+            log::warn!("open: the link's launcher ended with an error ({status})");
+        }
+    })
+    .map(|_| ())
+}
+
+/// The child's process id; `ended` gets its exit status, on the thread that
+/// waits for it.
+fn spawn_waited(command: &mut Command, ended: impl FnOnce(ExitStatus) + Send + 'static) -> std::io::Result<u32> {
     let mut child = aurora_child::spawn(command)?;
     let id = child.id();
     let reaper = std::thread::Builder::new().name("aurora-open-wait".into()).spawn(move || {
-        let _ = child.wait();
+        if let Ok(status) = child.wait() {
+            ended(status);
+        }
     });
     if let Err(e) = reaper {
         // the child already runs; only its exit status stays unread
@@ -94,8 +111,9 @@ fn escaped(url: &str) -> Option<String> {
     reqwest::Url::parse(url).ok().map(String::from)
 }
 
-/// The links whose hand-over to the system has not ended ([`launch_url`] on
-/// Windows; the other systems start a program, which outlives the viewer).
+/// The links whose hand-over to the system has not ended: [`launch_url`] on
+/// Windows, and on Linux without `xdg-open` (a program once started outlives
+/// the viewer).
 static HANDING_OVER: AtomicUsize = AtomicUsize::new(0);
 
 /// Waits, `limit` at most, for the links just clicked to reach the system:
@@ -158,29 +176,70 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 /// LSOpenCFURLRef), through `open`.
 #[cfg(target_os = "macos")]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    spawn(Command::new("open").arg(url))
+    spawn_launcher(Command::new("open").arg(url))
 }
 
 /// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser); xdg-open
 /// itself follows `BROWSER` on a desktop it does not know. Where xdg-open is
-/// not installed, the browsers `BROWSER` names, in turn: the reference
-/// viewers open nothing there, and Aurora's links followed `BROWSER` before
-/// (the `webbrowser` crate), so a minimal desktop keeps its browser.
+/// not installed (docs/LINUX.md does not ask for xdg-utils), the reference
+/// viewers open nothing; Aurora's links had GLib's `gio open` and `BROWSER`
+/// before (the `webbrowser` crate), so a minimal desktop keeps its browser
+/// ([`open_without_xdg`]).
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    let first = match spawn(Command::new("xdg-open").arg(url)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+    match spawn_launcher(Command::new("xdg-open").arg(url)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         other => return other,
-    };
-    // the next browser after any one that cannot start (missing, not
-    // executable), the last error reported when none starts
-    let browser = std::env::var("BROWSER").unwrap_or_default();
-    let mut last = first;
-    for (program, args) in browser_commands(&browser, url) {
-        match spawn(Command::new(&program).args(args)) {
+    }
+    let url = url.to_owned();
+    HANDING_OVER.fetch_add(1, Ordering::AcqRel);
+    // on a thread of its own: `gio` is waited for
+    let started = std::thread::Builder::new().name("aurora-open-url".into()).spawn(move || {
+        let browser = std::env::var("BROWSER").unwrap_or_default();
+        let opened = open_without_xdg(&url, &browser, |program, args, wait| {
+            let mut command = Command::new(program);
+            command.args(args);
+            if !wait {
+                return spawn(&mut command);
+            }
+            let status = command.status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(status.to_string()))
+            }
+        });
+        if let Err(e) = opened {
+            log::warn!("open: the system browser could not be started ({e})");
+        }
+        HANDING_OVER.fetch_sub(1, Ordering::AcqRel);
+    });
+    if let Err(e) = started {
+        HANDING_OVER.fetch_sub(1, Ordering::AcqRel);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Without `xdg-open`: `gio open`, then the browsers `BROWSER` names, in
+/// turn. `run` starts a program with its arguments, and waits for its exit
+/// status when its last argument says so: `gio` hands the link over and
+/// ends at once, and fails where no browser is set for links, often the case
+/// of a desktop that relies on `BROWSER`; a browser runs until it is closed.
+/// The next one after any that cannot start or fails, the last error when
+/// none is left.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn open_without_xdg(url: &str, browser: &str, mut run: impl FnMut(&str, &[String], bool) -> std::io::Result<()>) -> std::io::Result<()> {
+    let gio = ("gio".to_owned(), vec!["open".to_owned(), url.to_owned()], true);
+    let browsers = browser_commands(browser, url)
+        .into_iter()
+        .map(|(program, args)| (program, args, false));
+    let mut last = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for (program, args, wait) in std::iter::once(gio).chain(browsers) {
+        match run(&program, &args, wait) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                log::debug!("open: BROWSER entry {program} could not be started ({e})");
+                log::warn!("open: {program} did not open the link ({e})");
                 last = e;
             }
         }
@@ -356,6 +415,51 @@ mod url_tests {
         assert!(super::browser_commands(" : ", url).is_empty());
     }
 
+    /// Without `xdg-open`: `gio open`, waited for, then `BROWSER`'s browsers,
+    /// also when `gio` is there but knows no browser.
+    #[test]
+    fn without_xdg_open_gio_then_browser_get_the_link() {
+        use std::io::{Error, ErrorKind};
+        let url = "https://example.org/";
+        let run = |working: &[&str], browser: &str| {
+            let mut tried = Vec::new();
+            let result = super::open_without_xdg(url, browser, |program, args, wait| {
+                assert_eq!(args.last().map(String::as_str), Some(url));
+                assert_eq!(wait, program == "gio", "{program}");
+                tried.push(program.to_owned());
+                if working.contains(&program) {
+                    Ok(())
+                } else if program == "gio" {
+                    Err(Error::other("exit status: 2"))
+                } else {
+                    Err(ErrorKind::NotFound.into())
+                }
+            });
+            (result.map_err(|e| e.kind()), tried.join(" "))
+        };
+        assert_eq!(run(&["gio", "firefox"], "firefox"), (Ok(()), "gio".into()));
+        assert_eq!(run(&["firefox"], "absent:firefox"), (Ok(()), "gio absent firefox".into()));
+        assert_eq!(run(&[], "firefox"), (Err(ErrorKind::NotFound), "gio firefox".into()));
+        assert_eq!(run(&[], ""), (Err(ErrorKind::Other), "gio".into()));
+    }
+
+    /// A launcher that starts, then fails gives its exit status to who
+    /// started it, which logs it for a link.
+    #[test]
+    fn a_launcher_reports_how_it_ended() {
+        let shell = if cfg!(windows) { ["cmd", "/c"] } else { ["sh", "-c"] };
+        for code in [0, 3] {
+            let (ended, status) = std::sync::mpsc::channel();
+            let mut command = std::process::Command::new(shell[0]);
+            command.arg(shell[1]).arg(format!("exit {code}"));
+            super::spawn_waited(&mut command, move |status| {
+                let _ = ended.send((status.success(), status.code()));
+            })
+            .expect("the shell runs");
+            assert_eq!(status.recv_timeout(std::time::Duration::from_secs(60)), Ok((code == 0, Some(code))));
+        }
+    }
+
     /// `%c` is a `:` and `%%` a `%` in a `BROWSER` word; the link's own `%`
     /// codes are never expanded; an unknown code stays as it is.
     #[test]
@@ -381,7 +485,7 @@ mod tests {
     /// (a zombie keeps one, in state Z, until the viewer exits).
     #[test]
     fn launcher_is_waited_for() {
-        let id = super::spawn_waited(&mut std::process::Command::new("true")).expect("true runs");
+        let id = super::spawn_waited(&mut std::process::Command::new("true"), |_| ()).expect("true runs");
         let stat = format!("/proc/{id}/stat");
         let start = std::time::Instant::now();
         while let Ok(text) = std::fs::read_to_string(&stat) {
