@@ -29784,8 +29784,8 @@ impl ApplicationHandler for App {
                 };
                 if let Some(parcel) = self.world.parcel.as_mut() {
                     let pc = Arc::make_mut(parcel);
+                    pc.media.mime = crate::demo::media_type(&url).into();
                     pc.media_url = url;
-                    pc.media.mime = "text/html".into();
                     pc.media.media_id = crate::demo::parcel_media_texture();
                     pc.media.auto_scale = true;
                 }
