@@ -216,16 +216,16 @@ impl BuildTool {
             if tf.material_id.is_nil() {
                 continue;
             }
-            let current = match scene {
-                Some(scene) if self.material_loading(scene, world, idx, face, tf) => {
-                    self.say_material_left();
-                    None
-                }
-                Some(scene) => self.stored_legacy(scene, world, idx, face, tf),
-                None => {
-                    let sent = self.ui.legacy_pending.get(&(id, face));
-                    sent.filter(|(old, _)| *old == tf.material_id).and_then(|(_, m)| m.clone())
-                }
+            if scene.is_some_and(|scene| self.material_unsure(scene, world, idx, face, tf)) {
+                self.say_material_left();
+                continue;
+            }
+            // (one sent for a material the face had before is not the face's
+            // own, also when the region does not know the one it has now)
+            let sent = self.ui.legacy_pending.get(&(id, face)).filter(|(old, _)| *old == tf.material_id);
+            let current = match sent {
+                Some((_, m)) => m.clone(),
+                None => scene.and_then(|s| s.legacy_mats.peek(&tf.material_id)).map(|m| (*m).clone()),
             };
             let Some(mut m) = current else { continue };
             let st = [tf.scale_s, tf.scale_t];

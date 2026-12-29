@@ -2945,6 +2945,46 @@ mod tests {
         });
     }
 
+    /// A resize does not send a material the face had before: one sent from
+    /// here is only a guess at what the face has once its id has changed.
+    #[test]
+    fn a_resize_does_not_bring_back_a_material_sent_before() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for unknown in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+                let tag = material_requests(tool)[0];
+                tool.on_cap_reply(world, tag, Ok(aurora_llsd::Llsd::Undef));
+                material_changed(world, prims[0], ELSEWHERE);
+                if unknown {
+                    env.scene.legacy_mats.unknown_to_the_region(ELSEWHERE);
+                }
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                assert_eq!(materials_sent(tool), [], "unknown: {unknown}");
+                if unknown {
+                    assert!(tool.status.is_empty(), "nothing is loading");
+                } else {
+                    assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+                }
+                let own = LegacyMaterial {
+                    specular_exp: 33,
+                    ..repeated(7.0)
+                };
+                env.scene.legacy_mats.insert(ELSEWHERE, own.clone());
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let resized = LegacyMaterial {
+                    normal_st: [te.scale_s, te.scale_t, 0.0, 0.0],
+                    specular_st: [te.scale_s, te.scale_t, own.specular_st[2], own.specular_st[3]],
+                    ..own
+                };
+                assert_eq!(materials_sent(tool), [Some(resized)], "unknown: {unknown}");
+            });
+        }
+    }
+
     /// The user's own edit does not block the next one: the material the
     /// region gives the face for it counts as known before it is loaded.
     #[test]

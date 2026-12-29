@@ -1314,6 +1314,23 @@ mod tests {
         assert_eq!(listed(&world), once);
     }
 
+    /// A region without CreateTaskInventoryItem still gives materials.
+    #[test]
+    fn each_demo_capability_is_given_on_its_own() {
+        for contents in [false, true] {
+            for materials in [false, true] {
+                let caps = super::super::demo_sim::caps_with(contents, materials);
+                let given = |name: &str| caps.iter().any(|(cap, _)| cap == name);
+                assert_eq!(
+                    given(crate::build::contents::CREATE_TASK_ITEM_CAP),
+                    contents,
+                    "materials: {materials}"
+                );
+                assert_eq!(given("RenderMaterials"), materials, "contents: {contents}");
+            }
+        }
+    }
+
     #[test]
     fn bp_alpha_needs_the_texture_tab() {
         assert!(super::is_bp_alpha_tab("texture:bp-alpha"));

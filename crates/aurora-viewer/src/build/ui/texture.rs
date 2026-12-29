@@ -294,14 +294,7 @@ impl BuildTool {
         self.stored_legacy(env.scene, world, idx, face, te)
     }
 
-    pub(in crate::build) fn stored_legacy(
-        &mut self,
-        scene: &Scene,
-        world: &World,
-        idx: usize,
-        face: u8,
-        te: &TextureFace,
-    ) -> Option<LegacyMaterial> {
+    pub(super) fn stored_legacy(&mut self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
         let id = world.objects.get(idx)?.full_id;
         if let Some((old, m)) = self.ui.legacy_pending.get(&(id, face))
             && *old == te.material_id

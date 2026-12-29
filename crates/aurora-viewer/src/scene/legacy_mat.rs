@@ -178,11 +178,26 @@ pub fn unzip_llsd(data: &[u8]) -> Option<Llsd> {
     aurora_llsd::from_binary(body).ok().map(|(v, _)| v)
 }
 
-/// Parse a `RenderMaterials` answer into (id, material) pairs.
+/// The (id, material) pairs of a `RenderMaterials` answer. One that cannot be
+/// read is an error, not an empty list: it does not say that the region does
+/// not know the materials it was asked for (LLMaterialMgr::onGetResponse leaves
+/// them pending too). A list the region put nothing in counts as empty, also
+/// when it is undefined, as an LLSD list is before its first entry.
+fn read_answer(xml: &[u8]) -> Result<Vec<(Uuid, LegacyMaterial)>, String> {
+    let resp = aurora_llsd::from_xml(xml).map_err(|e| e.to_string())?;
+    match unzip_llsd(resp.get("Zipped").as_binary()) {
+        Some(list) if list.is_array() || list.is_undef() => Ok(materials_of(&list)),
+        Some(_) => Err("the answer is not a list of materials".into()),
+        None => Err("the answer cannot be unzipped".into()),
+    }
+}
+
+#[cfg(test)]
 pub fn parse_response(resp: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
-    let Some(list) = unzip_llsd(resp.get("Zipped").as_binary()) else {
-        return Vec::new();
-    };
+    read_answer(&aurora_llsd::to_xml(resp)).unwrap_or_default()
+}
+
+fn materials_of(list: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
     list.as_array()
         .iter()
         .filter_map(|e| {
@@ -555,8 +570,7 @@ async fn fetch(http: &reqwest::Client, req: &Request) -> Result<Vec<(Uuid, Legac
     let bytes = aurora_net::http_body::read(resp, aurora_net::http_body::CAPABILITY_REPLY)
         .await
         .map_err(|e| e.to_string())?;
-    let llsd = aurora_llsd::from_xml(&bytes).map_err(|e| e.to_string())?;
-    Ok(parse_response(&llsd))
+    read_answer(&bytes)
 }
 
 #[cfg(test)]
@@ -614,6 +628,54 @@ mod tests {
         let body = request_body(&[id]);
         let ids = unzip_llsd(body.get("Zipped").as_binary()).expect("unzip");
         assert_eq!(ids.as_array()[0].as_binary(), id.as_bytes());
+    }
+
+    /// Only an answer that was read says that the region does not know a
+    /// material; one that cannot be read is asked for again, like a request
+    /// that failed.
+    #[test]
+    fn an_answer_that_cannot_be_read_does_not_make_a_material_unknown() {
+        let id = Uuid::from_u128(0x1234);
+        let answer = |zipped: Option<Llsd>| {
+            let mut resp = Llsd::new_map();
+            if let Some(zipped) = zipped {
+                resp.insert("Zipped", zipped);
+            }
+            aurora_llsd::to_xml(&resp)
+        };
+        let zip = |v: &Llsd| Some(Llsd::Binary(zip_llsd(v)));
+        let empty = Llsd::new_array();
+        let mut cut = zip_llsd(&request_body(&[id]));
+        cut.truncate(cut.len() / 2);
+        // what an OpenSim region answers when it has none of them
+        let none = [91, 0, 0, 0, 0, 93];
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&none).unwrap();
+        let cases = [
+            ("no list at all", answer(None), false),
+            ("not binary", answer(Some(Llsd::String("none".into()))), false),
+            ("nothing zipped", answer(Some(Llsd::Binary(Vec::new()))), false),
+            ("not zipped", answer(Some(Llsd::Binary(vec![1, 2, 3]))), false),
+            ("cut off", answer(Some(Llsd::Binary(cut))), false),
+            ("not a list", answer(zip(&Llsd::new_map())), false),
+            ("an empty list", answer(zip(&empty)), true),
+            ("an empty list of OpenSim", answer(Some(Llsd::Binary(enc.finish().unwrap()))), true),
+            ("a list nothing was put in", answer(zip(&Llsd::Undef)), true),
+        ];
+        for (case, xml, unknown) in cases {
+            let mut mats = LegacyMaterials::default();
+            mats.get(&id, Some(region("a")));
+            let t0 = Instant::now();
+            let all = mats.plan(t0);
+            mats.receive((all[0].clone(), Ok(Vec::new())), t0);
+            let t1 = t0 + Duration::from_secs(1);
+            let batch = mats.plan(t1);
+            assert_eq!(batch[0].ids, Some(vec![id]), "{case}");
+            assert!(!mats.receive((batch[0].clone(), read_answer(&xml)), t1), "{case}");
+            assert_eq!(mats.is_unknown(&id), unknown, "{case}");
+            let retry = if unknown { UNKNOWN_RETRY } else { FAILED_RETRY };
+            assert_eq!(mats.next_expiry, Some(t1 + retry), "{case}");
+        }
     }
 
     #[test]

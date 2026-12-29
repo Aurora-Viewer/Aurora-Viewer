@@ -258,10 +258,28 @@ impl BuildTool {
         }
     }
 
+    /// Whether the material of a face of a specular colour picker is loading.
+    fn session_loading(&self, world: &World, session: &Session) -> bool {
+        session.target == ColorTarget::Specular
+            && session.saved.iter().any(|saved| {
+                let idx = world
+                    .objects
+                    .index_of_uuid(&saved.object)
+                    .filter(|idx| self.can_modify(world, *idx));
+                let te = idx.and_then(|idx| world.objects.get(idx)?.te.as_ref()?.faces.get(saved.face as usize));
+                te.is_some_and(|te| self.color_material(saved.object, saved.face, te.material_id).is_none())
+            })
+    }
+
     /// A dialog owns its original objects/faces, never a later selection.
     /// Only the RGB property is changed/restored: alpha, transforms and other
     /// edits made while the dialog was open keep their current values.
     fn set_session_color(&mut self, world: &mut World, session: &Session, rgb: Option<Rgb>) -> bool {
+        // a colour goes on all the faces or on none; Cancel puts back what it can
+        if rgb.is_some() && self.session_loading(world, session) {
+            self.say_material_loading();
+            return false;
+        }
         let linear = rgb.map(|rgb| rgb.map(srgb_to_linear));
         let bytes = rgb.map(|rgb| rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
         let mut textures = HashSet::new();
@@ -344,11 +362,7 @@ impl BuildTool {
                         continue;
                     };
                     let Some(current) = self.color_material(saved.object, saved.face, te.material_id) else {
-                        if rgb.is_none() {
-                            self.say_material_left();
-                        } else {
-                            self.say_material_loading();
-                        }
+                        self.say_material_left();
                         continue;
                     };
                     let current = current.or_else(|| original.clone());
@@ -889,6 +903,85 @@ mod tests {
         let material = LegacyMaterial::from_llsd(sent.last().unwrap().1.get("FullMaterialsPerFace").as_array()[0].get("Material"));
         assert_eq!(material.specular_exp, 7);
         assert_eq!(material.specular_color[..3], [0, 255, 0]);
+    }
+
+    /// One face whose material is loading holds back the colour of all of
+    /// them, Preview and OK alike, wherever it is in the list. Cancel still
+    /// restores the others.
+    #[test]
+    fn a_specular_colour_of_several_faces_waits_for_all_of_them() {
+        for waiting in [0, 1] {
+            let (mut world, mut tool, prims) = fixture(ColorTarget::Specular);
+            let settings = BuildSettings::default();
+            let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+            let material = |color: [u8; 3]| LegacyMaterial {
+                specular_map: Uuid::from_u128(861),
+                specular_color: [color[0], color[1], color[2], 255],
+                ..Default::default()
+            };
+            let ids = [Uuid::from_u128(750), Uuid::from_u128(751)];
+            assert_eq!(prims.len(), 2);
+            for (n, &idx) in prims.iter().enumerate() {
+                let te = world.objects.get_mut(idx).unwrap().te.as_mut().unwrap();
+                Arc::make_mut(te).faces[0].material_id = ids[n];
+                tool.ui.color_edit.as_mut().unwrap().saved[n].original = Original::Specular(Some(material([1, 2, 3])));
+                if n != waiting {
+                    scene.legacy_mats.insert(ids[n], material([40, 50, 60]));
+                }
+            }
+            let frame = |tool: &mut BuildTool, world: &mut World, scene: &crate::scene::Scene| {
+                tool.update(world, &settings, Some(scene), (0.0, 0.0), false, crate::build::Mods::default());
+            };
+            let sent = |tool: &mut BuildTool| {
+                tool.out
+                    .drain(..)
+                    .filter_map(|command| match command {
+                        NetCommand::Build(BuildCmd::Cap { cap, body, .. }) if cap == "RenderMaterials" => {
+                            crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary())
+                        }
+                        _ => None,
+                    })
+                    .flat_map(|body| body.get("FullMaterialsPerFace").as_array().to_vec())
+                    .map(|face| LegacyMaterial::from_llsd(face.get("Material")).specular_color[..3].to_vec())
+                    .collect::<Vec<_>>()
+            };
+            let session = |tool: &BuildTool, applied: bool| {
+                let session = tool.ui.color_edit.as_ref().unwrap();
+                let saved = session.saved.iter().map(|saved| Saved {
+                    object: saved.object,
+                    face: saved.face,
+                    original: Original::Specular(Some(material([1, 2, 3]))),
+                });
+                Session {
+                    target: session.target,
+                    saved: saved.collect(),
+                    selection: session.selection.clone(),
+                    faces: session.faces.clone(),
+                    applied,
+                }
+            };
+            frame(&mut tool, &mut world, &scene);
+            for event in [Event::Preview([1.0, 0.0, 0.0]), Event::Accept([1.0, 0.0, 0.0])] {
+                let open = session(&tool, false);
+                tool.status.clear();
+                tool.color_event(&mut world, event);
+                tool.commit_color_edit();
+                assert!(sent(&mut tool).is_empty(), "waiting: {waiting}, {event:?}");
+                assert!(tool.ui.legacy_pending.is_empty(), "waiting: {waiting}, {event:?}");
+                assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-wait"));
+                tool.ui.color_edit = Some(open);
+            }
+            let open = session(&tool, false);
+            tool.ui.color_edit = Some(session(&tool, true));
+            tool.color_event(&mut world, Event::Cancel);
+            assert_eq!(sent(&mut tool), [[1, 2, 3]], "waiting: {waiting}");
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+            tool.ui.color_edit = Some(open);
+            scene.legacy_mats.insert(ids[waiting], material([40, 50, 60]));
+            frame(&mut tool, &mut world, &scene);
+            tool.color_event(&mut world, Event::Accept([1.0, 0.0, 0.0]));
+            assert_eq!(sent(&mut tool), [[255, 0, 0], [255, 0, 0]], "waiting: {waiting}");
+        }
     }
 
     /// OK after the colour was stored sends nothing, so it must not leave a

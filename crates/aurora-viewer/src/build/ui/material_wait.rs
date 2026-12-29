@@ -55,13 +55,15 @@ impl BuildTool {
     /// The face's own material is not known yet: it is neither loaded nor
     /// sent from here. One the region does not know, or cannot give, does not
     /// count: there is nothing to wait for.
-    pub(in crate::build) fn material_loading(&self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> bool {
+    pub(super) fn material_loading(&self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> bool {
         self.material_unknown(scene, world, idx, face, te, false)
     }
 
-    /// The same for the change of the alpha mode that follows a new picture:
-    /// it can wait for the region's answer, so a guess is not enough.
-    pub(super) fn material_unsure(&self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> bool {
+    /// The same for a change that comes with another one: the alpha mode that
+    /// follows a new picture, the repeats that follow a resize. The first can
+    /// wait for the region's answer and the second can be left out, so a guess
+    /// is not enough.
+    pub(in crate::build) fn material_unsure(&self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> bool {
         self.material_unknown(scene, world, idx, face, te, true)
     }
 
