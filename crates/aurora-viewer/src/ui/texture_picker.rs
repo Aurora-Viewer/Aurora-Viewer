@@ -498,6 +498,12 @@ impl TexturePicker {
         Some(value)
     }
 
+    /// Close without a choice, its pipette included: what it changed is gone.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.stop_pipette(ctx);
+    }
+
     /// Escape is the picker's own: open, with no eyedropper in hand, which
     /// takes it itself. (So does a question over it, once it shows: the
     /// caller looks for a dialog on top.)
@@ -2612,6 +2618,9 @@ pub(crate) mod tests {
         ctx: egui::Context,
         time: f64,
         labels: HashMap<String, egui::Pos2>,
+        /// The first text of each name: a tab before the folder it shows,
+        /// which has the same name in Russian.
+        firsts: HashMap<String, egui::Pos2>,
         copied: Vec<String>,
     }
 
@@ -2623,6 +2632,7 @@ pub(crate) mod tests {
                 ctx,
                 time: 0.0,
                 labels: HashMap::new(),
+                firsts: HashMap::new(),
                 copied: Vec::new(),
             }
         }
@@ -2645,12 +2655,14 @@ pub(crate) mod tests {
             }
             output.textures_delta.clear();
             self.labels.clear();
+            self.firsts.clear();
             let mut nested = Vec::new();
             for shape in output.shapes {
                 match shape.shape {
                     egui::Shape::Text(text) => {
-                        self.labels
-                            .insert(text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        let (name, at) = (text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        self.firsts.entry(name.clone()).or_insert(at);
+                        self.labels.insert(name, at);
                     }
                     egui::Shape::Vec(shapes) => nested.extend(shapes),
                     _ => {}
@@ -2727,6 +2739,11 @@ pub(crate) mod tests {
                 .get(label)
                 .unwrap_or_else(|| panic!("missing picker label {label:?}: {:?}", self.labels.keys()));
             self.click_at(pos, draw);
+        }
+
+        /// Clicks the tab `label`.
+        pub(crate) fn click_tab(&mut self, label: &str, draw: impl FnMut(&egui::Context, &Palette)) {
+            self.click_at(self.firsts[label], draw);
         }
 
         pub(crate) fn click_at(&mut self, pos: egui::Pos2, mut draw: impl FnMut(&egui::Context, &Palette)) {
@@ -2964,6 +2981,21 @@ pub(crate) mod tests {
         time: f64,
         events: Vec<egui::Event>,
     ) -> HashMap<String, egui::Pos2> {
+        let mut labels = HashMap::new();
+        for (text, pos) in texts(ctx, picker, world, time, events) {
+            labels.entry(text).or_insert(pos);
+        }
+        labels
+    }
+
+    /// A frame's texts and their centres, in the order they are painted.
+    fn texts(
+        ctx: &egui::Context,
+        picker: &mut TexturePicker,
+        world: &mut World,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
@@ -2976,15 +3008,14 @@ pub(crate) mod tests {
             },
         );
         output.textures_delta.clear();
-        let mut labels = HashMap::new();
-        for shape in output.shapes {
-            if let egui::Shape::Text(text) = shape.shape {
-                labels
-                    .entry(text.galley.text().to_owned())
-                    .or_insert(text.pos + text.galley.size() * 0.5);
-            }
-        }
-        labels
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn click(ctx: &egui::Context, picker: &mut TexturePicker, world: &mut World, time: f64, pos: egui::Pos2) {
@@ -3200,7 +3231,14 @@ pub(crate) mod tests {
             for n in 0..5 {
                 labels = frame(&ctx, &mut picker, &mut world, n as f64 / 60.0, vec![]);
             }
-            assert!(labels[folder].y < labels[first].y);
+            // the lower one: the tab has the folder's name in some languages
+            let folder_at = texts(&ctx, &mut picker, &mut world, 0.5, vec![])
+                .into_iter()
+                .filter(|(text, _)| text == folder)
+                .map(|(_, pos)| pos)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("the folder's row");
+            assert!(folder_at.y < labels[first].y);
             assert!(labels[first].y < labels[second].y);
             assert!(!labels.contains_key(inventory));
             assert!(!labels.contains_key(excluded));
@@ -3209,7 +3247,7 @@ pub(crate) mod tests {
             assert_eq!(picker.selected_item, None);
             assert_eq!(picker.take_preview(), Some(Uuid::from_u128(asset)));
             assert!(picker.open);
-            click(&ctx, &mut picker, &mut world, 2.0, labels[folder]);
+            click(&ctx, &mut picker, &mut world, 2.0, folder_at);
             labels = frame(&ctx, &mut picker, &mut world, 2.1, vec![]);
             assert!(!labels.contains_key(second));
             assert!(!labels.contains_key(inventory));
@@ -3224,8 +3262,12 @@ pub(crate) mod tests {
             labels = frame(&ctx, &mut picker, &mut world, 5.0, vec![]);
             assert!(!labels.contains_key(inventory));
             picker.allow_local = false;
-            labels = frame(&ctx, &mut picker, &mut world, 6.0, vec![]);
-            assert!(!labels.contains_key(folder));
+            // only the tab may still say the folder's name
+            let left = texts(&ctx, &mut picker, &mut world, 6.0, vec![]);
+            assert_eq!(
+                left.iter().filter(|(text, _)| text == folder).count(),
+                usize::from(folder == aurora_i18n::tr!("picker-local-tab"))
+            );
         }
     }
 

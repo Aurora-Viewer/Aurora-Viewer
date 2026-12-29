@@ -903,7 +903,8 @@ fn whole_job_opens_every_level_saves_back_and_deletes_the_copies() {
     let before = h.chest_items();
     let outer_before = named(&before, aurora_i18n::tr!("content-perms-demo-outer"))[0].clone();
     let report = h.run(shared());
-    assert!(report.contains(" 6 "), "{report}");
+    let six = aurora_i18n::tr!("content-perms-nested-finished", count = 18, objects = 6, skipped = 2);
+    assert!(report.starts_with(&six), "{report}");
     let items = h.chest_items();
     // one Outer box, a new item: the original was removed after the save
     let outer = named(&items, aurora_i18n::tr!("content-perms-demo-outer"));

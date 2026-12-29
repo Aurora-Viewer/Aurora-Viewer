@@ -478,6 +478,11 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// The GPU times the frames applied brought since the last call
+    /// returned: two may be applied in one call (a photo's), and none is
+    /// lost nor given twice.
+    gpu_new: crate::gpu_times::GpuSums,
+    gpu_outside: Option<crate::gpu_outside::GpuOutside>,
     /// Frame results come back since the start.
     returned: u64,
     /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
@@ -1200,6 +1205,8 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            gpu_new: Default::default(),
+            gpu_outside: None,
             returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
@@ -2046,6 +2053,10 @@ impl Renderer {
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        self.gpu_new.merge(&r.stats.gpu_new);
+        if let Some(outside) = &r.stats.gpu_outside {
+            self.gpu_outside.get_or_insert_default().merge(outside);
+        }
         self.returned += 1;
         if r.stats.probe_slots != 0 {
             self.probe_slots_seen = r.stats.probe_slots;
@@ -2374,6 +2385,14 @@ impl Renderer {
             .lists
             .blend_coverage
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+        if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
+            let (slots, _) = self.records.gpu_slots();
+            spent.lists.blend_color_only.extend(
+                rigged.iter().map(|cmd| {
+                    (cmd.record as usize) < slots && self.records.get(cmd.record).is_some_and(|record| record.blend_color_only())
+                }),
+            );
+        }
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let mut film_begins = false;
@@ -2644,6 +2663,8 @@ impl Renderer {
                 ..Default::default()
             };
         }
+        stats.gpu_new = std::mem::take(&mut self.gpu_new);
+        stats.gpu_outside = self.gpu_outside.take();
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;

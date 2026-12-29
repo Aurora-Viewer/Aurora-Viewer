@@ -2,7 +2,7 @@
 
 All the `AURORA_*` environment variables of the viewer: demo mode,
 screenshots, test scenarios, forced settings and profiling. The command-line
-arguments are in the [README](../README.md#command-line).
+arguments are in [Command line](COMMAND_LINE.md).
 
 **Demo mode** simulates a server locally (a plaza, avatars, objects, chat,
 notifications…): no connection, no account. It has its own settings and its
@@ -781,7 +781,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
@@ -1192,6 +1192,15 @@ demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
 `AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
 eight softboxes cost: their beams, 90° and not 40°, light more of the view.
 `softboxes` is those.)
+`bokeh` is a cloud of bokeh lights 6 m behind our avatar, as the type makes one of
+a new light; `bokeh-warm` a warm one, whose points go from red to gold,
+`bokeh-colors` of every colour, `bokeh-plain` all of its own amber, `bokeh-most`
+eight clouds of 150 points, the most there can be. With
+`AURORA_DEMO_DOF=1.2:3.3:90:bokeh=60` they are discs, of the points' own colour
+in front of a bright sky too, hidden behind the avatar; without it, small dots,
+and their page (`:panel`) says why. They are in the water and in a mirror, and light
+neither the ground nor the avatar. Best seen in the Avatar Studio's photo mode
+(`AURORA_DEMO_AVATAR_STUDIO=1`, captured at frame 960).
 `new` is a light as "Add light" gives it: just in front of the camera, 10 m from
 the subject at most, and with a reach that gets there (the log gives both).
 `new-3:panel`, `new-9:panel` and `new-40:panel` put the camera that far (in metres)
@@ -1658,7 +1667,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
-| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Command Search, shows its menus, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2528,17 +2537,22 @@ when unfocused") is ignored during a screenshot.
   opens the existing teleport confirmation even with "Ask before teleporting" (`confirm_teleports`) off.
   For before/after profiling with `AURORA_PROFILE=1`, use `off` (disabled),
   `closed` (enabled with the palette closed), or a broad query such as `e`
-  (open with results). These modes do not save the preference. Command Search
+  (open with results). These modes do not save the preference. Quick Find
   is enabled by default, including when loading older settings without this
   field. An explicitly saved disabled choice is preserved.
-  The toolbar command `command_search` (Customize interface, "Command
-  Search") opens the palette without a keyboard; a click on it while the
+  The toolbar command `command_search` (Customize interface, "Quick
+  Find") opens the palette without a keyboard; a click on it while the
   palette is open only closes it, and so does a key given to that button.
-  "Enable Command Search" turns the shortcut off, not the button. The palette does not open while the
+  Preferences' search finds its settings and its shortcut by its former name
+  too: with `--language en`,
+  `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four rows, all
+  called Quick Find. In French the former name is "recherche de commandes", in
+  Japanese "コマンド検索".
+  "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
-  "Override Command Search's opacity"), while the other menus keep theirs.
+  "Override Quick Find's opacity"), while the other menus keep theirs.
   It opens as its field alone; the toggle at the field's right end shows the
   menus under it, and is remembered (`command_search_menus`). For this run
   only, `AURORA_DEMO_COMMAND_SEARCH=,menus` shows them. With
@@ -5110,6 +5124,13 @@ To check with these scenarios:
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
+A grid whose login has an empty appearance service (OpenSim with ViewerAsset
+on another host) fetches those bakes from the simulator over UDP. There is
+no offline demo: it needs a live region. On that grid our avatar and the
+others finish loading, and the log has no `texture … fetch failed` line for
+a bake. A grid that publishes an appearance capability, and Second Life,
+still fetch bakes over HTTP.
+
 ### Details
 
 `AURORA_DEMO_BLENDER_LIVE=1` opens the local bridge and places a purple shell
@@ -7129,8 +7150,12 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass` or `lamps` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass`, `lamps` or `colours` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
+| `AURORA_DEMO_NEON_MIRROR=1\|tilted` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections); `tilted`: turned and leant a few degrees |
+| `AURORA_DEMO_NEON_STAND=<x>,<y>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar starts, metres east and north of the room's middle, at least 0.5 m from its walls; anything else: the room's own start |
+| `AURORA_DEMO_NEON_PROBE=0` | With `AURORA_DEMO_NEON_ROOM`: the room without its reflection probe |
+| `AURORA_DEMO_NEON_LIFT=<metres>` | With `AURORA_DEMO_NEON_ROOM`: the room that much higher, 0 to 4000 (a skybox) |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -9298,6 +9323,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
+| `AURORA_CHAT_PLAIN_TEXT=0\|1` | Preferences › Chat › "Plain text messages" of the Lines (Legacy) style for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
@@ -10405,12 +10431,14 @@ Viewer's upload window.
   hover the synthetic texture or an object with a saved picture after frame 600.
   Capture after frame 700. Both layouts must show the image without selecting
   or opening the item. Preferences > Inventory > Show thumbnails on hover is off
-  by default, like the text tooltips: turn it on (the text tooltips may stay
-  off, the picture then shows alone); disabling it retains the text tooltip and
-  stops picture requests.
+  by default, like the text tooltips: these scenarios show the pictures for
+  that launch only, without changing the setting (the text tooltips follow
+  their own switch; the unit tests cover the pictures switch turned off).
   Objects without a saved thumbnail retain their text tooltip. The viewer does
   not rez objects or inspect their contained assets to manufacture a preview.
-  On the grid, also check a snapshot, a linked texture, an object/folder with a
+  On the grid, first turn on Preferences > Inventory > Show thumbnails on hover
+  (the scenarios' override is for the offline demo only), then also check a
+  snapshot, a linked texture, an object/folder with a
   thumbnail, an outfit with exactly one direct texture, and RLVa `viewtexture`.
   Hover images use a separate 32-entry cache, limited to 256-pixel RGBA copies
   (8 MiB), with least-recently-used eviction and 30-second idle expiry. Texture
@@ -11034,7 +11062,9 @@ Viewer's upload window.
   private), "username (display name)" on private tabs, moderators' names
   bold and their text in italics, our own lines signed "(You)" (not the
   emote nor the transcript), the system line in brackets, transcript lines
-  at 0.4 and the window opening by itself on the offline messages. Without
+  at 0.4, the window opening by itself on the offline messages and, in
+  the Lines (Legacy) style, the plain text messages (on by default too;
+  `AURORA_CHAT_PLAIN_TEXT=0` shows the header strips). Without
   `on`, today's look: open the window from the chat bar and compare. Add
   `group` (`legacy:on:group`) or `nova` to open Aurora Builders' or Nova's
   conversation at frame 780.
@@ -12697,7 +12727,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   or no card); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
   "Keep the safe graphics" drops them); `asked` is the same card after a
-  start with `--safe` (README, *Command line*), which says so; `older` is
+  start with `--safe` ([Command line](COMMAND_LINE.md)), which says so; `older` is
   the same card when the safe graphics forced (`--safe`, a second GPU loss)
   could not keep the current settings aside over older ones, which stay:
   it says Restore gives back those older settings, at the next starts too
@@ -12971,6 +13001,25 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conversation and the mention and keyword alerts drop it too. A
   conversation's top bar and the name tags keep it. With Avatars › Names
   showing no username, the switch changes nothing.
+- **`AURORA_CHAT_PLAIN_TEXT=0|1`**: Preferences › Chat › Conversations ›
+  "Plain text messages" (Firestorm's PlainTextChatHistory, on for a new install)
+  for the run, in any build (nothing saved). It changes the Lines (Legacy)
+  style only, in the nearby chat and every conversation (#6086). `1`, the
+  default: each message is one line of text, "[12:34] Name: text" (the
+  name in the senders' colour, a link to the profile or an object's
+  inspector, underlined under the pointer), an emote "[12:34] Name waves",
+  a system line "[12:34] text"; a long message wraps under its time, with
+  no header strip, picture nor gap between senders. With Preferences ›
+  Chat › "Show time" off, the lines start with the name. `0`: the header
+  strips (picture, name, time) over the messages, as before. A drag
+  from a message's first letter copies its text alone, one from its time or
+  its name the whole "[12:34] Name: text", as Ctrl+A then Ctrl+C does for
+  every line, either way. To compare:
+  `AURORA_DEMO_OBJECT_CHAT=legacy` (the nearby chat, residents, objects and
+  notices), `legacy:im` (the friend's conversation), and
+  `AURORA_DEMO_CONV_OPTIONS=legacy:nova` or `legacy:on:group` (greyed
+  history lines, our emote, a moderator, "(You)" and brackets with `on`),
+  each with `AURORA_CHAT_PLAIN_TEXT=0` and `1`.
 - **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the
@@ -13958,7 +14007,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_CAPTURE_FRAMES=780` so that the screenshot is in. Nothing ever
   leaves the demo; a real report is only made on the grid.
 - **`AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]`**: a
-  profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Favorites,
+  profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Picks,
   3 Classifieds, 4 Real life / First life, 5 Notes). The window is the
   Aurora one unless Preferences › Aurora › Profiles is on the classic
   window. `:edit` opens our own profile in edit mode; `:classic` selects the
@@ -13966,7 +14015,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `friend:classic:3` for Classifieds). `self:classic:2:new-pick` clicks
   **New…** on our classic Picks tab, beside our two picks: the new pick's
   form shows, selected at the end of the list (#4685).
-  Click a picture to check its read-only enlarged preview. `:compact` gives the
+  Click a picture of another resident, or our own pick in the Aurora style
+  outside edit mode, to check its read-only enlarged preview; on our own
+  classic Picks tab (`self:classic:2`) the click opens the image picker,
+  which closes when another pick is selected (#7048). `:compact` gives the
   window the width of the compact layout (380 px). `:narrow` gives it the
   narrowest width that keeps the full header, just above the compact layout
   (660 px; 500 px, the classic window's least width, with `:classic`, which
@@ -16378,16 +16430,17 @@ What the inventory must show with these scenarios:
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini` or `links` | Media on a prim; `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page |
+| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini` or `links` | Media on a prim (a page, or a film by its address); `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page |
 | `AURORA_DEMO_PARCEL_MEDIA=<url>` or `1` | Parcel media |
 | `AURORA_DEMO_MEDIA_CLICK="x,y[,x2,y2][,edit\|paste]"` | Clicks on the media |
 | `AURORA_DEMO_MEDIA_CLICK_FRAME=<n>` | Starting frame of these clicks |
 | `AURORA_DEMO_MEDIA_PACK=consent`, `declined`, `downloading`, `installing` or `failed` | The download's consent card, or a fixed state of the media plugins download |
+| `AURORA_BROWSER_PLAYER=1` | macOS and Linux: video and sound play in the built-in browser, as on Windows, instead of LibVLC or GStreamer |
 | `AURORA_MEDIA_PACK_FEED=http://127.0.0.1:<port>/` | Media plugins pack taken from a local test server |
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
-| `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
+| `AURORA_DEMO_SOUND=1`, `ui`, `hud`, `wolf` or `parcel-open\|parcel-local\|parcel-source` | World/HUD/worn chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
@@ -16754,9 +16807,15 @@ What the inventory must show with these scenarios:
   what the other residents' plates show.
 - **`AURORA_DEMO_MEDIA=mini`**: the same screen as `1`, with Mini controls.
   The bar keeps back, forward, home, reload, volume and close, and shows
-  no address. A video or a sound file hides the address only once the
-  time plugin is the one playing it, so that case is the grid check:
-  this page is HTML and keeps its address.
+  no address. A video or a sound file hides the address only once it
+  plays as one (see the next point); this page is HTML and keeps its
+  address.
+- **`AURORA_DEMO_MEDIA=<https URL of a film>`** (and
+  `AURORA_DEMO_PARCEL_MEDIA`): the demo asks no server what an address leads
+  to, so an address that ends like a video or a sound (`.mp4`, `.webm`,
+  `.m3u8`, `.mp3`, `.ogg`...) is played as one, with pause and play, and any
+  other is a web page. The film comes from the network. On Windows, one
+  served by this PC does not play: the browser refuses it.
 - **`AURORA_DEMO_MEDIA_CLICK`**: focus click at frame 700 by default,
   second click 60 frames after, optional click on the field 120 frames
   after, then "aurora" is typed. With `edit`, Ctrl+A, Ctrl+X and Ctrl+V
@@ -16781,9 +16840,10 @@ What the inventory must show with these scenarios:
   the reproduction of #3518 (a `secondlife://` link of a media-on-a-prim
   page did nothing).
 - **Media plugins.** The media scenarios need Aurora's media plugins pack
-  (SLPlugin, CEF, LibVLC; on Linux GStreamer instead of LibVLC, from the
-  system). A viewer that finds no plugins asks first (the card "Download
-  web and media support?", answered once per settings file, the demo's
+  (SLPlugin and CEF; for video, LibVLC on macOS and the system's GStreamer on
+  Linux: on Windows the browser plays it, `aurora-media`'s `player.rs`). A
+  viewer that finds no plugins asks first (the card "Download web and media
+  support?", answered once per settings file, the demo's
   included; a PC that already has a pack is not asked), then downloads it
   once from the Aurora release `media-plugins-<n>` into
   `%LOCALAPPDATA%\Aurora\AuroraViewer\data\media-plugins\<n>`; every later
@@ -16933,7 +16993,7 @@ What the inventory must show with these scenarios:
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
   stream playing", the history kept. No sound is played.
-- **`AURORA_DEMO_SOUND=1|ui|hud|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
+- **`AURORA_DEMO_SOUND=1|ui|hud|wolf|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
   sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief
   tick per sound). Without it the media play muted too: the viewer sends
@@ -16943,6 +17003,12 @@ What the inventory must show with these scenarios:
   objects. Move the camera away or turn it: the chime stays centered at the
   same volume. Effects volume and mute still control it; hiding the HUDs
   does not stop their sounds.
+  With `wolf`, the chime loops on the violet hat of Violet Wolf (the grey
+  avatar a few metres ahead, tagged "Orion Example"), sent by an
+  AttachedSound packet alone (its owner only in the packet, like a worn
+  music player): right-click the wolf, **Block worn sounds**, and the chime
+  stops and stays silent; untick it and the chime comes back (issue #6689).
+  Untick it before closing: blocks are saved like any other.
   The `parcel-*` scenarios place a looping cube just west of the x=128 m
   boundary and our avatar on the northeastern parcel (x=132, y=132).
   `parcel-open`: the neighbour's chime is audible. `parcel-local`: our
@@ -19267,6 +19333,33 @@ What the inventory must show with these scenarios:
   of the two faces does not run into each other in blocks along the edge
   (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
   from the traced pixels of the same facing as well as the same depth).
+- **`AURORA_DEMO_NEON_MIRROR=1`** (with `AURORA_DEMO_NEON_ROOM`): a flat
+  metal panel 2.4 m a side on the room's south wall, metallic 1 and
+  roughness 0 (`tilted`: a few degrees off the wall, so that the G-buffer
+  rounds its normal). Best seen with
+  `AURORA_DEMO_NEON_ROOM=colours` (walled up and without its neons, a red
+  globe lamp and a blue one before the east wall),
+  `AURORA_DEMO_NEON_LOOK=335`, `AURORA_DEMO_SKY=midday`,
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_GI=1
+  AURORA_RT_REFLECTIONS=1 AURORA_AO=gtao:2` and the shadows and the
+  reflections on. In the mirror: the room's own colours, as light as they
+  are around it; the dark strip at its top black, with nothing of the sky
+  and the clouds outside over it; and no paler or darker shape on the
+  reflected wall and floor where our avatar, the pale box or a globe hides
+  them from the camera (the places the reflections light themselves,
+  rt_reflect.wgsl `beside`). `AURORA_RT_REFLECT_OWN=1` lights every place
+  that way: the mirror must hardly change.
+  A body in the mirror: add `AURORA_DEMO_MESH_BODY=1`,
+  `AURORA_DEMO_NEON_STAND=0.6,-1.4` and `AURORA_DEMO_NEON_LOOK=290`. The
+  reflected body is one smooth surface and its stockings are whole: no skin
+  over their tops, no grid of light and dark on its side (the second also with
+  `AURORA_RT_REFLECT_OWN=1`).
+- **`AURORA_DEMO_NEON_PROBE=0`** and **`AURORA_DEMO_NEON_LIFT=<metres>`**
+  (with `AURORA_DEMO_NEON_ROOM`): the room as a resident may have built it,
+  without a reflection probe of its own, or up in a skybox (0 to 4000 m,
+  anything else is ignored), where a region position is rounded to a quarter
+  of a millimetre. A mirror there must show no pale line or dash that
+  changes from one frame to the next.
 - **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
   the room's south wall, four panels 0.9 m wide with a grain normal map
   (128 texels a side, each tilted its own way up to 40°, repeated so that
@@ -21369,9 +21462,10 @@ What the inventory must show with these scenarios:
   ("Limit when unfocused") is ignored: a window without focus is still
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
-  one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame), and on a card with timestamps between passes one
-  `gpu outside` line per frame measured (see Profiling). A frame that
+  one `gpu profile` line per frame measured (renderer steps and GPU time per
+  element of each frame; the GPU's come back a frame or more later, so
+  the two lines are not of the same frame), and on a card with timestamps
+  between passes one `gpu outside` line per frame measured (see Profiling). A frame that
   captured a reflection probe face ends its `gpu profile` line with
   `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
   `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
@@ -21755,7 +21849,14 @@ parts, against the scene without weather. `--scenes` picks some,
     frame, and `ui_vertices_max`, the largest number of vertices of a frame
     of the second: a peak of `r_tessellate` without a peak of vertices is
     not extra work;
-  - the GPU time per element (`g_*`). On a Mac, Apple GPUs time only the
+  - the GPU time: `gpu`, the average over the frames whose times came back
+    in that second, each counted once; `gpu_frames`, how many they are (they
+    come back a frame or more after they were drawn, so a second can
+    hold a few more or fewer than its frames); `gpu_missed`, the frames
+    drawn that gave no time (every readback still waiting for the GPU, a
+    frame the card refused, or timestamps that made no sense), which are in
+    no average;
+  - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the
     `Aurora-Viewer/wgpu` fork's Metal backend), and those inside a pass go
@@ -22062,8 +22163,9 @@ tens of thousands of objects), the threads listed by a thread of their own.
   again), `others=` for the rest. Then `objects`: objects received in full
   uncompressed (`full`, ObjectUpdate) or compressed (`compressed`),
   `terse` moves, `cached` announced by their cache entry, of which
-  `cache_hit` held by the object cache and `cache_miss` not, `requested` in
-  full (RequestMultipleObjects) and `killed`.
+  `cache_hit` came from the object cache and `cache_miss` did not
+  (`cache_miss_crc` is the part of `cache_miss` held with another CRC, asked
+  for with CacheMissType 1, the others with 0), `requested` in full (RequestMultipleObjects) and `killed`.
 - `http summary`: `queued` asset requests waiting for a slot at the end,
   `queue_peak` the most during the 10 s; then one segment per kind of
   request seen — `texture`, `mesh`, `anim`, `sound`, `material`,

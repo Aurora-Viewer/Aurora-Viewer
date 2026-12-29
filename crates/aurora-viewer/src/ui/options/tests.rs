@@ -916,6 +916,40 @@ fn pbr_finds_the_material_switch_on_the_graphics_page() {
     assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
 }
 
+/// Quick Find was called Command Search in the betas of 0.9.16: its settings
+/// and its shortcut are found by both names, and only the new one is written.
+#[test]
+fn quick_find_is_still_found_by_its_former_name() {
+    use aurora_i18n::tr;
+    // the texts a search draws on a page
+    let searched_on = |page: Page, query: &str| -> Vec<String> {
+        let p = crate::theme::Theme::default().palette();
+        let (mut s, d) = (Settings::default(), Settings::default());
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        let texts = Frames::new().run(Vec::new(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+            run_page(&mut cx, page, None);
+        });
+        texts.into_iter().map(|t| t.source).collect()
+    };
+    let (name, former) = (tr!("command-search-title"), tr!("command-search-former-name"));
+    let opacity = tr!("ui-options-opacity-command-search-override");
+    let slider = format!("{opacity} › {name}");
+    for query in [cx::fold(former), cx::fold(name)] {
+        for (page, rows) in [
+            (Page::Shortcuts, [tr!("command-search-enable"), name]),
+            (Page::Appearance, [opacity, slider.as_str()]),
+        ] {
+            let texts = searched_on(page, &query);
+            for row in rows {
+                assert!(texts.iter().any(|t| t == row), "{query} finds {row}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|t| t.contains(former)), "{query}: {texts:?}");
+            assert!(counts(&mut Settings::default(), &query).hits(page) >= rows.len());
+        }
+    }
+}
+
 /// Power saving where no power state is reported (Windows and Linux without
 /// a launch variable): its rows are not on their page, so a search does not
 /// find them either, nor count them.
@@ -1509,9 +1543,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
             }
             let heading_label = aurora_i18n::tr!("parcel-visibility-always-visible");
             let heading = if mode == Mode::Show {
-                let filtering = text(&shapes, &aurora_i18n::tr!("parcel-visibility-filter").to_uppercase()).pos;
-                let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
-                let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
+                let filtering = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-filter"))).pos;
+                let scope = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-parcels"))).pos;
+                let exceptions = text(&shapes, &aurora_i18n::upper(heading_label)).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
                 exceptions + egui::vec2(14.0, 0.0)
             } else {
@@ -3673,14 +3707,16 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 #[test]
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
-    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // A row not translated yet is in English: its word is the English one.
+    let hint = aurora_i18n::tr!("ui-options-chat-people-look-hint");
+    let query = if hint == aurora_i18n::text_in("en", "ui-options-chat-people-look-hint") {
+        aurora_i18n::text_in("en", "ui-options-aurora-compact")
+    } else {
+        aurora_i18n::tr!("ui-options-aurora-compact")
+    };
     // The new row itself answers the search (the page already had other
     // rows naming "compact", so the page's hit count alone proves nothing).
-    let row = format!(
-        "{} {}",
-        aurora_i18n::tr!("ui-options-chat-people-look"),
-        aurora_i18n::tr!("ui-options-chat-people-look-hint")
-    );
+    let row = format!("{} {hint}", aurora_i18n::tr!("ui-options-chat-people-look"));
     assert!(cx::found(&row, &cx::words(query)), "{row}");
     // How many of the page's other rows share the word depends on the
     // language ("compacts" does not start with "compacte" in French): the

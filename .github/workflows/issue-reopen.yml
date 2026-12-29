@@ -1,0 +1,51 @@
+name: Issue reopen
+
+# A reporter cannot reopen an issue a maintainer closed. When the team closes
+# one as "not planned" (no answer, too old, old crash report), its comment
+# says that a reply reopens it: this workflow does it, once per issue, when
+# the reporter comments (HUMANS.md "Issue reopen"). The rule is in
+# scripts/issue-reopen.ps1, its cases in scripts/test-issue-reopen.ps1, run by
+# check.ps1 and CI.
+#
+# Nothing of the comment is written into a command and its text is never
+# read: the script reads who wrote it, and when, in the event file. The job
+# checks out main's scripts (an issue_comment event always runs main's
+# workflow) and nothing else, with a token that may write issues only.
+# Changes made with this token start no workflow.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+# one run at a time per issue: two replies in a row reopen it once
+concurrency:
+  group: issue-reopen-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  reopen:
+    # A first filter on what GitHub itself sets, before a runner starts. The
+    # script checks it again, with the rest of the rule.
+    if: >-
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'closed' &&
+      github.event.issue.state_reason == 'not_planned' &&
+      github.event.comment.user.id == github.event.issue.user.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # main's scripts, and only them
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Reopen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/issue-reopen.ps1 -EventPath $env:GITHUB_EVENT_PATH
