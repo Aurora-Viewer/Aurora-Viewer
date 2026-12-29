@@ -117,6 +117,9 @@ pub(super) struct Picker {
     /// they had at the opening. Opened with the switch on, none: what they had
     /// before it is not known any more.
     before: Colors,
+    /// The folders below met since the opening: one that leaves and comes back
+    /// may have the color the switch gave it, not one of its own.
+    met: HashSet<Uuid>,
     /// The colors as this picker last saw or left them: another change to its
     /// folders (a sub-menu's, another window's) is a new opening.
     seen: Colors,
@@ -167,6 +170,7 @@ impl Picker {
             subfolders: false,
             chosen: false,
             before: Colors::new(),
+            met: HashSet::new(),
             seen: colors.clone(),
             beside: None,
             below: None,
@@ -179,24 +183,24 @@ impl Picker {
     /// changed, and works out from them what the switch shows and gives back:
     /// once per opening, not in every frame.
     fn gather(&mut self, inv: &Inventory, colors: &Colors) {
-        let known = match &mut self.below {
-            Some(below) if below.of == self.ids => {
-                if below.generation == inv.generation {
-                    return;
-                }
-                std::mem::take(&mut below.folders)
-            }
-            _ => Vec::new(),
-        };
+        let first = self.below.as_ref().is_none_or(|below| below.of != self.ids);
+        if !first && self.below.as_ref().is_some_and(|below| below.generation == inv.generation) {
+            return;
+        }
         let folders = descendants(inv, &self.ids);
         if !self.chosen {
             self.subfolders = !folders.is_empty() && folders.iter().all(|folder| takes_its_color(colors, folder));
             self.before.clear();
         }
+        // one that arrives once the switch was used has a color of its own,
+        // also when it is the one the switch gives
+        let arriving = self.chosen && !first;
+        if !arriving {
+            self.met.clear();
+        }
         for folder in &folders {
-            let new = !self.chosen || known.binary_search_by_key(&folder.0, |known| known.0).is_err();
-            if new
-                && !(self.subfolders && takes_its_color(colors, folder))
+            if self.met.insert(folder.0)
+                && (arriving || !(self.subfolders && takes_its_color(colors, folder)))
                 && let Some(&color) = colors.get(&folder.0)
             {
                 self.before.insert(folder.0, color);
@@ -900,6 +904,74 @@ mod tests {
         assert!(used.subfolders);
         used.switch(&inv, &mut used_colors, false);
         assert_eq!(used_colors, before);
+    }
+
+    /// Puts a folder under PERSONAL, or takes it away.
+    fn arrive(inv: &mut Inventory, id: Uuid) {
+        let mut folder = inv.folders[&BODY].clone();
+        folder.info.id = id;
+        folder.info.parent = PERSONAL;
+        folder.children.clear();
+        inv.folders.insert(id, folder);
+        inv.folders.get_mut(&PERSONAL).expect("the folder").children.push(id);
+        inv.generation += 1;
+    }
+
+    fn leave(inv: &mut Inventory, id: Uuid) {
+        inv.folders.remove(&id);
+        inv.folders
+            .get_mut(&PERSONAL)
+            .expect("the folder")
+            .children
+            .retain(|child| *child != id);
+        inv.generation += 1;
+    }
+
+    /// A folder that arrives with the switch on, in the very color it gives:
+    /// that color is its own, saved before, and stays when the switch goes off.
+    #[test]
+    fn a_folder_that_arrives_in_the_switchs_color_keeps_it() {
+        let new = Uuid::from_u128(8299);
+        for picked in [None, Some(BLUE)] {
+            let mut inv = personal_tree();
+            let before = colors([(PERSONAL, RED), (CLOTHING, PINK), (new, RED)]);
+            let mut given = before.clone();
+            let mut picker = opened(&inv, &given, &[PERSONAL]);
+            picker.switch(&inv, &mut given, true);
+            arrive(&mut inv, new);
+            picker.gather(&inv, &given);
+            if let Some(color) = picked {
+                picker.color(&inv, &mut given, Some(color));
+                assert_eq!(given[&new], color);
+            }
+            picker.switch(&inv, &mut given, false);
+            let mut expected = before.clone();
+            give(&mut expected, PERSONAL, Some(picked.unwrap_or(RED)));
+            assert_eq!(given, expected, "{picked:?}");
+        }
+    }
+
+    /// One that was there, leaves and comes back has the color the switch gave
+    /// it: what it goes back to is what it had at the opening.
+    #[test]
+    fn a_folder_that_comes_back_does_not_keep_the_switchs_color() {
+        for own in [None, Some(PINK)] {
+            let mut inv = personal_tree();
+            let mut before = colors([(PERSONAL, RED)]);
+            give(&mut before, BODY, own);
+            let mut given = before.clone();
+            let mut picker = opened(&inv, &given, &[PERSONAL]);
+            picker.switch(&inv, &mut given, true);
+            leave(&mut inv, BODY);
+            picker.gather(&inv, &given);
+            assert_eq!(picker.below().len(), 2);
+            let mut full = personal_tree();
+            full.generation = inv.generation + 1;
+            picker.gather(&full, &given);
+            assert_eq!(picker.below().len(), 3);
+            picker.switch(&full, &mut given, false);
+            assert_eq!(given, before, "{own:?}");
+        }
     }
 
     #[test]
