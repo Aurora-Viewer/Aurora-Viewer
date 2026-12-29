@@ -15,10 +15,11 @@ use super::App;
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
+use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::{PlacedView, ShownTexture, Textures, window};
+use crate::ui::viewfinder::placed_lights::{Lens, PlacedView, ShownTexture, Textures, window};
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_render::Renderer;
@@ -68,6 +69,14 @@ enum Shine {
     Kept,
 }
 
+/// Which lights shine: with the photo mode, the Avatar Studio or their window
+/// `open`, all of those around, else those kept on. The Director's track and
+/// films (`directed`) show the world as it is: what is open beside them does
+/// not count, and a light put there for a photo stays out.
+fn shine(open: bool, directed: bool) -> Shine {
+    if open && !directed { Shine::All } else { Shine::Kept }
+}
+
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
@@ -80,23 +89,33 @@ impl App {
         self.viewfinder_on() || self.avatar_studio.active
     }
 
-    /// The studio lights that shine now, of those around. None in the
-    /// Director's track and films.
+    /// The Director plays its track, or a film is being made.
+    fn placed_directed(&self) -> bool {
+        self.director_playing() || self.director_filming()
+    }
+
+    /// The studio lights that shine now, of those around ([`shine`]).
     fn placed_shine(&self) -> Option<Shine> {
-        let directed = self.director_playing() || self.director_filming();
-        if !self.in_world() || directed || self.placed_locked() {
+        if !self.in_world() || self.placed_locked() {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(if open { Shine::All } else { Shine::Kept })
+        Some(shine(open, self.placed_directed()))
+    }
+
+    /// What edits them over the scene, the handles and the choice of a
+    /// texture, has its place: their page is shown and they shine. Not over
+    /// the Director's track nor a film, which would have it in its picture.
+    fn placed_editing(&self) -> bool {
+        self.placed_page() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// "Only studio lights" holds: the world's lights, prims' and worn, are
     /// left out of the frame, with a studio light placed or without. In the
     /// Avatar Studio, the stage's own lamps and its daylight
-    /// (`avatar_studio::sky`).
+    /// (`avatar_studio::sky`). The Director's track and films keep them.
     pub(super) fn placed_only(&self) -> bool {
-        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some()
+        self.snapshots.ui.placed.only && self.placed_staged() && self.placed_shine().is_some() && !self.placed_directed()
     }
 
     /// The studio's spots and softboxes cast shadows: the photo's shadows in
@@ -245,7 +264,24 @@ impl App {
             soft: self.placed_soft(),
             world_out: stage.podium.is_none() && self.placed_only(),
             photo: self.viewfinder_on(),
+            lens: self.placed_lens(),
         })
+    }
+
+    /// What the lens makes of the points of a bokeh light now.
+    fn placed_lens(&self) -> Lens {
+        if self.world.photo_isolation.empty_background() {
+            Lens::CutOut
+        } else if self.lens_draws_discs() {
+            Lens::Discs
+        } else if !self.viewfinder_on() || self.pano_open() {
+            // (a 360° picture has no depth of field)
+            Lens::Away
+        } else if self.settings.snapshot.dof.enabled {
+            Lens::Plain
+        } else {
+            Lens::Off
+        }
     }
 
     /// The texture of the spot that the light panel shows, and its name.
@@ -269,7 +305,7 @@ impl App {
     /// The picker of a spot's texture, over the viewfinder, the Avatar Studio
     /// or the world.
     pub(super) fn placed_texture_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        let page = self.placed_page() && self.placed_shine().is_some();
+        let page = self.placed_editing();
         let ui = &mut self.snapshots.ui;
         ui.placed_texture
             .show(ctx, p, &mut self.world, &self.ui_images, &mut ui.placed, page);
@@ -317,14 +353,15 @@ impl App {
         }
     }
 
-    /// The studio lights over the scene while their page is open: a bulb
-    /// where each one in view stands, and the build tools' move handles on
-    /// the one the panel shows. Drawn with the viewfinder, the Avatar
-    /// Studio's bar or the world's windows, so in no photo.
+    /// The studio lights over the scene while their page is open: a bulb, or
+    /// the mark of a cloud, where each one in view stands, and the build
+    /// tools' move handles on the one the panel shows. Drawn with the
+    /// viewfinder, the Avatar Studio's bar or the world's windows, so in no
+    /// photo.
     /// The Poser's handles come first while it poses.
     pub(super) fn placed_handles(&mut self, ctx: &egui::Context, p: &Palette, projector: &Projector) {
         let posing = self.ik_editor.open && self.ik_editor.posing();
-        let page = self.placed_page() && self.placed_shine().is_some() && !posing;
+        let page = self.placed_editing() && !posing;
         let Some(stage) = self.placed_on().filter(|_| page) else {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
@@ -337,8 +374,9 @@ impl App {
             if let Some((at, _)) = place.and_then(|place| projector.project(place)) {
                 let glyph = egui::Rect::from_center_size(at, egui::Vec2::splat(18.0));
                 let tint = if l.on { p.ink } else { p.muted };
-                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph.translate(egui::vec2(0.0, 1.0)), p.navy);
-                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph, tint);
+                let mark = if l.kind == Kind::Bokeh { "circles-filled" } else { "bulb-filled" };
+                crate::ui::viewfinder::icon(&painter, mark, glyph.translate(egui::vec2(0.0, 1.0)), p.navy);
+                crate::ui::viewfinder::icon(&painter, mark, glyph, tint);
             }
         }
         let light = snapshots.ui.placed.current().filter(|l| stage.has(l));
@@ -451,7 +489,7 @@ impl App {
 
     /// The light of the frame's `source_id` is still on, in another place: the
     /// camera went away from it, or eight nearer ones shine. The probes near
-    /// it hold the light it still gives there.
+    /// it hold the light it still gives there. (Made a cloud, it gives none.)
     fn placed_left_behind(&self, source_id: u32) -> bool {
         let kept_only = match self.placed_shine() {
             Some(shine) => shine == Shine::Kept,
@@ -459,14 +497,15 @@ impl App {
         };
         let lights = self.snapshots.ui.placed.lights.iter();
         let mut same = lights.filter(|l| l.stays != Stays::Studio && l.source_id() == source_id);
-        same.any(|l| l.shines() && (l.keep || !kept_only))
+        same.any(|l| l.gives_light() && (l.keep || !kept_only))
     }
 
     /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:<word>…]`, in the world or with
     /// the viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`), at frame 605, or
     /// in the Avatar Studio (`AURORA_DEMO_AVATAR_STUDIO`), at frame 720, a
     /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
-    /// softbox far from it over a wide floor (`softbox-far`), a spot through a
+    /// softbox far from it over a wide floor (`softbox-far`), bokeh lights behind
+    /// it (`bokeh`, `bokeh-warm`, `bokeh-colors`, `bokeh-plain`, `bokeh-most`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets) or a gobo of the viewer
     /// (`gobo`: the window, `gobo-<name>`: another, `gobo-dappled-leaves`),
@@ -570,6 +609,15 @@ impl App {
             brightness: 1.0,
             ..front
         };
+        let cloud = PlacedLight {
+            kind: Kind::Bokeh,
+            ..Default::default()
+        };
+        let warm = |mix: f32| PlacedLight {
+            tint: Tint::Kelvin(3000.0),
+            cloud: Cloud { mix, ..cloud.cloud },
+            ..cloud
+        };
         // on the avatar and the wall behind it (demo.rs)
         let textured = PlacedLight {
             beam: 60.0,
@@ -592,6 +640,24 @@ impl App {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
             "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
+            // behind our avatar, as "Bokeh" makes one of a new light: then a
+            // warm one, of colours about its own, of all, or of that one alone
+            "bokeh" => vec![(cloud, [180.0, 4.0, 6.0])],
+            "bokeh-warm" => vec![(warm(0.3), [180.0, 4.0, 6.0])],
+            "bokeh-colors" => vec![(warm(1.0), [180.0, 4.0, 6.0])],
+            "bokeh-plain" => vec![(warm(0.0), [180.0, 4.0, 6.0])],
+            // the most there can be: eight clouds of all their points
+            "bokeh-most" => (0..8u8)
+                .map(|i| {
+                    let i = f32::from(i);
+                    let light = PlacedLight {
+                        tint: Tint::Kelvin(2500.0 + 900.0 * i),
+                        cloud: Cloud { count: 150, ..cloud.cloud },
+                        ..cloud
+                    };
+                    (light, [150.0 + 8.0 * i, 6.0, 5.0 + i])
+                })
+                .collect(),
             // as far as it reaches, for a wide floor under it
             "softbox-far" => vec![(
                 PlacedLight {
@@ -668,7 +734,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }
@@ -746,6 +812,18 @@ impl App {
         lights
     }
 
+    /// The points of the bokeh lights that shine here. None in a picture of its
+    /// subject alone, cut out: they are a part of what is behind it.
+    pub(super) fn placed_glows(&self) -> Vec<Glow> {
+        if self.world.photo_isolation.empty_background() {
+            return Vec::new();
+        }
+        match (self.placed_shine(), self.placed_on()) {
+            (Some(shine), Some(stage)) => self.snapshots.ui.placed.glows(&stage, shine == Shine::Kept),
+            _ => Vec::new(),
+        }
+    }
+
     /// The frame's studio lights (the beam's image is made with the first
     /// spot or softbox).
     pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<FrameLight> {
@@ -761,6 +839,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A light kept on shines at any time, films included; another one while
+    /// its page may be open, and never in a film.
+    #[test]
+    fn a_film_has_the_lights_kept_on_alone() {
+        assert_eq!(shine(true, false), Shine::All);
+        for (open, directed) in [(false, false), (false, true), (true, true)] {
+            assert_eq!(shine(open, directed), Shine::Kept, "open {open}, directed {directed}");
+        }
+    }
 
     /// A light left on in another place is no change to the reflections, and
     /// one when it is turned off from afar.

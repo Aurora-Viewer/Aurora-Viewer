@@ -100,7 +100,7 @@ mod embedded;
 mod find;
 mod folder_colors;
 pub(crate) mod groups;
-pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
+pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame, inherit as folder_colors_inherit};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
 mod key_order;
@@ -6086,7 +6086,8 @@ mod tests {
         inv.created_folders(vec![InvFolder {
             id: folder,
             parent: root,
-            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            // a full-width Z comes after the names of every script
+            name: format!("Ｚ Copied object {}", "W".repeat(100)),
             type_default: -1,
             ..Default::default()
         }]);
@@ -10497,7 +10498,14 @@ mod tests {
         };
         st.view
             .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
-        assert_eq!(st.view.results.len(), 1500);
+        // and the other demo names that hold the word, in some languages
+        let word = st.search.to_lowercase();
+        let others = inv
+            .items
+            .values()
+            .filter(|it| !(10_000..11_500).contains(&it.id.as_u128()) && it.name.to_lowercase().contains(&word))
+            .count();
+        assert_eq!(st.view.results.len(), 1500 + others);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
         for offset in [0.0, 100_000.0, 100_000.0] {

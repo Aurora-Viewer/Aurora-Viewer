@@ -1873,18 +1873,34 @@ mod tests {
         assert_eq!(
             claim_date(1_655_576_350),
             match aurora_i18n::language() {
-                "fr" => "sam. 18 juin 2022 11:19:10",
-                "ja" => "2022年6月18日（土）11:19:10",
-                _ => "Sat 18 Jun 2022 11:19:10",
+                "fr" => "sam. 18 juin 2022 11:19:10".to_owned(),
+                "ja" => "2022年6月18日（土）11:19:10".to_owned(),
+                english if english.starts_with("en") => "Sat 18 Jun 2022 11:19:10".to_owned(),
+                _ => aurora_i18n::tr!(
+                    "land-claim-date",
+                    weekday = aurora_i18n::tr!("extra-sat"),
+                    day = "18",
+                    month = aurora_i18n::tr!("extra-jun"),
+                    year = "2022",
+                    time = "11:19:10"
+                ),
             }
         );
         // 2024-06-06 04:18:48 UTC = Wed 5 June 21:18:48 PDT
         assert_eq!(
             covenant_date(1_717_647_528),
             match aurora_i18n::language() {
-                "fr" => "mer. juin 05 21:18:48 2024",
-                "ja" => "2024年6月05日（水）21:18:48",
-                _ => "Wed Jun 05 21:18:48 2024",
+                "fr" => "mer. juin 05 21:18:48 2024".to_owned(),
+                "ja" => "2024年6月05日（水）21:18:48".to_owned(),
+                english if english.starts_with("en") => "Wed Jun 05 21:18:48 2024".to_owned(),
+                _ => aurora_i18n::tr!(
+                    "land-covenant-date",
+                    weekday = aurora_i18n::tr!("extra-wed"),
+                    day = "05",
+                    month = aurora_i18n::tr!("extra-jun"),
+                    year = "2024",
+                    time = "21:18:48"
+                ),
             }
         );
     }
@@ -1924,16 +1940,15 @@ mod tests {
 
     #[test]
     fn money_groups_thousands() {
-        assert_eq!(money(88000), if aurora_i18n::language() == "fr" { "88\u{a0}000" } else { "88,000" });
+        let mark = match aurora_i18n::language() {
+            "fr" => "\u{a0}",
+            "ja" => ",",
+            english if english.starts_with("en") => ",",
+            _ => aurora_i18n::tr!("number-thousands-separator"),
+        };
+        assert_eq!(money(88000), ["88", "000"].join(mark));
         assert_eq!(money(500), "500");
-        assert_eq!(
-            money(1_234_567),
-            if aurora_i18n::language() == "fr" {
-                "1\u{a0}234\u{a0}567"
-            } else {
-                "1,234,567"
-            }
-        );
+        assert_eq!(money(1_234_567), ["1", "234", "567"].join(mark));
     }
 
     #[test]

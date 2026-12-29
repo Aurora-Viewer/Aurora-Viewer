@@ -238,6 +238,8 @@ pub fn show(
     let enter_shortcut = !grids_open
         && !form.signup_open
         && !egui::Popup::is_any_open(&ctx)
+        // a dialog over the cards (the update prompt) owns Enter (#7260)
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
         && ctx.input(|i| i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Enter));
     let available_height = (screen.height() - if first_account { 84.0 } else { 148.0 }).max(100.0);
     let content_height = if form.content_height > 0.0 { form.content_height } else { 650.0 };
@@ -1278,6 +1280,52 @@ mod tests {
             assert_eq!(form.pending_connect, Some(last), "Enter logs in the last login ({count} cards)");
             assert_eq!(settings.username, format!("synthetic-{last}"));
         }
+    }
+
+    /// A dialog over the cards owns Enter: Enter under the update prompt
+    /// must not log in behind it (#7260).
+    #[test]
+    fn enter_under_a_modal_does_not_log_in_the_card() {
+        fn draw(ctx: &Context, settings: &mut Settings, form: &mut LoginForm, frame: usize, modal: bool, events: Vec<egui::Event>) {
+            let theme = crate::theme::Theme::default();
+            theme.apply(ctx, 1.0);
+            let _ = super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                    time: Some(frame as f64 / 30.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if modal {
+                        crate::ui::widgets::Modal::new(egui::Id::unique("synthetic_modal")).show(ui.ctx(), |ui| {
+                            ui.label("synthetic dialog");
+                        });
+                    }
+                    show(
+                        ui,
+                        &theme.palette(),
+                        &Icons::default(),
+                        None,
+                        settings,
+                        form,
+                        &LoginInfo::preview_release("0.3.0"),
+                        None,
+                    );
+                },
+            ));
+        }
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(1);
+        for frame in 0..8 {
+            draw(&ctx, &mut settings, &mut form, frame, true, vec![]);
+        }
+        draw(&ctx, &mut settings, &mut form, 8, true, vec![key(egui::Key::Enter)]);
+        assert!(form.pending_connect.is_none(), "Enter under a modal does not ask the login");
+        draw(&ctx, &mut settings, &mut form, 9, false, vec![]);
+        draw(&ctx, &mut settings, &mut form, 10, false, vec![]);
+        draw(&ctx, &mut settings, &mut form, 11, false, vec![key(egui::Key::Enter)]);
+        assert_eq!(form.pending_connect, Some(0), "Enter asks the login once the modal is gone");
     }
 
     /// A card asked to log in while the store still reads its password:
