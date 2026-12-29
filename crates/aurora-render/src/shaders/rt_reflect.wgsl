@@ -890,7 +890,10 @@ fn beside_smoothed(hp: vec2<i32>, apart: i32) {
         // where this pixel's ray met its plane
         let ray = mirror_ray(pixel, depth, textureLoad(gbuf_tex, pixel, 0));
         let from_eye = ray.origin - params.camera.xyz;
-        let at = from_eye + ray.dir * ((own.plane - dot(from_eye, own.normal)) / min(dot(ray.dir, own.normal), -0.02));
+        let met = from_eye + ray.dir * ((own.plane - dot(from_eye, own.normal)) / min(dot(ray.dir, own.normal), -0.02));
+        // (a ray along the plane meets it too far to tell where: held short,
+        // the point is brought back onto the plane)
+        let at = met - own.normal * (dot(met, own.normal) - own.plane);
         let taps = array<f32, 3>(0.375, 0.25, 0.0625);
         var light = vec4<f32>(0.0);
         var open = 0.0;

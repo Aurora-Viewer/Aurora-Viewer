@@ -9467,7 +9467,9 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
-        let shown_light = t.gi.as_ref().map(|g| &g.result);
+        // (the targets can come before the pass that fills them, built in the
+        // background: nothing to read until then, as for the view's own pixels)
+        let shown_light = self.gi.as_ref().and(t.gi.as_ref()).map(|g| &g.result);
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),

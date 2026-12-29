@@ -312,15 +312,25 @@ fn at(x: f32, y: f32, z: f32) -> Vec3 {
 /// Where the avatar starts, and where it looks: at the west end, facing the
 /// pink strip.
 pub fn start() -> (Vec3, Vec3) {
+    let value = |name: &str| std::env::var(name).ok();
+    start_from(
+        value("AURORA_DEMO_NEON_STAND").as_deref(),
+        value("AURORA_DEMO_NEON_LOOK").as_deref(),
+    )
+}
+
+/// `start` with the values of `AURORA_DEMO_NEON_STAND` and
+/// `AURORA_DEMO_NEON_LOOK`.
+fn start_from(stand_at: Option<&str>, look_to: Option<&str>) -> (Vec3, Vec3) {
     // (on the slab, its top 5 cm over the floor level)
     let look = match glitter_variant() {
         Some(Glitter::Rods) => RODS_LOOK.normalize(),
         Some(_) => GLITTER_LOOK.normalize(),
-        None => look_env(std::env::var("AURORA_DEMO_NEON_LOOK").ok().as_deref()),
+        None => look_env(look_to),
     };
     // (`lamps`: half way between its two ends)
     let x = if variant() == Some(Variant::Lamps) { 0.0 } else { -1.0 };
-    let (x, y) = stand(std::env::var("AURORA_DEMO_NEON_STAND").ok().as_deref()).unwrap_or((x, 0.0));
+    let (x, y) = stand(stand_at).unwrap_or((x, 0.0));
     (at(x, y, 0.05 + 0.84), look)
 }
 
@@ -1027,7 +1037,7 @@ mod tests {
         }
         let (id, material) = mirror_material();
         assert_eq!((id, material.metallic_factor, material.roughness_factor), (MIRROR, 1.0, 0.0));
-        let (pos, look) = start();
+        let (pos, look) = start_from(None, None);
         let (hl, hw) = (LENGTH * 0.5, WIDTH * 0.5);
         // inside the walls, under the roof, facing east
         assert!((pos.x - CENTER.0).abs() < hl - 1.0 && (pos.y - CENTER.1).abs() < hw - 1.0);
@@ -1165,7 +1175,7 @@ mod tests {
         assert!(look_env(Some("-180")).distance(Vec3::NEG_X) < 1e-6);
         // the camera, 3 m behind the avatar, stays inside the walls whatever
         // the heading
-        let (pos, _) = start();
+        let (pos, _) = start_from(None, None);
         for k in 0..12 {
             let look = look_env(Some(&(k * 30).to_string()));
             let camera = pos - look * 3.0;
