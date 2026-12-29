@@ -688,10 +688,6 @@ impl Smaa {
         )
     }
 
-    fn rebuild_post_ldr(&mut self, device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], shader_f16: bool) {
-        self.post_ldr = Self::make_post_ldr(device, post_layouts, shader_f16);
-    }
-
     fn make_targets(
         &self,
         device: &wgpu::Device,
@@ -1046,10 +1042,6 @@ impl Glow {
         });
         let blur = make_pipeline(device, &blur_module, &blur_pl, desc("glow blur", "vs_glow", "fs_glow_blur"));
         (extract, blur)
-    }
-
-    fn rebuild_pipelines(&mut self, device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, shader_f16: bool) {
-        (self.extract, self.blur) = Self::make_pipes(device, post_layout, &self.layout, shader_f16);
     }
 
     /// Extraction from the scene image (`post_bg`), then the blur passes.
@@ -4095,6 +4087,8 @@ pub(crate) struct Backend {
     /// Whether `gtao`, `glow`, `smaa`, `post`, `sun_shafts`, and `rt` currently
     /// use native 16-bit shader floats (`wgpu::Features::SHADER_F16`).
     shader_f16: bool,
+    precision_build: Option<PrecisionBuild>,
+    precision_failed: bool,
     water_effects: crate::water_effects::WaterGpu,
     /// The planar water reflection's gate (water_gate.rs).
     water_gate: crate::water_gate::WaterGate,
@@ -4646,6 +4640,7 @@ impl Drop for Backend {
         self.present_gate.release();
         self.pipeline_build = None;
         self.st_build = None;
+        self.precision_build = None;
         if let Some(build) = &mut self.second_build {
             build.withdraw();
         }
@@ -7626,12 +7621,52 @@ enum RtMade {
     Parts(Box<crate::rt_shadows::Parts>),
 }
 
+/// Only one precision switch compiles at a time. A tracer replacement or a
+/// newly enabled effect changes which denoiser layouts the worker needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PrecisionRequest {
+    f16: bool,
+    rt: Option<(u32, bool, bool)>,
+}
+
+struct PrecisionBuild {
+    request: PrecisionRequest,
+    done: std::sync::mpsc::Receiver<Result<PrecisionPipelines, String>>,
+}
+
+impl PrecisionBuild {
+    /// Drain a finished worker even after a toggle back. Its failure, like
+    /// its pipelines, only belongs to the exact request it was made for.
+    fn poll(build: &mut Option<Self>, request: PrecisionRequest) -> Option<Result<PrecisionPipelines, String>> {
+        use std::sync::mpsc::TryRecvError;
+        let worker = build.as_ref()?;
+        let result = match worker.done.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("worker stopped".into()),
+        };
+        let current = worker.request == request;
+        *build = None;
+        current.then_some(result)
+    }
+}
+
+struct PrecisionPipelines {
+    gtao: crate::gtao::Pipelines,
+    glow: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    post_ldr: wgpu::RenderPipeline,
+    post: wgpu::RenderPipeline,
+    shafts: crate::sun_shafts::SunShafts,
+    rt: Option<crate::rt_shadows::Precision>,
+}
+
 /// The ray tracer being made on a worker thread
 /// (`Backend::follow_ray_tracing`). Its compute pipelines are the driver's
 /// to compile, like the scene's ([`PipelineBuild`]): made on the render
 /// thread when Preferences turned ray tracing on, they held the picture.
 /// The frames keep the shadow maps and the screen-space effects meanwhile.
 struct RtBuild {
+    shader_f16: bool,
     /// As [`PipelineBuild`]'s.
     set: u64,
     cached: bool,
@@ -9662,6 +9697,8 @@ impl Backend {
             ssao,
             gtao,
             shader_f16,
+            precision_build: None,
+            precision_failed: false,
             water_effects,
             water_gate,
             stars,
@@ -14649,7 +14686,7 @@ impl Backend {
                 self.pipeline_build = None;
                 self.shader_paths = paths;
                 if paths_alone {
-                    self.pipelines = scene;
+                    self.install_scene(scene);
                     self.impostors.set_pipelines(impostors);
                     self.apply_settings_with(s, None);
                     return;
@@ -14813,7 +14850,8 @@ impl Backend {
         // (a lost device makes nothing: the remade renderer reads the files)
         // (a settings change still compiling would leave it nothing to swap in)
         // (nor the stochastic transparency's, `StBuild`)
-        let idle = self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none();
+        let idle =
+            self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none() && self.precision_build.is_none();
         if generation != self.reload_seen && idle && !self.lost.get() {
             self.reload_seen = generation;
             self.start_shader_reload(generation);
@@ -15113,7 +15151,7 @@ impl Backend {
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
             self.gbuf_pipelines = gbuf;
-            self.pipelines = scene;
+            self.install_scene(scene);
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
@@ -15139,24 +15177,6 @@ impl Backend {
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
         let rr_model_changed = s.dlss_rr_model != self.settings.dlss_rr_model;
-        let f16 = s.shader_f16 && self.device.features().contains(wgpu::Features::SHADER_F16);
-        if f16 != self.shader_f16 {
-            self.shader_f16 = f16;
-            self.gtao.rebuild_pipelines(&self.device, f16);
-            self.glow.rebuild_pipelines(&self.device, &self.post_layout, f16);
-            self.smaa
-                .rebuild_post_ldr(&self.device, [&self.post_layout, &self.bloom.post_layout], f16);
-            self.sun_shafts = None;
-            if let Some(rt) = &mut self.rt {
-                rt.set_shader_f16(&self.device, f16);
-            }
-        }
-        // Both path-only and full scene builds can finish after a precision change.
-        if self.pipelines.post_f16 != f16 {
-            self.pipelines.post =
-                Self::make_post_pipeline(&self.device, [&self.post_layout, &self.bloom.post_layout], self.config.format, f16);
-            self.pipelines.post_f16 = f16;
-        }
         if !s.rt_tuning.csm_cache {
             self.fallback_csm = None;
         }
@@ -15309,6 +15329,97 @@ impl Backend {
         }
     }
 
+    /// A path-only or full scene build may have started before a precision
+    /// swap. Post uses only the surface format and the fixed post layouts.
+    fn install_scene(&mut self, mut scene: Pipelines) {
+        if scene.post_f16 != self.shader_f16 {
+            scene.post = self.pipelines.post.clone();
+            scene.post_f16 = self.shader_f16;
+        }
+        self.pipelines = scene;
+    }
+
+    /// Keep drawing with the active precision until a complete matching set
+    /// is ready. As with scene builds, never swap in the middle of a capture.
+    fn follow_precision(&mut self, requested: bool) {
+        let f16 = requested && self.device.features().contains(wgpu::Features::SHADER_F16);
+        if f16 == self.shader_f16 {
+            self.precision_failed = false;
+            if self.precision_build.is_none() {
+                return;
+            }
+        }
+        if self.lost.get() || self.capturing || self.snapshot_window.is_some() || self.reload_build.is_some() {
+            return;
+        }
+        let request = PrecisionRequest {
+            f16,
+            rt: self.rt.as_ref().map(crate::rt_shadows::RtShadows::precision_key),
+        };
+        if let Some(result) = PrecisionBuild::poll(&mut self.precision_build, request) {
+            match result {
+                Ok(pipes) => {
+                    self.gtao.pipes = pipes.gtao;
+                    (self.glow.extract, self.glow.blur) = pipes.glow;
+                    self.smaa.post_ldr = pipes.post_ldr;
+                    self.pipelines.post = pipes.post;
+                    self.pipelines.post_f16 = f16;
+                    self.sun_shafts = Some(pipes.shafts);
+                    if let (Some(rt), Some(p)) = (&mut self.rt, pipes.rt) {
+                        rt.install_precision(p);
+                    }
+                    self.shader_f16 = f16;
+                    log::info!("shader precision: installed worker pipelines (f16={f16})");
+                }
+                Err(e) => {
+                    self.precision_failed = true;
+                    log::error!("keeping the current shader precision until the next toggle: {e}");
+                }
+            }
+        }
+        if f16 != self.shader_f16 && self.precision_build.is_none() && !self.precision_failed {
+            self.start_precision_build(request);
+        }
+    }
+
+    fn start_precision_build(&mut self, request: PrecisionRequest) {
+        let f16 = request.f16;
+        let device = self.device.clone();
+        let post = self.post_layout.clone();
+        let bloom = self.bloom.post_layout.clone();
+        let glow = self.glow.layout.clone();
+        let format = self.config.format;
+        let rt = self.rt.as_ref().map(crate::rt_shadows::RtShadows::precision_maker);
+        let cache = crate::pipeline_cache::capture(&device);
+        let (send, done) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new().name("aurora-precision".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            let (pipes, error) = crate::gpu_alloc::scoped_error(&device, || PrecisionPipelines {
+                gtao: crate::gtao::Pipelines::new(&device, f16),
+                glow: Glow::make_pipes(&device, &post, &glow, f16),
+                post_ldr: Smaa::make_post_ldr(&device, [&post, &bloom], f16),
+                post: Self::make_post_pipeline(&device, [&post, &bloom], format, f16),
+                shafts: crate::sun_shafts::SunShafts::new(&device, &post, HDR_FORMAT, f16),
+                rt: rt.map(|make| make(&device, f16)),
+            });
+            let _ = send.send(match error {
+                Some(e) => Err(e),
+                None => Ok(pipes),
+            });
+        });
+        match spawned {
+            Ok(worker) => {
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.push(worker);
+                self.precision_build = Some(PrecisionBuild { request, done });
+            }
+            Err(e) => {
+                self.precision_failed = true;
+                log::error!("cannot start the shader precision worker: {e}");
+            }
+        }
+    }
+
     /// The ray tracer follows the settings: made when they turn ray
     /// tracing on, retired when they turn it off
     /// (its targets go with the others, `make_targets`). It is made on a
@@ -15334,8 +15445,13 @@ impl Backend {
                 Ok(made) => {
                     let spent = build.started.elapsed().as_millis();
                     crate::pipeline_cache::set_made(build.set);
+                    let current = build.shader_f16 == self.shader_f16;
                     self.rt_build = None;
-                    self.take_ray_tracing(made, spent);
+                    // A stale tracer or part is still missing below. Let the
+                    // next worker make it instead of compiling in the frame.
+                    if current {
+                        self.take_ray_tracing(made, spent);
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -15387,6 +15503,7 @@ impl Backend {
                 let set = crate::pipeline_cache::set_key(&format!("ray tracer|{options:?}"));
                 let cached = crate::pipeline_cache::set_known(set);
                 self.rt_build = Some(RtBuild {
+                    shader_f16,
                     set,
                     cached,
                     noticed: self.settings_applied,
@@ -15404,15 +15521,14 @@ impl Backend {
     /// What was made for ray tracing, in `spent` ms, takes its place.
     fn take_ray_tracing(&mut self, made: RtMade, spent: u128) {
         match made {
-            RtMade::Tracer(mut rt) => {
+            RtMade::Tracer(rt) => {
                 log::info!("ray tracer made in {spent} ms on a worker");
-                rt.set_shader_f16(&self.device, self.shader_f16);
                 self.rt = Some(*rt);
             }
             RtMade::Parts(parts) => {
                 log::info!("ray tracer: the effects turned on made in {spent} ms on a worker");
                 if let Some(rt) = &mut self.rt {
-                    rt.take(&self.device, *parts);
+                    rt.take(*parts);
                 }
             }
         }
@@ -18471,6 +18587,7 @@ impl Backend {
         {
             self.apply_frame_settings(settings);
         }
+        self.follow_precision(settings.shader_f16);
         // (at each frame until its worker is done, whatever else the
         // settings wait for)
         if self.rt_build.is_some() {
@@ -18491,14 +18608,15 @@ impl Backend {
             ray_tracing_aside: false,
             ..self.settings
         };
-        stats.settings = self.pipeline_build.is_none().then_some(asked);
+        stats.settings = (self.pipeline_build.is_none() && self.precision_build.is_none()).then_some(asked);
         // (`Renderer::photo_ready`)
-        stats.photo_settings = (!self.photo_waits()).then_some(asked);
+        stats.photo_settings = (!self.photo_waits() && self.precision_build.is_none()).then_some(asked);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
                 .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.st_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.precision_build.as_ref().map(|_| false))
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
@@ -28563,6 +28681,36 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precision_worker_results_only_apply_to_the_current_tracer_and_effects() {
+        let original = PrecisionRequest {
+            f16: true,
+            rt: Some((1, true, false)),
+        };
+        for request in [
+            PrecisionRequest { f16: false, ..original },
+            PrecisionRequest { rt: None, ..original },
+            PrecisionRequest {
+                rt: Some((2, true, false)),
+                ..original
+            },
+            PrecisionRequest {
+                rt: Some((1, true, true)),
+                ..original
+            },
+            original,
+        ] {
+            let (send, done) = std::sync::mpsc::sync_channel(1);
+            let mut build = Some(PrecisionBuild { request: original, done });
+            assert!(PrecisionBuild::poll(&mut build, request).is_none());
+            assert!(build.is_some(), "keep the worker while it compiles");
+            send.send(Err("refused".into())).unwrap();
+            let result = PrecisionBuild::poll(&mut build, request);
+            assert_eq!(result.is_some(), request == original);
+            assert!(build.is_none(), "a stale result must leave room for a retry");
+        }
+    }
 
     #[test]
     fn wet_ground_keeps_the_snow_and_sand_shader_until_both_clear() {

@@ -4165,17 +4165,26 @@ struct DenoiseU {
     mode: [f32; 4],
 }
 
-/// The denoiser of a traced pass's history (shaders/rt_denoise.wgsl):
-/// SVGF's variance, then its à-trous wavelet.
-struct Denoise {
+/// The layout and entry points a worker needs to compile rt_denoise.wgsl.
+#[derive(Clone)]
+struct DenoiseSpec {
     label: &'static str,
     variance_entry: Option<&'static str>,
     atrous_entry: &'static str,
     layout: wgpu::BindGroupLayout,
+}
+
+struct DenoisePipes {
     /// None for the shares (`Denoise::shares`), which need none: their
     /// pass marks the tiles itself.
     variance: Option<wgpu::ComputePipeline>,
     atrous: wgpu::ComputePipeline,
+}
+
+/// SVGF's variance, then its à-trous wavelet.
+struct Denoise {
+    spec: DenoiseSpec,
+    pipes: DenoisePipes,
     /// The variance pass's constants, then each à-trous pass's.
     params: Vec<wgpu::Buffer>,
     /// Which 8×8 tiles have any variance (rt_denoise.wgsl `tiles`).
@@ -4780,9 +4789,36 @@ pub struct RtStats {
 /// What an effect turned on needs and the ray tracer lacks
 /// ([`RtShadows::parts_maker`]), made like it on a worker thread.
 pub(crate) struct Parts {
-    shader_f16: bool,
     reflect: Option<Reflect>,
     gi: Option<Gi>,
+}
+
+fn upsample_pipeline(device: &wgpu::Device, upsample_layout: &wgpu::BindGroupLayout, upsample_f16: bool) -> wgpu::ComputePipeline {
+    let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt shadows upsample"),
+        source: wgpu::ShaderSource::Wgsl(upsample_source(upsample_f16)),
+    });
+    let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rt shadows upsample"),
+        bind_group_layouts: &[Some(upsample_layout)],
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rt shadows upsample"),
+        layout: Some(&upsample_pipeline_layout),
+        module: &upsample_module,
+        entry_point: Some("cs_upsample_sharp"),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// Only the programs change. Keep the scene levels, denoise buffers and history.
+pub(crate) struct Precision {
+    upsample: wgpu::ComputePipeline,
+    reflect: Option<DenoisePipes>,
+    gi: Option<(DenoisePipes, DenoisePipes)>,
+    lights: Option<DenoisePipes>,
 }
 
 pub(crate) struct RtShadows {
@@ -4804,8 +4840,6 @@ pub(crate) struct RtShadows {
     pipeline_reproject_half: wgpu::ComputePipeline,
     upsample_layout: wgpu::BindGroupLayout,
     pipeline_upsample: wgpu::ComputePipeline,
-    /// Whether `pipeline_upsample` and the denoisers currently use native `f16`.
-    shader_f16: bool,
     /// Half-resolution sharp sun trace, updated each frame by [`Self::write`].
     half_res_shadows: bool,
     /// Staggered skeleton BLAS pacing, updated each frame by [`Self::write`].
@@ -5467,10 +5501,6 @@ impl RtShadows {
             cache: None,
         });
         let upsample_f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
-        let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rt shadows upsample"),
-            source: wgpu::ShaderSource::Wgsl(upsample_source(upsample_f16)),
-        });
         let upsample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt shadows upsample"),
             entries: &[
@@ -5510,19 +5540,7 @@ impl RtShadows {
                 },
             ],
         });
-        let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("rt shadows upsample"),
-            bind_group_layouts: &[Some(&upsample_layout)],
-            immediate_size: 0,
-        });
-        let pipeline_upsample = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("rt shadows upsample"),
-            layout: Some(&upsample_pipeline_layout),
-            module: &upsample_module,
-            entry_point: Some("cs_upsample_sharp"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline_upsample = upsample_pipeline(device, &upsample_layout, upsample_f16);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt shadows"),
             size: std::mem::size_of::<ParamsU>() as u64,
@@ -5540,7 +5558,6 @@ impl RtShadows {
             pipeline_reproject_half,
             upsample_layout,
             pipeline_upsample,
-            shader_f16: upsample_f16,
             half_res_shadows: false,
             skeleton_pacing: false,
             prev_half_unjittered: glam::Mat4::IDENTITY,
@@ -8445,6 +8462,35 @@ fn denoise_source(f16: bool) -> std::borrow::Cow<'static, str> {
     ))
 }
 
+impl DenoiseSpec {
+    fn compile(&self, device: &wgpu::Device, shader_f16: bool) -> DenoisePipes {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some(self.label),
+            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(self.label),
+            bind_group_layouts: &[Some(&self.layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &'static str| {
+            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(self.label),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        DenoisePipes {
+            variance: self.variance_entry.map(&pipeline),
+            atrous: pipeline(self.atrous_entry),
+        }
+    }
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
@@ -8489,11 +8535,6 @@ impl Denoise {
         passes: usize,
         shader_f16: bool,
     ) -> Self {
-        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
-        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
-        });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let mut entries = vec![
             uniform_entry::<DenoiseU>(),
@@ -8509,21 +8550,6 @@ impl Denoise {
             label: Some(label),
             entries: &entries,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry: &'static str| {
-            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         let params = (0..=passes)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -8534,13 +8560,15 @@ impl Denoise {
                 })
             })
             .collect();
-        Denoise {
+        let spec = DenoiseSpec {
             label,
             variance_entry: variance,
             atrous_entry: atrous,
-            variance: variance.map(&pipeline),
-            atrous: pipeline(atrous),
             layout,
+        };
+        Denoise {
+            pipes: spec.compile(device, shader_f16),
+            spec,
             params,
             tiles: None,
             params_for: None,
@@ -8548,33 +8576,6 @@ impl Denoise {
             passes,
             kept_under_rr: None,
         }
-    }
-
-    /// Rebuilds the variance and à-trous compute pipelines in place when
-    /// `RenderSettings::shader_f16` changes, preserving the bind group layout.
-    fn rebuild_pipelines(&mut self, device: &wgpu::Device, shader_f16: bool) {
-        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
-        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-            label: Some(self.label),
-            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(self.label),
-            bind_group_layouts: &[Some(&self.layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry: &'static str| {
-            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-                label: Some(self.label),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        self.variance = self.variance_entry.map(&pipeline);
-        self.atrous = pipeline(self.atrous_entry);
     }
 
     /// The passes' constants for images of `size`, written before the
@@ -8600,7 +8601,7 @@ impl Denoise {
                 let (held, tint_held) = calm_held(k, first.is_some());
                 let flag = |on: bool| if on { 1.0 } else { 0.0 };
                 // (the shares' passes: `pooled_rays_brought`)
-                let brought = if self.variance.is_none() && k > 0 {
+                let brought = if self.pipes.variance.is_none() && k > 0 {
                     pooled_rays_brought(step)
                 } else {
                     0.0
@@ -8674,7 +8675,11 @@ impl Denoise {
             if raw && k > 1 {
                 break;
             }
-            let Some(pipeline) = (if k == 0 { self.variance.as_ref() } else { Some(&self.atrous) }) else {
+            let Some(pipeline) = (if k == 0 {
+                self.pipes.variance.as_ref()
+            } else {
+                Some(&self.pipes.atrous)
+            }) else {
                 continue;
             };
             let output = first.filter(|_| k == 1).unwrap_or(&ping[k % 2]);
@@ -8700,7 +8705,7 @@ impl Denoise {
             }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt denoise"),
-                layout: &self.layout,
+                layout: &self.spec.layout,
                 entries: &entries,
             });
             pass.set_pipeline(pipeline);
@@ -9439,41 +9444,36 @@ impl RtShadows {
         }
     }
 
-    /// Rebuilds the `f16`-capable pipelines (`pipeline_upsample` and all active
-    /// `Denoise` passes) in place when `RenderSettings::shader_f16` changes.
-    pub(crate) fn set_shader_f16(&mut self, device: &wgpu::Device, shader_f16: bool) {
-        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
-        if f16 == self.shader_f16 {
-            return;
+    /// Identifies the set of layouts captured by `precision_maker`.
+    pub(crate) fn precision_key(&self) -> (u32, bool, bool) {
+        (self.made, self.reflect.is_some(), self.gi.is_some())
+    }
+
+    pub(crate) fn precision_maker(&self) -> impl FnOnce(&wgpu::Device, bool) -> Precision + Send + 'static {
+        let layout = self.upsample_layout.clone();
+        let reflect = self.reflect.as_ref().map(|r| r.denoise.spec.clone());
+        let gi = self.gi.as_ref().map(|g| (g.denoise.spec.clone(), g.shares.spec.clone()));
+        let lights = self.lights.as_ref().map(|l| l.denoise.spec.clone());
+        move |device, f16| Precision {
+            upsample: upsample_pipeline(device, &layout, f16),
+            reflect: reflect.map(|r| r.compile(device, f16)),
+            gi: gi.map(|(g, shares)| (g.compile(device, f16), shares.compile(device, f16))),
+            lights: lights.map(|l| l.compile(device, f16)),
         }
-        let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rt shadows upsample"),
-            source: wgpu::ShaderSource::Wgsl(upsample_source(f16)),
-        });
-        let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("rt shadows upsample"),
-            bind_group_layouts: &[Some(&self.upsample_layout)],
-            immediate_size: 0,
-        });
-        self.pipeline_upsample = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("rt shadows upsample"),
-            layout: Some(&upsample_pipeline_layout),
-            module: &upsample_module,
-            entry_point: Some("cs_upsample_sharp"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        if let Some(r) = &mut self.reflect {
-            r.denoise.rebuild_pipelines(device, f16);
+    }
+
+    pub(crate) fn install_precision(&mut self, pipes: Precision) {
+        self.pipeline_upsample = pipes.upsample;
+        if let (Some(r), Some(p)) = (&mut self.reflect, pipes.reflect) {
+            r.denoise.pipes = p;
         }
-        if let Some(g) = &mut self.gi {
-            g.denoise.rebuild_pipelines(device, f16);
-            g.shares.rebuild_pipelines(device, f16);
+        if let (Some(g), Some((p, shares))) = (&mut self.gi, pipes.gi) {
+            g.denoise.pipes = p;
+            g.shares.pipes = shares;
         }
-        if let Some(l) = &mut self.lights {
-            l.denoise.rebuild_pipelines(device, f16);
+        if let (Some(l), Some(p)) = (&mut self.lights, pipes.lights) {
+            l.denoise.pipes = p;
         }
-        self.shader_f16 = f16;
     }
 
     /// What makes, on a worker thread, the parts `options` asks for and it
@@ -9493,31 +9493,18 @@ impl RtShadows {
         }
         let (device, queue, scene, textures) = (device.clone(), queue.clone(), self.scene_layout.clone(), textures.clone());
         Some(move || Parts {
-            shader_f16,
             reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures, shader_f16)),
             gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures, shader_f16)),
         })
     }
 
     /// Takes the parts a worker made, those it still lacks.
-    pub(crate) fn take(&mut self, device: &wgpu::Device, parts: Parts) {
-        // The active tracer can already have switched precision during the build.
-        if self.reflect.is_none()
-            && let Some(mut r) = parts.reflect
-        {
-            if parts.shader_f16 != self.shader_f16 {
-                r.denoise.rebuild_pipelines(device, self.shader_f16);
-            }
-            self.reflect = Some(r);
+    pub(crate) fn take(&mut self, parts: Parts) {
+        if self.reflect.is_none() {
+            self.reflect = parts.reflect;
         }
-        if self.gi.is_none()
-            && let Some(mut g) = parts.gi
-        {
-            if parts.shader_f16 != self.shader_f16 {
-                g.denoise.rebuild_pipelines(device, self.shader_f16);
-                g.shares.rebuild_pipelines(device, self.shader_f16);
-            }
-            self.gi = Some(g);
+        if self.gi.is_none() {
+            self.gi = parts.gi;
         }
     }
 
