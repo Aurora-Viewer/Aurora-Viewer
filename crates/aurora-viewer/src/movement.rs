@@ -7,6 +7,9 @@
 //   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
 //     Copyright (C) 2011, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/llviewerinput.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -253,6 +256,8 @@ pub struct Frame {
     pub ground: Option<f32>,
     pub flying: bool,
     pub can_fly: bool,
+    /// RLVa's `@fly=n`: no take-off, a flight under way goes on.
+    pub fly_locked: bool,
     pub seated: bool,
     pub suspended: bool,
     pub locked: bool,
@@ -263,6 +268,14 @@ pub struct Frame {
     pub on_ground: bool,
     pub jumping: bool,
 }
+
+impl Frame {
+    /// A flight may start: `World::set_flying` refuses it under `@fly=n`.
+    pub fn can_take_off(&self) -> bool {
+        self.can_fly && !self.fly_locked
+    }
+}
+
 #[derive(Default)]
 pub struct Runtime {
     pub state: State,
@@ -277,7 +290,8 @@ pub struct Runtime {
     water_exit_until: Option<Instant>,
     water_exit_jump: bool,
     water_controls: swim::Controls,
-    /// An ascent begun in water cannot become AutomaticFly after reaching land.
+    /// An ascent begun while swimming cannot become AutomaticFly after
+    /// reaching land. Walking on water does not latch it (#3827).
     water_ascent_held: bool,
     /// Water-relative depth/surface target; released after arrival.
     water_target: Option<(u8, f32)>,
@@ -325,8 +339,12 @@ impl Runtime {
         self.exit_flight = false;
         self.previous_flight = None;
     }
+    /// Whether a held Up may take off (AutomaticFly, agent_jump in
+    /// indra/newview/llviewerinput.cpp). A swimmer's Up is the swim gesture's
+    /// own. Walking on water stands on a surface like the ground: a tap does
+    /// the water jump and a hold flies after the same 0.5 s (#3827).
     pub fn native_fly_allowed(&self) -> bool {
-        !self.water_ascent_held && !matches!(self.state, State::Surface | State::Submerged | State::Leaving | State::WaterWalking)
+        !self.water_ascent_held && !matches!(self.state, State::Surface | State::Submerged | State::Leaving)
     }
     /// Shared render/AO intent without advancing animation continuity clocks.
     pub fn swim_intent(&self, input: &MoveInput) -> Option<crate::ao::State> {
@@ -497,7 +515,10 @@ impl Runtime {
                 self.surface_progress = Some(distance);
             }
         }
-        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && !frame.can_fly) {
+        // (under `@fly=n` a flight that goes on, forced by a script, keeps its
+        // way out of the water; one that landed does not start again)
+        let exit_refused = !frame.can_fly || (frame.fly_locked && !frame.flying);
+        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && exit_refused) {
             self.water_target = None;
             self.exit_flight = false;
         }
@@ -590,7 +611,7 @@ impl Runtime {
             && let Some(previous) = self.previous_flight.take()
             && !frame.seated
         {
-            step.flying = Some(previous && !frame.on_ground);
+            step.flying = Some(previous && !frame.on_ground && (frame.flying || !frame.fly_locked));
         }
         if let Some((mode, offset)) = self.water_target
             && water.is_none_or(|w| {

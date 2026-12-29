@@ -122,6 +122,8 @@ const PORTAL_SURFACE_SCALE:f32=1.16;
 struct DrawRecord {{portal_clip:vec4<f32>,flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 struct VsOut {{world_pos:vec3<f32>,record:u32,uv:vec2<f32>,normal:vec3<f32>}};
 struct DepthMaskOut {{world_pos:vec3<f32>,record:u32,uv:vec2<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>,clip:vec4<f32>}};
+// (the portal effect lies on nothing: object.wgsl `texel_lies` leaves it out)
+fn texel_lies(r:DrawRecord,uv:vec2<f32>,clip:vec4<f32>,p:vec3<f32>,n:vec3<f32>)->f32 {{return 0.0;}}
 struct Case {{clip:vec4<f32>,point:vec4<f32>,flags:vec4<u32>}};
 @group(0) @binding(0) var<storage,read> cases:array<Case>;
 @group(0) @binding(1) var<storage,read> records:array<DrawRecord>;

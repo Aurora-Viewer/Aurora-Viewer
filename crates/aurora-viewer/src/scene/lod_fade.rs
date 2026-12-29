@@ -109,6 +109,14 @@ pub fn routed(mut face: CullFace) -> CullFace {
     face
 }
 
+/// `routed` for a face of the level that goes: the object's sphere is the
+/// new level's from now on, and may not hold it.
+pub fn leaving(face: CullFace) -> CullFace {
+    let mut face = routed(face);
+    face.bits |= gpu_cull::FACE_OLD_LEVEL;
+    face
+}
+
 /// What an object fading keeps of its old level until the fade is over.
 pub struct Fade {
     /// The geometry of the old level, still referenced.
@@ -151,6 +159,11 @@ impl LodFades {
     /// The old faces of object `idx` still drawn.
     pub fn old_faces(&self, idx: usize) -> &[FaceDraw] {
         self.fading.get(&idx).map_or(&[], |f| f.old_faces.as_slice())
+    }
+
+    /// Old draw records that can still reference a retired palette.
+    pub fn old_records(&self) -> impl Iterator<Item = u32> + '_ {
+        self.fading.values().flat_map(|fade| fade.old_faces.iter().map(|face| face.record))
     }
 
     /// Object `idx` starts fading: `fade` holds its old level. A fade it was
@@ -234,8 +247,9 @@ mod tests {
         assert!(!level_change(tree(1, 2), tree(1, 2)));
         assert!(!level_change(tree(1, 3), tree(2, 2)));
         // the placeholder of a sculpt, a flexible prim, grass: at once
-        assert!(!level_change(GeomKey::SculptPlaceholder { hash: 5, lod: 2 }, sculpt(5, 3)));
-        assert!(!level_change(sculpt(5, 2), GeomKey::SculptPlaceholder { hash: 5, lod: 3 }));
+        let placeholder = |lod| GeomKey::SculptPlaceholder { hash: 5, lod, part: 0 };
+        assert!(!level_change(placeholder(2), sculpt(5, 3)));
+        assert!(!level_change(sculpt(5, 2), placeholder(3)));
         let flexible = |lod| GeomKey::Flexible {
             id: Uuid::from_u128(1),
             hash: 1,
@@ -317,6 +331,10 @@ mod tests {
             gpu_cull::FACE_FIRST
         );
         assert_eq!(routed(face(gpu_cull::pass::OPAQUE)).object, 4);
+        // the level that goes says so, with the passes of the other
+        let gone = leaving(face(gpu_cull::pass::OPAQUE));
+        assert_eq!(gone.bits, routed(face(gpu_cull::pass::OPAQUE)).bits | gpu_cull::FACE_OLD_LEVEL);
+        assert_eq!(routed(face(gpu_cull::pass::OPAQUE)).bits & gpu_cull::FACE_OLD_LEVEL, 0);
     }
 
     #[test]

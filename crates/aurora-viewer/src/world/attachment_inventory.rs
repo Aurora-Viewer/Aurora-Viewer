@@ -7,6 +7,7 @@
 //   newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, attachment locks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -43,6 +44,11 @@ pub struct AttachmentInventory {
 }
 
 impl AttachmentInventory {
+    /// A worn attachment's Current Outfit link is being written.
+    pub fn linking(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn owns(&self, request: Uuid) -> bool {
         self.pending.as_ref().is_some_and(|(id, _)| *id == request)
     }

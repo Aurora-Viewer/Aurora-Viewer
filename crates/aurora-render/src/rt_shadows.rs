@@ -23,12 +23,13 @@
 //! maps still shade those passes the mask does not cover (blended faces,
 //! reflections).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::arena::RecordStore;
+use crate::compute_modules::ComputeModules;
 use crate::gpu_cull::{CullFace, CullObject, CullTables, GpuTable, NO_OBJECT, object_flags, pass};
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DrawRecord, flags};
@@ -233,6 +234,11 @@ pub struct Motion {
     /// How far its pose moves its points a frame besides, lately (m): a
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
+    /// The body it is part of ([`body_of`]): an avatar's or an animated
+    /// object's skeleton, one with a rigged face traced, with all it wears,
+    /// which move together; or an object that moves, alone. 0 for a placed
+    /// face, part of none.
+    pub body: u32,
 }
 
 impl Motion {
@@ -241,6 +247,7 @@ impl Motion {
     const UNKNOWN: Self = Self {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
+        body: 0,
     };
 
     /// Of an instance placed by `then` last frame and by `now` this one
@@ -259,6 +266,7 @@ impl Motion {
         Self {
             came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
             pace: 0.0,
+            body: 0,
         }
     }
 
@@ -269,6 +277,7 @@ impl Motion {
         for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
             *word = value.to_bits();
         }
+        words[MOTION_WORDS - 1] = self.body;
         words
     }
 
@@ -284,7 +293,31 @@ impl Motion {
 
 /// Words before the records of each instance of the posed top level: its
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
-const MOTION_WORDS: usize = 13;
+const MOTION_WORDS: usize = 14;
+
+/// The bit of the body of an object that moves alone ([`body_of`]).
+const BODY_ALONE: u32 = 1 << 31;
+
+/// The body of the instance keyed `key`, never 0. `worn`: its block of the
+/// palettes buffer (`types::PALETTE_STRIDE` entries) is a skeleton's, whose
+/// first entry keys its rigged meshes, and whose attachment points key the
+/// objects it wears unrigged: one body, the block's, plus one. Otherwise
+/// the key is the matrix of an object that moves (the viewer's
+/// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
+/// its own.
+///
+/// A block is known for a skeleton's by a rigged face traced in it: the
+/// records say nothing else of it, and a mover's matrix can sit where an
+/// attachment point's would. What an avatar with no such face wears (its
+/// own skin hidden, nothing rigged on it) are so bodies alone, and their
+/// shadows on each other count as ones that move, as they always did.
+fn body_of(key: u32, worn: bool) -> u32 {
+    if worn {
+        key / crate::types::PALETTE_STRIDE + 1
+    } else {
+        BODY_ALONE | key
+    }
+}
 /// How far a live morph at its full weight usually moves a vertex (m): an
 /// eyelid, a lip.
 const MORPH_REACH: f32 = 0.005;
@@ -2671,6 +2704,12 @@ fn choose_rebuilds(
             out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    // the blocks of the palettes that are a skeleton's (`body_of`), in order
+    let rigged: Vec<u32> = skeletons
+        .iter()
+        .filter(|(_, s)| s.first & flags::SKINNED != 0)
+        .map(|(&key, _)| key / stride as u32)
+        .collect();
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2684,6 +2723,7 @@ fn choose_rebuilds(
         s.anchor_was = anchor;
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
+        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -2721,6 +2761,23 @@ pub(crate) struct ParamsU {
     pub screen: [f32; 4],
     pub mode: [f32; 4],
     pub soft: [f32; 4],
+}
+
+impl ParamsU {
+    /// Where `mode` says the avatars' top level is traced (`mode.w`).
+    const POSED: usize = 3;
+
+    /// Whether the posed top level is traced this frame: when it holds a
+    /// skeleton or a moving face. Kept in the constants, which a photo's
+    /// later rounds write again whole (`RtShadows::retrace`): left out of
+    /// them, the avatars cast their shadow in the first round of 32 alone,
+    /// and a photo showed next to none of it (#5864).
+    fn trace_posed(&mut self, skeletons: usize, moving: usize) -> bool {
+        let traced = skeletons > 0 || moving > 0;
+        self.mode[Self::POSED] = if traced { 1.0 } else { 0.0 };
+
+        traced
+    }
 }
 
 /// The tangent of the radius of the sun's or the moon's disc as the traced
@@ -2782,15 +2839,6 @@ const MERGED: u32 = 1 << 23;
 const KEEP_FRAMES: u64 = 600;
 /// Frames between two sweeps of the bottom levels no face uses.
 const SWEEP_EVERY: u64 = 64;
-/// Frames a bottom level nothing uses any more is held before its release:
-/// the top levels and the frames still drawn let go of it first, so that
-/// it ends when the frame has the time ([`RELEASE_TIME`]) and not all at
-/// once inside a build or a submit.
-const RETIRE_FRAMES: u64 = 8;
-/// The time a frame gives to releasing retired bottom levels: one costs
-/// the render thread 1 to 4 microseconds, and a region left behind has
-/// thousands (their sweep took a frame 3 ms).
-const RELEASE_TIME: std::time::Duration = std::time::Duration::from_micros(250);
 /// Frames between two builds of the scene's top level while bottom levels
 /// of its faces still wait for the frames' budget: it is built once more
 /// when the last one is, and now and then on the way so that a region
@@ -2938,10 +2986,19 @@ struct Level {
     used: u64,
 }
 
+impl Level {
+    fn retire(self, removed: &mut Vec<wgpu::Blas>) {
+        removed.extend(self.parts.into_iter().map(|part| part.blas));
+    }
+}
+
 /// One of a skeleton's bottom levels: a geometry per face, so a hit's
 /// geometry index is its face (`records`).
 struct Part {
     blas: wgpu::Blas,
+    /// Exact geometry and record order. Equal triangle counts do not
+    /// imply the same mesh or the same opacity flags.
+    faces: Box<[Posed]>,
     /// [`SOLID`] or [`STRANDS`].
     mask: u32,
     records: Vec<u32>,
@@ -2969,6 +3026,8 @@ impl Key {
 
 struct Bottom {
     blas: wgpu::Blas,
+    /// First possible scene build that could have placed it.
+    made: u64,
     /// The last frame a moving face used it.
     used: u64,
     /// A face of the still set uses it.
@@ -3003,6 +3062,8 @@ struct Slowest {
 /// A merged cell's bottom level, in world space ([`cell_geometries`]).
 struct Merged {
     blas: wgpu::Blas,
+    /// First possible scene build that could have placed it.
+    made: u64,
     /// The version of the cell it was made for (`Cell::version`).
     version: u64,
     /// Its faces by their triangles ([`cell_table`]).
@@ -3044,8 +3105,11 @@ pub(crate) struct Targets {
 /// The traced reflections' images (shaders/rt_reflect.wgsl), the three
 /// SSR's composite reads and the glossy ones' history behind the last.
 pub(crate) struct ReflectTargets {
-    /// The mirror ray's reflection: rgb, and 1 on a hit.
-    pub sharp: wgpu::TextureView,
+    /// The mirror ray's reflection: rgb, and on a hit 1 plus its surface's
+    /// distance from the eye. Two: this frame's, which the view reads
+    /// (`RtShadows::mirror_written`), and last frame's, the memory of the
+    /// pixels whose normal turns fast (rt_reflect.wgsl `mirror_kept`).
+    pub sharp: [wgpu::TextureView; 2],
     /// The base colour of the metal pixels (`base_under`).
     pub base: wgpu::TextureView,
     /// The glossy reflection at the full resolution: rgb, and its cover.
@@ -3061,6 +3125,10 @@ pub(crate) struct ReflectTargets {
     /// history takes its light from it.
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
+    /// What the view shows beside each mirror hit, at half resolution
+    /// (rt_reflect.wgsl `beside_packed`): its search and its smoothing write
+    /// them in turn, the second last.
+    beside: [wgpu::TextureView; 2],
 }
 
 /// The traced point lights' share (two: one read while the other is
@@ -3101,14 +3169,20 @@ const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 // are two of #5720's three, which #5972 took out. `still` is the third done
 // again (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing
 // in place on the grid and began their pixels' history again. `crease` is
-// the upsample's facing weight (`cs_gi_filter`). A launch runs with all
-// four, measured in the demo (TASKS.md): the names are there to take each
-// out again in one session on the grid.
+// the upsample's facing weight (`cs_gi_filter`). `stretch` is the shares'
+// history a turn of the view stretched, thinned and traced again
+// (`gi_sky_start`). `turn` is the same history on a face that turns on its
+// own, which counts for the rays cast the way the face is turned
+// (`turn_worth`). A launch runs with all six, measured in the demo (the AV
+// plan): the names are there to take each out again in one session on the
+// grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+const PART_STRETCH: u32 = 16;
+const PART_TURN: u32 = 32;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3125,12 +3199,53 @@ struct Ab {
     own: bool,
     /// `beside`: the contact shadow of the faces of a pixel's own rounding.
     beside: bool,
+    /// `march`: how the contact shadows tell a caster the light reaches.
+    march: bool,
+    /// `facet`: what a turned face's ray makes of the faces the culling
+    /// leaves out.
+    facet: bool,
+    /// `fold`: whether an alpha-masked face met from its front lies on the
+    /// surface under it.
+    fold: bool,
+    /// `gap`: the normal of a pixel seen between nearer things.
+    gap: bool,
+    /// `normal`: how a hit's normal is placed in the world.
+    normal: bool,
+    /// `layer`: the shadow of a pane of glass near the surface it shades.
+    layer: bool,
+    /// `lying`: a blended layer lying on the surface behind it, in the
+    /// lighting depth.
+    lying: bool,
     /// `strands`: the lamps' shadows on blended layers.
     strands: bool,
     /// `hair`: the shadows the worn blended faces cast.
     hair: bool,
-    /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
-    /// light's parts (`PART_*`).
+    /// `glowmap`: a hit's emission by its emissive map.
+    glow_map: bool,
+    /// `ambiance`: the traced ambient weighed by the sky's probe ambiance.
+    ambiance: bool,
+    /// `bounce`: the bounced light is of the light that arrives alone.
+    bounce: bool,
+    /// `grain`: the reflections' roughness on a normal map's fine grain.
+    grain: bool,
+    /// `steady`: the mirror rays' memory where the normal turns fast.
+    steady: bool,
+    /// `mask`: what FSR's generated reactive mask makes of the reflections.
+    mask: bool,
+    /// `records`: the record of a face built again.
+    records: bool,
+    /// `motion`: the camera's motion told from the two eyes.
+    motion: bool,
+    /// `smooth`: a mesh's smooth normal kept where it leans far from its
+    /// triangle's.
+    smooth: bool,
+    /// `around`: the ambient occlusion's frame taken with its surface around
+    /// where its history is short.
+    around: bool,
+    /// `body`: a lamp's shadow that a body casts on itself.
+    body: bool,
+    /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
+    /// indirect light's parts (`PART_*`).
     parts: u32,
     /// The seconds of each half: infinite for `on` (the first state for the
     /// whole launch), negative infinite for `off` (the second).
@@ -3149,8 +3264,26 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         turned: false,
         own: false,
         beside: false,
+        march: false,
+        facet: false,
+        fold: false,
+        gap: false,
+        normal: false,
+        layer: false,
+        lying: false,
         strands: false,
         hair: false,
+        glow_map: false,
+        ambiance: false,
+        bounce: false,
+        grain: false,
+        steady: false,
+        mask: false,
+        records: false,
+        motion: false,
+        smooth: false,
+        around: false,
+        body: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3163,13 +3296,33 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turned" => ab.turned = true,
             "own" => ab.own = true,
             "beside" => ab.beside = true,
+            "march" => ab.march = true,
+            "facet" => ab.facet = true,
+            "fold" => ab.fold = true,
+            "gap" => ab.gap = true,
+            "normal" => ab.normal = true,
+            "layer" => ab.layer = true,
+            "lying" => ab.lying = true,
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
+            "glowmap" => ab.glow_map = true,
+            "ambiance" => ab.ambiance = true,
+            "bounce" => ab.bounce = true,
+            "grain" => ab.grain = true,
+            "steady" => ab.steady = true,
+            "mask" => ab.mask = true,
+            "motion" => ab.motion = true,
+            "smooth" => ab.smooth = true,
+            "around" => ab.around = true,
+            "body" => ab.body = true,
+            "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
             "glow" => ab.parts |= PART_STILL | PART_FACING | PART_TWIN,
             "crease" => ab.parts |= PART_CREASE,
+            "stretch" => ab.parts |= PART_STRETCH,
+            "turn" => ab.parts |= PART_TURN,
             _ => return Err(name),
         }
     }
@@ -3249,11 +3402,128 @@ pub(crate) fn ab_beside_off() -> bool {
     ab_out().is_some_and(|ab| ab.beside)
 }
 
+/// Whether `march` is taken out this frame: the contact shadows then tell
+/// a caster the light reaches from the march's own samples, as they did
+/// (contact_shadows.wgsl `march_side`).
+pub(crate) fn ab_march_off() -> bool {
+    ab_out().is_some_and(|ab| ab.march)
+}
+
+/// Whether `motion` is taken out this frame: the camera's motion is then
+/// told through the two views' rounded translations, as it was
+/// (renderer.rs `MotionCamera`).
+pub(crate) fn ab_motion_off() -> bool {
+    ab_out().is_some_and(|ab| ab.motion)
+}
+
+/// Whether `around` is taken out this frame: a pixel whose history is
+/// shorter than the still's then blends its own occlusion alone, as before
+/// (gtao.rs `surface_gate`).
+pub(crate) fn ab_around_off() -> bool {
+    ab_out().is_some_and(|ab| ab.around)
+}
+
+/// Whether `grain` is taken out this frame: the reflections then choose
+/// their rays by a material's own roughness whatever the grain of its normal
+/// map, as they did since #5745 (object.wgsl `eval_material_base`).
+pub(crate) fn ab_grain_off() -> bool {
+    ab_out().is_some_and(|ab| ab.grain)
+}
+
+/// Whether `steady` is taken out this frame: a mirror ray then shows what it
+/// meets this frame alone wherever the normal turns fast, as it did
+/// (rt_reflect.wgsl `mirror_kept`).
+fn ab_steady_off() -> bool {
+    ab_out().is_some_and(|ab| ab.steady)
+}
+
+/// Whether `mask` is taken out this frame: FSR's generated reactive mask
+/// then compares the final colour with the scene copy, taken before the
+/// reflections, and marks them as it marks the blended faces, as it did
+/// (renderer.rs, `Fsr::before_blend`).
+pub(crate) fn ab_mask_off() -> bool {
+    ab_out().is_some_and(|ab| ab.mask)
+}
+
+/// Whether `records` is taken out this frame: an object's faces built
+/// again are then freed and handed out anew, as they were, and swap their
+/// records at each change (the scene's `rebuild_faces`, `RecordStore::renew`).
+pub fn ab_records_off() -> bool {
+    ab_out().is_some_and(|ab| ab.records)
+}
+
+/// Whether `lying` is taken out this frame: a blended layer lying on the
+/// surface behind it then stands in the lighting depth at its own, where it
+/// is opaque to the eye, as it did (object.wgsl `texel_lies`).
+pub(crate) fn ab_lying_off() -> bool {
+    ab_out().is_some_and(|ab| ab.lying)
+}
+
 /// Whether `own` is taken out this frame: a ray from a face turned from the
 /// light then goes through every face of its own mesh within 4 m, as it did
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `body` is taken out this frame: the shadow a lamp's ray finds
+/// then counts as one that moves by how far what casts it moved, as it
+/// did, whatever it falls on (rt_lights.wgsl `lamp_trace`).
+fn ab_body_off() -> bool {
+    ab_out().is_some_and(|ab| ab.body)
+}
+
+/// Whether `facet` is taken out this frame: a ray from a face turned from
+/// the light is then stopped by every face it meets but its own rounding's,
+/// whichever side it meets it from, as it was (rt_common.wgsl
+/// `shadows_at`).
+fn ab_facet_off() -> bool {
+    ab_out().is_some_and(|ab| ab.facet)
+}
+
+/// Whether `fold` is taken out this frame: an alpha-masked face near a
+/// surface is then a layer lying on it from whichever side the ray meets
+/// it, as it was (rt_view.wgsl `lies_on`).
+fn ab_fold_off() -> bool {
+    ab_out().is_some_and(|ab| ab.fold)
+}
+
+/// Whether `gap` is taken out this frame: a pixel seen between nearer
+/// things then takes its normal from them, as it did (rt_view.wgsl
+/// `normal_at`).
+fn ab_gap_off() -> bool {
+    ab_out().is_some_and(|ab| ab.gap)
+}
+
+/// The last word of a pass' `camera`: its normal mode (0 where it has
+/// none), with [`ab_gap_off`] beside it, as every pass that reads a normal
+/// from the depths has that word (rt_view.wgsl `gaps_as_before`).
+fn view_word(normals: f32) -> f32 {
+    normals + if ab_gap_off() { GAP_OUT } else { 0.0 }
+}
+
+const GAP_OUT: f32 = 0.0625;
+
+/// Whether `smooth` is taken out this frame: the lamps' and the indirect
+/// light's passes then take a mesh's smooth normal more than 45° from its
+/// triangle's for another surface's, as they did (rt_history.wgsl
+/// `smooth_normal`).
+fn ab_smooth_off() -> bool {
+    ab_out().is_some_and(|ab| ab.smooth)
+}
+
+/// Whether `normal` is taken out this frame: a hit's normal is then placed
+/// by its mesh's matrix, as it was, instead of that matrix's cofactors
+/// (rt_common.wgsl `surface_at`).
+fn ab_normal_off() -> bool {
+    ab_out().is_some_and(|ab| ab.normal)
+}
+
+/// Whether `layer` is taken out this frame: a pane of glass near a surface
+/// then casts its whole shadow on it or none, as it did (rt_view.wgsl
+/// `layer_passes`).
+fn ab_layer_off() -> bool {
+    ab_out().is_some_and(|ab| ab.layer)
 }
 
 /// Whether `strands` is taken out this frame: the lamps' shadows on
@@ -3267,6 +3537,26 @@ pub(crate) fn ab_strands_off() -> bool {
 /// and of what it wears then cast no traced shadow, as they did.
 fn ab_hair_off() -> bool {
     ab_out().is_some_and(|ab| ab.hair)
+}
+
+/// Whether `glowmap` is taken out this frame: a traced hit then sends its
+/// emissive colour without its emissive map, as it did (rt_common.wgsl
+/// `emissive_color`).
+fn ab_glow_map_off() -> bool {
+    ab_out().is_some_and(|ab| ab.glow_map)
+}
+
+/// What the shaders take of the traced global illumination's shares this
+/// frame ([`crate::gi::traced_shares`]): all of a face's ambient and the
+/// kept ambient bounced, as they were, while `ambiance` is taken out; the
+/// kept ambient bounced and weighed by the ambient's share while `bounce`
+/// is.
+pub(crate) fn traced_ambient(kept: f32) -> f32 {
+    let out = ab_out();
+    if out.is_some_and(|ab| ab.ambiance) {
+        return 1.0;
+    }
+    crate::gi::traced_shares(kept, !out.is_some_and(|ab| ab.bounce))
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -3312,7 +3602,11 @@ pub(crate) fn lights_diag() -> Option<(u32, f32)> {
         if let Some((view, blink)) = asked {
             log::info!(
                 "rt lights diag: {}, {} (AURORA_RT_LIGHTS_DIAG, a diagnosis: colours are drawn over the image)",
-                if view == crate::rt_lights_debug::SUN { "sun" } else { "lamps" },
+                match view {
+                    crate::rt_lights_debug::SUN => "sun",
+                    crate::rt_lights_debug::RAYS => "rays",
+                    _ => "lamps",
+                },
                 if blink > 0.0 {
                     format!("{blink} s on, {blink} s off")
                 } else {
@@ -3335,6 +3629,7 @@ fn lights_diag_of(asked: Option<&str>) -> Option<(u32, f32)> {
     let view = match parts.next()? {
         "1" | "sun" => crate::rt_lights_debug::SUN,
         "lamps" => crate::rt_lights_debug::LAMPS,
+        "rays" => crate::rt_lights_debug::RAYS,
         _ => return None,
     };
     let blink = parts
@@ -3351,17 +3646,31 @@ const LIGHTS_NOTE_KEPT: &str = "@group(0) @binding(29) var out_note: texture_sto
 fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
     textureStore(out_note, pixel, note);
 }";
+/// With `rays`: the sun's first ray's note (`RAYS_NOTED`) in z and w.
+const LIGHTS_NOTE_RAYS: &str = "@group(0) @binding(29) var out_note: texture_storage_2d<rgba8uint, write>;
+fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
+    let a = u32(textureLoad(sun_glass_now, pixel, 0).a);
+    let ray = select(a >> 1u, 0u, (a & 1u) != 0u);
+    let sky = note.x == 0u && note.y == 0u && note.z == 0u && note.w == 0u;
+    textureStore(out_note, pixel, select(vec4<u32>(max(note.x, 1u), note.y, ray & 255u, ray >> 8u), vec4<u32>(0u), sky));
+}";
 
 /// The traced lights' shader: the shared parts, `diag_note` (`noted`: with
 /// `AURORA_RT_LIGHTS_DIAG`'s notes), then rt_lights.wgsl.
-fn lights_source(noted: bool) -> String {
+pub(crate) fn lights_source(noted: bool) -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
         RT_HISTORY,
         RT_SUN,
         include_str!("shaders/ssao_kernel.wgsl"),
-        if noted { LIGHTS_NOTE_KEPT } else { LIGHTS_NOTE_NONE },
+        if rays_noted() {
+            LIGHTS_NOTE_RAYS
+        } else if noted {
+            LIGHTS_NOTE_KEPT
+        } else {
+            LIGHTS_NOTE_NONE
+        },
         include_str!("shaders/rt_lights.wgsl"),
     ])
 }
@@ -3409,10 +3718,34 @@ struct TracedLightU {
     color_falloff: [f32; 4],
     source: [f32; 4],
     /// A projector's world to texture and its frustum's apex, which its
-    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`); zero for a
-    /// point light.
+    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`), with the
+    /// radius of its light in w (`Projector::light_radius`, `light_size`);
+    /// zero for a point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
+    /// A projector's direction and the depth of its frustum, then its
+    /// image's texture slot, its ambiance and its focus: what a hit of the
+    /// indirect light or of a reflection is lit by (rt_light.wgsl
+    /// `projector_light`); zero for a point light.
+    aim: [f32; 4],
+    image: [f32; 4],
+    /// How far a projector turned since last frame (rt_gi.wgsl
+    /// `lamp_step`): x its direction, y about that direction; zero for a
+    /// point light.
+    turn: [f32; 4],
+}
+
+impl TracedLightU {
+    /// Whether its light went anywhere since last frame.
+    fn moved(&self) -> bool {
+        self.source[2] > 0.0 || self.turn[0] > 0.0 || self.turn[1] > 0.0
+    }
+
+    /// Where it stands, with no motion since last frame.
+    fn hold(&mut self) {
+        self.source[2] = 0.0;
+        self.turn = [0.0; 4];
+    }
 }
 
 /// The most lights of the frame's list (the frame uniform's).
@@ -3455,12 +3788,14 @@ struct Lights {
     sun_asks: wgpu::Buffer,
     sun_list: SunList,
     denoise: Denoise,
-    /// The lights listed this frame (the timer's log counts them).
+    /// The lights listed this frame ([`shadow_casters`]; the timer's log
+    /// counts them), and the buffer the passes read them from.
     listed: Vec<TracedLightU>,
+    casters: wgpu::Buffer,
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
     /// history.
-    places: HashMap<u32, glam::Vec3>,
+    places: HashMap<u32, LampPlace>,
     /// The lamps that came, went or changed: the history lets go there.
     changes: crate::rt_light_changes::LightChanges,
     timer: Option<Timer>,
@@ -3547,7 +3882,7 @@ const GI_OPEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// A traced pixel's share of the sky and its reflection's share of the
 /// place, each one number with the frames it averages (rt_gi.wgsl
 /// `pack_sky`).
-const GI_SKY_KEPT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+const GI_SKY_KEPT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// A pick's hit (rt_gi.wgsl `Pick`): a place in the world, and a whole
 /// number (`pack_tail`), which 16 bits a channel would not hold.
 const GI_HIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -3926,6 +4261,7 @@ fn gi_diag_named(name: &str) -> Option<u32> {
         "skysplit" => Some(11),
         "openprobes" => Some(12),
         "skyalone" => Some(13),
+        "skyfresh" => Some(14),
         _ => None,
     }
 }
@@ -3944,6 +4280,7 @@ fn gi_diag_name(v: u32) -> &'static str {
         11 => return "the sky's share: the viewer's on the left, each pixel's own rays summed on the right",
         12 => return "the reflection's share from the probes alone",
         13 => return "the sky's and the reflection's shares of each pixel's own rays, not pooled",
+        14 => return "the sky's share of each pixel's own rays, of the frame alone",
         _ => {}
     }
     let v = v as usize;
@@ -3999,7 +4336,10 @@ struct ReflectU {
     prev_clip_from_world: [[f32; 4]; 4],
     /// `prev_clip_from_clip`, each frame with its jitter.
     prev_clip_from_clip: [[f32; 4]; 4],
-    /// x: 1 for the history read at its old place (`ab_off`).
+    /// The same without either's: the mirror rays' memory.
+    still_clip_from_clip: [[f32; 4]; 4],
+    /// x: 1 for the history read at its old place (`ab_off`), y: 1 for the
+    /// mirror rays without their memory (`ab_steady_off`).
     ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
@@ -4084,6 +4424,12 @@ pub(crate) struct TraceLight<'a> {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// `RtTuning::larger_bounce`: those reflected faces take the larger of
+    /// that light and the reflection probes', as the view's pixels do.
+    pub larger_bounce: bool,
+    /// How much of a face's ambient the traced global illumination gives
+    /// ([`traced_ambient`]).
+    pub traced_ambient: f32,
     /// Where the hits find the lying snow (rt_hit_light.rs `snow_rows`),
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
@@ -4104,6 +4450,10 @@ impl TraceLight<'_> {
             self.sky_horizon,
             self.ground_color,
         ]);
+        // (rt_light.wgsl `sky_reach`)
+        lit[2][3] = self.traced_ambient;
+        // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
+        lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
         lit[5..sky_end].copy_from_slice(&self.sky_rows);
         lit[sky_end..].copy_from_slice(&self.snow);
@@ -4118,6 +4468,7 @@ impl TraceLight<'_> {
             zenith: rgb(self.sky_zenith),
             horizon: rgb(self.sky_horizon),
             ground: rgb(self.ground_color),
+            share: self.traced_ambient,
         }
     }
 }
@@ -4130,6 +4481,11 @@ struct Reflect {
     layout: wgpu::BindGroupLayout,
     gloss_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
+    smooth_layout: wgpu::BindGroupLayout,
+    /// What the view shows beside the mirror hits, then its smoothing, the
+    /// widest pass first (rt_reflect.wgsl `cs_beside`).
+    beside: wgpu::ComputePipeline,
+    smooth: [wgpu::ComputePipeline; 3],
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
     /// `pipeline` and `gloss` with the lying snow, once it shows.
@@ -4140,12 +4496,15 @@ struct Reflect {
     denoise: Denoise,
     timer: Option<Timer>,
     /// The glossy history written last frame (`ReflectTargets::color`,
-    /// `guide` and `cover`), and the targets it was written to
+    /// `guide` and `cover`) and the mirror rays' image
+    /// (`ReflectTargets::sharp`), and the targets they were written to
     /// (`Targets::serial`), None before the first frame.
     last: usize,
     history_for: Option<u64>,
     prev_clip_from_world: glam::Mat4,
     prev_camera: glam::Vec3,
+    /// The jitter `prev_clip_from_world` carries.
+    prev_jitter: glam::Vec2,
     frame: u32,
     /// When the last frame was traced, and the frames' length smoothed
     /// (`gi_history_frames`).
@@ -4200,9 +4559,7 @@ pub(crate) struct RtShadows {
     /// The making of the levels, which a full video memory refuses
     /// (rt_levels.rs).
     making: crate::rt_levels::Making,
-    /// The bottom levels nothing uses any more, with the frame each was
-    /// retired on, the oldest first ([`RETIRE_FRAMES`]).
-    retired: VecDeque<(u64, wgpu::Blas)>,
+    removed: crate::rt_retirement::Removed<wgpu::Blas>,
     /// The arena buffers the bottom levels were built from: a new one
     /// (the arena grew) builds them all again.
     arena: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -4243,11 +4600,8 @@ pub(crate) struct RtShadows {
     /// waited, in frames.
     left_waiting: (u32, f32),
     waited: u32,
-    /// The last frame's start, and since the timer's last report: the
-    /// frames, the vertices they posed and their time (ms, each frame's up
-    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
-    /// [`next_budget`].
-    paced: (std::time::Instant, u32, u64, f64),
+    /// The measure [`next_budget`] is given at the timer's next report.
+    paced: Paced,
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -4289,8 +4643,61 @@ pub(crate) struct RtShadows {
     posed_live: bool,
 }
 
+/// The frames since the timer's last report, for [`next_budget`].
+struct Paced {
+    /// The last frame's start.
+    last: std::time::Instant,
+    /// The frames, and their time (ms, each frame's up to
+    /// [`POSE_FRAME_MS`]: a pause or a load is no slow frame).
+    frames: u32,
+    ms: f64,
+}
+
+impl Paced {
+    fn new(last: std::time::Instant) -> Self {
+        Self { last, frames: 0, ms: 0.0 }
+    }
+}
+
 /// Readbacks in flight for the pass's timestamps.
 const RING: usize = 4;
+
+/// What the frames a [`Timer`] measured weighed (the shadows': the vertices
+/// they posed), kept with each readback until its timestamps are taken: a
+/// mean of the times is of the frames whose timestamps were accepted, and
+/// what is divided by it has to be of those same frames. A frame that is
+/// not timed, one whose timestamps are refused ([`one_frame`]) and one
+/// still in flight at a report are in no time the report has.
+#[derive(Default)]
+struct Weighed {
+    /// This frame's, until its timestamps go to a readback.
+    frame: u64,
+    slots: [u64; RING],
+    /// Of the timestamps accepted since the last report.
+    sum: u64,
+}
+
+impl Weighed {
+    fn frame(&mut self, weight: u64) {
+        self.frame = weight;
+    }
+
+    /// This frame's timestamps go to the readback `slot`.
+    fn stamped(&mut self, slot: usize) {
+        self.slots[slot] = self.frame;
+    }
+
+    /// The timestamps of `slot` are read: one frame's, or refused.
+    fn taken(&mut self, slot: usize, accepted: bool) {
+        if accepted {
+            self.sum += self.slots[slot];
+        }
+    }
+
+    fn report(&mut self) -> u64 {
+        std::mem::take(&mut self.sum)
+    }
+}
 
 /// The GPU time of a pass's steps: a timestamp at each step's start and one
 /// at the last one's end, resolved and read back a few frames later; their
@@ -4298,6 +4705,8 @@ const RING: usize = 4;
 /// (before the pose, after it, before the trace, after it), the reflections
 /// two.
 pub(crate) struct Timer {
+    /// The set this frame's passes write; on Metal its readback's own
+    /// ([`Later`]).
     pub(crate) queries: wgpu::QuerySet,
     /// Timestamps a frame writes.
     count: u32,
@@ -4308,6 +4717,48 @@ pub(crate) struct Timer {
     sums: Vec<f64>,
     samples: u32,
     frames: u32,
+    later: Option<Later>,
+    weighed: Weighed,
+    /// What the frames of the last report weighed ([`Timer::weigh`]).
+    pub(crate) weight: u64,
+}
+
+/// Metal: one frame in [`Later::EVERY`] is timed, and its timestamps are
+/// read at the end of a later frame, once the GPU has finished it. An Apple
+/// GPU writes them when the frame's commands complete: read by those same
+/// commands, right after the passes, they were an earlier frame's or none,
+/// and the read stood between the frame's passes. Reading them costs frame
+/// time wherever it is. Everything traced, with the profile's timers
+/// (five), the frame took (Apple M5 Pro, 2026-12-12, ms): 28.8 with none
+/// read, 36 read by the frame's own commands after each trace, 31.4 a
+/// finished frame's read there instead, 30.0 read at the frame's end, 28.9
+/// one frame in eight read there. The frame's own timer reads at the
+/// frame's end too (renderer.rs `GpuTimer::slot_sets`).
+struct Later {
+    queue: wgpu::Queue,
+    /// One set per readback of the ring.
+    sets: Vec<wgpu::QuerySet>,
+    /// The set of a frame that is not timed: never read.
+    spare: wgpu::QuerySet,
+    /// The readback of this frame's set, in a frame that is timed.
+    slot: Option<usize>,
+    /// Frames since the last one timed.
+    since: u32,
+    /// What a mark's pass runs ([`Timer::mark`]), in a timer that has some.
+    mark: Option<wgpu::ComputePipeline>,
+}
+
+impl Later {
+    /// Frames from one timed to the next: the means are of 30 frames in
+    /// [`Timer::REPORT`], and the reads cost an eighth.
+    const EVERY: u32 = 8;
+}
+
+/// Whether `stamps` are one frame's, all written: none is 0 (a timestamp
+/// the GPU never wrote: its step would be the hours the clock has run), and
+/// none is before the one before it (a step timed in an earlier frame).
+fn one_frame(stamps: &[u64]) -> bool {
+    stamps.first().is_some_and(|&first| first != 0) && stamps.windows(2).all(|w| w[1] >= w[0])
 }
 
 /// `Timer::ring` states.
@@ -4315,6 +4766,12 @@ const FREE: u8 = 0;
 const WRITTEN: u8 = 1;
 const MAPPING: u8 = 2;
 const MAPPED: u8 = 3;
+/// [`Later`]: the frame wrote the readback's set, and is to be submitted.
+const STAMPED: u8 = 4;
+/// [`Later`]: the GPU has that frame.
+const RUNNING: u8 = 5;
+/// [`Later`]: the GPU has finished that frame, its set is read next.
+const DONE: u8 = 6;
 
 impl Timer {
     const REPORT: u32 = 240;
@@ -4326,19 +4783,48 @@ impl Timer {
         if !crate::renderer::profile() {
             return None;
         }
-        Self::pacing(device, queue, count)
+        Self::made(device, queue, count, false)
     }
 
     /// A timer in every run, on a device with timestamps: the shadows',
     /// whose pose and build times set what a frame poses ([`next_budget`]).
+    /// It times between passes too ([`Timer::mark`]).
     fn pacing(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
+        Self::made(device, queue, count, true)
+    }
+
+    fn made(device: &wgpu::Device, queue: &wgpu::Queue, count: u32, marks: bool) -> Option<Self> {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
-        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("rt timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count,
+        let set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("rt timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            })
+        };
+        let queries = set();
+        let later = (device.adapter_info().backend == wgpu::Backend::Metal).then(|| Later {
+            queue: queue.clone(),
+            sets: (0..RING).map(|_| set()).collect(),
+            spare: queries.clone(),
+            slot: None,
+            since: Later::EVERY,
+            mark: marks.then(|| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("rt timer mark"),
+                    source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn mark() {}".into()),
+                });
+                device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                    label: Some("rt timer mark"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("mark"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            }),
         });
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt timestamps"),
@@ -4367,17 +4853,66 @@ impl Timer {
             sums: vec![0.0; count as usize - 1],
             samples: 0,
             frames: 0,
+            later,
+            weighed: Weighed::default(),
+            weight: 0,
         })
+    }
+
+    /// The timestamp `index`, between two passes: the start of a pass of
+    /// its own, empty. On Metal the pass runs a shader that does nothing:
+    /// an Apple GPU keeps no time for a pass with nothing in it, and the
+    /// timestamp stayed 0. It runs in the frames that are not timed too:
+    /// left out of those, the frame took 1 ms more with everything traced
+    /// and 0.5 ms more with the indirect light alone (Apple M5 Pro,
+    /// 2026-12-12; the mark before the pose is the one that counts).
+    pub(crate) fn mark(&self, encoder: &mut wgpu::CommandEncoder, label: &str, index: u32) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.queries,
+                beginning_of_pass_write_index: Some(index),
+                end_of_pass_write_index: None,
+            }),
+        });
+        if let Some(mark) = self.later.as_ref().and_then(|later| later.mark.as_ref()) {
+            pass.set_pipeline(mark);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    }
+
+    /// Whether this frame's times are read, between [`Timer::harvest`] and
+    /// [`Timer::resolve`]: every frame's, on Metal ([`Later`]) one frame's
+    /// in [`Later::EVERY`].
+    #[cfg(test)]
+    pub(crate) fn timed(&self) -> bool {
+        self.later.as_ref().is_none_or(|later| later.slot.is_some())
+    }
+
+    /// What this frame weighs, for [`Timer::weight`] if its timestamps are
+    /// taken.
+    pub(crate) fn weigh(&mut self, weight: u64) {
+        self.weighed.frame(weight);
     }
 
     /// Before this frame's work: the readbacks the last frames wrote are
     /// mapped, those mapped are read. Every [`Timer::REPORT`] frames, the
-    /// mean time of each step (ms) and the frames they cover.
+    /// mean time of each step (ms) and the frames they cover. On Metal
+    /// ([`Later`]) the frame's set is chosen too: a readback's own in a
+    /// frame that is timed, the spare one in the others.
     pub(crate) fn harvest(&mut self) -> Option<(Vec<f64>, u32)> {
         use std::sync::atomic::Ordering;
         let n = self.count as usize;
-        for (buffer, state) in &self.ring {
+        for (slot, (buffer, state)) in self.ring.iter().enumerate() {
             match state.load(Ordering::Acquire) {
+                STAMPED => {
+                    // (its frame is submitted: the GPU's word that it is done)
+                    if let Some(later) = &self.later {
+                        state.store(RUNNING, Ordering::Release);
+                        let state = state.clone();
+                        later.queue.on_submitted_work_done(move || state.store(DONE, Ordering::Release));
+                    }
+                }
                 WRITTEN => {
                     state.store(MAPPING, Ordering::Release);
                     let state = state.clone();
@@ -4389,19 +4924,28 @@ impl Timer {
                     if let Ok(data) = buffer.slice(..).get_mapped_range() {
                         let mut t = vec![0u64; n];
                         bytemuck::cast_slice_mut::<u64, u8>(&mut t).copy_from_slice(&data[..n * 8]);
-                        if t.windows(2).all(|w| w[1] >= w[0]) {
+                        let accepted = one_frame(&t);
+                        if accepted {
                             let ms = |a: u64, b: u64| (b - a) as f64 * self.period_ns as f64 / 1e6;
                             for (k, sum) in self.sums.iter_mut().enumerate() {
                                 *sum += ms(t[k], t[k + 1]);
                             }
                             self.samples += 1;
                         }
+                        self.weighed.taken(slot, accepted);
                     }
                     buffer.unmap();
                     state.store(FREE, Ordering::Release);
                 }
                 _ => {}
             }
+        }
+        if let Some(later) = &mut self.later {
+            later.since += 1;
+            later.slot = (later.since >= Later::EVERY)
+                .then(|| self.ring.iter().position(|(_, state)| state.load(Ordering::Acquire) == FREE))
+                .flatten();
+            self.queries = later.slot.map_or(&later.spare, |slot| &later.sets[slot]).clone();
         }
         self.frames += 1;
         if self.frames < Self::REPORT || self.samples == 0 {
@@ -4413,17 +4957,43 @@ impl Timer {
         self.sums.iter_mut().for_each(|s| *s = 0.0);
         self.samples = 0;
         self.frames = 0;
+        self.weight = self.weighed.report();
         Some((means, samples))
     }
 
-    /// After this frame's work: its timestamps to a free readback.
+    /// Metal ([`Later`]), at the frame's end: the timestamps of the frames
+    /// the GPU has finished since, to their readbacks.
+    pub(crate) fn read(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        use std::sync::atomic::Ordering;
+        let Some(later) = &self.later else { return };
+        for ((buffer, state), set) in self.ring.iter().zip(&later.sets) {
+            if state.load(Ordering::Acquire) == DONE {
+                encoder.resolve_query_set(set, 0..self.count, &self.resolve, 0);
+                encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
+                state.store(WRITTEN, Ordering::Release);
+            }
+        }
+    }
+
+    /// After this frame's work: its timestamps to a free readback. On
+    /// Metal ([`Later`]) a timed frame's wait for the GPU instead
+    /// ([`Timer::read`]).
     pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
         use std::sync::atomic::Ordering;
+        if let Some(later) = &mut self.later {
+            if let Some(slot) = later.slot.take() {
+                self.ring[slot].1.store(STAMPED, Ordering::Release);
+                self.weighed.stamped(slot);
+                later.since = 0;
+            }
+            return;
+        }
         encoder.resolve_query_set(&self.queries, 0..self.count, &self.resolve, 0);
         let (buffer, state) = &self.ring[self.next];
         if state.load(Ordering::Acquire) == FREE {
             encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
             state.store(WRITTEN, Ordering::Release);
+            self.weighed.stamped(self.next);
             self.next = (self.next + 1) % RING;
         }
     }
@@ -4441,7 +5011,7 @@ impl RtShadows {
         // anew)
         POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
             source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
@@ -4544,7 +5114,7 @@ impl RtShadows {
             buffer,
             bottoms: HashMap::new(),
             making: crate::rt_levels::Making::new(),
-            retired: VecDeque::new(),
+            removed: Default::default(),
             arena: None,
             tlas: None,
             still: Arc::default(),
@@ -4578,19 +5148,14 @@ impl RtShadows {
             rebased: 0,
             cpu: Cpu::default(),
             frame: 0,
-            lamps: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("rt lights list"),
-                size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            lamps: lamp_list(device, "rt lights list"),
             lamps_count: 0,
             lamps_moved: false,
             sun: ParamsU::zeroed(),
             lamps_still: Vec::new(),
             stats: RtStats::default(),
             timer: Timer::pacing(device, queue, 4),
-            paced: (std::time::Instant::now(), 0, 0, 0.0),
+            paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -4611,9 +5176,52 @@ fn posed_parts(run: &[Posed]) -> impl Iterator<Item = (&[Posed], u32)> {
     [(solid, SOLID), (strands, STRANDS)].into_iter().filter(|(run, _)| !run.is_empty())
 }
 
+/// Changing the strands need not allocate the body again, or vice
+/// versa. Both are still posed and built in vertex order this frame.
+fn posed_levels(
+    device: &wgpu::Device,
+    making: &mut crate::rt_levels::Making,
+    old: Option<Level>,
+    run: &[Posed],
+    removed: &mut Vec<wgpu::Blas>,
+) -> Option<Vec<Part>> {
+    let mut previous = old.map_or_else(Vec::new, |l| l.parts);
+    let mut parts = Vec::with_capacity(2);
+    for (faces, mask) in posed_parts(run) {
+        if let Some(i) = previous.iter().position(|p| p.mask == mask && p.faces.as_ref() == faces) {
+            parts.push(previous.swap_remove(i));
+            continue;
+        }
+        let sizes: Vec<_> = faces.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
+        let Some(blas) = making.blas(
+            device,
+            "rt shadows skeleton",
+            posed_build_flags(),
+            posed_update(),
+            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: sizes.clone(),
+            },
+        ) else {
+            // A partially assembled level can already own a part from
+            // the previous pose. Neither list can be dropped early.
+            removed.extend(previous.into_iter().chain(parts).map(|p| p.blas));
+            return None;
+        };
+        parts.push(Part {
+            blas,
+            mask,
+            faces: faces.into(),
+            records: faces.iter().map(|f| f.record).collect(),
+            sizes,
+        });
+    }
+    removed.extend(previous.into_iter().map(|p| p.blas));
+    Some(parts)
+}
+
 impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows pose"),
             source: wgpu::ShaderSource::Wgsl(source(&[include_str!("shaders/rt_pose.wgsl")]).into()),
         });
@@ -4803,6 +5411,7 @@ impl Poser {
         faces: &Faces,
         movers: &[Mover<'_>],
         making: &mut crate::rt_levels::Making,
+        removed: &mut Vec<wgpu::Blas>,
     ) -> (usize, usize) {
         let frame = self.frame;
         // a level made for each skeleton built with faces its level was
@@ -4816,31 +5425,8 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
-            let parts: Option<Vec<Part>> = posed_parts(run)
-                .map(|(run, mask)| {
-                    let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-                    let blas = making.blas(
-                        device,
-                        "rt shadows skeleton",
-                        posed_build_flags(),
-                        posed_update(),
-                        wgpu::BlasGeometrySizeDescriptors::Triangles {
-                            descriptors: sizes.clone(),
-                        },
-                    )?;
-                    Some(Part {
-                        blas,
-                        mask,
-                        records: run.iter().map(|f| f.record).collect(),
-                        sizes,
-                    })
-                })
-                .collect();
-            let Some(parts) = parts else {
-                // refused (rt_levels.rs): the skeleton is not traced, nor
-                // its level of other faces built from these, and it is
-                // posed again for a later try
-                self.levels.remove(&group.key);
+            let old = self.levels.remove(&group.key);
+            let Some(parts) = posed_levels(device, making, old, run, removed) else {
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
@@ -4858,7 +5444,9 @@ impl Poser {
                 level.used = frame;
             }
         }
-        self.levels.retain(|_, l| l.used == frame);
+        for (_, old) in self.levels.extract_if(|_, l| l.used != frame) {
+            old.retire(removed);
+        }
         let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
         let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
         // the faces' records, each skeleton's where its instance says, then
@@ -4896,7 +5484,9 @@ impl Poser {
                 // not built, are made again with the skeletons posed again
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
-                    self.levels.remove(&key);
+                    if let Some(old) = self.levels.remove(&key) {
+                        old.retire(removed);
+                    }
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
@@ -4988,13 +5578,14 @@ impl Poser {
     }
 
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
-    fn start_afresh(&mut self) {
-        self.levels.clear();
+    fn drain_levels(&mut self, removed: &mut Vec<wgpu::Blas>) {
+        for (_, old) in self.levels.drain() {
+            old.retire(removed);
+        }
         self.tlas = None;
         self.placed.clear();
         self.movers = 0;
         self.filled = 0;
-        crate::rt_levels::lose_skeletons();
     }
 }
 
@@ -5063,7 +5654,74 @@ pub(crate) fn source(parts: &[&str]) -> String {
         }
         src.push('\n');
     }
+    if rays_noted() {
+        for (none, kept) in RAYS_NOTED {
+            src = src.replace(none, kept);
+        }
+    }
     src
+}
+
+/// `AURORA_RT_LIGHTS_DIAG=rays`: the sun's first ray of each pixel says what
+/// stopped it. The functions that keep nothing (rt_common.wgsl `stop_note`,
+/// rt_sun_ray.wgsl `sun_ray_noted` and `ray_noted`), and what they are with
+/// the view: bits 0-2 what stopped the ray (0 nothing, 6 an opaque face the
+/// traversal took by itself), 3 a pixel turned from the sun, 4-5 how far
+/// (within the pixel's own surface, 16 m, 128 m, beyond), 6-8 the object,
+/// 9 a tile that counts its glass, 10 glass that dims a ray nothing stopped.
+/// Doubled, so that it is never the 1 of a pixel with no note.
+const RAYS_NOTED: [(&str, &str); 4] = [
+    ("fn stop_note(kind: u32) {}", "fn stop_note(kind: u32) { ray_stop = max(ray_stop, kind); }"),
+    (
+        "fn sun_ray_noted(met: RayIntersection, posed: bool, curved: bool, dist: f32) {}",
+        "fn sun_ray_noted(met: RayIntersection, posed: bool, curved: bool, dist: f32) {
+    let h = hit_of(posed, met.instance_custom_data, met.geometry_index, met.primitive_index);
+    let object = cull_face(h.record).object;
+    let reach = select(select(select(3u, 2u, met.t <= 128.0), 1u, met.t <= 16.0), 0u, met.t <= 4.0 * ray_lift(dist));
+    ray_note = select(ray_stop, 6u, ray_stop == 0u) | select(0u, 8u, curved) | (reach << 4u) | ((((object + 1u) * 0x9E3779B1u) >> 29u) << 6u);
+    ray_stop = 0u;
+}",
+    ),
+    (
+        "fn ray_noted(counted: bool, sun: vec4<f32>, contact: f32) -> f32 { return 1.0; }",
+        "fn ray_noted(counted: bool, sun: vec4<f32>, contact: f32) -> f32 {
+    let dims = sun.w > 0.5 && sun.r + sun.g + sun.b < 2.85;
+    var note = ray_note;
+    if (dims && pane_seen != 0u) {
+        note = pane_seen;
+    } else if (!dims && sun.w > 0.5 && contact > 0.05) {
+        note = 7u;
+    }
+    return f32(2u * (note | select(0u, 512u, counted) | select(0u, 1024u, dims)));
+}",
+    ),
+    // with glass that dims (bit 10), bits 0-2 say why the pane cast: 1 clear
+    // of the surface, 2 a share by its distance, 3 near but turned from it,
+    // 4 a surface the ray goes into; 4-5 how far along the ray (1 m, 16 m,
+    // 128 m, beyond), 6-8 its object. 7 with no glass: a contact shadow.
+    (
+        "fn pane_note(t: f32, record: u32, height: f32, near: f32, along: f32, leaves: vec3<f32>) {}",
+        "fn pane_note(t: f32, record: u32, height: f32, near: f32, along: f32, leaves: vec3<f32>) {
+    if (leaves.r + leaves.g + leaves.b > 2.85) {
+        return;
+    }
+    var why = 1u;
+    if (height <= 0.0) {
+        why = 4u;
+    } else if (near > 0.0 && along < 1.0) {
+        why = 3u;
+    } else if (near > 0.0) {
+        why = 2u;
+    }
+    let object = cull_face(record).object;
+    let reach = select(select(select(3u, 2u, t <= 128.0), 1u, t <= 16.0), 0u, t <= 1.0);
+    pane_seen = why | (reach << 4u) | ((((object + 1u) * 0x9E3779B1u) >> 29u) << 6u);
+}",
+    ),
+];
+
+pub(crate) fn rays_noted() -> bool {
+    lights_diag().is_some_and(|(view, _)| view == crate::rt_lights_debug::RAYS)
 }
 
 const RT_SUN: &str = include_str!("shaders/rt_sun_ray.wgsl");
@@ -5143,7 +5801,10 @@ impl Targets {
             };
             let pair = |label: &'static str, format: wgpu::TextureFormat| [view(label, half, format), view(label, half, format)];
             ReflectTargets {
-                sharp: view("rt reflections", size, REFLECT_FORMAT),
+                sharp: [
+                    view("rt reflections", size, REFLECT_FORMAT),
+                    view("rt reflections", size, REFLECT_FORMAT),
+                ],
                 base: view("rt reflections base", size, REFLECT_BASE_FORMAT),
                 gloss: view("rt reflections glossy", size, REFLECT_FORMAT),
                 half,
@@ -5152,6 +5813,7 @@ impl Targets {
                 cover: pair("rt reflections cover", REFLECT_COVER_FORMAT),
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
+                beside: pair("rt reflections beside", MID_FORMAT),
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
@@ -5348,11 +6010,16 @@ impl Round {
         matches!(self, Round::Still(_))
     }
 
-    fn normal_mode(self, present: bool) -> f32 {
+    /// A pass's word on the prepass's normals target (`params.camera.w`):
+    /// 0 without it, 1 with it, 2 with it on a photo's round, whose motion
+    /// is not read (rt_history.wgsl `back_from`). `near`: a quarter more,
+    /// for `AURORA_RT_AB=smooth` taken out (rt_history.wgsl
+    /// `smooth_normal`).
+    fn normal_mode(self, present: bool, near: bool) -> f32 {
         match (present, self.still()) {
             (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => 2.0,
+            (true, false) => 1.0 + if near { 0.25 } else { 0.0 },
+            (true, true) => 2.0 + if near { 0.25 } else { 0.0 },
         }
     }
 }
@@ -5420,7 +6087,34 @@ struct HeldScreen {
     size: (u32, u32),
 }
 
+fn scene_slots(faces: usize, cells: usize) -> usize {
+    (faces + cells).max(1).next_power_of_two().max(1024)
+}
+
 impl RtShadows {
+    /// Decide before writing the uniforms that select the traced mask.
+    /// Without a scene the frame must use the shadow maps, including on
+    /// the very first refusal. An existing scene still works while its
+    /// replacement waits for memory.
+    pub(crate) fn prepare_scene(
+        &mut self,
+        device: &wgpu::Device,
+        faces: &Faces,
+        queue: &wgpu::Queue,
+        retired: &mut crate::rt_retirement::Retired<wgpu::Blas>,
+    ) -> bool {
+        self.making.settle();
+        if self.making.reset_due() {
+            self.start_afresh();
+            retired.submit(queue, std::mem::take(&mut self.removed.out));
+        }
+        if self.tlas.is_none() && !self.making.waiting(std::time::Instant::now()) {
+            let slots = scene_slots(faces.still.len(), faces.cells.len());
+            self.tlas = self.making.tlas(device, "rt shadows scene", slots as u32);
+        }
+        self.tlas.is_some()
+    }
+
     /// The constants of this frame's pass: the projection the depth prepass
     /// was drawn with, the eye, the light (w: whether it is up), and whether
     /// the contact mask is read.
@@ -5438,7 +6132,7 @@ impl RtShadows {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = ParamsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
-            camera: camera.extend(1.0).to_array(),
+            camera: camera.extend(view_word(1.0)).to_array(),
             light: light
                 .normalize_or(glam::Vec3::Z)
                 .extend(if light_up { 1.0 } else { 0.0 })
@@ -5515,24 +6209,37 @@ impl RtShadows {
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        // `AURORA_RT_AB`'s `own` taken out, in the low bit of the last word
-        // (a distance in metres, which its last bit does not move)
-        let words = [late[0].to_bits(), (late[1].to_bits() & !1) | u32::from(ab_own_off())];
+        // `AURORA_RT_AB`'s `own`, `facet`, `normal`, `layer` and `fold`
+        // taken out, in the five low bits of the last word (a distance in
+        // metres, which they do not move)
+        let words = [
+            late[0].to_bits(),
+            (late[1].to_bits() & !31)
+                | u32::from(ab_own_off())
+                | (u32::from(ab_facet_off()) << 1)
+                | (u32::from(ab_normal_off()) << 2)
+                | (u32::from(ab_layer_off()) << 3)
+                | (u32::from(ab_fold_off()) << 4),
+        ];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
-            let last = std::mem::replace(&mut self.paced.0, started);
-            self.paced.1 += 1;
-            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
+            let last = std::mem::replace(&mut self.paced.last, started);
+            self.paced.frames += 1;
+            self.paced.ms += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
             let report = timer.harvest();
-            if let Some((ms, _)) = &report {
-                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
-                let frames = frames.max(1) as f64;
-                let frame_ms = spent / frames;
+            // the frames a report covers: the main thread's sums below are
+            // of all of them, the timer's count of those it read alone (on
+            // Metal one in eight, [`Later`])
+            let encoded = self.paced.frames;
+            if let Some((ms, samples)) = &report {
+                let paced = std::mem::replace(&mut self.paced, Paced::new(started));
+                let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
                 let next = next_budget(
                     budget,
-                    posed as f64 / frames,
+                    // (of the frames those times are of, [`Weighed`])
+                    timer.weight as f64 / f64::from((*samples).max(1)),
                     ms[0] + ms[1],
                     frame_ms,
                     pose_share(),
@@ -5576,8 +6283,8 @@ impl RtShadows {
                     pose_budget(self.poser.ceiling),
                     late[0] * 100.0,
                     late[1],
-                    main[0] as f64 / 1000.0 / frames.max(1) as f64,
-                    main[2] / frames.max(1) as u64,
+                    main[0] as f64 / 1000.0 / encoded.max(1) as f64,
+                    main[2] / encoded.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
                     sets,
                     cpu.us as f64 / 1000.0 / cpu.frames.max(1) as f64,
@@ -5586,29 +6293,15 @@ impl RtShadows {
                     cpu.slowest,
                 );
             }
-            // the pose's start: an empty pass's timestamp, as the pose may
-            // not run and wgpu times no build of its own
-            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("rt shadows start"),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.queries,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: None,
-                }),
-            }));
+            // the pose's start: a mark, as the pose may not run and wgpu
+            // times no build of its own
+            timer.mark(encoder, "rt shadows start", 0);
         }
         if faces.rebased != self.rebased {
             self.rebased = faces.rebased;
             if let Some(g) = self.gi.as_mut() {
                 g.probes.rebase();
             }
-        }
-        // the last frame's refusals, and a frame wgpu rejected for a level
-        // never built, which every frame after it would be too
-        // (rt_levels.rs)
-        self.making.settle();
-        if self.making.reset_due() {
-            self.start_afresh();
         }
         let new_set = self.set != Some(faces.set);
         if new_set {
@@ -5653,14 +6346,6 @@ impl RtShadows {
                 }
             }
         }
-        // no top level, and a refusal being waited out (rt_levels.rs): no
-        // level can be made this frame, so nothing is posed for one; the
-        // cells stay queued and the skeletons are handed back, as when the
-        // top level is refused below
-        if self.tlas.is_none() && self.making.waiting(started) {
-            faces.hand_back();
-            return;
-        }
         // the cells whose levels this frame makes, nearest first
         let cells = self.cells.clone();
         let mut bake: Vec<usize> = Vec::new();
@@ -5684,21 +6369,22 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
-        self.paced.2 += posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
-        if let Some(timer) = &self.timer {
-            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("rt shadows posed"),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.queries,
-                    beginning_of_pass_write_index: Some(1),
-                    end_of_pass_write_index: None,
-                }),
-            }));
+        // (the vertices posed are the timer's to keep with the frame's
+        // timestamps: counted over every frame, with a timer that reads one
+        // frame in eight and the levels built one frame in eight,
+        // `AURORA_RT_POSE_EVERY`, they were the builds' and the time that
+        // of frames that posed nothing, or of the builds alone: the budget
+        // went to the ceiling, or was held at an eighth of the card's)
+        if let Some(timer) = &mut self.timer {
+            timer.weigh(posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>());
+            timer.mark(encoder, "rt shadows posed", 1);
         }
         part(0);
         let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
         if !same_arena {
-            self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+            for (_, b) in self.bottoms.drain() {
+                self.removed.object(b.blas, b.made, self.built_at);
+            }
             self.arena = Some((vertices.clone(), indices.clone()));
         }
         let arena_vertices = vertices.size() / VERTEX_BYTES;
@@ -5829,7 +6515,7 @@ impl RtShadows {
         let mut rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
         if rebuild {
             // grown in powers of two
-            let wanted = (self.still.len() + cells.len()).max(1).next_power_of_two().max(1024);
+            let wanted = scene_slots(self.still.len(), cells.len());
             if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
                 match self.making.tlas(device, "rt shadows scene", wanted as u32) {
                     Some(tlas) => self.tlas = Some(tlas),
@@ -5965,29 +6651,43 @@ impl RtShadows {
                 cell.key,
                 Merged {
                     blas,
+                    made: frame,
                     version: cell.version,
                     table: cell_table(&cell.faces),
                     held: true,
                     used: frame,
                 },
             );
-            self.retired.extend(before.map(|m| (frame, m.blas)));
+            if let Some(m) = before {
+                self.removed.object(m.blas, m.made, self.built_at);
+            }
         }
         let built = created.len();
         for ((key, _, held), blas) in new.into_iter().zip(created) {
-            self.bottoms.insert(key, Bottom { blas, used: frame, held });
+            self.bottoms.insert(
+                key,
+                Bottom {
+                    blas,
+                    made: frame,
+                    used: frame,
+                    held,
+                },
+            );
         }
-        // the levels no face used for a while are retired, and those
-        // retired a while ago released, within the frame's time for it
         if frame.is_multiple_of(SWEEP_EVERY) {
-            let old = self.bottoms.extract_if(|_, b| !b.held && frame - b.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, b)| (frame, b.blas)));
-            let old = self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, m)| (frame, m.blas)));
+            for (_, b) in self.bottoms.extract_if(|_, b| !b.held && frame - b.used > KEEP_FRAMES) {
+                self.removed.object(b.blas, b.made, self.built_at);
+            }
+            for (_, m) in self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES) {
+                self.removed.object(m.blas, m.made, self.built_at);
+            }
         }
-        let releasing = std::time::Instant::now();
-        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) && releasing.elapsed() < RELEASE_TIME {
-            self.retired.pop_front();
+        // A refused resize leaves the old scene in use, even if its
+        // objects no longer belong to the requested set. Wait for a real
+        // replacement before fencing those. The moving set is rebuilt
+        // below whenever it had or has a moving face.
+        if rebuild || !self.stale {
+            self.removed.scene_replaced();
         }
         part(2);
         // the moving faces, placed with the skeletons: after the bottom
@@ -6007,16 +6707,20 @@ impl RtShadows {
                 })
             })
             .collect();
-        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
-        let moving = movers.len();
+        let (skeletons_built, skeletons) =
+            self.poser
+                .build(device, queue, encoder, faces, &movers, &mut self.making, &mut self.removed.out);
+        // those the posed top level holds: none when the memory refused it,
+        // and the passes then read the scene's in its place (`Poser::traced`)
+        let moving = self.poser.movers;
         drop(movers);
         part(3);
-        self.posed_live = skeletons > 0 || moving > 0;
+        self.posed_live = self.sun.trace_posed(skeletons, moving);
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
             &self.buffer,
-            (std::mem::offset_of!(ParamsU, mode) + 12) as u64,
-            bytemuck::bytes_of(&if self.posed_live { 1.0f32 } else { 0.0 }),
+            (std::mem::offset_of!(ParamsU, mode) + ParamsU::POSED * std::mem::size_of::<f32>()) as u64,
+            bytemuck::bytes_of(&self.sun.mode[ParamsU::POSED]),
         );
         self.stats = RtStats {
             instances: self.scene_instances + self.merged_faces + moving,
@@ -6060,16 +6764,39 @@ impl RtShadows {
     /// budgets allow, as for a region that comes: a submit was rejected
     /// for one never built, which the top levels would go on placing.
     fn start_afresh(&mut self) {
-        let frame = self.frame;
-        self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
-        self.retired.extend(self.merged.drain().map(|(_, m)| (frame, m.blas)));
+        self.drain_levels();
+        crate::rt_levels::lose_skeletons();
         self.tlas = None;
         // (a new set for the frame: the cells and the faces queued again)
         self.set = None;
         self.queue.clear();
         self.cell_queue.clear();
         self.stale = true;
-        self.poser.start_afresh();
+    }
+
+    fn drain_levels(&mut self) {
+        self.removed.scene_replaced();
+        self.removed.out.extend(self.bottoms.drain().map(|(_, b)| b.blas));
+        self.removed.out.extend(self.merged.drain().map(|(_, m)| m.blas));
+        self.poser.drain_levels(&mut self.removed.out);
+    }
+
+    /// On a rejected draw the recorded top-level changes never took
+    /// effect. Do not trace them on a later frame or release the old
+    /// members on the assumption that the replacement ran.
+    pub(crate) fn submitted(&mut self, accepted: bool) -> Vec<wgpu::Blas> {
+        if !accepted {
+            self.making.draw_rejected(std::time::Instant::now());
+            self.start_afresh();
+        }
+        std::mem::take(&mut self.removed.out)
+    }
+
+    /// No future frame can trace this renderer's levels. Keep only the
+    /// bottom levels for the queue, not the pipelines or timer's queue.
+    pub(crate) fn stop(&mut self) -> Vec<wgpu::Blas> {
+        self.drain_levels();
+        std::mem::take(&mut self.removed.out)
     }
 
     /// The trace of the mask through the top level as it stands.
@@ -6181,7 +6908,7 @@ pub(crate) fn tlas_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl Reflect {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt reflections"),
             source: wgpu::ShaderSource::Wgsl(reflect_source().into()),
         });
@@ -6204,6 +6931,11 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(26, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6229,6 +6961,20 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(27, unfiltered),
+                texture_entry(28, unfiltered),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
+            ],
+        });
+        let smooth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt reflections beside smoothing"),
+            entries: &[
+                uniform_entry::<ReflectU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(8, unfiltered),
+                storage_texture_entry(29, MID_FORMAT),
+                texture_entry(30, wgpu::TextureSampleType::Uint),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6262,6 +7008,13 @@ impl Reflect {
         // (group 3: the traced probes' sight of the sky at the hits, or
         // `empty_gi` without them)
         let gi_layout = crate::gi::sample_layout(device);
+        let beside = pipeline(
+            "rt reflections beside",
+            &[Some(&layout), Some(scene_layout), Some(textures)],
+            "cs_beside",
+        );
+        let smooth = ["cs_beside_far", "cs_beside_mid", "cs_beside_near"]
+            .map(|entry| pipeline("rt reflections beside smoothing", &[Some(&smooth_layout)], entry));
         let trace = pipeline(
             "rt reflections",
             &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
@@ -6303,6 +7056,9 @@ impl Reflect {
             layout,
             gloss_layout,
             filter_layout,
+            smooth_layout,
+            beside,
+            smooth,
             pipeline: trace,
             gloss,
             snow,
@@ -6318,6 +7074,7 @@ impl Reflect {
             history_for: None,
             prev_clip_from_world: glam::Mat4::IDENTITY,
             prev_camera: glam::Vec3::ZERO,
+            prev_jitter: glam::Vec2::ZERO,
             frame: 0,
             traced_at: None,
             frame_seconds: 1.0 / 60.0,
@@ -6748,9 +7505,9 @@ impl SunMorePass {
 
 /// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
 /// unless a whole number from 1 to 3600), are even: the half of
-/// `AURORA_RT_SUN_MORE_PASS=alt` and of `AURORA_RT_GLASS=alt` that draws as
-/// before.
-fn alt_even() -> bool {
+/// `AURORA_RT_SUN_MORE_PASS=alt`, of `AURORA_RT_GLASS=alt` and of
+/// `AURORA_SHADOW_OCCLUSION=alt` that draws as before.
+pub(crate) fn alt_even() -> bool {
     static SECONDS: OnceLock<u64> = OnceLock::new();
     let seconds = *SECONDS.get_or_init(|| {
         std::env::var("AURORA_ALT_SECONDS")
@@ -6815,7 +7572,7 @@ impl Denoise {
         atrous: &'static str,
         passes: usize,
     ) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
         });
@@ -7028,7 +7785,7 @@ impl Gi {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
         let diag = GiDiag::from_env();
         let counts = (diag.asked == Some(GI_DIAG_COUNT)).then(|| crate::rt_gi_counts::GiCounts::new(device));
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt gi"),
             source: wgpu::ShaderSource::Wgsl(gi_source(counts.is_some()).into()),
         });
@@ -7220,7 +7977,7 @@ impl Gi {
 
 /// The traced indirect light's shader: the shared parts, the probes' read
 /// (crate::gi), then rt_gi.wgsl.
-fn reflect_source() -> String {
+pub(crate) fn reflect_source() -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -7234,7 +7991,7 @@ fn reflect_source() -> String {
 
 /// `counted`: with the hooks of `AURORA_RT_GI_DIAG=count`
 /// (rt_gi_counts.rs).
-fn gi_source(counted: bool) -> String {
+pub(crate) fn gi_source(counted: bool) -> String {
     let read = if counted {
         crate::gi::bound_sample_source_with(&crate::rt_gi_counts::hooks())
     } else {
@@ -7252,7 +8009,7 @@ impl Lights {
         points: bool,
     ) -> Self {
         let noted = lights_diag().is_some();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
             source: wgpu::ShaderSource::Wgsl(lights_source(noted).into()),
         });
@@ -7429,6 +8186,7 @@ impl Lights {
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
             },
             listed: Vec::new(),
+            casters: lamp_list(device, "rt lights casters"),
             places: HashMap::new(),
             changes: crate::rt_light_changes::LightChanges::default(),
             timer: Timer::new(device, queue, 5),
@@ -7584,28 +8342,50 @@ fn posed_build_named(value: Option<&str>) -> wgpu::AccelerationStructureFlags {
     }
 }
 
-/// How many of the frame's first lights cast traced shadows, as
-/// Preferences set it: common.wgsl `shared_light` leaves the others
-/// unshadowed (the frame's `light_mode.z`, renderer.rs).
+/// How many of the frame's lights cast traced shadows, as Preferences set
+/// it (lamp_casters.rs, which has them come and go smoothly): common.wgsl
+/// `shared_light` leaves the others unshadowed.
 pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
-/// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
-/// order, as many as cast traced shadows ([`traced_count`]); `places` is
-/// where each was last frame, then where it is. A projector whose shadows
-/// are off is listed (the lights keep their place) but never drawn
-/// (`source.y` 2, rt_lights.wgsl `light_target`).
-fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, glam::Vec3>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
+/// Where a light is, where a projector points and the top of its image.
+type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
+
+/// The frame's lights as the traced passes read them, in the frame uniform's
+/// order, all of them: the hits of the indirect light and of the reflections
+/// are lit by each (rt_hit_plan.wgsl sends one ray at a hit, or four, however
+/// many lamps there are), and the view's own shadows take some of them
+/// ([`shadow_casters`]). With as many as cast traced shadows, a room of
+/// twenty lamps kept the bounce of the eight nearest the camera, others as
+/// the view turned. `places` is where each was last frame and how it was
+/// turned, then where it is. A projector whose shadows are off is listed
+/// (the lights keep their place) but never drawn (`source.y` 2,
+/// rt_lights.wgsl `light_target`).
+fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, LampPlace>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
-        .take(traced_count(tuning))
+        .take(MAX_TRACED_LIGHTS)
         .map(|l| {
-            let mut moved = 0.0;
+            let aim = l.projector.map_or(glam::Vec3::ZERO, |p| p.direction);
+            let up = l.projector.map_or(glam::Vec3::ZERO, |p| p.up);
+            let (mut moved, mut turned, mut rolled) = (0.0, 0.0, 0.0);
             if l.source_id != 0 {
-                moved = before.get(&l.source_id).map_or(0.0, |was| was.distance(l.position));
-                places.insert(l.source_id, l.position);
+                if let Some((at, was, top)) = before.get(&l.source_id) {
+                    (moved, turned) = (at.distance(l.position), was.distance(aim));
+                    // about its own direction alone (past a quarter turn, all
+                    // of it): `turned` leaves the top of its image in the
+                    // plane it was in
+                    // (nothing where it stands: the product alone leaves
+                    // a rounding, and any motion reads as a lamp that moves)
+                    rolled = match top.dot(up) {
+                        _ if *top == up => 0.0,
+                        d if d < 0.0 => 1.0,
+                        _ => top.dot(aim.cross(up)).abs(),
+                    };
+                }
+                places.insert(l.source_id, (l.position, aim, up));
             }
             TracedLightU {
                 pos_radius: l.position.extend(l.radius).to_array(),
@@ -7621,10 +8401,48 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                     emitter_key(l.source_id),
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
-                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
+                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(p.light_radius).to_array()),
+                aim: l.projector.map_or([0.0; 4], |p| p.direction.extend(p.range).to_array()),
+                image: l.projector.map_or([0.0; 4], |p| [p.texture as f32, p.ambiance, p.focus, 0.0]),
+                turn: l.projector.map_or([0.0; 4], |_| {
+                    [turned, rolled, 0.0, 0.0].map(|by| if by.is_finite() { by } else { 0.0 })
+                }),
             }
         })
         .collect()
+}
+
+/// `lamps` ([`traced_lights`]) as the view's own shadows are traced
+/// (rt_lights.wgsl): up to the last that casts, each lighting by the share of
+/// its shadow it casts, so that the tracer draws it by that much.
+fn shadow_casters(lamps: &[TracedLightU], casters: &crate::lamp_casters::LampCasters) -> Vec<TracedLightU> {
+    let mut lamps = lamps[..lamps.len().min(casters.listed())].to_vec();
+    for (i, lamp) in lamps.iter_mut().enumerate() {
+        let cast = casters.cast(i);
+        for c in &mut lamp.color_falloff[..3] {
+            *c *= cast;
+        }
+    }
+    lamps
+}
+
+fn lamp_list(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The lights of each screen column (light_tiles.rs), those of `set` alone.
+fn columns_of(mut columns: [[u32; 4]; crate::light_tiles::TILES / 2], set: [u32; 2]) -> [[u32; 4]; crate::light_tiles::TILES / 2] {
+    for pair in &mut columns {
+        for (k, word) in pair.iter_mut().enumerate() {
+            *word &= set[k % 2];
+        }
+    }
+    columns
 }
 
 impl RtShadows {
@@ -7675,6 +8493,23 @@ impl RtShadows {
         }
     }
 
+    /// At the frame's end: the timers' reads that wait for it
+    /// ([`Timer::read`]).
+    pub(crate) fn read_timers(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let gi = self.gi.as_mut();
+        let (gi, probes) = gi.map_or((None, None), |g| (g.timer.as_mut(), g.probes.timer_mut()));
+        let timers = [
+            self.timer.as_mut(),
+            self.lights.as_mut().and_then(|l| l.timer.as_mut()),
+            self.reflect.as_mut().and_then(|r| r.timer.as_mut()),
+            gi,
+            probes,
+        ];
+        for timer in timers.into_iter().flatten() {
+            timer.read(encoder);
+        }
+    }
+
     /// Whether the point lights' shadows are traced: the frame then binds
     /// the mask with their share (common.wgsl `local_share`).
     pub(crate) fn traces_lights(&self) -> bool {
@@ -7697,6 +8532,7 @@ impl RtShadows {
         t: &Targets,
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
+        casters: &crate::lamp_casters::LampCasters,
         depth: &wgpu::TextureView,
         layer_drawn: bool,
         legacy_ao: u8,
@@ -7709,28 +8545,39 @@ impl RtShadows {
         let scene_group = self.scene_group(device, scene);
         // the frame's lights, for the hits the reflections and the indirect
         // light shade too (a photo's later rounds have the first's)
-        let lamps = match (round.first(), self.lights.as_mut()) {
-            (false, Some(l)) if l.points => self.lamps_still.clone(),
-            (false, _) => Vec::new(),
-            (true, Some(l)) => traced_lights(point_lights, &mut l.places, tuning),
-            (true, None) => traced_lights(point_lights, &mut HashMap::new(), tuning),
-        };
         if round.first() {
+            let lamps = match self.lights.as_mut() {
+                Some(l) => traced_lights(point_lights, &mut l.places, tuning),
+                None => traced_lights(point_lights, &mut HashMap::new(), tuning),
+            };
+            // the lamps whose shadows the view traces, in a list of their own
+            if let Some(l) = self.lights.as_mut() {
+                l.listed = if l.points { shadow_casters(&lamps, casters) } else { Vec::new() };
+                if !l.listed.is_empty() {
+                    queue.write_buffer(&l.casters, 0, bytemuck::cast_slice(&l.listed));
+                }
+            }
             if !lamps.is_empty() {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
-            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0);
+            self.lamps_moved = lamps.iter().any(TracedLightU::moved);
             if round.still() {
-                self.lamps_still = lamps.clone();
+                self.lamps_still = lamps;
             }
         } else if std::mem::take(&mut self.lamps_moved) {
             // a lamp that moved since the view's last frame stands still
             // between two rounds: the history near it is no longer let go
             for lamp in &mut self.lamps_still {
-                lamp.source[2] = 0.0;
+                lamp.hold();
             }
             put(device, queue, encoder, &self.lamps, bytemuck::cast_slice(&self.lamps_still), round);
+            if let Some(l) = self.lights.as_mut().filter(|l| !l.listed.is_empty()) {
+                for lamp in &mut l.listed {
+                    lamp.hold();
+                }
+                put(device, queue, encoder, &l.casters, bytemuck::cast_slice(&l.listed), round);
+            }
         }
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
@@ -7750,14 +8597,14 @@ impl RtShadows {
             );
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
-        let listed = if l.points { lamps } else { Vec::new() };
-        l.listed = listed;
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
-        let normals = round.normal_mode(mesh_normals);
+        let normals = round.normal_mode(mesh_normals, ab_smooth_off());
         let tinted = l.points && lt.tinted;
-        let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
+        // (every lamp's, whether it casts or not: one that joins the casters
+        // did not come)
+        let traced = if l.points { point_lights } else { &[] };
         let changed = l
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
@@ -7778,7 +8625,7 @@ impl RtShadows {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
             prev_clip_from_clip: reproj.to_cols_array_2d(),
-            camera: camera.extend(normals).to_array(),
+            camera: camera.extend(view_word(normals)).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -7800,7 +8647,7 @@ impl RtShadows {
                 light.light_sets.forward[2],
                 light.light_sets.mode[0] as f32,
             ],
-            columns: light.light_sets.columns,
+            columns: columns_of(light.light_sets.columns, casters.set()),
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
             tuning: {
@@ -7810,7 +8657,7 @@ impl RtShadows {
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_body_off() { 32.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -7855,7 +8702,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -7892,7 +8739,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -7929,7 +8776,7 @@ impl RtShadows {
                 view(1, depth),
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.lamps.as_entire_binding(),
+                    resource: l.casters.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -7953,7 +8800,7 @@ impl RtShadows {
             view(1, depth),
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: self.lamps.as_entire_binding(),
+                resource: l.casters.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
@@ -8278,7 +9125,10 @@ impl RtShadows {
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
             // (2: the prepass's motion is not read, rt_history.wgsl)
-            camera: light.camera.extend(round.normal_mode(receivers.motion.is_some())).to_array(),
+            camera: light
+                .camera
+                .extend(view_word(round.normal_mode(receivers.motion.is_some(), ab_smooth_off())))
+                .to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -8622,6 +9472,12 @@ impl RtShadows {
 
     /// Whether the traced reflections can take SSR's place this frame:
     /// they are on and the frame traced.
+    /// Which of `ReflectTargets::sharp` the last traced frame wrote: the
+    /// one the view's composite reads (ssr.wgsl `fs_ssr_rt`).
+    pub(crate) fn mirror_written(&self) -> usize {
+        self.reflect.as_ref().map_or(0, |r| r.last)
+    }
+
     pub(crate) fn reflects(&self) -> bool {
         self.reflect.is_some() && self.tlas.is_some()
     }
@@ -8643,6 +9499,7 @@ impl RtShadows {
         normals: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene_copy: &wgpu::TextureView,
+        ao: Option<&wgpu::TextureView>,
         scene: &crate::packet::SceneGpu,
         probes: &crate::probes::Probes,
         still: bool,
@@ -8691,10 +9548,13 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        // (the targets can come before the pass that fills them, built in the
+        // background: nothing to read until then, as for the view's own pixels)
+        let shown_light = self.gi.as_ref().and(t.gi.as_ref()).map(|g| &g.result);
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
-            camera: light.camera.extend(if normals.is_some() { 1.0 } else { 0.0 }).to_array(),
+            camera: light.camera.extend(view_word(if normals.is_some() { 1.0 } else { 0.0 })).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -8713,8 +9573,22 @@ impl RtShadows {
                 glam::Vec2::ZERO,
             )
             .to_cols_array_2d(),
+            still_clip_from_clip: prev_clip_from_clip(
+                light.clip_from_world,
+                light.camera,
+                light.jitter,
+                r.prev_clip_from_world,
+                r.prev_camera,
+                r.prev_jitter,
+            )
+            .to_cols_array_2d(),
             // (`AURORA_RT_AB`'s `height` taken out)
-            ab: [if ab_off().0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            ab: [
+                if ab_off().0 { 1.0 } else { 0.0 },
+                if ab_steady_off() { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
                 rt.half.0 as f32,
@@ -8732,7 +9606,12 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
+            indirect: [
+                light.indirect_strength,
+                if light.larger_bounce { 1.0 } else { 0.0 },
+                if ao.is_some() { 1.0 } else { 0.0 },
+                if shown_light.is_some() { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -8778,7 +9657,7 @@ impl RtShadows {
                 view(3, scene_copy),
                 levels[0].clone(),
                 levels[1].clone(),
-                view(6, &rt.sharp),
+                view(6, &rt.sharp[write]),
                 lamps.clone(),
                 view(8, motion),
                 view(9, &rt.base),
@@ -8787,6 +9666,11 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(26, &rt.sharp[read]),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(29, &rt.beside[0]),
+                view(30, &rt.beside[1]),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8813,16 +9697,54 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(27, shown_light.unwrap_or(black)),
+                view(28, ao.unwrap_or(black)),
+                view(30, &rt.beside[1]),
             ],
         });
         let timer = r.timer.as_ref();
         let snowing = crate::rt_hit_light::snowing(&light.snow);
+        let searched = ao.is_some() || shown_light.is_some();
+        if searched {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt reflections beside"),
+                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                    query_set: &timer.queries,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+            });
+            let (across, down) = (rt.half.0.div_ceil(8), rt.half.1.div_ceil(8));
+            pass.set_pipeline(&r.beside);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(across, down, 1);
+            for (step, pipeline) in r.smooth.iter().enumerate() {
+                let (from, to) = (step % 2, 1 - step % 2);
+                let smooth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt reflections beside smoothing"),
+                    layout: &r.smooth_layout,
+                    entries: &[
+                        params.clone(),
+                        view(1, depth),
+                        view(2, gbuf),
+                        view(8, motion),
+                        view(29, &rt.beside[to]),
+                        view(30, &rt.beside[from]),
+                    ],
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &smooth_group, &[]);
+                pass.dispatch_workgroups(across, down, 1);
+            }
+        }
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt reflections"),
-                timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
+                timestamp_writes: timer.filter(|_| !searched).map(|timer| wgpu::ComputePassTimestampWrites {
                     query_set: &timer.queries,
                     beginning_of_pass_write_index: Some(0),
                     end_of_pass_write_index: None,
@@ -8909,6 +9831,7 @@ impl RtShadows {
         r.history_for = Some(t.serial);
         r.prev_clip_from_world = light.clip_from_world;
         r.prev_camera = light.camera;
+        r.prev_jitter = light.jitter;
         r.frame = r.frame.wrapping_add(1);
     }
 }
@@ -9197,6 +10120,186 @@ mod tests {
         assert!(Round::Still(0).still() && Round::Still(1).still() && !Round::Live.still());
     }
 
+    /// A photo's later rounds write the sun's constants again from the copy
+    /// kept (`retrace`): it must say that the avatars' top level is traced,
+    /// or their shadows are cast in the first round alone and averaged away
+    /// (#5864).
+    #[test]
+    fn a_photos_later_rounds_still_trace_the_avatars() {
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one skeleton, or one moving face, is enough
+        assert!(sun.trace_posed(1, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+        assert!(sun.trace_posed(0, 1));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+
+        // nothing posed: the level is not read
+        assert!(!sun.trace_posed(0, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 0.0);
+    }
+
+    /// A device with ray queries, for [`Poser`]'s test: none (skipped)
+    /// without a GPU, or on one that traces no rays.
+    fn tracing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        // (the scene's tables that the pose pass reads name the textures)
+        let features = FEATURES
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if !adapter.features().contains(features) {
+            eprintln!("no ray queries on this GPU: skipped");
+            return None;
+        }
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                // SAFETY: the ray queries the viewer itself opens its device
+                // with; this one lives only for the test, and traces no ray.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    #[test]
+    fn posed_levels_keep_the_unchanged_part_and_retire_both_on_partial_refusal() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = tracing_device() else { return };
+        let mut making = crate::rt_levels::Making::new();
+        let mut removed = Vec::new();
+        let body = Posed {
+            record: 1,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 3,
+            opaque: true,
+            strands: false,
+        };
+        let hair = Posed {
+            record: 2,
+            strands: true,
+            opaque: false,
+            ..body
+        };
+        let level = |parts| Some(Level { parts, faces: 0, used: 0 });
+        let first = posed_levels(&device, &mut making, None, &[body, hair], &mut removed).unwrap();
+        let keep = first[0].blas.clone();
+        let replace = first[1].blas.clone();
+        let changed = Posed { first_index: 3, ..hair };
+        let next = posed_levels(&device, &mut making, level(first), &[body, changed], &mut removed).unwrap();
+        assert_eq!(next[0].blas, keep);
+        assert_ne!(next[1].blas, replace);
+        assert_eq!(removed, [replace]);
+        removed.clear();
+        let other = next[1].blas.clone();
+
+        // Put the allocator in backoff, so the first part moves and
+        // the second allocation fails.
+        let invalid = wgpu::BlasTriangleGeometrySizeDescriptor {
+            index_count: Some(3),
+            ..posed_size(3, true)
+        };
+        let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![invalid],
+        };
+        assert!(making.blas(&device, "refused", posed_build_flags(), false, sizes).is_none());
+        assert!(posed_levels(&device, &mut making, level(next), &[body, hair], &mut removed).is_none());
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&keep) && removed.contains(&other));
+
+        // No poll yet on this private device. Even an empty submission
+        // must go through the queue callback before collection.
+        drop((keep, other));
+        let mut retired = crate::rt_retirement::Retired::default();
+        queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+        retired.submit(&queue, removed);
+        retired.collect();
+        assert_eq!(retired.pending(), 2);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("queue completion");
+        // The budget may release only one level each time.
+        retired.collect();
+        retired.collect();
+        assert_eq!(retired.pending(), 0);
+    }
+
+    /// Faces move, but the memory refused their top level: the scene's
+    /// stands in for it, whose hits are no posed records', so no round may
+    /// trace it as the posed one.
+    #[test]
+    fn a_refused_level_is_not_traced() {
+        use crate::rt_levels::Making;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = tracing_device() else { return };
+
+        // the scene's tables, as `RtShadows::new` lays them out
+        const TABLES: u32 = 10;
+        let tables: Vec<_> = (0..TABLES).map(|b| storage_entry(b, true)).collect();
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &tables,
+        });
+        let mut poser = Poser::new(&device, &scene_layout);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one face that moves, and no skeleton
+        const TRIANGLE: u32 = 3;
+        let mut making = Making::new();
+        let mut level = |size| {
+            let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] };
+            making.blas(&device, "test face", posed_build_flags(), false, sizes)
+        };
+        let blas = level(posed_size(TRIANGLE, true)).expect("a face's level");
+        let movers = [Mover {
+            blas: &blas,
+            transform: IDENTITY,
+            motion: Motion::UNKNOWN,
+            record: 0,
+            flags: wgpu::TlasInstanceFlags::empty(),
+            mask: SOLID as u8,
+        }];
+
+        // wgpu refuses a level with an index count and no format, and none
+        // is made while that refusal is waited out: the poser's neither
+        let invalid = wgpu::BlasTriangleGeometrySizeDescriptor {
+            index_count: Some(TRIANGLE),
+            ..posed_size(TRIANGLE, true)
+        };
+        assert!(level(invalid).is_none());
+        let mut removed = Vec::new();
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut making, &mut removed);
+        assert!(poser.traced().is_none());
+        assert!(!sun.trace_posed(skeletons, poser.movers));
+
+        // made on a later frame, it is traced
+        let (_, skeletons) = poser.build(
+            &device,
+            &queue,
+            &mut encoder,
+            &Faces::default(),
+            &movers,
+            &mut Making::new(),
+            &mut removed,
+        );
+        assert!(poser.traced().is_some());
+        assert!(sun.trace_posed(skeletons, poser.movers));
+    }
+
     /// A photo is planned by the rounds the view's frame did not run.
     #[test]
     fn a_photo_is_planned_with_its_rounds() {
@@ -9319,6 +10422,9 @@ mod tests {
             [Some(5), Some(6), Some(7)]
         );
         assert_eq!([gi_diag_named("skyreference"), gi_diag_named("skysplit")], [Some(10), Some(11)]);
+        assert_eq!(gi_diag_named("skyfresh"), Some(14));
+        assert!(include_str!("shaders/rt_gi.wgsl").contains("const DIAG_SKY_FRESH: u32 = 14u;"));
+        assert_eq!(gi_diag_name(14), "the sky's share of each pixel's own rays, of the frame alone");
         assert_eq!(gi_diag_named("openprobes"), Some(12));
         let view = |s: u64| gi_view_turn(std::time::Duration::from_secs(s), std::time::Duration::from_secs(6));
         assert_eq!([view(0), view(5), view(6), view(12), view(18)], [5, 5, 6, 7, 5]);
@@ -9497,7 +10603,7 @@ mod tests {
         }
     }
 
-    // The parts' bits are rt_gi.wgsl's, a launch runs with all four, and a
+    // The parts' bits are rt_gi.wgsl's, a launch runs with all six, and a
     // name of `AURORA_RT_AB` keeps its parts then takes them out.
     #[test]
     fn rt_gi_parts_follow_the_alternation() {
@@ -9507,10 +10613,12 @@ mod tests {
             ("PART_FACING", PART_FACING),
             ("PART_TWIN", PART_TWIN),
             ("PART_CREASE", PART_CREASE),
+            ("PART_STRETCH", PART_STRETCH),
+            ("PART_TURN", PART_TURN),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -9522,19 +10630,651 @@ mod tests {
             ("facing", PART_FACING),
             ("twin", PART_TWIN),
             ("crease", PART_CREASE),
+            ("stretch", PART_STRETCH),
+            ("turn", PART_TURN),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
             assert_eq!(gi_parts_of(part, false), launch & !part, "{name}");
         }
-        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE));
+        assert_eq!(
+            parts("glow").map(|named| gi_parts_of(named, false)),
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN)
+        );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
+    }
+
+    // A share of the sky is what a face sees about its normal. A face that
+    // turns on its own (a body that dances) kept the rays of half a second
+    // of the ways it had faced: its history remembers the mean normal of its
+    // rays, and counts for the part of it cast within `SKY_TURN` of the
+    // face's own (rt_gi.wgsl `gi_sky_start`, `turn_worth`).
+    #[test]
+    fn a_turning_faces_share_keeps_the_rays_cast_its_way() {
+        const SKY_TURN: f32 = 0.03;
+        const TURN_BEND: f32 = 0.5;
+        const SKY_FRAMES: f32 = 32.0;
+        fn turn_worth(lag: f32, most: f32) -> f32 {
+            (most / lag.max(1e-6)).min(1.0)
+        }
+        const RESET_RAYS: f32 = 16.0;
+        // (The frames kept, how far the mean normal of their rays is from
+        // the face's, the rays a frame of the last second) after four
+        // seconds of a face that turns `turn` radians a frame, whose normal
+        // the jitter shows `wobble` to either side on a face that may be
+        // `most` from its rays' mean: as `gi_sky_start` thins them and
+        // `gi_sky_pixel` traces again what that took of a reset's rays,
+        // counts and mixes them (`again` without: the history thinned
+        // alone).
+        fn history_after(turn: f32, wobble: f32, most: f32, rule: bool, again: bool) -> (f32, f32, f32) {
+            let (mut count, mut mean, mut lag, mut traced) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for frame in 0..240 {
+                let seen = turn * frame as f32 + if frame % 2 == 0 { wobble } else { -wobble };
+                lag = (seen - mean).abs().sin().abs();
+                let mut rays = 1.0;
+                if rule && count >= 0.5 && lag > SKY_TURN {
+                    let kept = (count * turn_worth(lag, most)).max(count.min(1.0));
+                    if again {
+                        rays += (RESET_RAYS - kept).clamp(0.0, count - kept).ceil();
+                    }
+                    count = kept;
+                }
+                count = (count + rays).min(SKY_FRAMES.max(rays));
+                mean += (seen - mean) * rays / count;
+                if frame >= 180 {
+                    traced += rays;
+                }
+            }
+            (count, lag, traced / 60.0)
+        }
+        // 40 degrees a second at 60 frames a second: the whole history is
+        // a third of a radian behind, the rule's a frame's turn past its limit
+        let turn = 40f32.to_radians() / 60.0;
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, false, true);
+        assert!(frames == SKY_FRAMES && lag > 0.3 && rays == 1.0, "{frames} {lag} {rays}");
+        // Thinned alone it is three to five rays long: under a sky half
+        // hidden, blotches as large as the pooling reaches (a dance on the
+        // grid, 2026-12-20). With a reset's rays of what it lost traced
+        // again it is as long as that of a pixel the view just uncovered,
+        // of rays cast the way the face faces, four or five a frame.
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, true, false);
+        assert!(
+            lag <= SKY_TURN + 1.5 * turn && (3.0..5.0).contains(&frames) && rays == 1.0,
+            "{frames} {lag} {rays}"
+        );
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, true, true);
+        assert!(
+            lag <= SKY_TURN + 1.5 * turn && (RESET_RAYS..RESET_RAYS + 2.0).contains(&frames) && (4.0..6.0).contains(&rays),
+            "{frames} {lag} {rays}"
+        );
+        // a turn slow enough for the whole history keeps it whole, of a
+        // ray a frame; one of 5 degrees a second keeps more than a reset's
+        // rays, of a ray a frame as well
+        let (frames, lag, rays) = history_after(0.02 / SKY_FRAMES, 0.0, SKY_TURN, true, true);
+        assert!(frames == SKY_FRAMES && lag < SKY_TURN && rays == 1.0, "{frames} {lag} {rays}");
+        let (frames, _, rays) = history_after(5f32.to_radians() / 60.0, 0.0, SKY_TURN, true, true);
+        assert!(frames > RESET_RAYS && rays == 1.0, "{frames} {rays}");
+        // a turn however fast leaves a ray's worth (the pixel is not one
+        // without history, which traces `RESET_RAYS` of its own) and
+        // traces no more again than brings it to such a pixel's rays
+        let (frames, _, rays) = history_after(1.0, 0.0, SKY_TURN, true, true);
+        assert!(frames == RESET_RAYS + 1.0 && rays == RESET_RAYS, "{frames} {rays}");
+        // A still face that bends keeps its whole history at every size of
+        // the traced pixels: the jitter shows it half a screen pixel to
+        // either side along each axis, of bends measured over a traced
+        // pixel and summed (`bend_beside`).
+        for step in [2.0f32, 3.0, 4.0] {
+            for (across, down) in [(0.05f32, 0.0f32), (0.4, 0.4), (0.0, 1.2)] {
+                let wobble = 0.5 / step * (across + down);
+                let most = SKY_TURN + TURN_BEND / step * (across + down);
+                let (frames, _, rays) = history_after(0.0, wobble, most, true, true);
+                assert_eq!((frames, rays), (SKY_FRAMES, 1.0), "{step} {across} {down}");
+                // Where its bend is not even (a rim, a fold) the jitter
+                // shows it a little further than the bends beside tell:
+                // the history is thinned by as little, and no ray is traced
+                // again while it holds a reset's.
+                let (frames, _, rays) = history_after(0.0, wobble * 1.05, most, true, true);
+                assert!(frames >= RESET_RAYS && rays == 1.0, "{step} {across} {down}: {frames} {rays}");
+                // (further yet at every frame, it holds a reset's rays for
+                // a ray more a frame at most)
+                let (frames, _, rays) = history_after(0.0, wobble * 1.2, most, true, true);
+                assert!(frames >= RESET_RAYS && rays <= 2.0, "{step} {across} {down}: {frames} {rays}");
+            }
+        }
+
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains(&format!("const SKY_TURN: f32 = {SKY_TURN:?};")));
+        assert!(gi.contains(&format!("const TURN_BEND: f32 = {TURN_BEND:?};")));
+        assert!(gi.contains(&format!("const SKY_FRAMES: f32 = {SKY_FRAMES:?};")));
+        assert!(gi.contains("fn turn_worth(lag: f32, most: f32) -> f32 {\n    return min(most / max(lag, 1e-6), 1.0);\n}"));
+        // the history holds its rays' mean normal beside its two shares
+        assert_eq!(GI_SKY_KEPT_FORMAT, wgpu::TextureFormat::Rgba32Float);
+        assert!(gi.contains("var out_sky_kept: texture_storage_2d<rgba32float, write>;"));
+        assert!(gi.contains("textureStore(out_sky_kept, hp, vec4<f32>(kept_now, pack_normal(kept_normal)));"));
+        assert!(gi.contains("kept_normal = mean_normal(mix(past.normal, n, f32(rays) / count), n);"));
+        // (a part of its own, which `AURORA_RT_AB=turn` takes out again; the
+        // reference keeps every ray)
+        assert!(gi.contains("if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {"));
+        assert!(gi.contains("let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);"));
+        assert!(gi.contains(&format!("const RESET_RAYS: u32 = {RESET_RAYS:?}u;").replace(".0u", "u")));
+        // (both shares thinned as far, a ray's worth left of each, and what
+        // that took of a reset's rays added to what a turn of the view
+        // took: `gi_sky_pixel` traces again what is `lost`, `RESET_RAYS` at
+        // most)
+        assert!(gi.contains("let had = vec2<f32>(sky_start.past.count, sky_start.past.open_count);"));
+        assert!(gi.contains("let kept = max(had * turn_worth(lag, most), min(had, vec2<f32>(1.0)));"));
+        assert!(gi.contains("sky_start.turned = ceil(clamp(vec2<f32>(f32(RESET_RAYS)) - kept, vec2<f32>(0.0), had - kept));"));
+        // (a history lent by the traced pixel beside, `sky_kept_beside`, is
+        // of that pixel's face, held there to its own normal: the two
+        // differ by where they are and not by a turn. Taken for one, the
+        // rim of a still thing lost its lent rays again at each frame.)
+        assert!(gi.contains("fract(kept_there.y) / SKY_PACK, rays_there.y, n);"));
+        assert!(gi.contains(
+            "        bend += along * select(1.0, 2.0, sides == 1u);
+    }
+    return bend;"
+        ));
+        // (params.grid.y is one over the traced pixels' step)
+        assert!(gi.contains("each the first pixel of its block), y one over x,"));
+        assert_eq!(ab_of("turn").map(|ab| ab.parts), Ok(PART_TURN));
+        assert_eq!(gi_parts_of(0, true) & PART_TURN, PART_TURN);
+        assert_eq!(gi_parts_of(PART_TURN, false) & PART_TURN, 0);
+    }
+
+    // The rays a face's turn took are traced again where the turn comes in
+    // a patch, as the rays of a pixel without history are (rt_gi.wgsl
+    // `SKY_ALONE_PART`): a turned pixel alone among pixels that kept their
+    // rays is no face that turns. It is the rim of a thing that moves over
+    // a still one (the drops of a fountain, a leaf in the wind), where the
+    // pixel shows another face than a frame ago: its whole group waited on
+    // its rays, 0.010 ms of the sky pass's 0.047 in the still demo, for the
+    // fountain alone. Its thinned share is pooled with its surface's around.
+    #[test]
+    fn a_turned_pixel_alone_in_its_group_traces_no_rays_again() {
+        const SKY_ALONE_PART: u32 = 2;
+        const RESET_RAYS: f32 = 16.0;
+        // what `gi_sky_pixel` traces again of (the rays a turn of the view
+        // took, those a turn of the face took), in a group of `own` pixels
+        // with their own rays, `turned` of them turned
+        fn again(lost: f32, turned_rays: f32, own: u32, turned: u32) -> f32 {
+            let wide = turned * SKY_ALONE_PART >= own;
+            (lost + if wide { turned_rays } else { 0.0 }).min(RESET_RAYS)
+        }
+        // a body that fills its group: every pixel turned
+        assert_eq!(again(0.0, 5.0, 64, 64), 5.0);
+        // half the group on the body
+        assert_eq!(again(0.0, 5.0, 64, 32), 5.0);
+        // the rim of a drop over a still floor: no ray
+        assert_eq!(again(0.0, 15.0, 64, 9), 0.0);
+        // (what a turn of the view took is traced as before)
+        assert_eq!(again(3.0, 15.0, 64, 9), 3.0);
+        assert_eq!(again(3.0, 15.0, 64, 40), RESET_RAYS);
+
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains(&format!("const SKY_ALONE_PART: u32 = {SKY_ALONE_PART}u;")));
+        assert!(gi.contains(&format!("const RESET_RAYS: u32 = {RESET_RAYS}u;")));
+        assert!(gi.contains("var<workgroup> sky_group_turned: atomic<u32>;"));
+        assert!(gi.contains("atomicStore(&sky_group_turned, 0u);"));
+        assert!(gi.contains("    if (start.z != 0u) {\n        atomicAdd(&sky_group_turned, 1u);\n    }"));
+        assert!(
+            gi.contains(
+                "let counted = vec3<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh), atomicLoad(&sky_group_turned));"
+            )
+        );
+        assert!(gi.contains(
+            "return vec3<u32>(1u, select(0u, 1u, sky_start.fresh), select(0u, 1u, sky_start.turned.x + sky_start.turned.y > 0.0));"
+        ));
+        assert!(gi.contains("let wide = group.z * SKY_ALONE_PART >= group.x;"));
+        assert!(gi.contains(
+            "let again = vec2<u32>(min(sky_start.lost + select(vec2<f32>(0.0), sky_start.turned, wide), vec2<f32>(f32(RESET_RAYS))));"
+        ));
+    }
+
+    // A ray from a face turned from the light meets the faces from both
+    // sides (rt_common.wgsl `shadows_at`). A one-sided face met from the side
+    // the other rays' culling leaves out casts nothing by itself, as for
+    // them (#3895): the wall of a sky dome seen from inside, whose turned
+    // facets came out dark whole. It is the way into something, though, and
+    // makes a caster of the rounding met behind it (the arm beside a
+    // crease). The sun's and the lamps' rays both start that count, and
+    // `AURORA_RT_AB`'s `facet` takes the rule out.
+    #[test]
+    fn a_turned_faces_ray_passes_what_the_culling_leaves_out() {
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        let lamps = include_str!("shaders/rt_lights.wgsl");
+        // (a rounding the culling leaves out goes by, another is a way out;
+        // a one-sided face it leaves out goes by where its smooth normal
+        // looks at the light, and is a way in where it does not)
+        assert!(common.contains("kind = select(3u, 1u, left_out || !facet_rule());"));
+        assert!(common.contains("} else if (left_out && facet_rule() && !two_sided(h.record)) {"));
+        assert!(common.contains("kind = select(2u, 1u, s.back);"));
+        assert!(common.contains("way.x = min(way.x, c.t);"));
+        assert!(common.contains("way.y = max(way.y, c.t);"));
+        assert!(common.contains("return way.x < way.y;"));
+        // (the mask is read in one place: what the rule adds is paid by
+        // the rays that do not take it)
+        assert_eq!(common.matches("if (kind == 1u || masked_out(h.record, s.uv)) {").count(), 1);
+        // (no such face stops the ray by its smooth normal, the pixel's
+        // own included: the shading darkens a pixel turned from the light,
+        // and the face met first may be a shell's beside the pixel's own)
+        assert!(!common.contains("c.t <= way.z"));
+        // (nor does the pixel's own face end the ray, however far turned:
+        // the mask is also read by what lies on the pixel with a normal of
+        // its own, a layer of clouds before a dome's backdrop, and says
+        // what is cast, not how the pixel is turned)
+        assert!(
+            common
+                .contains("    if (kind == 3u) {\n        way.y = max(way.y, c.t);\n    } else {\n        way.x = min(way.x, c.t);\n    }")
+        );
+        assert!(!common.contains("way.z &&"));
+        assert_eq!(ab_of("lying").map(|ab| (ab.lying, ab.facet)), Ok((true, false)));
+        // (the sun's rays alone, and each hands the rule back as it ends)
+        assert_eq!(sun.matches("turned_ray_starts();").count(), 1);
+        assert_eq!(sun.matches("turned_ray_ends();").count(), 1);
+        assert!(common.contains("return way.z > 0.0 && (tex_clock.w & 2u) == 0u;"));
+        assert!(!lamps.contains("turned_ray_starts"));
+        assert_eq!(ab_of("facet").map(|ab| (ab.facet, ab.own)), Ok((true, false)));
+    }
+
+    // A hit's normal is placed as the view places a vertex's (object.wgsl
+    // `cofactor`). By the matrix itself, the normal of a face scaled
+    // unevenly leans along its longer sides: a hit on a flattened dome or a
+    // stretched mesh was shaded, and sorted front from back, by a normal the
+    // picture does not have. `AURORA_RT_AB`'s `normal` puts the matrix back.
+    #[test]
+    fn a_hits_normal_is_placed_as_the_views() {
+        let common = include_str!("shaders/rt_common.wgsl");
+        assert!(common.contains("fn placed_normal(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {"));
+        assert!(common.contains("return cross(b, c) * n.x + cross(c, a) * n.y + cross(a, b) * n.z;"));
+        assert!(include_str!("shaders/object.wgsl").contains("return mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));"));
+        assert!(
+            common
+                .contains("let world_n = select(placed_normal(m, local_n), (m * vec4<f32>(local_n, 0.0)).xyz, (tex_clock.w & 4u) != 0u);")
+        );
+        assert_eq!(ab_of("normal").map(|ab| (ab.normal, ab.facet)), Ok((true, false)));
+    }
+
+    // A pane of glass lying near a surface casts a share of its shadow on it,
+    // growing with how far off it lies and how much it is turned from it: none
+    // within the shadow maps' biases, all from twice as far. A yes or a no at
+    // that distance drew the facets of a sky dome whose layer of clouds hangs
+    // about that far before its backdrop: dark lines along their edges, and
+    // blocks that came and went (2026-12-13, grid). `AURORA_RT_AB`'s `layer`
+    // puts the yes or no back.
+    #[test]
+    fn a_pane_near_a_surface_casts_a_share_of_its_shadow() {
+        let view = include_str!("shaders/rt_view.wgsl");
+        assert!(
+            view.contains("fn layer_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> vec4<f32> {")
+        );
+        // how far off the pane lies is measured from the pane's own smooth
+        // face, which no facet of the surface under it breaks
+        assert!(view.contains("let off = c.t * abs(dot(s.normal, dir));"));
+        assert!(view.contains("near = 1.0 - smoothstep(height, 2.0 * height, off);"));
+        assert!(view.contains("along = smoothstep(LAYER_TURN_CLEAR, LAYER_TURN, abs(dot(s.normal, flat)));"));
+        assert!(view.contains("casts = 1.0 - near * along;"));
+        assert!(view.contains("return vec4<f32>(mix(vec3<f32>(1.0), leaves, casts), casts);"));
+        assert!(include_str!("shaders/rt_common.wgsl").contains("fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {"));
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        // the ray's own panes and the two levels of the glass's own ray
+        assert_eq!(sun.matches("layer_passes(c, ").count(), 3);
+        assert_eq!(sun.matches("glass_passes(c").count(), 0);
+        assert_eq!(ab_of("layer").map(|ab| (ab.layer, ab.facet)), Ok((true, false)));
+    }
+
+    // A layer lying on a surface is met from behind by the ray that leaves
+    // the surface: a sheet of foam on the sand, a stocking on a leg. A face
+    // drawn from one side and met from its front is a way into what it
+    // closes, and casts. Taken for a layer from either side, the skin of a
+    // worn mesh body (alpha-masked under its bakes, and met from both sides)
+    // let a grazing ray through the low swell of skin it crossed, as far as
+    // that skin was turned like the facet the ray left: a saw-toothed edge
+    // to the shadow down the body's side (the demo's mesh body, its skin
+    // masked).
+    // `AURORA_RT_AB`'s `fold` puts either side back.
+    #[test]
+    fn a_masked_face_met_from_its_front_is_no_layer_lying_on_the_surface() {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        // (a face drawn from both sides has no front to enter by, and the
+        // rule is asked before the face's surface is read)
+        assert!(view.contains(
+            "    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n        return false;\n    }\n    let s = surface_at("
+        ));
+        assert!(view.contains("return abs(dot(s.normal, flat)) > LAYER_TURN;"));
+        // (the sun's rays alone weigh the masked faces by it)
+        assert_eq!(
+            include_str!("shaders/rt_sun_ray.wgsl")
+                .matches("lies_on(c, posed, dir, flat, lying)")
+                .count(),
+            1
+        );
+        assert_eq!(ab_of("fold").map(|ab| (ab.fold, ab.layer)), Ok((true, false)));
+        assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
+    }
+
+    /// rt_view.wgsl's normal and ray start (`normal_at`, `ray_origin`) at a
+    /// pixel of what `scene` draws, as a rule for `blend_tests::evaluate`:
+    /// v.xy the pixel, v.zw `scene`'s own. `scene` is the body of a function
+    /// of the pixel `q`, `way` from the eye through it and `along` that way's
+    /// part of the view's axis, giving the depth (0: the sky). `gives` is
+    /// what the rule returns, of `here` the pixel's place from the eye, `n`
+    /// its normal, `start` its rays' and `lift`; `before`: with `gap` out.
+    fn depths_rule(scene: &str, gives: &str, before: bool) -> String {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let from = view.find("fn from_eye(").expect("from_eye");
+        let to = view
+            .find("// How far along a ray from a pixel the layers")
+            .expect("the layers' reach");
+        let read = "textureLoad(depth_tex, clamp(pixel, vec2<i32>(0), size - vec2<i32>(1)), 0)";
+        assert_eq!(view[from..to].matches(read).count(), 1, "depth_at reads the depth once");
+        let look = glam::Vec3::new(0.97, 0.0, -0.24);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, GAP_SCREEN[0] / GAP_SCREEN[1], 0.1);
+        let view_at = glam::camera::rh::view::look_at_mat4(GAP_EYE, GAP_EYE + look, glam::Vec3::Z);
+        let world_from_clip = (proj * view_at).inverse();
+        let columns: Vec<String> = world_from_clip.to_cols_array().iter().map(|v| format!("{v:?}")).collect();
+        format!(
+            "struct Params {{ world_from_clip: mat4x4<f32>, camera: vec4<f32>, screen: vec4<f32> }}
+var<private> params: Params;
+var<private> tex_clock: vec4<u32>;
+var<private> given: vec4<i32>;
+fn scene_depth(q: vec2<i32>) -> f32 {{
+    let way = from_eye(q, 0.05);
+    let along = dot(way, normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    {scene}
+}}
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.world_from_clip = mat4x4<f32>({});
+    params.camera = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    params.screen = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    given = vec4<i32>(v);
+    let depth = scene_depth(given.xy);
+    if (depth <= 0.0) {{ return -9.0; }}
+    let here = from_eye(given.xy, depth);
+    let n = normal_at(given.xy, depth);
+    let lift = ray_lift(length(here));
+    let start = ray_origin(params.camera.xyz + here, n, length(here));
+    {gives}
+}}",
+            view[from..to].replace(read, "scene_depth(pixel)"),
+            columns.join(", "),
+            GAP_EYE.x,
+            GAP_EYE.y,
+            GAP_EYE.z,
+            if before { 1.0 + GAP_OUT } else { 1.0 },
+            GAP_SCREEN[0],
+            GAP_SCREEN[1],
+            1.0 / GAP_SCREEN[0],
+            1.0 / GAP_SCREEN[1],
+        )
+    }
+
+    /// For [`depths_rule`]: a level floor seen between leaves close to the
+    /// eye. v.z is how many more pixels show the floor to the pixel's left
+    /// and right, v.w above and below it (a + 3 b, each 0 to 2); a leaf hides
+    /// it everywhere else, 2 m from the eye and up to half as far again.
+    const LEAVES: &str = "let o = q - given.xy;
+    let floor_there = o.x >= -(given.z % 3) && o.x <= given.z / 3 && o.y >= -(given.w % 3) && o.y <= given.w / 3;
+    var h = u32(q.x / 2) * 73856093u ^ u32(q.y / 2) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    let leaf = 2.0 + f32((h ^ (h >> 16u)) % 1000u) / 1000.0;
+    return 0.1 / select(leaf, params.camera.z / -way.z * along, floor_there && way.z < 0.0);";
+
+    /// For [`depths_rule`]: a ball v.z cm wide, 3 m from the eye in the
+    /// middle of the view, before the sky.
+    const BALL: &str = "let axis = normalize(vec3<f32>(0.97, 0.0, -0.24));
+    let dir = normalize(way);
+    let r = f32(given.z) * 0.005;
+    let b = dot(dir, axis) * 3.0;
+    let inside = r * r - (9.0 - b * b);
+    if (inside <= 0.0) { return 0.0; }
+    return 0.1 / ((b - sqrt(inside)) * dot(dir, axis));";
+
+    /// [`depths_rule`]'s eye over the floor (m) and its screen (pixels).
+    const GAP_EYE: glam::Vec3 = glam::Vec3::new(0.0, 0.0, 1.9);
+    const GAP_SCREEN: [f32; 2] = [1067.0, 667.0];
+
+    // A pixel's normal is read from the depths beside it. Where the view
+    // goes past a tree close to the eye, the ground shows in the gaps
+    // between its needles a pixel or two at a time, and what stands beside
+    // such a pixel is a leaf metres nearer. The normal then came from the
+    // leaf's place and the ground's, and the pixel's rays started under the
+    // ground, where every one is stopped: no sky, no sun, no moon. The
+    // pixel kept that for as long as its history lasts, and once the tree
+    // was past, the ground showed a dark dot in the place of each gap
+    // (2026-12-21, grid).
+    #[test]
+    fn a_floor_seen_between_leaves_starts_its_rays_over_itself() {
+        let sides = |least: i32| {
+            (0..9).flat_map(move |x| (0..9).map(move |y| (x, y))).filter(move |(x, y)| {
+                let told = |s: i32| s % 3 >= least || s / 3 >= least || (least == 1 && s % 3 >= 1 && s / 3 >= 1);
+                least == 0 || (told(*x) && told(*y))
+            })
+        };
+        let pixels = |least: i32| -> Vec<[f32; 4]> {
+            (0..12)
+                .flat_map(|x| (0..12).map(move |y| (40 + x * 89, 330 + y * 27)))
+                .flat_map(|(x, y)| sides(least).map(move |(a, b)| [x as f32, y as f32, a as f32, b as f32]))
+                .collect()
+        };
+        let every = pixels(0);
+        let Some(starts) = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return start.z / lift;", false), &every) else {
+            return;
+        };
+        let under = starts.iter().filter(|start| **start <= 0.0).count();
+        // (a leaf's two pixels line up with the floor by chance now and then)
+        assert!(
+            under * 1000 <= every.len(),
+            "of {} pixels, {under} start their rays under the floor",
+            every.len()
+        );
+        // two pixels of the floor on a side of each axis tell its normal
+        let told = pixels(2);
+        let normals = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return n.z;", false), &told).expect("a GPU, as above");
+        let off = normals.iter().filter(|up| **up < 0.999).count();
+        assert_eq!(off, 0, "of {} pixels, these lost the floor's normal", told.len());
+    }
+
+    // The outline of a round thing turns from the eye by more from one pixel
+    // to the next the nearer it is: its neighbours are the same surface
+    // still, and its normal stays read from them (`STEP_BEND`), no further
+    // from the ball's own than before `gap`.
+    #[test]
+    fn a_balls_outline_keeps_its_normal() {
+        for wide in [8, 30, 70] {
+            let pixels: Vec<[f32; 4]> = (0..160)
+                .flat_map(|x| (0..160).map(move |y| [(453 + x) as f32, (253 + y) as f32, wide as f32, 0.0]))
+                .collect();
+            let lean = "let own = normalize(here - 3.0 * normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    return degrees(acos(clamp(dot(n, own), -1.0, 1.0)));";
+            let Some(now) = crate::blend_tests::evaluate(&depths_rule(BALL, lean, false), &pixels) else {
+                return;
+            };
+            let before = crate::blend_tests::evaluate(&depths_rule(BALL, lean, true), &pixels).expect("a GPU, as above");
+            let ball: Vec<(f32, f32)> = now.iter().copied().zip(before).filter(|(now, _)| *now >= 0.0).collect();
+            assert!(ball.len() > 100, "{wide} cm: {} pixels", ball.len());
+            let worse = ball.iter().filter(|(now, before)| *now > before + 3.0).count();
+            assert!(
+                worse * 200 <= ball.len(),
+                "{wide} cm: of {} pixels, {worse} lean further from the ball's normal",
+                ball.len()
+            );
+        }
+    }
+
+    /// `name` of `shader` (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
+    /// `face_normal`) as a rule for `blend_tests::evaluate`, in a pass whose
+    /// normal mode is `mode`: v.xy what the normals target holds at the
+    /// pixel, v.zw the triangle's normal packed the same way. 1 where the
+    /// rule gives the stored normal, 0 the triangle's, -1 neither.
+    fn normal_rule(shader: &str, name: &str, mode: f32) -> String {
+        let history = include_str!("shaders/rt_history.wgsl").replace("\r\n", "\n");
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let rule = crate::blend_tests::shader_function(&shader.replace("\r\n", "\n"), name, &[]);
+        let read = "textureLoad(motion_tex, pixel, 0).xy";
+        assert_eq!(rule.matches(read).count(), 1, "{name} reads the normals target once");
+        format!(
+            "struct Params {{ camera: vec4<f32> }}
+var<private> params: Params;
+var<private> stored: vec2<f32>;
+{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.camera = vec4<f32>(0.0, 0.0, 0.0, {mode:?});
+    stored = v.xy;
+    let flat = mesh_normal(v.zw);
+    let n = {name}(vec2<i32>(0), flat);
+    if (any(v.xy != vec2<f32>(0.0)) && distance(n, mesh_normal(v.xy)) < 0.001) {{ return 1.0; }}
+    if (distance(n, flat) < 0.001) {{ return 0.0; }}
+    return -1.0;
+}}",
+            crate::blend_tests::shader_function(&view, "mesh_normal", &[]),
+            crate::blend_tests::shader_function(&history, "drawn_normal", &[]),
+            rule.replace(read, "stored"),
+        )
+    }
+
+    /// A pixel for [`normal_rule`]: the smooth normal the prepass stored
+    /// there (none: the target's clear), with the mark of a face whose
+    /// texture is animated (object.wgsl `NORMAL_COMPOSITION`), and its
+    /// triangle's normal.
+    fn normal_pixel(stored: Option<glam::Vec3>, animated: bool, flat: glam::Vec3) -> [f32; 4] {
+        // (object.wgsl `oct_encode`)
+        let pack = |n: glam::Vec3| crate::gi::oct_encode(n.normalize()) * 0.5 + glam::Vec2::splat(0.5);
+        let stored = stored.map_or(glam::Vec2::ZERO, |n| {
+            pack(n) + glam::Vec2::new(if animated { 2.0 } else { 0.0 }, 0.0)
+        });
+        let flat = pack(flat);
+        [stored.x, stored.y, flat.x, flat.y]
+    }
+
+    /// The normal `degrees` from straight up, towards x.
+    fn leaning(degrees: f32) -> glam::Vec3 {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        glam::Vec3::new(sin, 0.0, cos)
+    }
+
+    // In a fold a mesh's vertex normals lean more than 45° from their
+    // triangles' (the creases of a body, the demo's under
+    // `AURORA_DEMO_MESH_BODY=1,creased`). The lamps' and the indirect
+    // light's passes took a smooth normal that far from the triangle's for
+    // another surface's and the triangle's in its place: on one side of a
+    // straight line inside the triangle the smooth normal, on the other the
+    // flat one. With two lights
+    // or more the lamps' share then counted the wrong light's shadow there,
+    // and the indirect light was gathered about another normal: pale,
+    // saw-toothed slivers along the creases (a store event and a platform
+    // high above the ground, 2026-12-18 to 20). The two passes read the
+    // normals target as the prepass and their own depth's receivers left it,
+    // so a normal drawn there is the surface's however far it leans, and the
+    // triangle's stands only where none was drawn.
+    #[test]
+    fn a_folds_smooth_normal_is_the_surfaces_however_far_it_leans_gpu() {
+        let history = include_str!("shaders/rt_history.wgsl");
+        let up = glam::Vec3::Z;
+        let pixels = [
+            normal_pixel(Some(leaning(20.0)), false, up),
+            // a fold's
+            normal_pixel(Some(leaning(60.0)), false, up),
+            normal_pixel(Some(leaning(85.0)), false, up),
+            normal_pixel(Some(leaning(60.0)), true, up),
+            // one turned straight down packs to (1, 1), not to the clear
+            normal_pixel(Some(-up), false, leaning(120.0)),
+            // not drawn, whatever the clear would read as (straight down)
+            normal_pixel(None, false, leaning(150.0)),
+            normal_pixel(None, false, up),
+        ];
+        let rule = |mode| crate::blend_tests::evaluate(&normal_rule(history, "smooth_normal", mode), &pixels);
+        let Some(live) = rule(1.0) else {
+            return;
+        };
+        assert_eq!(live, [1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        // a photo's round
+        assert_eq!(rule(2.0).as_deref(), Some(live.as_slice()));
+        // no normals target
+        assert_eq!(rule(0.0), Some(vec![0.0; 7]));
+        // `AURORA_RT_AB=smooth` taken out, a frame's and a photo's round:
+        // the test of before
+        let before = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(rule(Round::Live.normal_mode(true, true)).as_deref(), Some(before.as_slice()));
+        assert_eq!(rule(Round::Still(1).normal_mode(true, true)).as_deref(), Some(before.as_slice()));
+        assert_eq!(
+            (Round::Live.normal_mode(true, false), Round::Still(1).normal_mode(true, false)),
+            (1.0, 2.0)
+        );
+        assert_eq!(
+            (Round::Live.normal_mode(false, true), Round::Still(1).normal_mode(false, false)),
+            (0.0, 0.0)
+        );
+        // the prepass's motion is read on a frame's round alone, either way
+        // (rt_history.wgsl `back_from`)
+        assert!(Round::Live.normal_mode(true, true) < 1.5 && Round::Still(1).normal_mode(true, true) > 1.5);
+        assert_eq!(ab_of("smooth").map(|ab| (ab.smooth, ab.fold)), Ok((true, false)));
+    }
+
+    // The reflections read the opaque surfaces' depth and the normals
+    // target once the blended faces in front of them drew into it: there a
+    // normal far from the triangle's is another face's (a pane's before a
+    // floor), and the triangle's stands for it, as it did in every pass.
+    #[test]
+    fn the_reflections_take_a_normal_far_from_the_triangles_for_another_faces_gpu() {
+        let reflect = include_str!("shaders/rt_reflect.wgsl");
+        assert!(!reflect.contains("smooth_normal(pixel"));
+        assert_eq!(reflect.matches("face_normal(pixel, normal_at(pixel, depth))").count(), 2);
+        for pass in [include_str!("shaders/rt_lights.wgsl"), include_str!("shaders/rt_gi.wgsl")] {
+            assert!(!pass.contains("face_normal("));
+        }
+        let up = glam::Vec3::Z;
+        let pixels = [
+            normal_pixel(Some(leaning(20.0)), false, up),
+            normal_pixel(Some(leaning(60.0)), false, up),
+            normal_pixel(Some(leaning(90.0)), true, up),
+            normal_pixel(None, false, up),
+        ];
+        let rule = |mode| crate::blend_tests::evaluate(&normal_rule(reflect, "face_normal", mode), &pixels);
+        let Some(drawn) = rule(1.0) else {
+            return;
+        };
+        assert_eq!(drawn, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(rule(0.0), Some(vec![0.0; 4]));
+    }
+
+    // The level whose faces turned from the sun are culled never shows a ray
+    // the front it entered by, only the far side it leaves by, and that side
+    // of a masked swell passed for a layer lying on the pixel: the same pale
+    // wedges on a masked mesh standing in the world (the demo's rezzed body).
+    // Where such a ray let a layer by and nothing stopped it, it asks for the
+    // fronts the culling left out, up to that layer.
+    #[test]
+    fn a_culled_ray_that_let_a_layer_by_asks_for_the_front_it_entered_by() {
+        let sun = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        assert!(sun.contains("var<private> lain: f32;"));
+        assert!(sun.contains("    lain = 0.0;\n"));
+        assert!(
+            sun.contains("if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n            lain = max(lain, c.t);")
+        );
+        // (the same query again, as the posed level's: a pass pays for each
+        // query it holds; only the masked faces drawn from one side, which
+        // the posed level stops at by itself)
+        assert!(sun.contains("if (met.kind == RAY_QUERY_INTERSECTION_NONE && lain > 0.0) {"));
+        assert!(sun.contains(
+            "RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir)"
+        ));
+        assert!(sun.contains("fn way_in(c: RayIntersection, dir: vec3<f32>) -> bool {"));
+        // (its alpha test is one of those the further rays count to choose
+        // their pass: rt_lights.wgsl `sun_more_tally`)
+        assert!(
+            crate::blend_tests::shader_function(&sun, "way_in", &[])
+                .contains("    sun_met_mask = true;\n    return !masked_out(h.record, s.uv);")
+        );
+        assert!(sun.contains("if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {"));
+        assert_eq!(sun.matches("var rq: ray_query;").count(), 1);
     }
 
     // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
@@ -9548,8 +11288,26 @@ mod tests {
             turned: false,
             own: false,
             beside: false,
+            march: false,
+            facet: false,
+            fold: false,
+            gap: false,
+            normal: false,
+            layer: false,
+            lying: false,
             strands: false,
             hair: false,
+            glow_map: false,
+            ambiance: false,
+            bounce: false,
+            grain: false,
+            steady: false,
+            mask: false,
+            records: false,
+            motion: false,
+            smooth: false,
+            around: false,
+            body: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -9567,10 +11325,35 @@ mod tests {
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
+        assert_eq!(ab_of("march"), Ok(Ab { march: true, ..none }));
+        assert_eq!(ab_of("facet"), Ok(Ab { facet: true, ..none }));
+        assert_eq!(ab_of("fold"), Ok(Ab { fold: true, ..none }));
+        assert_eq!(ab_of("gap"), Ok(Ab { gap: true, ..none }));
+        // (`gap` rides in the normal mode's word and moves none of its own
+        // tests: rt_view.wgsl `gaps_as_before`, rt_history.wgsl)
+        for mode in [0.0, 1.0, 1.25, 2.0, 2.25f32] {
+            let word = mode + GAP_OUT;
+            assert!((mode * 8.0).fract() <= 0.25 && (word * 8.0).fract() > 0.25, "{mode}");
+            assert_eq!(
+                (word < 0.5, word < 1.5, word.fract() > 0.125),
+                (mode < 0.5, mode < 1.5, mode.fract() > 0.125)
+            );
+        }
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
+        assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
+        assert_eq!(ab_of("ambiance"), Ok(Ab { ambiance: true, ..none }));
+        assert_eq!(ab_of("bounce"), Ok(Ab { bounce: true, ..none }));
+        assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
+        assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
+        assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
+        assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
+        assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
+        assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
+        assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
+        assert_eq!(ab_of("body"), Ok(Ab { body: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
                 height: true,
                 new: true,
@@ -9578,8 +11361,26 @@ mod tests {
                 turned: true,
                 own: true,
                 beside: true,
+                march: false,
+                facet: false,
+                fold: false,
+                gap: false,
+                normal: false,
+                layer: false,
+                lying: false,
                 strands: false,
                 hair: false,
+                glow_map: false,
+                ambiance: false,
+                bounce: false,
+                grain: false,
+                steady: false,
+                mask: false,
+                records: false,
+                motion: false,
+                smooth: false,
+                around: false,
+                body: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -9639,6 +11440,179 @@ mod tests {
         // that moves, a light's that changed, and no other)
         assert_eq!(reuse.matches("most = ").count(), 3, "the history's length follows something more");
         assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
+    }
+
+    /// FLAG_PBR still selects the glTF colour space and texture coordinates
+    /// when the viewer turns PBR lighting off. Reflections, bounced light
+    /// and the lamp weights shared by both must use the same lighting test.
+    #[test]
+    fn rt_base_colour_only_hits_use_diffuse_lighting() {
+        for (name, src) in [
+            ("lamps", include_str!("shaders/rt_hit_plan.wgsl")),
+            ("reflections", include_str!("shaders/rt_reflect.wgsl")),
+            ("indirect light", include_str!("shaders/gi_hit.wgsl")),
+        ] {
+            assert!(src.contains("hit_uses_pbr(s.record,"), "{name}");
+            assert!(!src.contains("& FLAG_PBR"), "{name} bypasses the lighting test");
+        }
+    }
+
+    /// A hit sends its emissive colour times its emissive map, as the view
+    /// draws the face (object.wgsl `eval_material`): by the colour alone, a
+    /// material whose emissive colour is white and whose map is black (many
+    /// are exported so, for no glow) lit what stands around it as a white
+    /// lamp wherever the view did not show it (`AURORA_DEMO_DECK=map`).
+    #[test]
+    fn a_hits_emission_reads_its_emissive_map() {
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+        let body = common
+            .split("\nfn emissive_color(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("rt_common.wgsl has emissive_color");
+        assert!(
+            body.starts_with("record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32> {"),
+            "{body}"
+        );
+        // the map's slot and its own transform, as object.wgsl `vs_main` gives `uv_e`
+        assert!(body.contains("record_vec(record, RECORD_TEX).w"), "{body}");
+        assert!(
+            body.contains("pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z)"),
+            "{body}"
+        );
+        // an animated PBR face: the animation first, then the map's own
+        // transform, as object.wgsl `vs_main`
+        assert!(body.contains("st = tex_anim_st(uv, anim_record(record), tex_clock.xy);"), "{body}");
+        for (name, source) in [
+            ("gi_hit.wgsl", include_str!("shaders/gi_hit.wgsl")),
+            ("rt_reflect.wgsl", include_str!("shaders/rt_reflect.wgsl")),
+        ] {
+            assert!(
+                source.contains("emissive_color(s.record, s.uv, lod, "),
+                "{name} gives the hit's coordinates"
+            );
+            assert!(
+                !source.contains("emissive_color(s.record)"),
+                "{name} takes no emission without its map"
+            );
+        }
+    }
+
+    /// The traced light's shares, in the view and at the hits (gi.rs
+    /// `ambient_share`, `traced_shares`). The view and what mirrors it (a
+    /// reflection's hit) take the sky's ambient alike, by the probes' sight
+    /// of the sky for the traced light's share of it and whole for the
+    /// rest, under every lighting model (a classic sky's ambient is the
+    /// view's `ll_ssao`, its hits' `open`). A hit of the indirect light
+    /// sends back the light that arrives alone, so it is never the screen's
+    /// colour where that holds the ambient a face keeps; and every face
+    /// takes the bounced light by one weight.
+    #[test]
+    fn the_traced_ambient_is_the_views_and_the_bounced_light_is_of_what_arrives() {
+        let norm = |s: &str| s.replace("\r\n", "\n");
+        let common = norm(include_str!("shaders/common.wgsl"));
+        let ambient = crate::blend_tests::shader_function(&common, "traced_ambient", &[]);
+        assert!(ambient.contains("return select(w, w - 2.0, w >= 2.0);"), "{ambient}");
+        let bounced = crate::blend_tests::shader_function(&common, "traced_bounced", &[]);
+        assert!(bounced.contains("return select(w, 1.0, w >= 2.0);"), "{bounced}");
+        assert_eq!(crate::gi::ARRIVING, 2.0);
+        let shade = crate::blend_tests::shader_function(&common, "shade_pbr", &[]);
+        assert!(
+            shade.contains("let sky = mix(1.0, screen_sky(frag), traced_ambient());")
+                && shade.contains("let kept = ao * sky;")
+                && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);"),
+            "{shade}"
+        );
+        // the sky's reflection by the same share as its ambient
+        assert!(shade.contains("    if (env_of_sky) {\n        occl *= sky;\n    }\n"), "{shade}");
+        assert_eq!(shade.matches("screen_sky(frag)").count(), 1, "{shade}");
+        assert!(crate::blend_tests::shader_function(&common, "ambient_with_bounce", &[]).contains("return kept + bounced;"));
+        let ssao = crate::blend_tests::shader_function(&common, "ll_ssao", &[]);
+        assert!(ssao.contains("* mix(1.0, screen_sky(frag), traced_ambient());"), "{ssao}");
+        // no face takes the bounced light but by its weight
+        assert_eq!(
+            common.matches("screen_indirect(frag)").count(),
+            common.matches("screen_indirect(frag) * traced_bounced()").count()
+                + common.matches("screen_indirect(frag) * mat_ao * traced_bounced()").count(),
+        );
+        assert_eq!(common.matches("* traced_bounced()").count(), 4);
+        let light = norm(include_str!("shaders/rt_light.wgsl"));
+        let share = crate::blend_tests::shader_function(&light, "traced_share", &[]);
+        assert!(share.contains("return select(w, w - 2.0, w >= 2.0);"), "{share}");
+        let arriving = crate::blend_tests::shader_function(&light, "bounce_of_arriving", &[]);
+        assert!(arriving.contains("return lit.sky_zenith.w >= 2.0;"), "{arriving}");
+        let reach = crate::blend_tests::shader_function(&light, "sky_reach", &[]);
+        assert!(reach.contains("return mix(1.0, open, traced_share(lit));"), "{reach}");
+        let diffuse = crate::blend_tests::shader_function(&light, "hit_diffuse", &[]);
+        assert!(
+            crate::blend_tests::shader_function(&light, "bounced_share", &[])
+                .contains("return select(traced_share(lit), 1.0, bounce_of_arriving(lit));")
+        );
+        // (as its callers give it, for the three models: a reflection weighs
+        // it against the probes' with its share taken, as the view does)
+        assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("bounce * (occlusion * bounced_share(params.lit));"));
+        // the indirect light's hits and the probes': the sky's ambient that
+        // arrives
+        let hit = norm(include_str!("shaders/gi_hit.wgsl"));
+        let arrives = crate::blend_tests::shader_function(&hit, "hit_reach", &[]);
+        assert!(arrives.contains("return sky_reach(lit, open);"), "{arrives}");
+        assert!(
+            arrives.contains("return select(traced_share(lit), open, gi.frame.y != 0u);"),
+            "{arrives}"
+        );
+        assert!(hit.contains("sky_sent(lit, s.normal) * hit_reach(lit, open)"));
+        assert!(hit.contains("let reach = hit_reach(lit, open);"));
+        assert!(hit.contains("let bounced = around * bounced_share(lit);"));
+        assert_eq!(hit.matches("direct, ambient, reach, bounced)").count(), 2);
+        let gi = norm(include_str!("shaders/rt_gi.wgsl"));
+        assert!(gi.contains("sky_sent(params.lit, s.normal) * hit_reach(params.lit, open)"));
+        // never the screen's colour where it holds the kept ambient, and
+        // before either use of what the screen shows
+        let copy = "        var before = seen_before(hit, dir);\n";
+        // (but a fullbright face's, which holds none of it)
+        let gate = "        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;\n        let twinned = behind && !two_sided(record) && part(PART_TWIN);\n        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {\n            before.seen = false;\n        }\n";
+        let (at, gated) = (gi.find(copy).expect("the screen's copy"), gi.find(gate).expect("its gate"));
+        assert!(
+            at < gated && !gi[at + copy.len()..gated].contains("before.seen"),
+            "the gate comes first"
+        );
+        assert_eq!(gi.matches("seen_before(hit, dir)").count(), 1);
+        // a photo's copy, and the view's of a twin: decided on the face
+        // lit, once the twin is known
+        assert!(gi.contains("        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {\n"));
+        let twin = gi.find("record = face.record;").expect("the twin");
+        let photo = "            if (kept && !is_fullbright(record)) {\n                before.seen = false;\n            }\n            if (before.seen) {\n";
+        assert!(gi.find(photo).is_some_and(|at| at > twin), "after the twin");
+        // the passes that draw a reflection (the mirror, a probe's capture)
+        // take the share the main view has, or a mirror in a closed room
+        // showed it dark under a sky that leaves it its ambient
+        let renderer = include_str!("renderer.rs");
+        assert_eq!(
+            renderer
+                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);")
+                .count(),
+            3
+        );
+        // a reflection's hit: as the view shows the face
+        let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
+        assert!(reflect.contains("var sky = gi_sky_share(r);"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
+        assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
+        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        // the lamps' light once: the larger of the probes' and the traced,
+        // by the view's own rule and switch
+        assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
+        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
+        let probes = norm(RT_PROBES)
+            .replace("dot(base, LUMA)", "grey_of(base)")
+            .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
+            .replace("dot(t * sent, LUMA)", "grey_of(t * sent)");
+        assert_eq!(
+            crate::blend_tests::shader_function(&probes, "larger_of", &[]),
+            crate::blend_tests::shader_function(&common, "larger_of", &[])
+        );
+        assert!(!reflect.contains("hit_reach"));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
@@ -9792,6 +11766,101 @@ mod tests {
         match naga::front::wgsl::parse_str(src) {
             Ok(m) => m,
             Err(e) => panic!("{name}: {}", e.emit_to_string(src)),
+        }
+    }
+
+    /// Where the normal turns fast from one pixel to the next, the frame's
+    /// sub-pixel offset sends the mirror ray another way at each frame: such
+    /// a pixel keeps last frame's reflection of its surface and takes a
+    /// share of this frame's. A mirror whose normal holds still keeps
+    /// nothing; `AURORA_RT_AB`'s `steady` takes the memory out again.
+    #[test]
+    fn a_mirror_ray_keeps_its_reflection_where_the_normal_turns() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "@group(0) @binding(26) var kept_tex: texture_2d<f32>;",
+            "const MIRROR_TURN_FROM: f32 = 0.01;",
+            "fn mirror_turn(pixel: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {",
+            "fn mirror_frames(turn: f32, v: vec3<f32>, world: vec3<f32>, moving: bool) -> f32 {",
+            "fn mirror_kept(back: Back) -> vec4<f32> {",
+            // read at the pixel's own place while the view is still: a
+            // fraction of a pixel aside it spreads over the neighbours
+            "let back = back_from(pixel, prev_pixel_through(params.still_clip_from_clip, pixel, depth), world, dist);",
+            // a history of another surface is no history: the distance kept
+            // beside the colour tells them apart
+            "if (w < 1e-3 || !mirror_held(corner + o, back, &was)) {",
+            "return held.a >= 1.0 && abs(held.a - 1.0 - back.expected) < back.tolerance;",
+            // no memory without a turn, nor with the switch
+            "let turn = select(mirror_turn(pixel, depth, n), 0.0, params.ab.y > 0.5);",
+            "if (turn > MIRROR_TURN_FROM) {",
+            // a thing a pixel wide, the background on both sides of it,
+            // counts as turning; a flat mirror's edge, with the background
+            // on one side, does not, and shows what moves in it at once
+            "if ((behind & 3u) == 3u || (behind & 12u) == 12u) {",
+            "textureStore(out_tex, pixel, vec4<f32>(now.rgb, select(0.0, 1.0 + dist, now.a > 0.0)));",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        // the composite's cover is the hit, not the distance kept with it
+        let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
+        assert!(ssr.contains("let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);"));
+        let rust = include_str!("rt_shadows.rs");
+        for line in [
+            "texture_entry(26, unfiltered),",
+            "view(6, &rt.sharp[write]),",
+            "view(26, &rt.sharp[read]),",
+            "ab: [if ab_off().0 { 1.0 } else { 0.0 }, if ab_steady_off() { 1.0 } else { 0.0 }, 0.0, 0.0],",
+        ] {
+            assert!(rust.contains(line), "{line}");
+        }
+        // the view reads the image this frame wrote
+        let renderer = include_str!("renderer.rs");
+        assert!(renderer.contains("traced.map_or(black, |t| &t.sharp[which]),"));
+        assert!(renderer.contains("self.rt.as_ref().map_or(0, |rt| rt.mirror_written())"));
+    }
+
+    /// A hit the view does not show takes the light and the occlusion the
+    /// view gives the same face beside it: shaded by the volume alone, it
+    /// drew the outline of what hides it on the wall a mirror shows. Both
+    /// passes of the reflections are given the two images.
+    #[test]
+    fn a_hidden_hit_is_lit_as_the_same_face_in_view_beside_it() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "@group(0) @binding(27) var shown_light: texture_2d<f32>;",
+            "@group(0) @binding(28) var shown_ao: texture_2d<f32>;",
+            "shown_there = beside_at(pixel, hit, s.normal);",
+            "shown_there = beside(hit, s.normal, noise, BESIDE_GLOSS_TAPS);",
+            "bounce = mix(bounce, shown.light.rgb, lit_there);",
+            "sky = mix(sky, shown.light.a, lit_there);",
+            "occlusion *= mix(1.0, shown.open, shown.sure * params.indirect.z);",
+            // on a round face too: by how far a hit is off its neighbour's
+            // plane, not by the two planes' distances from the eye
+            "abs(dot(from_eye, b.normal) - b.plane) < 0.02 + 0.004 * abs(b.plane)",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        let rust = include_str!("rt_shadows.rs");
+        let rust = &rust[..rust.find("mod tests {").expect("the tests")];
+        for line in ["view(27, shown_light.unwrap_or(black)),", "view(28, ao.unwrap_or(black)),"] {
+            assert_eq!(rust.matches(line).count(), 2, "{line}");
+        }
+        // a mirror seen in a mirror is as whole as the first one
+        assert!(shader.contains("let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);"));
+    }
+
+    /// A mirror takes a hit's colour from the screen only where the view
+    /// shows that side of the face: the other side of a leg, a few
+    /// centimetres behind, gave skin where the stocking is.
+    #[test]
+    fn a_mirror_takes_no_colour_from_the_other_side_of_a_limb() {
+        let shader = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "let facing = -dot(n, to_p / dist);\n    if (facing <= 0.0) {\n        return vec4<f32>(0.0);",
+            "let near = 0.01 + 0.002 * dist + 3.0 * slope;",
+            "let aside = abs(dot(shown - p, n));",
+        ] {
+            assert!(shader.contains(line), "{line}");
         }
     }
 
@@ -10040,18 +12109,100 @@ mod tests {
         let moved = Motion {
             came: std::array::from_fn(|k| k as f32),
             pace: 0.25,
+            body: 5,
         };
         let mut list = Vec::new();
         let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
         let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
-        assert_eq!((starts, more), (vec![13, 28], vec![42]));
-        assert_eq!(list.len(), 43);
-        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
-        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!((starts, more), (vec![14, 30], vec![45]));
+        assert_eq!(list.len(), 46);
+        assert_eq!((&list[..14], &list[14..16]), (&[0u32; 14][..], &[7, 8][..]));
+        let words: Vec<f32> = list[16..29].iter().map(|w| f32::from_bits(*w)).collect();
         assert_eq!(words[..12], moved.came);
-        assert_eq!((words[12], list[28]), (0.25, 9));
-        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+        // its pace, then its body in the word before its records
+        // (rt_common.wgsl `caster_body`)
+        assert_eq!((words[12], list[29], list[30]), (0.25, 5, 9));
+        assert_eq!((f32::from_bits(list[43]), list[44], list[45]), (PACE_UNKNOWN, 0, 10));
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains("return posed_records[custom - 1u];"));
+    }
+
+    #[test]
+    fn rt_shadows_an_avatar_and_what_it_wears_are_one_body() {
+        let stride = crate::types::PALETTE_STRIDE;
+        // a skeleton's own key is its palette's first entry; an unrigged
+        // object it wears is keyed by its attachment point's, an anchor of
+        // the same palette
+        let avatar = 3 * stride;
+        let worn = avatar + crate::types::SKELETON_ANCHOR + 5;
+        assert_eq!(body_of(avatar, true), body_of(worn, true));
+        assert_eq!(body_of(avatar, true), body_of(avatar + stride - 1, true));
+        // the next skeleton is another body, and none is 0, a placed face's
+        assert_ne!(body_of(avatar, true), body_of(avatar + stride, true));
+        assert_ne!(body_of(0, true), 0);
+        assert_eq!(Motion::default().body, 0);
+        // objects that move share a block of matrices, a matrix each, and
+        // nothing else: each is a body alone, and none a skeleton's
+        let (car, door) = (7 * stride + 208, 7 * stride + 209);
+        assert_ne!(body_of(car, false), body_of(door, false));
+        assert_ne!(body_of(car, false), body_of(car, true));
+        assert_ne!(body_of(0, false), 0);
+        // in the tracker: a rigged skeleton, an object worn on it, and an
+        // object that moves in another block, at an attachment point's place
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let identity = glam::Mat4::IDENTITY;
+        read_placed(&mut t, crate::types::SKELETON_ANCHOR + 5, 40, identity, flags::ANCHORED);
+        read_placed(&mut t, stride + crate::types::SKELETON_ANCHOR + 5, 41, identity, flags::ANCHORED);
+        let palettes = vec![identity.to_cols_array_2d(); 2 * stride as usize];
+        let bodies: Vec<u32> = motions(&mut t, &palettes).iter().map(|m| m.1.body).collect();
+        assert_eq!(bodies, [1, 1, BODY_ALONE | (stride + crate::types::SKELETON_ANCHOR + 5)]);
+    }
+
+    /// A skeleton keyed 0 that did not move: nothing but its body.
+    const STILL: Motion = Motion {
+        came: [0.0; 12],
+        pace: 0.0,
+        body: 1,
+    };
+
+    /// A lamp's shadow that a body casts on itself is no shadow that moves:
+    /// what casts it and what it falls on go together. Counted by how far
+    /// the caster went, as on a wall, every such shadow on an avatar that
+    /// sways lost its history, and under two lamps or more the lamps' share
+    /// was a grain on it (`AURORA_RT_AB`'s `body` shows it).
+    #[test]
+    fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
+        let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // asked only of a shadow that moves, cast by a part of a body, and
+        // never with the rule out
+        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
+        // the pixel's own surface: the nearest of the posed level behind
+        // where its rays start, as far as their lift may leave it, which
+        // grows with the distance
+        assert!(shader.contains("return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        let own = "rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));";
+        // one body, with nothing of what stands before it (a wall is no
+        // part of the body behind it): no movement
+        let same = "caster_body(under.instance_custom_data) == caster_body(stopper)";
+        let before = "rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));";
+        let (own, same, before) = (shader.find(own), shader.find(same), shader.find(before));
+        assert!(own.is_some() && own < same && same < before, "{own:?} {same:?} {before:?}");
+        // either stretch of a lamp's ray comes to the rule, and nothing
+        // reads the caster's movement past it
+        assert_eq!(shader.matches("stopper = hit.instance_custom_data;").count(), 2);
+        assert_eq!(shader.matches("stopped = hit.t;").count(), 2);
+        assert_eq!(shader.matches("caster_shift(").count(), 1);
+        assert!(shader.contains("var by = caster_shift(stopper, origin + dir * stopped);"));
+        // the one query of the ray serves: a second one in the shader cost
+        // the lamps' rays a third more, asked or not
+        let trace = &shader[shader.find("fn lamp_trace(").expect("lamp_trace")..];
+        let trace = &trace[..trace.find("\nfn ").expect("the next function")];
+        assert_eq!(trace.matches("var rq: ray_query;").count(), 1);
+        assert_eq!(shader.matches("var rq: ray_query;").count(), 1);
+        // the switch's bit, apart from the other one of the same word
+        assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }
 
     #[test]
@@ -10071,7 +12222,7 @@ mod tests {
             assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
             last = m.1.shift(at);
         }
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
         // it walks, its pose held: its level follows, and its shadow goes
         // as far as it does at each frame
         for frame in 1..4 {
@@ -10085,7 +12236,7 @@ mod tests {
             );
         }
         // it stops: still again at once
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
     }
 
     #[test]
@@ -10100,7 +12251,7 @@ mod tests {
         // a joint turns where it is (an eye): past what a shadow shows a
         // metre from it, its level is built again, and no shadow moves
         palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
-        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        assert_eq!(motions(&mut t, &palettes)[0], (true, STILL));
         // a joint goes two centimetres from its place (a hand that sways):
         // its level is built again, and its shadow jumps by as much
         let jump = 0.02;
@@ -10286,6 +12437,75 @@ mod tests {
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
             assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
         }
+    }
+
+    #[test]
+    fn rt_shadows_what_a_timer_weighs_is_of_the_frames_whose_times_it_took() {
+        let mut weighed = Weighed::default();
+        // read and accepted
+        weighed.frame(100);
+        weighed.stamped(0);
+        weighed.taken(0, true);
+        // its timestamps are refused
+        weighed.frame(900);
+        weighed.stamped(1);
+        weighed.taken(1, false);
+        // not timed
+        weighed.frame(500);
+        // still in flight at the report: the next one's
+        weighed.frame(300);
+        weighed.stamped(2);
+        assert_eq!(weighed.report(), 100);
+        weighed.taken(2, true);
+        assert_eq!(weighed.report(), 300);
+        assert_eq!(weighed.report(), 0);
+    }
+
+    /// The budget's measure is of the frames whose GPU times are read. A
+    /// timer that reads one frame in eight (Metal, [`Later`]), with the
+    /// levels built again one frame in eight (`AURORA_RT_POSE_EVERY=8`),
+    /// reads every build's frame or none: the vertices of the frames it
+    /// did not read are in no time it has.
+    #[test]
+    fn rt_shadows_the_pose_budget_measures_the_frames_whose_times_are_read() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        let frame_ms = 13.3;
+        // a build's frame poses the least in half its share of the frame:
+        // the card has the time for twice as much; a frame between poses
+        // nothing, and its marks and its top level take 0.05 ms
+        let (built, between) = (frame_ms * POSE_SHARE / 2.0, 0.05);
+        let budget_after = |read: u64| {
+            let mut paced = Paced::new(std::time::Instant::now());
+            let mut weighed = Weighed::default();
+            let (mut gpu_ms, mut samples) = (0.0, 0u32);
+            for frame in 0..Timer::REPORT as u64 {
+                paced.frames += 1;
+                paced.ms += frame_ms;
+                let builds = ceiling_at(frame, 8, ceiling) > 0;
+                weighed.frame(if builds { least } else { 0 });
+                if frame % u64::from(Later::EVERY) == read {
+                    let slot = samples as usize % RING;
+                    weighed.stamped(slot);
+                    weighed.taken(slot, true);
+                    gpu_ms += if builds { built } else { between };
+                    samples += 1;
+                }
+            }
+            let frame_ms = paced.ms / f64::from(paced.frames);
+            next_budget(
+                least,
+                weighed.report() as f64 / f64::from(samples),
+                gpu_ms / f64::from(samples),
+                frame_ms,
+                POSE_SHARE,
+                ceiling,
+            )
+        };
+        // the frames read posed nothing: no measure, the budget as it was
+        assert_eq!(budget_after(4), least);
+        // the frames read are the builds': twice what they posed fits
+        let fits = budget_after(0);
+        assert!((least * 2 - 16..=least * 2 + 16).contains(&fits), "{fits} of {least}");
     }
 
     /// The budget stays at the least while the video memory is short: from
@@ -12053,6 +14273,11 @@ mod tests {
         assert_eq!(listed[0].source[1], 1.0);
         assert_eq!(listed[0].beam, beam.matrix.to_cols_array_2d());
         assert_eq!(listed[0].apex, beam.origin.extend(0.0).to_array());
+        // and what a hit is lit by: its direction and depth, its image, its
+        // ambiance and its focus, as the view's projector has them
+        // (renderer.rs `ProjectorU`: `dir`, `tex`, `params.y`, `origin.w`)
+        assert_eq!(listed[0].aim, beam.direction.extend(beam.range).to_array());
+        assert_eq!(listed[0].image, [beam.texture as f32, beam.ambiance, beam.focus, 0.0]);
         // a point below the apex, along the beam, is inside its frustum
         let below = beam.origin + beam.direction * (beam.near + 1.0);
         let tc = beam.matrix * below.extend(1.0);
@@ -12061,9 +14286,35 @@ mod tests {
             tc.z >= 0.0 && uv.cmpgt(glam::Vec2::ZERO).all() && uv.cmplt(glam::Vec2::ONE).all(),
             "{tc}"
         );
+        // the hits take that light through the image, shadowed from the
+        // apex (rt_light.wgsl): a wall a projector lights bounces it
+        let light_src = RT_LIGHT.replace("\r\n", "\n");
+        let lamp = crate::blend_tests::shader_function(&light_src, "lamp_light", &[]);
+        assert!(lamp.contains("return projector_light(lt, p, n, pbr);"), "{lamp}");
+        // its ambiance with no shadow, as the view's (common.wgsl
+        // `projector_at`: the beam alone is shadowed)
+        let plan = include_str!("shaders/rt_hit_plan.wgsl").replace("\r\n", "\n");
+        assert!(plan.contains("all += l.beam;\n        d.lamps += l.ambiance;"), "{plan}");
+        assert_eq!(plan.matches("lamp_light(i, hit, s.normal, pbr).beam;").count(), 2, "{plan}");
+        let ray = crate::blend_tests::shader_function(&light_src, "lamp_ray", &[]);
+        assert!(
+            ray.contains("select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;"),
+            "{ray}"
+        );
+        let lit = crate::blend_tests::shader_function(&light_src, "projector_light", &[]);
+        for part in [
+            "let tc = lt.beam * vec4<f32>(p, 1.0);",
+            "let nl = dot(n, normalize(lt.apex.xyz - p));",
+            "return LampLight(vec3<f32>(0.0), amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25);",
+            "return LampLight(beam * nl / 3.25, vec3<f32>(0.0));",
+            "return LampLight(beam * nl / PI, amb * amb_da * nl / PI);",
+        ] {
+            assert!(lit.contains(part), "{part}: {lit}");
+        }
         // a point light: none of them
         assert_eq!(listed[1].source[1], 0.0);
         assert_eq!((listed[1].beam, listed[1].apex), ([[0.0; 4]; 4], [0.0; 4]));
+        assert_eq!((listed[1].aim, listed[1].image, listed[1].turn), ([0.0; 4], [0.0; 4], [0.0; 4]));
         // projector shadows off: listed in its place, never drawn
         let off = crate::RtTuning {
             projectors: false,
@@ -12071,12 +14322,84 @@ mod tests {
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), off);
         assert_eq!([listed[0].source[1], listed[1].source[1]], [2.0, 0.0]);
-        // as many lights as cast traced shadows, one at least, 64 at most
+        // how far it turned since last frame: its light sweeps that much a
+        // metre from it, though it stays where it is
+        let turned = Projector::new(
+            at,
+            glam::Quat::from_rotation_x(0.1),
+            glam::Vec3::splat(0.5),
+            10.0,
+            glam::Vec3::new(1.0, 0.0, 0.0),
+            0,
+        );
+        let mut places = HashMap::new();
+        traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+        let next = traced_lights(&[light(Some(turned))], &mut places, crate::RtTuning::default());
+        assert_eq!(next[0].source[2], 0.0);
+        assert!((next[0].turn[0] - 0.1).abs() < 1e-3, "{:?}", next[0].turn);
+        assert!(next[0].turn[1].abs() < 1e-6, "{:?}", next[0].turn);
+        // turned about its own direction, its image goes round while its
+        // direction stays; past a quarter turn it has wholly changed
+        for (by, rolled) in [(0.1, 0.1f32.sin()), (2.0, 1.0)] {
+            let spun = Projector::new(
+                at,
+                glam::Quat::from_rotation_z(by),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+            let next = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(next[0].turn[0].abs() < 1e-6, "{:?}", next[0].turn);
+            assert!((next[0].turn[1] - rolled).abs() < 1e-5, "{by}: {:?}", next[0].turn);
+            let still = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(still[0].turn[1].abs() < 1e-6, "{:?}", still[0].turn);
+        }
+        // standing still at any angle, it has not moved at all
+        for i in 0..64 {
+            let a = i as f32 * 0.37;
+            let askew = Projector::new(
+                at,
+                glam::Quat::from_euler(glam::EulerRot::XYZ, a, 1.7 * a, 0.6 * a),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            let still = traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            assert!(!still[0].moved(), "{a}: {:?}", still[0].turn);
+        }
+        // where a ray landed counts a projector inside its beam alone, where
+        // the bounce arrives wherever the beam lands (rt_gi.wgsl)
+        let gi_src = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi_src.contains("lamps_fresh(was.hit, true, ") && gi_src.contains("lamps_fresh(world, false, "));
+        let step = crate::blend_tests::shader_function(&gi_src, "lamp_step", &[]);
+        assert!(step.contains("if (hit && (tc.z < 0.0 ||"), "{step}");
+        assert!(
+            step.contains("return lt.source.z + lt.turn.x * length(d) + lt.turn.y * off;"),
+            "{step}"
+        );
+        assert!(
+            step.contains("let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);"),
+            "{step}"
+        );
+        // every light lights the hits, and as many cast the view's traced
+        // shadows as Preferences ask, one at least, 64 at most
         let few = crate::RtTuning {
             lamps: 1,
             ..crate::RtTuning::default()
         };
-        assert_eq!(traced_lights(&[light(None), light(None)], &mut HashMap::new(), few).len(), 1);
+        let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
+        assert_eq!(all.len(), 2);
+        let mut casters = crate::lamp_casters::LampCasters::default();
+        casters.still(2, traced_count(few));
+        assert!(shadow_casters(&all, &casters) == all[..1]);
+        let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
+        assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);
         for (lamps, count) in [(0, 1), (8, 8), (64, MAX_TRACED_LIGHTS), (500, MAX_TRACED_LIGHTS)] {
             assert_eq!(
                 traced_count(crate::RtTuning {
@@ -12084,6 +14407,369 @@ mod tests {
                     ..crate::RtTuning::default()
                 }),
                 count
+            );
+        }
+    }
+
+    #[test]
+    fn rt_shadows_a_softbox_gives_its_size_to_its_rays() {
+        use crate::types::{PointLight, Projector};
+        let at = glam::Vec3::new(3.0, 4.0, 5.0);
+        let params = glam::Vec3::new(1.0, 0.0, 0.0);
+        let beam = Projector::new(at, glam::Quat::IDENTITY, glam::Vec3::splat(0.5), 10.0, params, 0);
+        let light = |light_radius: f32| PointLight {
+            position: at,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: Some(Projector { light_radius, ..beam }),
+            source_radius: 0.4,
+            source_id: 3,
+        };
+        let (sized, plain) = (light(0.5), light(0.0));
+        let listed = traced_lights(&[sized, plain], &mut HashMap::new(), crate::RtTuning::default());
+        assert_eq!([listed[0].apex[3], listed[1].apex[3]], [0.5, 0.0]);
+        // where they aim is the same
+        assert_eq!(listed[0].apex[..3], listed[1].apex[..3]);
+    }
+
+    /// A softbox's size is no motion, and turning one leaves its size: each
+    /// has its own place in what the shaders read.
+    #[test]
+    fn rt_shadows_a_softbox_that_turns_keeps_its_size() {
+        use crate::types::{PointLight, Projector};
+        let at = glam::Vec3::new(3.0, 4.0, 5.0);
+        let light = |rotation: glam::Quat| PointLight {
+            position: at,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: Some(Projector {
+                light_radius: 0.5,
+                ..Projector::new(at, rotation, glam::Vec3::splat(0.5), 10.0, glam::Vec3::new(1.0, 0.0, 0.0), 0)
+            }),
+            source_radius: 0.4,
+            source_id: 3,
+        };
+        let rest = glam::Quat::IDENTITY;
+        let mut places = HashMap::new();
+        let mut frame = |rotation| traced_lights(&[light(rotation)], &mut places, crate::RtTuning::default())[0];
+        frame(rest);
+        // still: its size alone
+        let still = frame(rest);
+        assert_eq!((still.apex[3], still.turn), (0.5, [0.0; 4]));
+        assert!(!still.moved());
+        // turned about its own direction, then aside
+        let rolled = frame(glam::Quat::from_rotation_z(0.1));
+        assert_eq!(rolled.apex[3], 0.5);
+        assert!(
+            rolled.turn[0].abs() < 1e-6 && (rolled.turn[1] - 0.1f32.sin()).abs() < 1e-5,
+            "{:?}",
+            rolled.turn
+        );
+        assert!(rolled.moved());
+        frame(rest);
+        let mut aside = frame(glam::Quat::from_rotation_x(0.1));
+        assert_eq!(aside.apex[3], 0.5);
+        assert!((aside.turn[0] - 0.1).abs() < 1e-3, "{:?}", aside.turn);
+        assert!(aside.moved());
+        // between two rounds of a photo it stands still, its size kept
+        aside.hold();
+        assert!(!aside.moved());
+        assert_eq!(aside.apex[3], 0.5);
+    }
+
+    #[test]
+    fn rt_shadows_a_softbox_keeps_its_size_and_its_near_casters() {
+        let shader = include_str!("shaders/rt_lights.wgsl");
+        // whatever the lamps' softness in Preferences, and over 30 cm
+        assert!(shader.contains("if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }"));
+        // what stands nearer than the light is wide still casts
+        assert!(shader.contains("let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));"));
+        // its disc lies across its beam, as in its shadow map's filter
+        assert!(shader.contains("if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }"));
+        // a translucent layer sends it four rays, with that softness at 0 too
+        assert!(shader.contains("sized = sized || lights[i].apex.w > 0.0;"));
+        assert!(shader.contains("let count = select(1u, 4u, sized || params.tuning.x > 0.0 ||"));
+    }
+
+    /// What rt_lights.wgsl `light_ray` lays a softbox's disc across: the w of
+    /// the first three columns of `beam` is the way the lamp shines.
+    #[test]
+    fn rt_shadows_a_projector_tells_its_rays_which_way_it_shines() {
+        use crate::types::{PointLight, Projector};
+        use glam::{Quat, Vec3};
+        let at = Vec3::new(120.0, 34.0, 2603.5);
+        for rotation in [
+            // straight down, straight up, and level
+            Quat::IDENTITY,
+            Quat::from_rotation_x(std::f32::consts::PI),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            // on each side of where the shader takes another vector for the
+            // disc's sides (0.9 of the way down)
+            Quat::from_rotation_x(0.44),
+            Quat::from_rotation_x(0.46),
+            Quat::from_euler(glam::EulerRot::ZYX, 0.7, -1.1, 0.3),
+        ] {
+            let beam = Projector {
+                light_radius: 0.5,
+                ..Projector::new(at, rotation, Vec3::new(0.3, 0.2, 0.1), 15.0, Vec3::new(1.6, 0.0, 0.0), 0)
+            };
+            let light = PointLight {
+                position: at,
+                radius: 15.0,
+                color: Vec3::ONE,
+                falloff: 0.0,
+                projector: Some(beam),
+                source_radius: 0.0,
+                source_id: 0,
+            };
+            let listed = traced_lights(&[light], &mut HashMap::new(), crate::RtTuning::default());
+            let [x, y, z, _] = listed[0].beam.map(|column| column[3]);
+            let shines = Vec3::new(x, y, z).normalize();
+            // (either way along it: a disc is the same from both sides)
+            assert!(shines.dot(rotation * Vec3::NEG_Z).abs() > 1.0 - 1e-6, "{rotation}: {shines}");
+        }
+    }
+
+    /// The places on a softbox's disc of `frames` frames at each of 16 x 16
+    /// pixels, a pixel after the other, run on the GPU as the lamps' pass draws
+    /// them (rt_view.wgsl `disc_point`, rt_lights.wgsl `disc_place`): in radii,
+    /// for each of `planes`, a surface's: how far over it the centre of the disc
+    /// stands, in radii, and towards where the plane rises across the disc
+    /// (radians). None without a GPU.
+    fn disc_places(frames: u32, planes: &[[f32; 2]]) -> Option<Vec<Vec<glam::Vec2>>> {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let function = crate::blend_tests::shader_function;
+        // v.x: twice the pixel's number times the frames, and the frame, plus 1
+        // for the place's y; v.y the height, v.zw the way the plane rises
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    let number = u32(v.x) / 2u;
+    let pixel = number / {frames}u;
+    let u = disc_point(vec2<u32>(pixel % 16u, pixel / 16u), number % {frames}u);
+    return disc_place(u, v.y, v.zw)[u32(v.x) % 2u];
+}}",
+            function(&view, "ign", &[]),
+            function(&view, "disc_point", &[]),
+            function(&lights, "disc_place", &[]),
+        );
+        let count = 2 * 256 * frames;
+        let inputs: Vec<[f32; 4]> = planes
+            .iter()
+            .flat_map(|[height, uphill]| (0..count).map(move |i| [i as f32, *height, uphill.cos(), uphill.sin()]))
+            .collect();
+        let places = crate::blend_tests::evaluate(&rule, &inputs)?;
+        let of_a_plane = |found: &[f32]| found.as_chunks::<2>().0.iter().map(|p| glam::Vec2::from_array(*p)).collect();
+        Some(places.chunks(count as usize).map(of_a_plane).collect())
+    }
+
+    /// The part of the disc over the plane, in small squares of the same size:
+    /// what the places of [`disc_places`] must cover evenly.
+    fn disc_over(height: f32, uphill: f32) -> Vec<glam::Vec2> {
+        let way = glam::Vec2::from_angle(uphill);
+        let across = |i: i32| (i as f32 + 0.5) / 200.0 - 1.0;
+        (0..400)
+            .flat_map(|i| (0..400).map(move |j| glam::Vec2::new(across(i), across(j))))
+            .filter(|p| p.length_squared() < 1.0 && height + p.dot(way) > 0.0)
+            .collect()
+    }
+
+    // A surface nearly edge-on to a softbox, a wall beside it, has a part of
+    // the disc below its own plane. That part gives it no light, with a caster
+    // or without: the filter of the shadow maps leaves it out
+    // (softbox_shadow.wgsl `faced`). The rays that went to it were stopped by
+    // the surface itself and counted as shadow: a bare wall a quarter of the
+    // light's radius away lost a third of its light.
+    #[test]
+    fn rt_shadows_a_softbox_sends_no_ray_under_the_surface() {
+        // (what the sine of the adapter rounds, in radii)
+        let rounding = if crate::test_gpu::software() { 1e-4 } else { 1e-5 };
+        let planes: Vec<[f32; 2]> = [0.0, 0.9, 2.5, -1.7]
+            .into_iter()
+            .flat_map(|uphill| [2.0, 0.75, 0.5, 0.25, 0.0].map(|height| [height, uphill]))
+            .collect();
+        let Some(drawn) = disc_places(64, &planes) else {
+            return;
+        };
+        for ([height, uphill], places) in planes.into_iter().zip(&drawn) {
+            let way = glam::Vec2::from_angle(uphill);
+            let name = format!("{height} of the radius over the plane, uphill {uphill}");
+            let under = places.iter().filter(|p| height + p.dot(way) < -rounding).count();
+            assert_eq!(under, 0, "{name}: of {} rays, these go under the plane", places.len());
+            assert!(places.iter().all(|p| p.length() < 1.0 + 1e-5), "{name}: off the disc");
+            // every part of what is seen has its share of them: squares a
+            // quarter of the radius wide
+            let seen = disc_over(height, uphill);
+            let square = |p: &glam::Vec2| ((p.y * 4.0 + 4.0) as usize).min(7) * 8 + ((p.x * 4.0 + 4.0) as usize).min(7);
+            let shares = |places: &[glam::Vec2]| {
+                let mut shares = [0.0f32; 64];
+                for p in places {
+                    shares[square(p)] += 1.0 / places.len() as f32;
+                }
+                shares
+            };
+            for (k, (found, due)) in shares(places).iter().zip(shares(&seen)).enumerate() {
+                assert!((found - due).abs() < 0.004, "{name}: square {k} has {found} of the rays for {due}");
+            }
+        }
+    }
+
+    // The plane whose far side a softbox's rays leave out is the triangle's while
+    // the middle of the disc is over it, else the smooth normal's, else none; and
+    // the place on the disc that the pass draws is over it (rt_lights.wgsl
+    // `disc_rise`, as `light_ray` hands it to `disc_place`). A slope of the wrong
+    // sign would send every ray under the surface.
+    #[test]
+    fn rt_shadows_a_softbox_sends_its_rays_over_the_plane_that_faces_it() {
+        use glam::{Quat, Vec3};
+        const SIZE: f32 = 0.8;
+        // a normal by which the centre of the disc, along `aim`, is `height` over
+        // the surface, turned about `aim` by `about`
+        let rising = |aim: Vec3, height: f32, about: f32| {
+            let along = aim.normalize();
+            let across = Quat::from_axis_angle(along, about) * along.any_orthonormal_vector();
+            let part = height / aim.length();
+            along * part + across * (1.0 - part * part).sqrt()
+        };
+        let mut cases = Vec::new();
+        for axis in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.6, -0.3, -0.7).normalize()] {
+            // (the lamp's beam goes to the point, about: `aim` comes back)
+            let aim = -2.0 * axis + Vec3::new(0.3, 0.4, -0.2);
+            for about in [0.0, 1.1, 2.9, 4.4] {
+                for height in [0.05, 0.3, 0.6f32] {
+                    let (low, under) = (rising(aim, height, about), rising(aim, -0.4, about + 2.0));
+                    let other = rising(aim, 0.5, about + 1.0);
+                    // the triangle's normal, the smooth one, and which has the plane
+                    cases.push((axis, aim, [low, other], Some(low)));
+                    cases.push((axis, aim, [under, low], Some(low)));
+                    cases.push((axis, aim, [under, under], None));
+                }
+            }
+        }
+        let vector = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let list = |of: &dyn Fn(usize) -> Vec3| (0..cases.len()).map(|k| vector(of(k))).collect::<Vec<_>>().join(", ");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // the disc's two sides and the ray, as `light_ray` has them
+        const SIDES: &str =
+            "    let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
+    let up = cross(axis, side);
+";
+        const RAY: &str = "over = disc_rise(aim, size * side, size * up, flat, n); }
+    let at = size * disc_place(u, over.x, over.yz);
+    let toward = aim + side * at.x + up * at.y;
+";
+        assert!(lights.contains(SIDES) && lights.contains(RAY), "light_ray draws its rays otherwise");
+        let function = crate::blend_tests::shader_function;
+        // v.x the case, v.yz the ray's two numbers, v.w: 0, 1, 2 for the way to
+        // the place on the disc
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    var axes = array({});
+    var aims = array({});
+    var flats = array({});
+    var smooths = array({});
+    let k = u32(v.x);
+    let axis = axes[k];
+    let aim = aims[k];
+{SIDES}    let over = disc_rise(aim, {SIZE:?} * side, {SIZE:?} * up, flats[k], smooths[k]);
+    let at = {SIZE:?} * disc_place(v.yz, over.x, over.yz);
+    return (aim + side * at.x + up * at.y)[u32(v.w)];
+}}",
+            function(&lights, "disc_place", &[]),
+            function(&lights, "disc_rise", &[]),
+            list(&|k| cases[k].0),
+            list(&|k| cases[k].1),
+            list(&|k| cases[k].2[0]),
+            list(&|k| cases[k].2[1]),
+        );
+        const RAYS: usize = 16;
+        let part = |i: usize| (i as f32 + 0.5) / RAYS as f32;
+        let inputs: Vec<[f32; 4]> = (0..cases.len())
+            .flat_map(|k| (0..RAYS * RAYS).map(move |i| (k, i)))
+            .flat_map(|(k, i)| [0.0, 1.0, 2.0].map(|axis| [k as f32, part(i / RAYS), part(i % RAYS), axis]))
+            .collect();
+        let Some(found) = crate::blend_tests::evaluate(&rule, &inputs) else {
+            return;
+        };
+        for ((axis, aim, normals, plane), found) in cases.iter().zip(found.chunks(3 * RAYS * RAYS)) {
+            let name = format!("a beam along {axis}, normals {normals:?}");
+            let places: Vec<Vec3> = found.as_chunks::<3>().0.iter().map(|p| Vec3::from_array(*p)).collect();
+            for place in &places {
+                let off = place - aim;
+                assert!(
+                    off.dot(*axis).abs() < 1e-4 && off.length() < SIZE + 1e-4,
+                    "{name}: {off} is off the disc"
+                );
+            }
+            // how far the rays go from the centre, each way: to the rim, or to
+            // the plane
+            let over = plane.unwrap_or(normals[1]);
+            let heights = places.iter().map(|place| place.dot(over));
+            let (lowest, highest) = heights.fold((f32::MAX, f32::MIN), |(low, high), h| (low.min(h), high.max(h)));
+            let rise = SIZE * (over - *axis * over.dot(*axis)).length();
+            let bottom = aim.dot(over) - rise;
+            let due = if plane.is_some() { bottom.max(0.0) } else { bottom };
+            assert!(
+                lowest > due - 1e-4 && lowest < due + 0.1 * rise && highest > aim.dot(over) + 0.9 * rise,
+                "{name}: from {lowest} to {highest} over the plane, {due} the lowest that is seen"
+            );
+        }
+    }
+
+    // The history of a pixel averages twelve frames, and the denoiser the
+    // pixels around: the places must fill the disc as evenly over those few
+    // when a part of it is left out as when none is, or the penumbra is
+    // grainier.
+    #[test]
+    fn rt_shadows_a_softbox_cut_by_the_surface_stays_as_even() {
+        // how far the light found is from the true one by the 12 frames of a
+        // pixel, and by the 4 x 4 pixels of a frame, under casters that hide a
+        // quarter, a half and three quarters of what is seen, from 16 sides
+        let errors = |height: f32, places: &[glam::Vec2]| -> [f32; 2] {
+            let block = |k: usize| {
+                let (frame, x, y) = (k % 12, k / 12 % 4 * 4, k / 48 * 4);
+                (0..16).map(|i| places[((y + i / 4) * 16 + x + i % 4) * 12 + frame]).collect()
+            };
+            let of_a_pixel: Vec<Vec<glam::Vec2>> = places.chunks(12).map(<[_]>::to_vec).collect();
+            let of_a_frame: Vec<Vec<glam::Vec2>> = (0..192).map(block).collect();
+            let seen = disc_over(height, 0.9);
+            let mut sums = [0.0f32; 2];
+            for side in 0..16 {
+                let way = glam::Vec2::from_angle(side as f32 * std::f32::consts::TAU / 16.0);
+                let mut order: Vec<f32> = seen.iter().map(|p| p.dot(way)).collect();
+                order.sort_by(f32::total_cmp);
+                for hidden in [0.25, 0.5, 0.75f32] {
+                    let edge = order[(hidden * order.len() as f32) as usize];
+                    for (sum, sets) in sums.iter_mut().zip([&of_a_pixel, &of_a_frame]) {
+                        for set in sets {
+                            let lit = set.iter().filter(|p| p.dot(way) > edge).count() as f32 / set.len() as f32;
+                            *sum += (lit - (1.0 - hidden)).powi(2) / (48 * sets.len()) as f32;
+                        }
+                    }
+                }
+            }
+            sums.map(f32::sqrt)
+        };
+        // (on the plane itself, the light has faded to nothing)
+        let cuts = [(0.75, 1.1), (0.5, 1.1), (0.25, 1.15), (0.0, 1.3)];
+        let mut planes = vec![[2.0, 0.9]];
+        planes.extend(cuts.map(|(height, _)| [height, 0.9]));
+        let Some(drawn) = disc_places(12, &planes) else {
+            return;
+        };
+        let whole = errors(2.0, &drawn[0]);
+        // (places drawn at random: 0.13 and 0.11)
+        assert!(whole[0] < 0.08 && whole[1] < 0.065, "{whole:?} with the whole disc");
+        for ((height, more), places) in cuts.into_iter().zip(&drawn[1..]) {
+            let cut = errors(height, places);
+            assert!(
+                cut[0] < more * whole[0] && cut[1] < more * whole[1],
+                "{height} of the radius over the plane: off by {cut:?}, {whole:?} with the whole disc"
             );
         }
     }
@@ -12546,6 +15232,84 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(word(frames(0.0, 0.04, pixel)), None);
     }
 
+    /// How late the shadow of what walks may be under a softbox, in the
+    /// shader's own numbers, run on the GPU: as under a lamp of 20 cm of radius
+    /// at most (rt_lights.wgsl `lag_penumbra`). A lamp without a size, and a
+    /// softbox no larger than that, keep to the bit what `lamp_frames` gave
+    /// them.
+    #[test]
+    fn rt_shadows_a_softbox_lags_no_more_than_a_lamp_of_20_cm() {
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let ray = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        // (each light's own radius goes to the rule, never the size its rays
+        // take from Preferences)
+        assert!(lights.contains("most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));"));
+        let function = crate::blend_tests::shader_function;
+        let shader = format!(
+            "{}{}{}",
+            function(&ray, "shadow_haste", &["HASTE_MOST"]),
+            function(&lights, "lamp_frames", &["LAMP_BEHIND"]),
+            function(&lights, "lag_penumbra", &["LAG_RADIUS"]),
+        );
+        // v: how far the shadow moved this frame, its penumbra, the light's own
+        // radius (m), and 1 for the penumbra as it is; a pixel is 4 mm wide
+        let rule = format!(
+            "{shader}fn rule(v: vec4<f32>) -> f32 {{ return lamp_frames(v.x, select(lag_penumbra(v.y, v.z), v.y, v.w > 0.0), 0.004); }}"
+        );
+        // the penumbra of a light of `radius`, `ratio` as far behind what casts
+        // the shadow as that is from the light (`light_ray`)
+        let under = |radius: f32, own: f32| -> Vec<[f32; 4]> {
+            [0.0005, 0.01, 0.03, 0.084, 0.3f32]
+                .into_iter()
+                .flat_map(|shift| [0.1, 0.5714, 1.5f32].map(|ratio| [shift, 2.0 * radius * ratio, own, 0.0]))
+                .collect()
+        };
+        let as_it_is = |given: Vec<[f32; 4]>| {
+            given
+                .into_iter()
+                .map(|[shift, penumbra, own, _]| [shift, penumbra, own, 1.0])
+                .collect()
+        };
+        let softboxes = [0.25, 0.5, 1.0f32];
+        let lamps = [(0.04, 0.0), (0.3, 0.0), (1.2, 0.0), (0.15, 0.15), (0.2, 0.2f32)];
+        // all of them in one run: under a lamp of 20 cm, the softboxes, each lamp
+        // that keeps its frames with what it had, and an avatar that stands and
+        // breathes, which moves its shadow by half a millimetre a frame
+        let mut sets: Vec<Vec<[f32; 4]>> = vec![as_it_is(under(0.2, 0.0))];
+        sets.extend(softboxes.map(|radius| under(radius, radius)));
+        sets.extend(
+            lamps
+                .into_iter()
+                .flat_map(|(radius, own)| [under(radius, own), as_it_is(under(radius, own))]),
+        );
+        sets.push(vec![[0.0005, 1.0, 0.5, 0.0], [0.0005, 2.0, 1.0, 0.0]]);
+        let Some(all) = crate::blend_tests::evaluate(&rule, &sets.concat()) else {
+            return;
+        };
+        let mut rest = all.as_slice();
+        let mut found = sets.iter().map(|set| {
+            let (these, after) = rest.split_at(set.len());
+            rest = after;
+            these
+        });
+        let mut next = || found.next().expect("a set of frames");
+        let least = next();
+        for radius in softboxes {
+            for ((found, due), v) in next().iter().zip(least).zip(under(radius, radius)) {
+                assert!(
+                    (found - due).abs() < 1e-3 * due,
+                    "a softbox of {radius} m of radius, {v:?}: {found} frames, {due} under a lamp of 20 cm"
+                );
+            }
+        }
+        for (radius, own) in lamps {
+            assert_eq!(next(), next(), "a light of {radius} m, {own} of its own");
+        }
+        // (still for the history, of 12 frames)
+        let breathes = next();
+        assert!(breathes.iter().all(|frames| *frames > 12.0), "{breathes:?}");
+    }
+
     /// The share's history keeps, with its frames, the frames left to the
     /// shadow of something that moves (rt_lights.wgsl `share_frames_kept`,
     /// `share_history`): both come back from a 16-bit float as they went
@@ -12600,5 +15364,123 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             r[8] * p.x + r[9] * p.y + r[10] * p.z + r[11],
         );
         assert!(got.distance(want) < 1e-4, "{got} != {want}");
+    }
+
+    #[test]
+    fn a_frames_timestamps_are_all_written_and_in_order() {
+        assert!(one_frame(&[10, 10, 25, 40]));
+        // a mark the GPU never wrote
+        assert!(!one_frame(&[0, 0, 25, 40]));
+        assert!(!one_frame(&[0, 0, 0, 0]));
+        // a pass that did not run this frame keeps an earlier frame's time
+        assert!(!one_frame(&[50, 60, 25, 40]));
+        assert!(!one_frame(&[10, 20, 0, 0]));
+    }
+
+    /// A device with timestamps, for [`Timer`]'s test: none (skipped)
+    /// without a GPU, or on one that has no timestamps.
+    fn timed_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            eprintln!("no timestamps on this GPU: skipped");
+            return None;
+        }
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::TIMESTAMP_QUERY,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    /// Frames of a mark then a pass, as the shadows time their pose and
+    /// their trace: the steps come out as times a frame can take. On Metal
+    /// a frame's own commands do not read its timestamps: an Apple GPU has
+    /// not written them yet.
+    #[test]
+    fn the_timer_reads_the_marks_and_the_passes_of_a_frame_gpu() {
+        use std::sync::atomic::Ordering;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = timed_device() else { return };
+        let metal = device.adapter_info().backend == wgpu::Backend::Metal;
+        let mut timer = Timer::pacing(&device, &queue, 3).expect("a device with timestamps");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read_write> cells: array<u32>;
+                 @compute @workgroup_size(64) fn work(@builtin(global_invocation_id) at: vec3<u32>) {
+                     cells[at.x] = cells[at.x] * 1664525u + 1013904223u;
+                 }"
+                .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("work"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let cells = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4 << 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cells.as_entire_binding(),
+            }],
+        });
+        let mut timed = 0;
+        for frame in 0..8 * Later::EVERY {
+            timer.harvest();
+            timed += u32::from(timer.timed());
+            timer.weigh(1);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            timer.mark(&mut encoder, "mark", 0);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: None,
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &timer.queries,
+                        beginning_of_pass_write_index: Some(1),
+                        end_of_pass_write_index: Some(2),
+                    }),
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1 << 10, 1, 1);
+            }
+            timer.resolve(&mut encoder);
+            if metal && frame == 0 {
+                let read = timer.ring.iter().any(|(_, state)| state.load(Ordering::Acquire) == WRITTEN);
+                assert!(!read, "the frame's own commands read its timestamps");
+            }
+            timer.read(&mut encoder);
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        }
+        assert!(timer.samples > 0, "no frame's timestamps were read");
+        // (the frames it says it reads, whose vertices the pose budget
+        // counts: one in `Later::EVERY` on Metal, and no time but theirs)
+        assert_eq!(timed, if metal { 8 } else { 8 * Later::EVERY });
+        assert!(timer.samples <= timed, "{} frames read of {timed} timed", timer.samples);
+        // (each frame weighed 1: what the timer weighs is its samples')
+        assert_eq!(timer.weighed.sum, u64::from(timer.samples));
+        for (step, sum) in timer.sums.iter().enumerate() {
+            let ms = sum / f64::from(timer.samples);
+            assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");
+        }
     }
 }

@@ -7,6 +7,9 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (Kokua viewer, private point-at),
+//     Tankmaster Finesmith (its Firestorm import) and Ansariel Hiller
+//     (FS:Ansariel, private point-at)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -88,7 +91,13 @@ impl App {
             }
         }
         let now = Instant::now();
-        let selected = self.build.pointing_target(&self.world, now);
+        // (none in the photo mode: our avatar keeps its pose there, here and
+        // for the others; no arm, no look, no beam)
+        let selected = if self.photo_full_frame() {
+            None
+        } else {
+            self.build.pointing_target(&self.world, now)
+        };
         let previous = self.world.point_at.own.target;
         if let Some(t) = selected {
             self.set_look_at(lookat::SELECT, t.object, t.offset);

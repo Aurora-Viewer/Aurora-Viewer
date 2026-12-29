@@ -8,7 +8,11 @@
 //! - AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]: carried from 3 m on one side
 //!   to 3 m on the other in `frames` frames (120 by default) and back, and
 //!   so on; from the frame `stop` it stays where it is. A post stands
-//!   1.5 m before it, whose shadow crosses the floor the other way.
+//!   1.5 m before it, whose shadow crosses the floor the other way;
+//! - AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]: no lamp of its own, the
+//!   projector of AURORA_DEMO_NEON_ROOM=projector turned from one side of
+//!   the red wall to the other in `frames` frames (120 by default) and
+//!   back; from the frame `stop` it stays as it is.
 //!
 //! Both fall on whole frames, so a capture can be taken a given number of
 //! frames after a switch, or on the frame the lamp stops and long after;
@@ -23,11 +27,16 @@ use glam::{Quat, Vec3};
 const LOCAL_ID: u32 = 81_600;
 /// How far to each side the lamp is carried (m).
 const SIDE: f32 = 3.0;
+/// How far to each side the projector is turned (radians).
+const TURN: f32 = 0.6;
 
 pub struct LampDemo {
     blink: Option<u64>,
     /// The frames of a crossing, and the frame the lamp stops at.
     carried: Option<(u64, Option<u64>)>,
+    /// The same of the neon room's projector, and the angle it shows.
+    turned: Option<(u64, Option<u64>)>,
+    angle: Option<f32>,
     /// The lamp's place when it is not carried, and the way it is carried.
     place: Option<(Vec3, Vec3)>,
     shown: Option<(bool, f32)>,
@@ -49,17 +58,23 @@ fn frames(value: &str, default: u64) -> u64 {
     value.trim().parse::<u64>().ok().filter(|n| *n > 0).unwrap_or(default)
 }
 
+/// `<frames>[,<stop>]`: the frames of a crossing and the frame it stops at.
+fn crossing_of(value: &str) -> (u64, Option<u64>) {
+    let mut values = value.split(',');
+    let crossing = frames(values.next().unwrap_or(""), 120);
+    (crossing, values.next().and_then(|stop| stop.trim().parse::<u64>().ok()))
+}
+
 impl LampDemo {
     pub fn from_env() -> Option<Self> {
         let blink = std::env::var("AURORA_DEMO_LAMP_BLINK").ok().map(|v| frames(&v, 240));
-        let carried = std::env::var("AURORA_DEMO_LAMP_MOVE").ok().map(|v| {
-            let mut values = v.split(',');
-            let crossing = frames(values.next().unwrap_or(""), 120);
-            (crossing, values.next().and_then(|stop| stop.trim().parse::<u64>().ok()))
-        });
-        (blink.is_some() || carried.is_some()).then_some(LampDemo {
+        let carried = std::env::var("AURORA_DEMO_LAMP_MOVE").ok().map(|v| crossing_of(&v));
+        let turned = std::env::var("AURORA_DEMO_LAMP_TURN").ok().map(|v| crossing_of(&v));
+        (blink.is_some() || carried.is_some() || turned.is_some()).then_some(LampDemo {
             blink,
             carried,
+            turned,
+            angle: None,
             place: None,
             shown: None,
         })
@@ -67,6 +82,24 @@ impl LampDemo {
 
     /// Once a frame, with the camera's position and direction.
     pub fn tick(&mut self, frame: u64, world: &mut crate::world::World, eye: Vec3, forward: Vec3) {
+        if let Some((crossing, stop)) = self.turned {
+            let angle = side_at(stop.map_or(frame, |s| frame.min(s)), crossing) / SIDE * TURN;
+            if self.angle != Some(angle)
+                && let Some(light) = super::neon_room::turned_projector(angle)
+            {
+                world.apply(NetEvent::ObjectUpdates {
+                    handle: HANDLE,
+                    objects: vec![light],
+                });
+                self.angle = Some(angle);
+            }
+            if stop == Some(frame) {
+                log::info!("demo lamp: the projector stopped at frame {frame}, turned {angle:.2} to the side");
+            }
+        }
+        if self.blink.is_none() && self.carried.is_none() {
+            return;
+        }
         let lit = self.blink.is_none_or(|every| lit_at(frame, every));
         let side = self
             .carried
@@ -133,7 +166,7 @@ impl LampDemo {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDE, lit_at, side_at};
+    use super::{SIDE, crossing_of, lit_at, side_at};
 
     #[test]
     fn the_lamp_switches_on_whole_frames() {
@@ -153,5 +186,7 @@ mod tests {
         assert_eq!(side_at(240, 120), -SIDE);
         // the same step at every frame: 6 m in 120 frames
         assert!((side_at(31, 120) - side_at(30, 120) - 0.05).abs() < 1e-5);
+        assert_eq!(crossing_of("90, 3000"), (90, Some(3000)));
+        assert_eq!(crossing_of("x"), (120, None));
     }
 }

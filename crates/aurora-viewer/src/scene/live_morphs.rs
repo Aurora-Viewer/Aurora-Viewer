@@ -19,7 +19,7 @@
 //! Legacy Viewer applies to the base meshes as it does any morph
 //! (LLPolyMorphTarget::apply).
 //! Static morph deltas live once in the GPU palette buffer, sparse: per
-//! vertex of a part, where its entries start and how many there are; per
+//! vertex of a part, the start, count and mask of its entries; per
 //! entry, the position delta and the weight column of one morph, then its
 //! normal delta. Each avatar only uploads its weights, one column per live
 //! parameter, in the matrices after its anchors; no per-frame mesh rebuilds
@@ -37,6 +37,10 @@ pub const WEIGHTS: usize = aurora_render::LIVE_MORPH_WEIGHTS as usize;
 /// while the part moves).
 pub const WEIGHT_MATRICES: usize = 4;
 const COLUMNS: usize = 16 * WEIGHT_MATRICES;
+const _: () = assert!(COLUMNS <= u64::BITS as usize);
+// The vertex header and the part's moving column are floats. All masks
+// through 24 bits are exact integers. Larger parts use the linear walk.
+const MASK_BITS: usize = f32::MANTISSA_DIGITS as usize;
 type Matrix = [[f32; 4]; 4];
 pub type Weights = [Matrix; WEIGHT_MATRICES];
 
@@ -54,9 +58,11 @@ pub struct LiveMorphs {
     pub uploaded: bool,
     /// The parameter of each weight column.
     columns: Vec<i32>,
-    /// Per body part with a bank: the column that says it moves, and the
-    /// columns of its morphs.
-    moving: Vec<(usize, Vec<usize>)>,
+    /// Parameter to weight column, with a slow path for custom IDs.
+    indices: Vec<u8>,
+    /// Per weight column, the moving flags and the bits to set for them.
+    masks: Vec<Vec<(usize, u32)>>,
+    first_flag: usize,
     levels: HashMap<Uuid, (f32, Instant)>,
 }
 
@@ -79,14 +85,17 @@ impl LiveMorphs {
         // entries
         let mut bank: Vec<[f32; 4]> = Vec::new();
         let mut parts = Vec::new();
-        let mut moving = Vec::new();
+        let mut first_flag = COLUMNS;
+        let mut masks = vec![Vec::new(); columns.len()];
         for part in &lib.parts {
             let mut entries: Vec<Vec<[[f32; 4]; 2]>> = vec![Vec::new(); part.vertices.len()];
+            let mut vertex_masks = vec![0u32; entries.len()];
             let mut used = Vec::new();
             for m in &part.morphs {
                 let Some(column) = columns.iter().position(|p| *p == m.param) else {
                     continue;
                 };
+                let bit = 1u32.checked_shl(used.len() as u32).unwrap_or(0);
                 used.push(column);
                 for (i, &vertex) in m.vertices.iter().enumerate() {
                     let (Some(list), Some(dp), Some(dn)) = (entries.get_mut(vertex as usize), m.d_positions.get(i), m.d_normals.get(i))
@@ -94,6 +103,7 @@ impl LiveMorphs {
                         continue;
                     };
                     let dn = *dn * NORMAL_SOFTEN_FACTOR;
+                    vertex_masks[vertex as usize] |= bit;
                     list.push([[dp.x, dp.y, dp.z, column as f32], [dn.x, dn.y, dn.z, 0.0]]);
                 }
             }
@@ -103,21 +113,37 @@ impl LiveMorphs {
             }
             let table = bank.len();
             let mut next = table + entries.len();
-            for list in &entries {
-                bank.push([next as f32, list.len() as f32, 0.0, 0.0]);
+            for (list, mask) in entries.iter().zip(vertex_masks) {
+                // A custom target may list a vertex twice. The linear
+                // walk preserves both contributions in that case.
+                let indexed = used.len() <= MASK_BITS && mask.count_ones() as usize == list.len();
+                bank.push([next as f32, list.len() as f32, if indexed { mask as f32 } else { 0.0 }, 0.0]);
                 next += 2 * list.len();
             }
             for list in entries {
                 bank.extend(list.into_iter().flatten());
             }
-            let flag = COLUMNS - 1 - moving.len();
-            parts.push(Some((table as u32, part.vertices.len() as u32, flag as u32)));
-            moving.push((flag, used));
+            first_flag -= 1;
+            parts.push(Some((table as u32, part.vertices.len() as u32, first_flag as u32)));
+            // A parameter may drive several targets, including on the same
+            // part. Large banks need only a moving bit for their linear walk.
+            for (i, &column) in used.iter().enumerate() {
+                let bit = if used.len() <= MASK_BITS { 1u32 << i } else { 1 };
+                masks[column].push((first_flag, bit));
+            }
         }
         let slots = bank.len().div_ceil(4 * anim::PALETTE_JOINTS) as u32;
         let mut matrices = vec![[[0.0; 4]; 4]; slots as usize * anim::PALETTE_JOINTS];
         for (i, v) in bank.into_iter().enumerate() {
             matrices[i / 4][i % 4] = v;
+        }
+        // The system IDs fit in a small direct table. Custom IDs outside
+        // it keep their own columns through the slow path.
+        let mut indices = vec![u8::MAX; 2048];
+        for (column, &p) in columns.iter().enumerate() {
+            if let Some(slot) = indices.get_mut(p as usize) {
+                *slot = column as u8;
+            }
         }
         Self {
             matrices,
@@ -125,7 +151,9 @@ impl LiveMorphs {
             slots,
             uploaded: false,
             columns,
-            moving,
+            indices,
+            masks,
+            first_flag,
             levels: HashMap::new(),
         }
     }
@@ -145,30 +173,50 @@ impl LiveMorphs {
         }
     }
 
+    fn column(&self, p: i32) -> Option<usize> {
+        match self.indices.get(p as usize) {
+            Some(&u8::MAX) => None,
+            Some(&k) => Some(k as usize),
+            None => self.columns.iter().position(|&id| id == p),
+        }
+    }
+
     /// The weights of an avatar: its lip sync now, and the weights of the
     /// live parameters (`live`: parameter, weight as a difference from the
     /// weight baked into its shape; 0 when absent).
     pub fn weights(&self, id: &Uuid, now: Instant, live: &[(i32, f32)]) -> Weights {
+        let mut result = [[[0.0; 4]; 4]; WEIGHT_MATRICES];
         let mut lips = [0.0; 2];
         if let Some(&(level, start)) = self.levels.get(id) {
             let frame = (now.saturating_duration_since(start).as_secs_f64() * 24.0) as usize;
             lips[0] = amount(b"257998776531013446642343", b"0000123456789", level, frame);
             lips[1] = amount(b"1247898743223344444443200000", b"0012345566778899", level, frame);
+        } else if live.is_empty() {
+            return result;
         }
-        let mut result = [[[0.0; 4]; 4]; WEIGHT_MATRICES];
-        for (k, &p) in self.columns.iter().enumerate() {
-            let w = match p {
-                p if p == LIP_PARAMS[0] => lips[0],
-                p if p == LIP_PARAMS[1] => lips[1],
-                p => live.iter().find(|l| l.0 == p).map_or(0.0, |l| l.1),
-            };
-            result[k / 16][k / 4 % 4][k % 4] = if w.is_finite() { w } else { 0.0 };
-        }
-        // a part at rest skips its bank on the GPU
-        for (flag, used) in &self.moving {
-            if used.iter().any(|&k| result[k / 16][k / 4 % 4][k % 4] != 0.0) {
-                result[flag / 16][flag / 4 % 4][flag % 4] = 1.0;
+        // Lip sync owns its two columns. For every other column the
+        // first assignment wins, including zero and non-finite values.
+        let values = result.as_flattened_mut().as_flattened_mut();
+        let mut seen = 0u64;
+        let mut flags = [0u32; COLUMNS];
+        for (p, w) in LIP_PARAMS.into_iter().zip(lips).chain(live.iter().copied()) {
+            let Some(k) = self.column(p) else { continue };
+            let bit = 1u64 << k;
+            if seen & bit != 0 {
+                continue;
             }
+            seen |= bit;
+            if w.is_finite() {
+                values[k] = w;
+                if w != 0.0 {
+                    for &(flag, mask) in &self.masks[k] {
+                        flags[flag] |= mask;
+                    }
+                }
+            }
+        }
+        for (value, mask) in values[self.first_flag..].iter_mut().zip(&flags[self.first_flag..]) {
+            *value = *mask as f32;
         }
         result
     }
@@ -241,12 +289,117 @@ mod tests {
             flag as usize
         };
         let w = bank.weights(&id, Instant::now(), &[(318, 0.25)]);
-        assert_eq!(
-            (at(&w, part("head")), at(&w, part("eyelashes")), at(&w, part("upper"))),
-            (1.0, 1.0, 0.0)
-        );
+        assert_ne!(at(&w, part("head")), 0.0);
+        assert_ne!(at(&w, part("eyelashes")), 0.0);
+        assert_eq!(at(&w, part("upper")), 0.0);
         let rest = bank.weights(&id, Instant::now(), &[]);
         assert!(rest.iter().flatten().flatten().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn first_weight_wins_even_for_zero_and_invalid_values() {
+        let mut lib = AvatarLibrary::load();
+        let mut custom = lib.parts[0].morphs.iter().find(|m| m.param == 318).unwrap().clone();
+        custom.param = i32::MAX;
+        lib.parts[0].morphs.push(custom);
+        let mut live = all_live();
+        live.push(i32::MAX);
+        let mut bank = LiveMorphs::new(&lib, &live);
+        let id = Uuid::nil();
+        let now = Instant::now();
+        let pairs = [
+            (70, -1.0),
+            (71, 1.0),
+            (101, -0.0),
+            (101, 1.0),
+            (318, f32::NAN),
+            (318, 0.8),
+            (1200, -0.25),
+            (1200, 0.4),
+            (i32::MIN, 1.0),
+            (i32::MAX, 0.5),
+        ];
+        for speaking in [false, true] {
+            bank.set_levels(&HashMap::from([(id, (0.8, speaking))]), true, now);
+            let actual = bank.weights(&id, now, &pairs);
+            let expected = bank.weights(&id, now, &[(1200, -0.25), (i32::MAX, 0.5)]);
+            assert_eq!(actual, expected);
+            assert_eq!(weight(&bank, &actual, 101).to_bits(), (-0.0f32).to_bits());
+            assert_eq!(weight(&bank, &actual, 318).to_bits(), 0);
+            assert_eq!(weight(&bank, &actual, i32::MAX), 0.5);
+        }
+    }
+
+    #[test]
+    fn active_masks_visit_the_linear_banks_entries_in_the_same_order() {
+        let mut lib = AvatarLibrary::load();
+        let live = all_live();
+        let bank = LiveMorphs::new(&lib, &live);
+        let mut indexed = 0;
+        // Negative physics values, simultaneous poses and individual targets.
+        for step in 0..=live.len() {
+            let driven: Vec<_> = live
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i == step || (step == live.len() && i % 3 != 0))
+                .map(|(_, p)| (*p, -0.5))
+                .collect();
+            let w = bank.weights(&Uuid::nil(), Instant::now(), &driven);
+            let weight = |k: usize| w[k / 16][k / 4 % 4][k % 4];
+            let vector = |i: usize| bank.matrices[i / 4][i % 4];
+            for &(table, count, flag) in bank.parts.iter().flatten() {
+                for v in table..table + count {
+                    let [first, n, mask, _] = vector(v as usize);
+                    let mask = mask as u32;
+                    if mask == 0 {
+                        continue;
+                    }
+                    indexed += 1;
+                    assert_eq!(mask.count_ones(), n as u32);
+                    let mut selected = mask & weight(flag as usize) as u32;
+                    for i in 0..n as usize {
+                        let column = vector(first as usize + 2 * i)[3];
+                        if weight(column as usize) != 0.0 {
+                            assert_ne!(selected, 0);
+                            let below = selected.isolate_lowest_one() - 1;
+                            assert_eq!((mask & below).count_ones() as usize, i);
+                            selected &= selected - 1;
+                        }
+                    }
+                    assert_eq!(selected, 0);
+                }
+            }
+        }
+        assert!(indexed > 1000);
+
+        // The largest exact mask, an oversized part and a repeated
+        // vertex in a single target must all keep every entry.
+        let target = lib.parts[0].morphs.iter().find(|m| m.param == 318).unwrap().clone();
+        let vertex = target.vertices[0] as usize;
+        for n in [MASK_BITS, MASK_BITS + 1, 1] {
+            lib.parts[0].morphs = vec![target.clone(); n];
+            if n == 1 {
+                let m = &mut lib.parts[0].morphs[0];
+                m.vertices.push(m.vertices[0]);
+                m.d_positions.push(m.d_positions[0]);
+                m.d_normals.push(m.d_normals[0]);
+            }
+            let bank = LiveMorphs::new(&lib, &live);
+            let (base, _, flag) = bank.parts[0].unwrap();
+            let i = base as usize + vertex;
+            let [_, count, mask, _] = bank.matrices[i / 4][i % 4];
+            assert_eq!(count as usize, n.max(2));
+            let w = bank.weights(&Uuid::nil(), Instant::now(), &[(318, 0.25)]);
+            let k = flag as usize;
+            let moving = w[k / 16][k / 4 % 4][k % 4];
+            if n == MASK_BITS {
+                assert_eq!(mask as u32, (1 << MASK_BITS) - 1);
+                assert_eq!(moving, mask);
+            } else {
+                assert_eq!(mask, 0.0);
+                assert_ne!(moving, 0.0);
+            }
+        }
     }
 
     #[test]

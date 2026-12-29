@@ -47,7 +47,22 @@ pub const BAKES: [(usize, &str, Uuid); 11] = [
 
 /// Map a "use baked texture" UUID to its texture-entry slot.
 pub fn bake_slot_for(id: &Uuid) -> Option<(usize, &'static str)> {
-    BAKES.iter().find(|(_, _, u)| u == id).map(|(i, n, _)| (*i, *n))
+    // The eleven reserved IDs have distinct first bytes. Most texture
+    // lookups on a worn object can stop there. Check every byte on a hit.
+    const BY_FIRST_BYTE: [u8; 256] = {
+        let mut table = [u8::MAX; 256];
+        let mut i = 0;
+        while i < BAKES.len() {
+            let byte = BAKES[i].2.as_bytes()[0] as usize;
+            assert!(table[byte] == u8::MAX && i < u8::MAX as usize);
+            table[byte] = i as u8;
+            i += 1;
+        }
+        table
+    };
+    let index = BY_FIRST_BYTE[id.as_bytes()[0] as usize];
+    let &(slot, name, actual) = BAKES.get(index as usize)?;
+    (*id == actual).then_some((slot, name))
 }
 
 pub fn bake_name(te_index: usize) -> Option<&'static str> {
@@ -490,6 +505,14 @@ impl AvatarLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matching_bake_prefix_never_substitutes_a_regular_texture() {
+        for (slot, name, id) in BAKES {
+            assert_eq!(bake_slot_for(&id), Some((slot, name)));
+            assert_eq!(bake_slot_for(&Uuid::from_u128(id.as_u128() ^ 1)), None);
+        }
+    }
 
     #[test]
     fn first_person_attachment_flags_include_bento_facial_points() {

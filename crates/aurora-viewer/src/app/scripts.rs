@@ -8,6 +8,7 @@
 //   newview/llpreviewscript.h, newview/roles_constants.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, script view and save checks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -161,6 +162,25 @@ fn include_use(mask: u32, library: bool, creator: Uuid, agent: Uuid) -> IncludeU
 }
 
 impl App {
+    pub(super) fn retry_script_running_confirmation(&mut self, target: ScriptTarget, running: bool) {
+        let editor_retry = self.script_editors.take_running_confirmation_retry(target, running);
+        let contents_retry = self.build.take_running_confirmation_retry(target.object, target.item, running);
+        if (editor_retry || contents_retry)
+            && let Some(handle) = self
+                .world
+                .objects
+                .index_of_uuid(&target.object)
+                .and_then(|index| self.world.objects.get(index))
+                .map(|object| object.key.region)
+        {
+            self.send(NetCommand::Build(BuildCmd::GetScriptRunning {
+                handle,
+                object_id: target.object,
+                item_id: target.item,
+            }));
+        }
+    }
+
     pub(super) fn demo_script_input(&self, raw: &mut egui::RawInput) {
         if !self.demo {
             return;
@@ -286,6 +306,7 @@ impl App {
                 mode.as_str(),
                 "object"
                     | "object-readonly"
+                    | "object-error"
                     | "object-save"
                     | "object-syntax"
                     | "object-indent"
@@ -354,6 +375,7 @@ impl App {
                 mode.as_str(),
                 "object"
                     | "object-readonly"
+                    | "object-error"
                     | "object-save"
                     | "object-syntax"
                     | "object-indent"
@@ -488,8 +510,8 @@ impl App {
                 self.apply_script_action(action);
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save") {
-            let target = if mode == "object-save" {
+        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "object-error" | "save" | "object-save") {
+            let target = if matches!(mode.as_str(), "object-error" | "object-save") {
                 let Some(target) = self
                     .script_editors
                     .documents
@@ -506,7 +528,7 @@ impl App {
                     item: Uuid::from_u128(8102),
                 }
             };
-            let source = if mode == "error" {
+            let source = if matches!(mode.as_str(), "error" | "object-error") {
                 DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR")
             } else {
                 DEFAULT_SOURCE.replace("Hello, Avatar!", "Bonjour, Aurora !")
@@ -823,6 +845,7 @@ impl App {
                 });
             }
             Action::Running { target, running } => {
+                self.script_editors.request_running(target, running);
                 if let Some(info) = self.script_info(target).filter(|i| i.can_edit) {
                     self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
                         handle: info.handle,
@@ -987,6 +1010,18 @@ impl App {
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
         if !self.script_editors.saved(request, target, &result) {
             return;
+        }
+        if let Some(running) = self.script_editors.take_running_correction(target) {
+            if let Some(info) = self.script_info(target).filter(|info| info.can_edit) {
+                self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
+                    handle: info.handle,
+                    object_id: target.object,
+                    item_id: target.item,
+                    running,
+                }));
+            } else {
+                self.script_editors.running_unavailable(target, running);
+            }
         }
         if let Ok(saved) = result {
             if target.object.is_nil() {

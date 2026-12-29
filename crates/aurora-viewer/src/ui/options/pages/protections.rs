@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/panel_preferences_firestorm.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Arrehn Oberlander (FIRE-713, texture lag protection
+//     option)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Protections: session-local anti-spam settings and blocks,
 //! and the trust given to web links (warning, trusted sites). RLVa has its
 //! own page (`rlva.rs`).
@@ -91,7 +104,8 @@ pub fn page(cx: &mut Cx) {
         );
         cx.greyed(false);
         cx.note(tr!("anti-spam-session-hint"));
-        cx.keywords(tr!("anti-spam-title"))
+        cx.link_as("protections.session_blocks")
+            .keywords(tr!("anti-spam-title"))
             .below()
             .row_with(tr!("anti-spam-session-blocks"), "", &Nothing, |ui, s, st, r| {
                 session(ui, &p, s.anti_spam.global, &st.anti_spam_blocks, r);
@@ -213,7 +227,7 @@ fn session(ui: &mut egui::Ui, p: &Palette, global: bool, blocks: &[(Queue, Uuid,
             result.reset_anti_spam = true;
         }
         if !blocks.is_empty() {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("anti-spam-blocks")
                 .max_height(160.0)
                 .show_rows(ui, ui.spacing().interact_size.y, blocks.len(), |ui, rows| {
