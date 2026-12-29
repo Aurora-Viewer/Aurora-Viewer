@@ -10754,9 +10754,14 @@ impl App {
         if !self.scene.transparent_picks() {
             return None;
         }
-        let (point, idx) = self
-            .scene
-            .selection_pick(&self.world, picked.ray, picked.depth, self.build.open, false, self.settings.draw_distance);
+        let (point, idx) = self.scene.selection_pick(
+            &self.world,
+            picked.ray,
+            picked.depth,
+            self.build.open,
+            false,
+            self.settings.draw_distance,
+        );
         let (point, idx) = (point?, idx?);
         if let (Some((origin, dir)), Some(visible)) = (picked.ray, picked.visible_point())
             && nearer_along(origin, dir, visible, point)
