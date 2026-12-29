@@ -101,6 +101,7 @@ pub const AUTHORS: &[&str] = &[
     "Discrete Dreamscape",
     "Drake Arconis",
     "Fernando Navarro",
+    "Gaia Clary",
     "Greatfox Snowpaw",
     "HadetTheUndying",
     "Hecklezz",
