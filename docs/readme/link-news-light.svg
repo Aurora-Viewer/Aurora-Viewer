@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="72" viewBox="0 0 270 72" role="img" aria-label="What’s new: Latest release and news">
+  <title>What’s new</title>
+  <rect x=".5" y=".5" width="269" height="71" rx="7.5" fill="#FFFFFF" stroke="#D5D9E6"/>
+  <rect x="14" y="16" width="40" height="40" rx="6" fill="#EFEAFE"/>
+  <g transform="translate(23 25) scale(0.9167)" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 6h3a1 1 0 0 1 1 1v11a2 2 0 0 1 -4 0v-13a1 1 0 0 0 -1 -1h-10a1 1 0 0 0 -1 1v12a3 3 0 0 0 3 3h11"/><path d="M8 8l4 0"/><path d="M8 12l4 0"/><path d="M8 16l4 0"/></g>
+  <text x="68" y="32.5" textLength="88.3" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="600" fill="#0B1030">What’s new</text>
+  <text x="68" y="52" textLength="149.2" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="13" fill="#59627D">Latest release and news</text>
+</svg>

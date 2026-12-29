@@ -1263,8 +1263,7 @@ impl Outside {
                 continue;
             };
             if !on_wayland(&native.window) {
-                native.window.set_minimized(false);
-                native.window.focus_window();
+                crate::window_show::raise(&native.window);
                 continue;
             }
             // winit's `set_minimized(false)` and `focus_window` do nothing
@@ -1394,7 +1393,7 @@ impl Outside {
         if self.is_open(id) {
             return Ok(());
         }
-        let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
+        let window = Arc::new(crate::window_show::create(event_loop, attributes).map_err(|e| e.to_string())?);
         // (from the first window outside on: the keyboard's focus is known
         // by the time one is to come in front)
         self.activation.start(event_loop);
@@ -1605,7 +1604,12 @@ impl Outside {
             }
             WindowEvent::Focused(focused) => {
                 native.focused = *focused;
-                if *focused { Asked::Nothing } else { Asked::Viewer }
+                if *focused {
+                    crate::window_show::came_in_front();
+                    Asked::Nothing
+                } else {
+                    Asked::Viewer
+                }
             }
             WindowEvent::ModifiersChanged(_) => Asked::Viewer,
             WindowEvent::KeyboardInput { event: key, .. }

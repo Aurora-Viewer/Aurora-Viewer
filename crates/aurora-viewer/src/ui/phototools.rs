@@ -163,6 +163,11 @@ pub struct PhototoolsUi {
 }
 
 impl PhototoolsUi {
+    /// Shows its Light tab the next time it is drawn.
+    pub fn show_light(&mut self) {
+        self.tab = TABS.iter().position(|t| *t == Tab::Light).unwrap_or_default();
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -303,7 +308,7 @@ impl PhototoolsUi {
                             loading: state.loading,
                         };
                         let before = env.light.env;
-                        ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view))
+                        ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view, false))
                             .response
                             .on_disabled_hover_text(tr!("rlva-blocked"));
                         out.photo_changed |= env.light.env != before;
@@ -511,5 +516,12 @@ mod tests {
         // tabs not built yet
         assert_eq!(Tab::parse("camera"), None);
         assert_eq!(Tab::parse("light:other"), None);
+    }
+
+    #[test]
+    fn the_light_settings_show_the_light_tab() {
+        let mut window = PhototoolsUi::default();
+        window.show_light();
+        assert!(TABS[window.tab] == Tab::Light);
     }
 }

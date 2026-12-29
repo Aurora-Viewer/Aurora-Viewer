@@ -164,6 +164,8 @@ pub(super) struct Capture360 {
     face_frame: Option<u32>,
     /// What the capture in progress (or the last) was started with.
     plan: Option<Plan>,
+    /// It started from the over-the-shoulder view.
+    shoulder: bool,
     /// The colour looks of the photo window, applied to each face.
     look: Option<aurora_render::looks::PhotoLook>,
     /// The number of the capture in hand, carried by its panorama job and
@@ -194,6 +196,11 @@ impl Capture360 {
     /// world holds still meanwhile (LLFloater360Capture::freezeWorld).
     pub fn capturing(&self) -> bool {
         self.stage.is_some()
+    }
+
+    /// The number of the capture begun last.
+    pub fn begun(&self) -> u64 {
+        self.epoch
     }
 
     /// The title of its Save as dialog, while it is open.
@@ -339,6 +346,7 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
+        self.capture_360.shoulder = self.camera.placed_by_shoulder();
         let face = (plan.face_size, plan.face_size);
         let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
         noted.size = plan.output;
@@ -461,6 +469,7 @@ impl App {
             photo: (size, size),
             cube: Some(next as u8),
             id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
+            preview: false,
         });
         self.capture_360.face_frame = Some(size);
     }
@@ -472,7 +481,19 @@ impl App {
         let Some(Stage::Faces { asked, .. }) = &self.capture_360.stage else {
             return;
         };
-        if !*asked || renderer.snapshot_request.is_some() {
+        let asked = *asked;
+        // a limit of RLVa's that came since holds the live camera, while the
+        // faces are still taken from the place the capture started at: each
+        // one is judged with the limits and the places of its own frame,
+        // which the camera has just read
+        if self.capture_360.shoulder
+            && let Some(eye) = self.capture_360.plan.as_ref().map(|plan| plan.eye)
+            && self.camera.shoulder_eye_refused(&self.world.rlva, eye)
+        {
+            self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
+            return;
+        }
+        if !asked || renderer.snapshot_request.is_some() {
             return;
         }
         let Some(plan) = self.capture_360.plan.clone() else {
@@ -553,6 +574,8 @@ impl App {
         );
         crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
+        // (not once its faces are drawn: the panorama can still be refused)
+        self.picture_order_drawn(false, false);
         self.capture_360_arrived(width, height, rgba);
     }
 

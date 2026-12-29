@@ -46,6 +46,7 @@
 
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{COMBO_W, Folder, FolderChoice, parse_uuid_text, path_label, swatch, toggle, uuid_text};
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 
 pub fn page(cx: &mut Cx, tab: usize) {
@@ -548,7 +549,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
 
 /// The Legacy Viewer's conversation options of its Chat panel
 /// (panel_preferences_chat.xml), `ui/chat/conversation_options.rs`: the
-/// tabs' order and names, the moderators' lines, "(You)", the brackets.
+/// tabs' order and names, the moderators' lines, the plain text lines,
+/// "(You)", the brackets.
 fn conversation_rows(cx: &mut Cx) {
     use crate::ui::chat::conversation_options::{FontStyle, TabNames, TabOrder};
     use aurora_i18n::tr;
@@ -610,6 +612,17 @@ fn conversation_rows(cx: &mut Cx) {
             "",
             &field!(conversation_options.moderator_text),
             &styles,
+        );
+    });
+    // PlainTextChatHistory (Firestorm's default, on for a new install,
+    // #6086): the Lines
+    // style's messages as one line of text each; the other styles have
+    // their own looks
+    cx.conditional(cx.s.chat_style == crate::settings::ChatStyle::Legacy, |cx| {
+        cx.toggle(
+            tr!("ui-options-plain-text-chat"),
+            tr!("ui-options-plain-text-chat-hint"),
+            &field!(conversation_options.plain_text),
         );
     });
     // FSChatHistoryShowYou
@@ -1019,9 +1032,9 @@ fn notifications(cx: &mut Cx) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("presence-position"))
                             .width(COMBO_W)
                             .selected_text(s.presence_position.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for at in crate::settings::PresencePosition::ALL {
-                                    changed |= ui.selectable_value(&mut s.presence_position, at, at.label()).changed();
+                                    changed |= crate::ui::widgets::choice_value(ui, &mut s.presence_position, at, at.label()).changed();
                                 }
                             });
                     });

@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+// Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   llimage/llimagej2c.cpp, llimage/llimagej2c.h,
-//   newview/llviewertexlayer.cpp, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   newview/llviewermessage.cpp, newview/llviewertexlayer.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, legacy baking kept for
@@ -37,6 +37,21 @@
 //! cache key with the appearance, across logins, so a login in the same
 //! outfit, or a change of one layer, only composes and uploads what the
 //! region lacks.
+//!
+//! An arrival — a finished teleport — starts a round even for an idle outfit:
+//! the bakes we sent stand for the grid we left, not for this one. Firestorm
+//! re-sends the appearance on the same event (process_agent_movement_complete,
+//! llviewermessage.cpp — "set the appearance on teleport since the new sim does
+//! not know what you look like") and keeps its own legacy bakes for grids
+//! without central baking. The grid's name — read once the region's
+//! SimulatorFeatures have answered — chooses between the two: a region on the
+//! grid we sent on is asked what it keeps and reuses it, which it really holds;
+//! a region arrived at on another grid, or one that never names itself, is not
+//! trusted with that claim — its record of our bakes may be stale, the assets
+//! gone or white — so every bake is composed and uploaded fresh, as a rebake
+//! does. A walked crossing ends no teleport and starts no round: the
+//! simulator's child agent carries our appearance and bake UUIDs to the region
+//! arrived at, which re-sends them to its neighbours.
 
 use crate::scene::Scene;
 use crate::scene::avatar::{IMG_DEFAULT_AVATAR, IMG_INVISIBLE};
@@ -125,9 +140,8 @@ pub struct LocalBakes {
     uploads: HashMap<Uuid, usize>,
     /// Circuit advertised by the session, even before its seed replies.
     current: Option<Destination>,
-    /// Main region and teleport count when this round was last active.
-    /// A Hypergrid teleport can land on the same region handle.
-    destination: Option<(Round, u64)>,
+    /// The round now running, for the destination the session advertises.
+    destination: Option<Round>,
     /// The network thread confirms dispatch to the intended circuit.
     dispatched: Option<crossbeam_channel::Receiver<Dispatch>>,
     /// Faces already available for this outfit here (cached, uploaded or invisible).
@@ -152,6 +166,49 @@ pub struct LocalBakes {
     queried: bool,
     query: Option<(i32, Instant)>,
     serial: i32,
+    /// Teleports the session has finished when we last looked: an advance is
+    /// an arrival, and an arrival starts a round even for an idle outfit.
+    teleports: u64,
+    /// The grid the bakes and the appearance sent stand for, once its name was
+    /// confirmed: an arrival elsewhere — or on a grid that never names itself
+    /// — is not trusted with the claim to keep them.
+    sent_grid: Option<String>,
+    /// The arrival round waits for the region's grid name (its
+    /// SimulatorFeatures) until this instant: a region that never names itself
+    /// is still baked for, fresh, once the wait expires.
+    grid_wait: Option<Instant>,
+    /// The round now running is for a grid just arrived at that cannot be
+    /// trusted to keep our bakes — its record of ours may be stale, its assets
+    /// gone or white — and every bake is composed and uploaded fresh, as a
+    /// rebake does. Set when an arrival lands on another grid, or on one that
+    /// never names itself; cleared once the fresh appearance is sent, so a
+    /// crossing or an outfit change before then keeps it and a later round
+    /// asks again.
+    fresh_grid: bool,
+}
+
+/// The grid the main region says it is on, once its SimulatorFeatures have
+/// answered (`features_known`): the grid its GridURL names. A region that
+/// names none is the login grid while no region of the session has named one —
+/// a grid whose regions send no GridURL must not re-bake at every teleport —
+/// but once any region has named its grid, an unnamed one may be a Hypergrid
+/// arrival that does not say so and is not trusted: None. None before the
+/// answer too, for a region that has not spoken would be taken for home. The
+/// same rule as `far_terrain::grid_sure`.
+fn grid_now(world: &World) -> Option<String> {
+    let region = world.main()?;
+    if !region.features_known {
+        return None;
+    }
+    // The grid this region names for itself. An unnamed region is the login
+    // grid only while nothing has ever been named (grid_named); once a region
+    // of the session has named its grid, an unnamed one may be a Hypergrid
+    // arrival and is not trusted — None sends the wait into a fresh round.
+    match crate::grids::authority(&region.opensim.grid_url) {
+        Some(grid) => Some(grid),
+        None if !world.grid_named => world.home_grid.clone(),
+        None => None,
+    }
 }
 
 impl LocalBakes {
@@ -366,6 +423,22 @@ impl LocalBakes {
             self.restart();
             self.dirty = Some(now + SETTLE);
         }
+        // An arrival — a finished teleport — starts a round even for an idle
+        // outfit: the region arrived at may be on another grid, and the bakes
+        // we sent stand for the grid we left. Firestorm re-sends the appearance
+        // on the same event (process_agent_movement_complete,
+        // llviewermessage.cpp). A local teleport within the same simulator
+        // changes nothing, and only the last arrival is classified: a local
+        // teleport can hide a Hypergrid arrival while we wait for capabilities.
+        // (LLAgent::handleTeleportFinished)
+        let arrivals = world.teleports_finished.wrapping_sub(self.teleports);
+        self.teleports = world.teleports_finished;
+        if arrivals > 0 && (arrivals > 1 || !world.arrived_by_local_teleport) {
+            self.restart();
+            self.queried = self.rebake_pending;
+            self.dirty = Some(now + SETTLE);
+            self.grid_wait = Some(now + QUERY_WAIT);
+        }
         // A retry can outlive a crossing. Check before draining even a
         // completed worker, so the new simulator never gets the old faces.
         if world.teleporting || (self.dirty.is_none() && self.job.is_none() && self.destination.is_none()) {
@@ -374,21 +447,7 @@ impl LocalBakes {
         let Some(current) = self.current.filter(|owner| Some(owner.handle) == world.main_region) else {
             return commands;
         };
-        if self.destination.as_ref().is_some_and(|(previous, teleports)| {
-            // Only the last arrival is classified. A local teleport can
-            // hide a Hypergrid arrival while we wait for capabilities.
-            let arrivals = world.teleports_finished.wrapping_sub(*teleports);
-            previous.destination() != current || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
-        }) {
-            self.restart();
-            // Ask the destination what it can serve, except on a forced rebake.
-            self.queried = self.rebake_pending;
-            self.dirty = Some(now + SETTLE);
-        }
-        let (_, teleports) = self
-            .destination
-            .get_or_insert_with(|| (Round::new(current), world.teleports_finished));
-        *teleports = world.teleports_finished;
+        self.destination.get_or_insert_with(|| Round::new(current));
         if let Some(receipt) = &self.dispatched {
             match receipt.try_recv() {
                 Ok(Dispatch::Sent) => {
@@ -397,6 +456,12 @@ impl LocalBakes {
                     self.sent_inputs = Some(self.inputs.clone());
                     self.rebake_pending = false;
                     self.destination = None;
+                    // The bakes just sent stand for this grid now. The
+                    // fresh-round flag ends here: a crossing or an outfit
+                    // change before this point kept it, and a later round on
+                    // this grid asks the region what it keeps.
+                    self.fresh_grid = false;
+                    self.sent_grid = grid_now(world);
                 }
                 // A failed write does not invalidate this circuit's bakes.
                 Ok(Dispatch::Unsent) => self.retry(now, Failure::Upload),
@@ -470,7 +535,27 @@ impl LocalBakes {
             .map(|b| usize::from(b.te))
             .filter(|te| (*te != 19 || skirt) && (*te < 40 || universal))
             .collect();
-        if !self.queried {
+        // The grid's name, read only once the region's SimulatorFeatures have
+        // answered: before that the grid is unknown and the round waits. An
+        // unnamed region is the login grid while no region of the session has
+        // named one (grid_now), so a grid that never names itself reuses rather
+        // than re-baking; but once one has been named, an unnamed region may be
+        // a Hypergrid arrival, and for it the wait expires into a fresh round.
+        if let Some(until) = self.grid_wait {
+            let grid = grid_now(world);
+            let grid_known = grid.is_some();
+            if !grid_known && now < until {
+                return commands;
+            }
+            self.grid_wait = None;
+            self.fresh_grid = !grid.is_some_and(|g| self.sent_grid.as_deref() == Some(g.as_str()));
+            match (self.fresh_grid, grid_known) {
+                (true, false) => log::warn!("local bake: the region never said which grid it is on, baking every bake fresh"),
+                (true, true) => log::info!("local bake: a new grid, baking every bake fresh"),
+                (false, _) => log::info!("local bake: a new region, asking what it keeps"),
+            }
+        }
+        if !self.queried && !self.fresh_grid {
             self.queried = true;
             let keys: Vec<(Uuid, u8)> = BAKES
                 .iter()
@@ -478,7 +563,7 @@ impl LocalBakes {
                 .filter_map(|b| cache_id(b, |kind| self.worn(kind)).map(|id| (id, b.te)))
                 .collect();
             if !keys.is_empty()
-                && let Some((destination, _)) = &self.destination
+                && let Some(destination) = &self.destination
             {
                 self.serial = self.serial.wrapping_add(1);
                 self.query = Some((self.serial, now));
@@ -501,6 +586,13 @@ impl LocalBakes {
         // composed. A refreshed texture on a completed face cannot block them.
         let mut sources = HashMap::new();
         let mut ready = true;
+        // It waits for the finest picture of each texture, then takes what there
+        // is (LLViewerTexLayerSetBuffer::isReadyToUpload). A face is uploaded
+        // once: Firestorm, the only reference viewer that still bakes, sends one
+        // that took what there was again once its textures are final (doUpload),
+        // and gives the region no valid key for it until then
+        // (LLAgent::sendAgentSetAppearance).
+        let late = self.source_deadline.is_some_and(|at| now >= at);
         self.wanted.clear();
         for (&slot, &texture) in values.iter().flat_map(|value| &value.textures) {
             if crate::wearable_editor::slot_bake(slot).is_none_or(|te| !compose.contains(&te))
@@ -512,7 +604,7 @@ impl LocalBakes {
             }
             scene.textures.note_usage(&texture, f32::MAX);
             let source = scene.textures.bake_source(&texture);
-            ready &= source.bake_ready(texture);
+            ready &= source.bake_final(texture) || (late && source.bake_ready(texture));
             sources.insert(texture, source);
         }
         if now < start {
@@ -571,7 +663,7 @@ impl LocalBakes {
     }
 
     fn receive(&mut self, commands: &mut Vec<NetCommand>, now: Instant) {
-        let (Some(job), Some((destination, _))) = (&self.job, &self.destination) else {
+        let (Some(job), Some(destination)) = (&self.job, &self.destination) else {
             return;
         };
         let mut gone = false;
@@ -798,6 +890,17 @@ mod tests {
         (world, scene, bakes, texture)
     }
 
+    /// The region's SimulatorFeatures have answered: it is on `grid`, and the
+    /// bakes we sent stand for `sent` (None: never confirmed).
+    fn region_grid(world: &mut World, bakes: &mut LocalBakes, grid: &str, sent: Option<&str>) {
+        world.home_grid = Some(grid.to_owned());
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.features_known = true;
+        region.opensim.grid_url = format!("http://{grid}/");
+        bakes.sent_grid = sent.map(str::to_owned);
+    }
+
     fn upload(commands: &[NetCommand]) -> Uuid {
         let [NetCommand::UploadBake { request, j2c, .. }] = commands else {
             panic!("expected exactly one upload")
@@ -878,6 +981,30 @@ mod tests {
         let request = upload(&bakes.update_at(&world, &mut scene, poll));
         assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
         dispatch(&mut bakes, &world, &mut scene, poll, Dispatch::Sent);
+    }
+
+    #[test]
+    fn a_bake_waits_for_the_finest_pictures_then_takes_what_there_is() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        for comes in [true, false] {
+            let (world, mut scene, mut bakes, texture) = local_outfit(now);
+            // a quarter of its size, the rest is on its way
+            scene.textures.test_used(texture, 1, Some(2));
+            assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+            let deadline = now + SOURCE_WAIT;
+            assert_eq!((bakes.job.is_some(), bakes.source_deadline), (false, Some(deadline)));
+            let mut at = deadline;
+            if comes {
+                scene.textures.test_used(texture, 1, Some(0));
+                at = now + SOURCE_POLL;
+            }
+            assert!(bakes.update_at(&world, &mut scene, at - Duration::from_millis(1)).is_empty());
+            assert!(bakes.job.is_none());
+            assert!(bakes.update_at(&world, &mut scene, at).is_empty());
+            assert!(bakes.job.is_some(), "it comes: {comes}");
+            assert!(bakes.source_deadline.is_none() && bakes.source_watch.is_none());
+        }
     }
 
     #[test]
@@ -1316,6 +1443,7 @@ mod tests {
     fn a_grid_change_during_backoff_discards_old_faces_and_uploads() {
         let now = Instant::now();
         let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
         let (tx, rx) = crossbeam_channel::unbounded();
         bakes.job = Some(rx);
         bakes.dirty = None;
@@ -1457,6 +1585,248 @@ mod tests {
         assert_ne!(bakes.inputs, worn);
         assert!(bakes.sent_inputs.is_none(), "a server bake asked at the next login is not skipped");
         assert!(!bakes.queried && bakes.query.is_none(), "the next region is asked what it keeps");
+    }
+
+    #[test]
+    fn a_new_region_is_asked_what_it_keeps() {
+        // the bakes and the appearance sent stand for the region we left: an
+        // arrival starts a round for the region arrived in, as a login does,
+        // keeping the wearables already read
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        bakes.sent_inputs = Some(bakes.inputs.clone());
+        let inputs = bakes.inputs.clone();
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let commands = bakes.update_at(&world, &mut scene, now);
+        assert!(bakes.dirty.is_some(), "an arrival starts a round");
+        assert!(bakes.baked.is_empty(), "the bakes of the region left are not kept for it");
+        assert!(!bakes.fresh_grid, "the grid we sent on is asked what it keeps");
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        assert_eq!(bakes.inputs, inputs, "the same items are worn on it");
+        assert!(bakes.sent_inputs.is_some(), "until it is sent again nothing claims otherwise");
+    }
+
+    #[test]
+    fn the_same_place_on_another_grid_starts_a_round() {
+        // the handle is the region's place, and another grid can put its
+        // region at the same place: the grid tells them apart. An arrival on
+        // another grid bakes every bake fresh — the claim to keep our bakes
+        // is not trusted.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "elsewhere.example", Some("home.example"));
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let commands = bakes.update_at(&world, &mut scene, now);
+        assert!(bakes.dirty.is_some(), "the same place on another grid is a new region");
+        assert!(bakes.fresh_grid, "a region arrived at on another grid bakes fresh");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn a_walked_crossing_starts_no_round_of_its_own() {
+        // Firestorm re-sends the appearance after a teleport, not after a
+        // walked crossing: the simulator's child agent carries our appearance
+        // and bake UUIDs to the region walked into, which re-sends them to its
+        // neighbours. A walked crossing ends no teleport, so an idle outfit
+        // stays idle.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        bakes.dirty = None; // idle: the outfit is sent and nothing is owed
+        // A walked crossing: the region changes, no teleport finishes.
+        let old = world.main_region.unwrap();
+        let mut region = world.regions.remove(&old).unwrap();
+        region.handle += 1;
+        world.main_region = Some(region.handle);
+        bakes.set_destination(Destination::new(region.handle), now);
+        world.regions.insert(region.handle, region);
+        assert!(bakes.dirty.is_none(), "a walked crossing starts no round");
+        let commands = bakes.update_at(&world, &mut scene, now);
+        assert!(bakes.dirty.is_none(), "a walked crossing starts no round");
+        assert!(!commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })));
+    }
+
+    #[test]
+    fn the_first_region_of_a_session_starts_no_round_of_its_own() {
+        // a login's round starts with the outfit, not the region: the arrival
+        // counter has not advanced, so nothing starts a round of its own
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, _) = local_outfit(now);
+        bakes.dirty = None;
+        let commands = bakes.update_at(&world, &mut scene, now);
+        assert!(bakes.dirty.is_none(), "the first region of a session starts no round of its own");
+        assert!(bakes.grid_wait.is_none());
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn the_fresh_grid_flag_is_cleared_after_a_send() {
+        // the flag ends when the fresh appearance has really been sent: a
+        // crossing or an outfit change before then keeps it, and a later round
+        // on this grid asks the region what it keeps
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        bakes.fresh_grid = true;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        bakes.dispatched = Some(rx);
+        tx.send(Dispatch::Sent).unwrap();
+        bakes.update_at(&world, &mut scene, now);
+        assert!(!bakes.fresh_grid, "the flag ends when the fresh appearance is sent");
+        assert_eq!(
+            bakes.sent_grid.as_deref(),
+            Some("home.example"),
+            "the bakes sent stand for this grid"
+        );
+    }
+
+    #[test]
+    fn a_crossing_before_the_send_keeps_the_fresh_round() {
+        // a second crossing before the send must not lose the fresh round: the
+        // flag stays set, and the restarted round still bakes fresh rather than
+        // trusting the new region's claim
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        bakes.fresh_grid = true; // an arrival on another grid, classified fresh
+        // A walked crossing: no teleport finishes, the region changes.
+        let old = world.main_region.unwrap();
+        let mut region = world.regions.remove(&old).unwrap();
+        region.handle += 1;
+        world.main_region = Some(region.handle);
+        bakes.set_destination(Destination::new(region.handle), now);
+        world.regions.insert(region.handle, region);
+        assert!(bakes.fresh_grid, "a crossing before the send keeps the fresh round");
+        let commands = bakes.update_at(&world, &mut scene, now + SETTLE);
+        assert!(bakes.fresh_grid, "the fresh round survives the crossing");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn the_grid_name_arriving_after_the_region_starts_one_round_not_two() {
+        // the grid is read only once the region's SimulatorFeatures have
+        // answered: an arrival before that waits for the name instead of
+        // reading the login grid and classifying fresh, then restarting when
+        // the real name arrives — one round, not two
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, arrive);
+        assert!(bakes.dirty.is_some(), "the arrival starts a round");
+        assert!(bakes.grid_wait.is_some(), "the round waits for the region's grid name");
+        assert!(!bakes.fresh_grid, "the grid is not read before it is known");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "no question before the grid is known"
+        );
+        // The region's SimulatorFeatures answer: it is on the grid we sent on.
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        let commands = bakes.update_at(&world, &mut scene, arrive + SETTLE);
+        assert!(bakes.grid_wait.is_none(), "the grid name resolves the wait");
+        assert!(!bakes.fresh_grid, "the grid we sent on is asked what it keeps");
+        assert!(
+            matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]),
+            "one round asks once"
+        );
+    }
+
+    #[test]
+    fn an_arrival_on_the_same_handle_with_no_grid_url_starts_a_round() {
+        // a Hypergrid arrival can land on the same region handle, and a region
+        // that never answers SimulatorFeatures has no GridURL: the arrival
+        // still starts a round, and once the wait for a name expires the
+        // unnamed grid is not trusted, so every bake is composed fresh
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.features_known = false;
+        region.opensim.grid_url = String::new();
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        bakes.update_at(&world, &mut scene, arrive);
+        assert!(bakes.dirty.is_some(), "the arrival starts a round on the same handle");
+        assert!(bakes.grid_wait.is_some(), "the round waits for a grid name that will not come");
+        // The wait expires: a grid that never names itself is not trusted.
+        let later = arrive + QUERY_WAIT + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, later);
+        assert!(bakes.fresh_grid, "a grid that never names itself bakes fresh");
+        assert!(bakes.grid_wait.is_none(), "the wait is resolved");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn an_answer_without_a_grid_url_is_not_the_home_grid() {
+        // the region's SimulatorFeatures answered — features_known is true — but
+        // it named no grid, and a region of the session named one before it
+        // (grid_named): a foreign arrival that cannot name itself, so an empty
+        // GridURL must not fall back to the home grid or it would be trusted with
+        // the bakes we sent on the home grid and stay white. The wait expires
+        // into a fresh round.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        world.grid_named = true; // a region of the session named its grid before
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.opensim.grid_url = String::new(); // answered, but named no grid
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        bakes.update_at(&world, &mut scene, arrive);
+        assert!(bakes.dirty.is_some(), "the arrival starts a round");
+        assert!(bakes.grid_wait.is_some(), "the round waits for a grid name");
+        // The wait expires: a region that named no grid is not trusted.
+        let later = arrive + QUERY_WAIT + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, later);
+        assert!(bakes.fresh_grid, "a region that names no grid bakes fresh");
+        assert!(bakes.grid_wait.is_none(), "the wait is resolved");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn a_grid_that_never_names_itself_reuses_rather_than_rebaking() {
+        // a grid whose regions send no GridURL, and no region of the session has
+        // named one (grid_named false): an unnamed region is the login grid, so a
+        // teleport between two of its own regions asks what it keeps and reuses —
+        // at once, with no wait and no fresh re-bake. Otherwise every teleport on
+        // such a grid would compose and upload every bake.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.opensim.grid_url = String::new(); // answered, but named no grid
+        // grid_named stays false: no region of the session has named a grid.
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, arrive);
+        assert!(!bakes.fresh_grid, "the unnamed region is the login grid, not a new grid");
+        assert!(bakes.grid_wait.is_none(), "the grid is known at once: no wait");
+        assert!(
+            commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "the region is asked what it keeps"
+        );
     }
 
     #[test]

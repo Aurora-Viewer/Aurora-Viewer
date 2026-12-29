@@ -204,6 +204,12 @@ jobs:
         env:
           AURORA_DEMO: '1'
           AURORA_DEMO_GPU_STALL: '300:10'
+          # The scene picks one of two ways to light its solid faces, and this
+          # demo is too light for the one of the crowds: draw it once with
+          # each (0, then 1 below). The `perf summary` lines of the profile
+          # say which one was drawn.
+          AURORA_SHADE_ONCE: '0'
+          AURORA_PROFILE: '1'
           AURORA_CAPTURE: ${{ runner.temp }}/metal-demo.png
           AURORA_CAPTURE_FRAMES: '620'
           AURORA_CAPTURE_EXIT: '1'
@@ -225,12 +231,33 @@ jobs:
             echo "::error::the GPU stall and its notice did not happen as expected (see the demo log)"
             exit 1
           fi
+          # The solid faces lit once a pixel, as in a crowd: the same demo
+          # without the stall, and the same picture. On 2026-12-28 this way
+          # lit every face as if it looked straight up, on a Mac only and
+          # without an error: only the picture tells it.
+          once="$RUNNER_TEMP/metal-demo-once.png"
+          AURORA_SHADE_ONCE=1 AURORA_DEMO_GPU_STALL='' AURORA_CAPTURE="$once" \
+            cargo run --profile ci --locked -p aurora-viewer -- --title "CI macOS once"
+          test -s "$once"
+          log_once="${log%.log}-once.log"
           # A module Metal refuses still leaves an image, the interface over
           # a black world (#3751, from 0.9.10-beta.20261114.2 to the fix):
           # a clean run writes no wgpu error at all
-          if grep -q "wgpu error" "$log"; then
-            grep -A8 "wgpu error" "$log" | head -60
-            echo "::error::wgpu errors in the demo log (a shader or a pipeline Metal refused?)"
+          for each in "$log" "$log_once"; do
+            if grep -q "wgpu error" "$each"; then
+              grep -A8 "wgpu error" "$each" | head -60
+              echo "::error::wgpu errors in the demo log (a shader or a pipeline Metal refused?)"
+              exit 1
+            fi
+          done
+          # the share of each second's frames lit once a pixel, 0.00 to 1.00
+          if ! grep -qE "perf summary:.* shade_once=(1\.00|0\.(0[1-9]|[1-9]))" "$log_once"; then
+            grep -oE "shade_once=[0-9.]+" "$log_once" | head -60
+            echo "::error::no demo frame was lit once a pixel (AURORA_SHADE_ONCE=1, see the demo log)"
+            exit 1
+          fi
+          if ! python3 scripts/compare-demo-frames.py "$AURORA_CAPTURE" "$once"; then
+            echo "::error::the solid faces lit once a pixel do not look like the others (metal-demo.png and metal-demo-once.png of the macos-demo artifact)"
             exit 1
           fi
       - name: Demo image and log
@@ -239,7 +266,7 @@ jobs:
         with:
           name: macos-demo
           path: |
-            ${{ runner.temp }}/metal-demo.png
+            ${{ runner.temp }}/metal-demo*.png
             ~/Library/Application Support/org.Aurora.AuroraViewer/logs/aurora-demo-*.log
           if-no-files-found: warn
 
