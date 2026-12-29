@@ -14,6 +14,8 @@
 //! camera track or a light to place, and no code of theirs is followed here.
 //! Nothing of it is sent: these lights exist in this viewer only.
 
+pub mod desk;
+
 use super::{Director, Mode};
 use crate::snapshot::placed_lights::{
     FrameLight, LightTexture, MAX, PlacedLight, Stage, Stays, TRACK_IDS, Tint, mend_brightness, mend_tint, mend_track, tint_linear, tint_of,

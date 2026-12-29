@@ -9,18 +9,18 @@ use glam::Quat;
 
 const ORIGIN: (u32, u32) = (256_000, 256_000);
 /// The world, our avatar in the middle of its region.
-const STAGE: Stage = Stage {
+pub(super) const STAGE: Stage = Stage {
     origin: ORIGIN,
     avatar: (Vec3::new(128.0, 128.0, 24.0), Quat::IDENTITY),
     podium: None,
     near: Vec3::new(124.0, 128.0, 25.0),
     range: 128.0,
 };
-const RED: Tint = Tint::Rgb([255, 0, 0]);
-const BLUE: Tint = Tint::Rgb([0, 0, 255]);
+pub(super) const RED: Tint = Tint::Rgb([255, 0, 0]);
+pub(super) const BLUE: Tint = Tint::Rgb([0, 0, 255]);
 
 /// A white light of brightness 1, two metres from its subject.
-fn light(slot: u8) -> PlacedLight {
+pub(super) fn light(slot: u8) -> PlacedLight {
     PlacedLight {
         slot,
         id: Uuid::from_u128(100 + u128::from(slot)),
@@ -32,7 +32,7 @@ fn light(slot: u8) -> PlacedLight {
     }
 }
 
-fn strength(light: u8, on: bool, brightness: f32) -> LightSet {
+pub(super) fn strength(light: u8, on: bool, brightness: f32) -> LightSet {
     LightSet {
         light,
         strength: Some(Strength { on, brightness }),
@@ -40,7 +40,7 @@ fn strength(light: u8, on: bool, brightness: f32) -> LightSet {
     }
 }
 
-fn tint(light: u8, tint: Tint) -> LightSet {
+pub(super) fn tint(light: u8, tint: Tint) -> LightSet {
     LightSet {
         light,
         strength: None,
@@ -48,7 +48,7 @@ fn tint(light: u8, tint: Tint) -> LightSet {
     }
 }
 
-fn change(time: f64, fade: f32, sets: &[LightSet]) -> LightChange {
+pub(super) fn change(time: f64, fade: f32, sets: &[LightSet]) -> LightChange {
     LightChange {
         time,
         fade,
@@ -57,7 +57,7 @@ fn change(time: f64, fade: f32, sets: &[LightSet]) -> LightChange {
 }
 
 /// `lights` at the Start, then `changes`.
-fn track(lights: &[PlacedLight], changes: &[LightChange]) -> TrackLights {
+pub(super) fn track(lights: &[PlacedLight], changes: &[LightChange]) -> TrackLights {
     TrackLights {
         lights: lights.to_vec(),
         changes: std::iter::once(change(0.0, 0.0, &[])).chain(changes.iter().cloned()).collect(),
@@ -281,7 +281,7 @@ fn view(x: f32) -> Pose {
 }
 
 /// A track of three keyframes, at 0, 3 and 6 seconds.
-fn three() -> Director {
+pub(super) fn three() -> Director {
     let mut d = Director::default();
     for x in [0.0, 10.0, 20.0] {
         d.add_key(view(x));
@@ -302,7 +302,7 @@ fn lit() -> Director {
     d
 }
 
-fn times(lights: &TrackLights) -> Vec<f64> {
+pub(super) fn times(lights: &TrackLights) -> Vec<f64> {
     lights.changes().iter().map(|c| c.time).collect()
 }
 
