@@ -71,8 +71,8 @@ pub enum CapPurpose {
     MediaUpdate(Uuid, u32),
     /// ModifyMaterialParams (GLTF materials and overrides).
     GltfMaterials,
-    /// RenderMaterials PUT (normal / specular maps).
-    LegacyMaterials,
+    /// RenderMaterials PUT (normal / specular maps) of these faces.
+    LegacyMaterials(Vec<(Uuid, u8)>),
     /// CreateTaskInventoryItem for the contents of this object.
     CreateTaskItem(Uuid),
 }

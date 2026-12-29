@@ -18,6 +18,7 @@
 //! how long the render thread waited for a packet (`rt_idle`).
 
 use aurora_render::gpu_outside::GpuOutside;
+use aurora_render::gpu_times::GpuSums;
 use aurora_render::light_tiles::LightCulling;
 use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
 use std::fmt::Write;
@@ -487,47 +488,13 @@ struct Period {
     phases_max: [f32; PHASES],
     parts: Parts,
     parts_max: Parts,
-    gpu: [f32; GPU],
-    /// Depth prepasses alone: single-sample, multisampled.
-    gpu_depth: [f32; 2],
-    /// The ambient occlusion alone (inside g_effects).
-    gpu_ssao: f32,
-    /// The contact shadows alone (inside g_effects).
-    gpu_contact: f32,
-    /// The ray-traced passes alone (inside g_effects; 0 while off).
-    gpu_traced: f32,
-    /// The volumetric clouds' compute alone (inside g_terrain_sky).
-    gpu_clouds: f32,
-    /// The far terrain's draws alone (inside g_objects).
-    gpu_far: f32,
+    /// The frames whose GPU times came back in the period, each once.
+    gpu: GpuSums,
     far_terrain: (u32, u32, u64),
-    gpu_soft: f32,
-    /// The bloom levels alone (inside g_post).
-    gpu_bloom: f32,
-    /// The automatic exposure's dispatch, then the local exposure's (inside
-    /// g_post).
-    gpu_exposure: [f32; 2],
-    gpu_fg: f32,
-    /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
-    gpu_effects: [f32; 4],
-    /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
-    /// debris, deep snow's surface.
-    gpu_weather: [f32; 7],
-    /// g_probe in parts: the probe's shadow map, the radiance face, the
-    /// irradiance face, the filtering.
-    gpu_probe: [f32; 4],
     /// What the local probes' captures drew: draws, shadow map draws,
     /// triangles; and the captures counted.
     probe_counts: [u64; 3],
     probe_captures: u32,
-    gpu_frames: u32,
-    /// The frames' whole GPU time, for the GPUs that time a frame but not
-    /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
-    gpu_total: f32,
-    gpu_total_frames: u32,
-    /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
-    gpu_shadow: [f32; 5],
-    gpu_shadow_frames: u32,
     /// Shadow casters by cascade: draws, those of the CPU lists, triangles
     /// of the GPU casters, rigged casters and their triangles.
     shadow: [[u64; 3]; 5],
@@ -885,38 +852,8 @@ impl FrameProfile {
         if let Some(o) = &render.gpu_outside {
             p.outside.merge(o);
         }
-        if let Some(g) = render.gpu_elements {
-            add(&mut p.gpu, &g);
-            p.gpu_frames += 1;
-        }
-        if let Some(ms) = render.gpu_ms {
-            p.gpu_total += ms;
-            p.gpu_total_frames += 1;
-        }
-        if let Some(d) = render.gpu_depth {
-            add(&mut p.gpu_depth, &d);
-        }
-        p.gpu_ssao += render.gpu_ssao.unwrap_or(0.0);
-        p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
-        p.gpu_traced += render.gpu_traced.unwrap_or(0.0);
-        p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
-        p.gpu_far += render.gpu_far.unwrap_or(0.0);
+        p.gpu.merge(&render.gpu_new);
         p.far_terrain = render.far_terrain;
-        p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
-        p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
-        for (sum, ms) in p.gpu_exposure.iter_mut().zip(render.gpu_exposure.unwrap_or_default()) {
-            *sum += ms;
-        }
-        p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
-        if let Some(e) = render.gpu_effects {
-            add(&mut p.gpu_effects, &e);
-        }
-        if let Some(w) = render.gpu_weather {
-            add(&mut p.gpu_weather, &w);
-        }
-        if let Some(t) = render.gpu_probe {
-            add(&mut p.gpu_probe, &t.ms);
-        }
         if let Some(c) = render.probe_counts {
             p.probe_counts[0] += u64::from(c.draws);
             p.probe_counts[1] += u64::from(c.shadow_draws);
@@ -935,10 +872,6 @@ impl FrameProfile {
         p.triangles += render.triangles;
         p.shadow_draws += render.shadow_draws as u64;
         let sh = &render.shadow;
-        if let Some(g) = sh.gpu_ms {
-            add(&mut p.gpu_shadow, &g);
-            p.gpu_shadow_frames += 1;
-        }
         for (sum, v) in p
             .shadow
             .iter_mut()
@@ -1038,7 +971,7 @@ impl Averages {
             laps: p.laps.map(|v| v / n),
             parts: p.parts.0.map(|v| v / n),
             phases: p.phases.map(|v| v / n),
-            gpu: (p.gpu_frames > 0).then(|| p.gpu.map(|v| v / p.gpu_frames as f32)),
+            gpu: (p.gpu.pass_frames > 0).then(|| p.gpu.elements.map(|v| v / p.gpu.pass_frames as f32)),
             packet_ms: p.thread[0] / n,
         }
     }
@@ -1330,19 +1263,20 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         p.ui_vertices_max
     );
     out.push_str(&outside_text(p.outside_draws, p.outside_ms, p.outside_ms_max, n));
-    let gpu_n = p.gpu_frames.max(1) as f32;
+    let g = &p.gpu;
+    let gpu_n = g.pass_frames.max(1) as f32;
     // without the elements, the frames' own time
-    let gpu = if p.gpu_frames > 0 {
-        p.gpu.iter().sum::<f32>() / gpu_n
+    let gpu = if g.pass_frames > 0 {
+        g.elements.iter().sum::<f32>() / gpu_n
     } else {
-        p.gpu_total / p.gpu_total_frames.max(1) as f32
+        g.ms / g.frames.max(1) as f32
     };
-    let _ = write!(out, " | gpu={gpu:.2}");
-    for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
+    let _ = write!(out, " | gpu={gpu:.2} gpu_frames={} gpu_missed={}", g.frames, g.missed);
+    for (el, ms) in GpuElement::ALL.iter().zip(g.elements) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
     // DLSS frame generation's work, after the frame's and not in gpu
-    let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
+    let _ = write!(out, " g_fg={:.3}", g.fg / gpu_n);
     // the GPU's time outside the passes, not in gpu either (gpu_outside.rs):
     // between two frames, the streamed copies before the passes, the
     // interface after them; average and longest
@@ -1356,15 +1290,15 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         );
     }
     // the ray-traced passes alone (inside g_effects; 0 while off)
-    let _ = write!(out, " g_traced={:.3}", p.gpu_traced / gpu_n);
+    let _ = write!(out, " g_traced={:.3}", g.traced / gpu_n);
     // the rest of g_effects, beside g_ssao, g_contact, g_traced and g_soft
-    for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
+    for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(g.effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // g_probe in parts; what a capture pass draws, on average
     for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
         .iter()
-        .zip(p.gpu_probe)
+        .zip(g.probe)
     {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
@@ -1379,42 +1313,41 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     // g_weather in parts
     for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
-        .zip(p.gpu_weather)
+        .zip(g.weather)
     {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // shadows and depth in detail: culling, cascades, prepass; then the
     // casters of each cascade
-    let shadow_n = p.gpu_shadow_frames.max(1) as f32;
-    for (key, ms) in ["cull", "shadow0", "shadow1", "shadow2", "depth"].iter().zip(p.gpu_shadow) {
-        let _ = write!(out, " g_{key}={:.3}", ms / shadow_n);
+    for (key, ms) in ["cull", "shadow0", "shadow1", "shadow2", "depth"].iter().zip(g.shadow) {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // with MSAA, the prepass of the multisampled depth (inside g_shadows_depth too)
-    let _ = write!(out, " g_depth_msaa={:.3}", p.gpu_depth[1] / gpu_n);
+    let _ = write!(out, " g_depth_msaa={:.3}", g.depth[1] / gpu_n);
     // the ambient occlusion alone (inside g_effects)
-    let _ = write!(out, " g_ssao={:.3}", p.gpu_ssao / gpu_n);
+    let _ = write!(out, " g_ssao={:.3}", g.ssao / gpu_n);
     // the contact shadows alone (inside g_effects)
-    let _ = write!(out, " g_contact={:.3}", p.gpu_contact / gpu_n);
+    let _ = write!(out, " g_contact={:.3}", g.contact / gpu_n);
     // the volumetric clouds' compute alone (inside g_terrain_sky; 0 while off)
-    let _ = write!(out, " g_clouds={:.3}", p.gpu_clouds / gpu_n);
+    let _ = write!(out, " g_clouds={:.3}", g.clouds / gpu_n);
     // the soft sun shadows alone (inside g_effects)
-    let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
+    let _ = write!(out, " g_soft={:.3}", g.soft / gpu_n);
     // the bloom levels alone (inside g_post)
-    let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    let _ = write!(out, " g_bloom={:.3}", g.bloom / gpu_n);
     // the automatic exposure's dispatch and the local exposure's, alone
     // (inside g_post; 0 while off)
     let _ = write!(
         out,
         " g_exposure={:.3} g_local_exposure={:.3}",
-        p.gpu_exposure[0] / gpu_n,
-        p.gpu_exposure[1] / gpu_n
+        g.exposure[0] / gpu_n,
+        g.exposure[1] / gpu_n
     );
     // the far terrain's draws alone (inside g_objects; 0 while off), its
     // patches and the video memory it holds
     let _ = write!(
         out,
         " g_far={:.3} far_patches={} far_tris={} far_vram_mb={:.1}",
-        p.gpu_far / gpu_n,
+        g.far / gpu_n,
         p.far_terrain.0,
         p.far_terrain.1,
         p.far_terrain.2 as f64 / 1e6
@@ -1900,6 +1833,65 @@ mod tests {
             l.contains(" g_between=8.000 g_between_max=14.00 g_copies=0.500 g_copies_max=0.50 g_interface=0.250 g_interface_max=0.25 "),
             "{l}"
         );
+    }
+
+    /// The GPU's averages are over the frames measured, each once: the last
+    /// time, which stays between two of them, is not counted again, nor is
+    /// anything of the second before.
+    #[test]
+    fn summary_averages_each_measured_gpu_frame_once() {
+        let mut p = FrameProfile::new(true);
+        let mut at = Instant::now();
+        let mut lines = Vec::new();
+        for i in 0..=101u64 {
+            p.lap_at(Lap::Sync, at);
+            at += ms(20);
+            p.lap_at(Lap::Render, at);
+            // a frame of 2 ms measured with the first, none for a while, then
+            // two together of 12 ms, and two that gave no time; the next
+            // second, one of 6 ms
+            let (frames, missed, sum, last) = match i {
+                0 => (1, 0, 2.0, 2.0),
+                1..20 => (0, 0, 0.0, 2.0),
+                20 => (2, 2, 12.0, 8.0),
+                60 => (1, 0, 6.0, 6.0),
+                61.. => (0, 0, 0.0, 6.0),
+                _ => (0, 0, 0.0, 8.0),
+            };
+            let of = |v: f32| std::array::from_fn(|k| if k == 0 { v } else { 0.0 });
+            let render = RenderStats {
+                gpu_ms: Some(last),
+                gpu_elements: Some(of(last)),
+                gpu_ssao: Some(last),
+                gpu_new: aurora_render::gpu_times::GpuSums {
+                    frames,
+                    missed,
+                    ms: sum,
+                    pass_frames: frames,
+                    elements: of(sum),
+                    ssao: sum,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            if let Some(l) = p.end_frame_at(&render, &SceneCounts::default(), &Parts::default(), at) {
+                lines.push(l);
+            }
+        }
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let first = GpuElement::ALL[0].key();
+        assert!(
+            lines[0].contains(&format!(" | gpu=4.67 gpu_frames=3 gpu_missed=2 g_{first}=4.667 ")),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(" g_ssao=4.667 "), "{}", lines[0]);
+        assert!(
+            lines[1].contains(&format!(" | gpu=6.00 gpu_frames=1 gpu_missed=0 g_{first}=6.000 ")),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(p.averages().and_then(|a| a.gpu).map(|g| g[0]), Some(6.0));
     }
 
     #[test]

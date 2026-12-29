@@ -384,8 +384,10 @@ pub fn reading(device: &crate::joystick::Device) -> Reading {
             continue;
         }
         match label {
-            GamepadButton::LeftTrigger => r.axes[AXIS_LEFT_TRIGGER] = 32767,
-            GamepadButton::RightTrigger => r.axes[AXIS_RIGHT_TRIGGER] = 32767,
+            // A DualSense also reports its triggers as buttons, on from the
+            // lightest touch: the button only counts without a pressure axis.
+            GamepadButton::LeftTrigger if axis(device.gamepad_triggers[0]).is_none() => r.axes[AXIS_LEFT_TRIGGER] = 32767,
+            GamepadButton::RightTrigger if axis(device.gamepad_triggers[1]).is_none() => r.axes[AXIS_RIGHT_TRIGGER] = 32767,
             other => {
                 if let Some(b) = sdl_button(*other) {
                     r.buttons |= 1 << b;
@@ -565,6 +567,55 @@ mod tests {
         };
         let m = map_reading(&r, &o);
         assert_eq!((m.half[8], m.half[10]), (5000, 0));
+    }
+
+    /// A pad with a trigger button on each side, and a pressure axis (0 the
+    /// left, 1 the right) where `axes` says so.
+    fn trigger_pad(axes: [Option<usize>; 2]) -> crate::joystick::Device {
+        crate::joystick::Device::gamepad(
+            "test".into(),
+            "Pad".into(),
+            2,
+            [[None; 2]; 2],
+            axes,
+            crate::joystick::GamepadStyle::Generic,
+            vec![GamepadButton::LeftTrigger, GamepadButton::RightTrigger, GamepadButton::South],
+        )
+    }
+
+    #[test]
+    fn a_trigger_button_never_hides_the_pressure_axis() {
+        let mut d = trigger_pad([Some(0), Some(1)]);
+        for side in 0..2 {
+            d.button(side, true);
+            for pressure in [0.0_f32, 0.1, 0.35, 0.75, 1.0] {
+                d.axes[side] = pressure;
+                assert_eq!(
+                    reading(&d).axes[AXIS_LEFT_TRIGGER + side],
+                    trigger(pressure),
+                    "side {side} at {pressure}"
+                );
+            }
+            d.axes[side] = 0.0;
+            d.button(side, false);
+            assert_eq!(reading(&d), Reading::default(), "released");
+        }
+    }
+
+    #[test]
+    fn a_digital_trigger_is_a_full_pull() {
+        let mut d = trigger_pad([None, None]);
+        d.button(0, true);
+        assert_eq!((reading(&d).axes[4], reading(&d).axes[5]), (32767, 0));
+        d.button(1, true);
+        assert_eq!((reading(&d).axes[4], reading(&d).axes[5]), (32767, 32767));
+        // one side with a pressure axis, the other without
+        let mut d = trigger_pad([None, Some(1)]);
+        d.button(0, true);
+        d.button(1, true);
+        d.axes[1] = 0.25;
+        assert_eq!((reading(&d).axes[4], reading(&d).axes[5]), (32767, trigger(0.25)));
+        assert_eq!(reading(&d).buttons, 0, "a trigger is never a button in SDL's terms");
     }
 
     #[test]

@@ -45,9 +45,10 @@
 //!   Viewer's extractDomain reads it (a page it holds can load any site,
 //!   and what a page loads afterwards is never filtered, there as here);
 //!   `about:blank` loads without a question;
-//! * a URL that runs a script or reads this computer (`javascript:`,
-//!   `file:`, `blob:`, the browser's own pages...) never loads from the
-//!   world, whatever the list says and with the filter off too;
+//! * media from the world comes from the web: any other address (a script, a
+//!   file, a page of the browser's own, a program's link...) never loads,
+//!   whatever the list says and with the filter off too; `rtsp:` only where a
+//!   video plugin plays it (macOS, Linux);
 //! * one question that offers to remember the answer, instead of two in a
 //!   row, with the first use's explanation in it (FirstMediaFilter) instead
 //!   of a dialog before it.
@@ -160,9 +161,13 @@ pub struct MediaFilter {
 /// as extractDomain makes `data:text/html,...` the domain "data".
 const HOSTLESS: [&str; 3] = ["data", "about", "mailto"];
 
-/// Schemes media from the world never loads: a script, a file of this
-/// computer, a page's own memory, the embedded browser's own pages.
-const REFUSED: [&str; 10] = [
+/// Schemes media from the world loads, besides `about:blank`: the web, a page
+/// written in its own address (`data:`), and a radio's `icy:` (HTTP).
+const ACCEPTED: [&str; 4] = ["http", "https", "data", "icy"];
+
+/// Schemes the browser reads as such even before a number, where
+/// `computer:8000` is a host and its port.
+const NEVER_A_HOST: [&str; 10] = [
     "javascript",
     "vbscript",
     "file",
@@ -187,27 +192,55 @@ fn scheme_of(url: &str) -> Option<String> {
             .split(['/', '?', '#'])
             .next()
             .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    (is_scheme(scheme) && !port).then(|| scheme.to_ascii_lowercase())
+    let scheme = is_scheme(scheme).then(|| scheme.to_ascii_lowercase())?;
+    (!port || NEVER_A_HOST.contains(&scheme.as_str())).then_some(scheme)
 }
 
-/// The scheme of a media URL that never loads from the world (`REFUSED`,
-/// or an `about:` page other than `about:blank`), for the chat line and
-/// the log; `None` for any other URL. Read as the browser will: spaces and
-/// control characters around it and tabs or line breaks in it do not
-/// count, nor does the case.
-pub fn refused_scheme(url: &str) -> Option<String> {
-    let url = url.trim_matches(|c: char| c <= ' ');
-    let (scheme, rest) = url.split_once(':')?;
-    let scheme: String = scheme
+/// A URL as the browser reads it: without the spaces and control characters
+/// around it, nor the tabs and line breaks in it.
+fn as_read(url: &str) -> String {
+    url.trim_matches(|c: char| c.is_whitespace() || c.is_control())
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let blank = || {
-        let page = rest.split(['?', '#']).next().unwrap_or("");
-        page.eq_ignore_ascii_case("blank")
+        .collect()
+}
+
+/// Whether a URL without a scheme starts with a host. One that starts with
+/// anything else (`//`, `\\`, `/`, `~`...) is a path, which the browser may
+/// take for a file.
+fn starts_with_host(url: &str) -> bool {
+    let host = url.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    host.starts_with(|c: char| c.is_alphanumeric() || c == '[') && host.chars().all(|c| c.is_alphanumeric() || "-._:@[]".contains(c))
+}
+
+/// The scheme of a media URL that never loads from the world (any but
+/// `ACCEPTED` and `about:blank`), for the chat line and the log; `None` for
+/// any other URL. A path is a `file`.
+pub fn refused_scheme(url: &str) -> Option<String> {
+    let url = as_read(url);
+    let Some(scheme) = scheme_of(&url) else {
+        return (!url.is_empty() && !starts_with_host(&url)).then(|| "file".to_owned());
     };
-    (REFUSED.contains(&scheme.as_str()) || (scheme == "about" && !blank())).then_some(scheme)
+    let accepted = match scheme.as_str() {
+        "about" => {
+            let page = url["about:".len()..].split(['?', '#']).next().unwrap_or("");
+            page.eq_ignore_ascii_case("blank")
+        }
+        "rtsp" => !aurora_media::browser_plays_video(),
+        scheme => ACCEPTED.contains(&scheme),
+    };
+    (!accepted).then_some(scheme)
+}
+
+/// The URL a plugin is given: one without a scheme is a web address, told to
+/// the browser rather than left for it to guess.
+pub fn address(url: &str) -> String {
+    let url = as_read(url);
+    if url.is_empty() || scheme_of(&url).is_some() {
+        url
+    } else {
+        format!("http://{url}")
+    }
 }
 
 /// What a URL leads to, before any rule.
@@ -441,7 +474,7 @@ impl MediaFilter {
         self.decide(url, source, false, true)
     }
 
-    /// A URL whose scheme never loads (`REFUSED`): told in the local chat,
+    /// A URL that never loads (`refused_scheme`): told in the local chat,
     /// whether the filter is on or not. True when refused.
     pub fn refuse_scheme(&mut self, url: &str, source: Source) -> bool {
         let Some(scheme) = refused_scheme(url) else {
@@ -779,6 +812,23 @@ mod tests {
             "devtools://devtools/bundled/inspector.html",
             "about:version",
             "about:srcdoc",
+            "file:1",
+            // a path is a file too, however it is written
+            "//computer/folder/film.mp4",
+            r"\\computer\folder\film.mp4",
+            r"/\computer/folder",
+            "\u{a0}//computer/folder",
+            "\t/\t/computer/folder",
+            "/etc/passwd",
+            "~/film.mp4",
+            r"C:\film.mp4",
+            "C|/film.mp4",
+            // no media of the web
+            "ftp://a.example/film.mp4",
+            "smb://computer/folder",
+            "mailto:someone@a.example",
+            "secondlife:///app/agent/x/about",
+            "search-ms:query=x",
         ] {
             assert!(refused_scheme(url).is_some(), "{url:?}");
             let mut f = MediaFilter::default();
@@ -800,11 +850,32 @@ mod tests {
             "https://a.example/?u=javascript:1",
             "radio.example.org:8000/live",
             "localhost:8000",
+            "mynas:8000/live",
+            "www.example.com",
+            "été.example/film.mp4",
+            "[2001:db8::1]:8000/live",
+            " https://a.example/x\n",
+            "HTTP://a.example/x",
+            "icy://radio.example:8000/",
             "about:blank",
-            "rtsp://stream.example.net:554",
             "data:text/html,x",
+            "",
         ] {
             assert_eq!(refused_scheme(url), None, "{url:?}");
+        }
+        // only a video plugin plays it
+        assert_eq!(
+            refused_scheme("rtsp://stream.example.net:554").is_some(),
+            aurora_media::browser_plays_video()
+        );
+    }
+
+    #[test]
+    fn the_browser_is_given_a_whole_address() {
+        assert_eq!(address("www.example.com/film.mp4"), "http://www.example.com/film.mp4");
+        assert_eq!(address(" radio.example.org:8000/live\n"), "http://radio.example.org:8000/live");
+        for whole in ["https://a.example/x", "data:text/html,a b", "about:blank", ""] {
+            assert_eq!(address(whole), whole);
         }
     }
 

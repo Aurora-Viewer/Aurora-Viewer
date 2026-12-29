@@ -533,6 +533,8 @@ pub struct InventoryPreferences {
     pub dual_panel: bool,
     /// Folder icon colors (`folder_colors.rs`): this viewer only, on by default.
     pub folder_colors_enabled: bool,
+    /// A folder created inside a colored one takes its color (off by default).
+    pub folder_colors_inherit: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
     /// The folders pinned to the explorer's column (Quick access), in their
     /// order. Aurora's.
@@ -596,6 +598,7 @@ impl Default for InventoryPreferences {
             preview_pane: false,
             dual_panel: false,
             folder_colors_enabled: true,
+            folder_colors_inherit: false,
             folder_colors: Default::default(),
             pinned: Vec::new(),
             view_per_folder: false,
