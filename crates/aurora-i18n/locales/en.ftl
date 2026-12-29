@@ -9061,7 +9061,7 @@ studio-lights-elsewhere-ask = { $count ->
     }
 studio-lights-elsewhere-text = Those kept on are removed too. This cannot be undone. The lights around you stay.
 studio-lights-keep = Keep on
-studio-lights-keep-hint = Shines at any time, and is back after you log in again.
+studio-lights-keep-films-hint = Shines at any time, in your films too, and is back after you log in again.
 studio-lights-keep-hint-studio = Is still here after you log in again.
 studio-lights-keep-most = { $most } lights at most can be kept on.
 studio-lights-stays = Stays with

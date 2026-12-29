@@ -9072,7 +9072,7 @@ studio-lights-elsewhere-ask = { $count ->
     }
 studio-lights-elsewhere-text = Celles gardées allumées sont retirées aussi. C'est définitif. Les lumières autour de vous restent.
 studio-lights-keep = Garder allumée
-studio-lights-keep-hint = Éclaire à tout moment, et revient à la prochaine connexion.
+studio-lights-keep-films-hint = Éclaire à tout moment, dans vos films aussi, et revient à la prochaine connexion.
 studio-lights-keep-hint-studio = Toujours là à la prochaine connexion.
 studio-lights-keep-most = { $most } lumières au maximum peuvent rester allumées.
 studio-lights-stays = Reste avec
