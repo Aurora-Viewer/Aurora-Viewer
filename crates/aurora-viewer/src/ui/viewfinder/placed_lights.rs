@@ -238,6 +238,8 @@ impl TexturePick {
 
 /// The window of the lights, in the world and in the Avatar Studio.
 pub const WINDOW: &str = "studio_lights";
+/// The area that takes the pointer for the handles of a light in the world.
+pub const HANDLES: &str = "vf_placed_handles";
 /// As wide inside as the light panel, which the page is drawn for.
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(384.0, 560.0);
 /// Under the Studio's bar.

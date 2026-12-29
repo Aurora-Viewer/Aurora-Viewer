@@ -25,7 +25,7 @@ use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::{Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, WINDOW, window};
+use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, WINDOW, window};
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_render::Renderer;
@@ -343,6 +343,11 @@ impl App {
         })
     }
 
+    /// How many of the user's own lights are around.
+    pub(super) fn placed_around(&self) -> usize {
+        self.placed_on().map_or(0, |stage| self.snapshots.ui.placed.here(&stage).count())
+    }
+
     /// What the page is told of the Director's track, when its lights are the
     /// ones it is about. (Asked before they are laid there: it counts the user's
     /// own.)
@@ -572,7 +577,7 @@ impl App {
         // the press is the handles', not the autofocus's nor a walk
         // (as `ui::director_drag::key_gizmo`)
         if owns && let Some(at) = ctx.input(|i| i.pointer.hover_pos()) {
-            let id = egui::Id::unique("vf_placed_handles");
+            let id = egui::Id::unique(HANDLES);
             crate::ui::widgets::solid_background(ctx, id);
             egui::Area::new(id)
                 .order(egui::Order::Background)

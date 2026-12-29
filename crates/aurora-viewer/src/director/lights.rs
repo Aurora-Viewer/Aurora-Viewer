@@ -55,7 +55,7 @@ pub struct Strength {
 }
 
 impl Strength {
-    fn of(light: &PlacedLight) -> Self {
+    pub fn of(light: &PlacedLight) -> Self {
         Self {
             on: light.on,
             brightness: light.brightness,

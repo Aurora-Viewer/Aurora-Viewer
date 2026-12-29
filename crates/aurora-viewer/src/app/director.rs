@@ -146,6 +146,9 @@ pub(super) struct DirectorState {
     /// The Director has the keyboard (`ui::director::keys`): Delete, Ctrl+Z
     /// and Ctrl+Y are its own.
     keys: bool,
+    /// Undo and Redo are its own all the same, after a press in the Studio
+    /// lights window (`ui::director::undo_keys`).
+    undo_keys: bool,
     demo_done: bool,
     /// The demo's film waits for the ffmpeg found to answer.
     demo_record: bool,
@@ -864,36 +867,57 @@ impl App {
     /// (whose keys the viewer's handling also hears), that window being the
     /// Director's; otherwise the last click in the viewer's window on it,
     /// the timeline or a keyframe (`ui::director::keys`).
-    pub(super) fn director_has_keys(&self) -> bool {
-        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
-    }
-
-    /// `director_has_keys` for a key that came from `from`, the window
-    /// popped out it was pressed in (None: the viewer's own), which the
-    /// last frame's focus may not show yet.
+    /// `from`: the window popped out a key was pressed in (None: the viewer's own),
+    /// which the last frame's focus may not show yet.
     fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
         let owns = match from {
             Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
             None => self.director.keys,
         };
-        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
+        owns && self.director_takes_keys()
+    }
+
+    /// Its window is open, and nothing plays.
+    fn director_takes_keys(&self) -> bool {
+        self.panels.director && !self.director.d.playing() && !self.director_montage_on()
+    }
+
+    /// The Director has Undo and Redo: with the rest of the keyboard, or alone
+    /// while the Studio lights window edits the lights of its track, which is
+    /// where they are changed.
+    pub(super) fn director_has_undo(&self) -> bool {
+        let front = crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport);
+        self.director_keys_from(front) || self.director_undo_from(front)
+    }
+
+    /// The second half of that, for a key from `from` (`director_keys_from`).
+    fn director_undo_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::viewfinder::placed_lights::WINDOW)),
+            None => self.director.undo_keys,
+        };
+        owns && self.panels.studio_lights && self.track_lights_on() && self.director_takes_keys()
     }
 
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
-    /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
-    /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
+    /// typed in: Delete removes the selected keyframe or light change, Ctrl+Z
+    /// undoes the track's last change, Ctrl+Y or Ctrl+Shift+Z does it again;
+    /// these two also while the Studio lights window edits a light change
+    /// (`director_has_undo`). The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
     /// True when the key was the Director's. `from`: the window popped out
     /// it was pressed in, None for the viewer's own.
     pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
-        if !self.director_keys_from(from) {
+        let keys = self.director_keys_from(from);
+        if !keys && !self.director_undo_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
         let undo = mods.ctrl && !mods.alt && !mods.shift && letter("z");
         let redo = mods.ctrl && !mods.alt && (letter("y") || (mods.shift && letter("z")));
-        let delete = code == KeyCode::Delete && !mods.ctrl && !mods.alt && !self.director.d.selection().is_empty();
+        let selected = !self.director.d.selection().is_empty() || self.director.d.light_change().is_some();
+        let delete = keys && code == KeyCode::Delete && !mods.ctrl && !mods.alt && selected;
         if !(undo || redo || delete) {
             return false;
         }
@@ -903,7 +927,7 @@ impl App {
             } else if redo {
                 self.director.history.redo(&mut self.director.d);
             } else {
-                self.director.d.remove_selection();
+                self.director.d.remove_selected();
             }
         }
         // (the release is the Director's too: it must not reach a shortcut)
@@ -931,6 +955,7 @@ impl App {
             recording: self.director.recording.is_some(),
             shots: self.director_shots_here(),
             frozen: self.snapshots.ui.freeze_world,
+            lights: self.placed_around(),
         }
     }
 
@@ -1069,6 +1094,7 @@ impl App {
             self.photo_isolate_out(choice, ctx.pixels_per_point());
         }
         self.director.keys = open && ui::director::keys(ctx, self.director.keys, self.director.d.track.len());
+        self.director.undo_keys = open && ui::director::undo_keys(ctx, self.director.undo_keys);
         env
     }
 
@@ -1149,6 +1175,8 @@ impl App {
                 Action::Free(on) => self.director.free = on,
                 Action::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
                 Action::LockFocus => self.director_lock_focus(),
+                Action::LightChange => self.director_light_change(),
+                Action::ShowLights => self.director_show_lights(),
                 Action::Record => self.director.record_request = true,
                 Action::SaveTrack => self.director_save_track(),
                 Action::LoadTrack(index) => self.director_load_track(index),

@@ -22,8 +22,6 @@
 //! and played as before.
 
 pub mod group;
-// (built before what shows it: the lights' row and its window, AV-5522)
-#[allow(dead_code)]
 pub mod lights;
 pub mod shots;
 
