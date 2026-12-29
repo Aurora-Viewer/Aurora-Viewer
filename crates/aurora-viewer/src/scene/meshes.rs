@@ -42,7 +42,7 @@
 //! is mostly the skin of rigged meshes, at the end of the asset. The
 //! bytes are parsed by jobs (header, skin): the main thread only keeps
 //! them, it no longer copies a whole asset nor parses it in a frame. What
-//! is held is kept in the disk cache (`mesh_bytes.rs`).
+//! is held is kept in the disk cache (`mesh_bytes.rs`, `mesh_pack.rs`).
 //!
 //! **Generated levels** (`MeshStreamer::repair`, the "Repair poor levels of
 //! detail" setting): a level below the high one that its creator left
@@ -91,6 +91,7 @@ use super::fetch_priority::{self, urgent};
 use super::jobs::{JobResult, Jobs, mesh_job_faces};
 use super::level_cache::{self, Kind, Source, WornBounds};
 use super::mesh_bytes::{MeshBlock, MeshBytes, ranges_to_fetch};
+use super::mesh_pack;
 use super::tangent_cache;
 use super::{BUDGETS, GeomKey, HIGH_BANDS};
 use crate::fast_hash::FastMap;
@@ -100,16 +101,18 @@ use aurora_assets::{AssetError, MeshFace, MeshHeader, PbrMaterial, SkinInfo};
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::StagingPool;
+use aurora_texture_pack::Pack;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod admission;
 mod first_high;
+mod idle;
 mod rebuilds;
 
 pub(super) use first_high::HighView;
@@ -185,6 +188,9 @@ struct MeshEntry {
     save_pending: bool,
     /// The active job owns the token until it publishes or unwinds.
     saving: Weak<()>,
+    /// The disk cache does not have what it was given last: the disk is full, or
+    /// the job has not ended.
+    unsaved: Arc<AtomicBool>,
     header: Option<MeshHeader>,
     /// Declared TE slots in the finest LOD held, shared by every instance.
     face_count: Option<(usize, usize)>,
@@ -269,6 +275,12 @@ struct MeshEntry {
     held_since: Option<Instant>,
     /// Listed in `MeshStreamer::let_go`.
     watched: bool,
+    /// Its number among those that nothing uses any more (`idle::Idle`), 0
+    /// when it is not one of them.
+    idle: u32,
+    /// The finest level that its bytes held when they left the memory. (`face_count`
+    /// may tell of a finer one, that the disk lost before that.)
+    rested: Option<usize>,
     /// Size on screen of its largest user, in pixels, and whether one is
     /// ours (`MeshStreamer::need`): the rank of its downloads.
     px: f32,
@@ -377,10 +389,11 @@ impl MeshEntry {
     }
 
     /// The generated geometry `lod` was made before and what it is made
-    /// from is held: with a disk cache (`kept`) its job reads it back, so
-    /// it is not held back while the scene loads (a place seen again).
+    /// from is held, or on the disk (`idle`): with a disk cache (`kept`) its
+    /// job reads it back, so it is not held back while the scene loads (a
+    /// place seen again).
     fn quick(&self, lod: u8, kept: bool) -> bool {
-        kept && self.made(lod, lod >> 2) == MADE_GENERATED && self.holds_level(lod)
+        kept && self.made(lod, lod >> 2) == MADE_GENERATED && (self.holds_level(lod) || self.rests())
     }
 
     /// A lighter version of the high level (`code`, a `wanted_code`) asked
@@ -667,6 +680,8 @@ pub struct MeshView {
     pub header: MeshHeader,
     pub bytes: MeshBytes,
     pub skin: Option<Arc<SkinInfo>>,
+    /// Its skin block did not decode: it will never come.
+    pub skin_bad: bool,
 }
 
 impl MeshView {
@@ -676,6 +691,60 @@ impl MeshView {
         let held = |l: usize| self.header.lods[l].and_then(|r| self.bytes.section(r));
         (0..=lod.min(3)).rev().find_map(held).or_else(|| (lod.min(3) + 1..4).find_map(held))
     }
+}
+
+/// Why a level has no faces to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoFaces {
+    /// It left the memory, and the disk does not have it any more, or does not answer
+    /// (`idle.rs`): it may come back.
+    Gone,
+    /// There is nothing in it that could be used, and there never will be.
+    Bad,
+}
+
+/// The finest level of detail held of a mesh, for those who want its triangles
+/// outside the scene and away from the frame.
+pub struct FinestLevel {
+    lod: usize,
+    range: (usize, usize),
+    bytes: MeshBytes,
+    /// Where the disk has it, for one whose file left the memory (`idle.rs`).
+    file: Option<(Option<Arc<Pack>>, PathBuf, Uuid)>,
+}
+
+impl FinestLevel {
+    /// Where its block is in the asset, `(start, length)`: it tells it from another
+    /// level, which may be as long.
+    pub fn block(&self) -> (usize, usize) {
+        self.range
+    }
+
+    /// Its number, 0 to 3.
+    pub fn lod(&self) -> usize {
+        self.lod
+    }
+
+    /// The memory has it: the disk is not needed.
+    pub fn is_held(&self) -> bool {
+        self.file.is_none()
+    }
+
+    /// Its faces. On a worker: it may read the disk.
+    pub fn decode(&self) -> Result<Vec<MeshFace>, NoFaces> {
+        let decode = |bytes: &MeshBytes| Some(bytes.block(self.range)?.decode_lod().map_err(|_| NoFaces::Bad));
+        match &self.file {
+            Some((pack, file, id)) => mesh_pack::read(pack.as_deref(), file, id)
+                .and_then(|bytes| decode(&bytes))
+                .unwrap_or(Err(NoFaces::Gone)),
+            None => decode(&self.bytes).unwrap_or(Err(NoFaces::Bad)),
+        }
+    }
+}
+
+/// The finest level whose block is there.
+fn finest_in(header: &MeshHeader, bytes: &MeshBytes) -> Option<usize> {
+    (0..4).rev().find(|&lod| header.lods[lod].is_some_and(|range| bytes.holds(range)))
 }
 
 fn finest_face_count(header: &MeshHeader, bytes: &MeshBytes) -> Option<(usize, usize)> {
@@ -722,9 +791,13 @@ struct HeldPass {
 }
 
 pub struct MeshStreamer {
+    /// Times `change_grid` was called: a disk read asked for before is not
+    /// taken after.
+    grid: u32,
     entries: FastMap<Uuid, MeshEntry>,
     raw_saves: VecDeque<Uuid>,
     held_pass: HeldPass,
+    idle: idle::Idle,
     last_skin_revision: u64,
     /// The meshes `update` has something to do for (`MeshEntry::has_work`),
     /// each listed once. It only visits these: a region leaves thousands of
@@ -740,6 +813,8 @@ pub struct MeshStreamer {
     moved: Vec<(u64, f32)>,
     dropped: Vec<u64>,
     tangents: Arc<tangent_cache::Store>,
+    /// Where the disk cache has the assets. None: in files.
+    pack: Option<Arc<Pack>>,
     pub fetching: usize,
     /// Failures written to the log (the first ones, then one in 50).
     logged_failures: u32,
@@ -944,13 +1019,19 @@ impl MeshStreamer {
     /// `cache_dir` empty: no disk cache (tests, which run in the crate's
     /// folder: a relative `mesh/` wrote cache files among the sources).
     pub fn new(cache_dir: PathBuf) -> Self {
+        Self::with_pack(cache_dir, crate::cache::mesh_pack())
+    }
+
+    fn with_pack(cache_dir: PathBuf, pack: Option<Arc<Pack>>) -> Self {
         if !cache_dir.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(cache_dir.join("mesh"));
         }
         MeshStreamer {
+            grid: 0,
             entries: FastMap::default(),
             raw_saves: VecDeque::new(),
             held_pass: Default::default(),
+            idle: Default::default(),
             last_skin_revision: 0,
             todo: Vec::new(),
             admission: Default::default(),
@@ -959,7 +1040,8 @@ impl MeshStreamer {
             next_key: 1,
             moved: Vec::new(),
             dropped: Vec::new(),
-            tangents: Arc::new(tangent_cache::Store::new(cache_dir)),
+            tangents: Arc::new(tangent_cache::Store::new(cache_dir, pack.clone())),
+            pack,
             fetching: 0,
             logged_failures: 0,
             changed_meta: HashSet::new(),
@@ -991,6 +1073,37 @@ impl MeshStreamer {
             budgets: [0.017, 0.0085, 0.0021, 0.00027, 0.00053, 0.0011],
             worn_budgets: [0.075, 0.037, 0.0094, 0.00064, 0.0017, 0.0039],
         }
+    }
+
+    /// Another grid's store (`Scene::change_store`): the meshes of the grid
+    /// left are forgotten, as the same id can be another mesh there. Those
+    /// made on this computer stay. What is still on its way for the others
+    /// is cancelled, or finds nothing waiting for it.
+    pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
+        let _ = std::fs::create_dir_all(cache_dir.join("mesh"));
+        self.log_tangents();
+        self.tangents = Arc::new(tangent_cache::Store::new(cache_dir, self.pack.clone()));
+        self.logged_tangents = (0, 0, 0);
+        let left: Vec<Uuid> = self.entries.iter().filter(|(_, e)| !e.local).map(|(id, _)| *id).collect();
+        let mut old = Vec::with_capacity(left.len());
+        self.grid += 1;
+        for id in left {
+            let Some(e) = self.entries.remove(&id) else { continue };
+            self.forget_builds(&e);
+            self.changed_meta.insert(id);
+            old.push(e);
+        }
+        jobs.discard(old);
+        self.dropped.extend(self.by_key.drain().map(|(key, _)| key));
+        self.extra_keys.clear();
+        self.moved.clear();
+        self.raw_saves.clear();
+        self.pending_saves.clear();
+        let entries = &self.entries;
+        self.held.retain(|(id, _)| entries.contains_key(id));
+        (self.local_cursor, self.oldest_cursor) = (0, 0);
+        self.let_go.retain(|id| entries.contains_key(id));
+        self.todo.retain(|id| entries.get(id).is_some_and(|e| e.queued));
     }
 
     /// What the generated levels did since the start of the session.
@@ -1281,6 +1394,7 @@ impl MeshStreamer {
                 (&self.tangents, &mut self.first_builds, &mut self.builds),
             );
             self.paced += self.builds - before;
+            self.admission.depth.also_started(self.builds - before);
             if started == slots {
                 break;
             }
@@ -1433,7 +1547,8 @@ impl MeshStreamer {
         let Some(e) = self.entries.get_mut(id) else {
             return;
         };
-        e.in_scene = false;
+        // (used until now: the last of those that nothing uses)
+        (e.in_scene, e.idle) = (false, 0);
         if e.external == 0 && !e.wanted_physics {
             self.unwant(id);
         }
@@ -1488,28 +1603,38 @@ impl MeshStreamer {
             header: e.header.clone()?,
             bytes: e.bytes.clone(),
             skin: e.skin.clone(),
+            skin_bad: e.skin_bad,
         })
     }
 
-    /// The finest level of detail held of mesh `id` (0 to 3), and what
-    /// decodes its triangles away from the frame: for the footprints of the
-    /// maps (`world::footprints`). None while no level is held. A rigged
-    /// mesh has no triangles to give, whatever is held of it: its shape is
-    /// its skeleton's.
-    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Option<Vec<MeshFace>> + Send + 'static + use<>)> {
+    /// The finest level of detail held of mesh `id`, by the disk alone if its file left
+    /// the memory. None while no level is held.
+    pub fn finest_level(&self, id: &Uuid) -> Option<FinestLevel> {
         let e = self.entries.get(id)?;
         let header = e.header.as_ref()?;
-        let (lod, range) = (0..4usize)
-            .rev()
-            .find_map(|lod| Some((lod, header.lods[lod].filter(|range| e.bytes.holds(*range))?)))?;
-        let rigged = e.skin.is_some() || header.skin.is_some();
-        let bytes = e.bytes.clone();
-        Some((if rigged { 3 } else { lod as u8 }, move || {
-            if rigged {
-                return None;
-            }
-            bytes.block(range)?.decode_lod().ok()
-        }))
+        let rests = e.rests();
+        let lod = if rests { e.rested } else { finest_in(header, &e.bytes) }?;
+        let range = header.lods[lod]?;
+        // (the name of a file costs a hash: only for those that need it)
+        let file = rests.then(|| cache_path(&self.tangents.dir, id)).flatten();
+        Some(FinestLevel {
+            lod,
+            range,
+            bytes: e.bytes.clone(),
+            file: file.map(|file| (self.pack.clone(), file, *id)),
+        })
+    }
+
+    /// The same level (0 to 3), and what decodes its triangles away from the
+    /// frame: for the footprints of the maps (`world::footprints`). A rigged
+    /// mesh has no triangles to give, whatever is held of it: its shape is
+    /// its skeleton's.
+    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Result<Vec<MeshFace>, NoFaces> + Send + 'static + use<>)> {
+        let level = self.finest_level(id)?;
+        let e = self.entries.get(id)?;
+        let rigged = e.skin.is_some() || e.header.as_ref()?.skin.is_some();
+        let lod = if rigged { 3 } else { level.lod as u8 };
+        Some((lod, move || if rigged { Err(NoFaces::Bad) } else { level.decode() }))
     }
 
     /// TE slots of the finest LOD held, including empty material slots.
@@ -1770,6 +1895,7 @@ impl MeshStreamer {
             return "not requested".into();
         };
         let state = match e.stage {
+            Stage::New if e.rests() => "on the disk",
             Stage::New => "new",
             Stage::Reading => "reading the disk cache",
             Stage::ToFetch => "waiting to download",
@@ -1817,8 +1943,11 @@ impl MeshStreamer {
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
         self.submit_saves(jobs);
-        let room = admission::room(jobs.workers(), jobs.pending(), self.parsing + self.builds);
+        self.rest(jobs);
+        let under_way = self.parsing + self.builds;
+        let room = self.admission.depth.room(jobs.workers(), jobs.pending(), under_way);
         self.update_with_room(jobs, fetcher, viewer_asset, rig, room);
+        self.admission.depth.started(self.parsing + self.builds);
     }
 
     fn update_with_room(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>, room: usize) {
@@ -1892,6 +2021,7 @@ impl MeshStreamer {
                             && e.inflight.is_empty()
                             && e.can_continue_high(jobs, self.parsing + self.builds))
                         .then(|| FirstUpload {
+                            grid: self.grid,
                             device_epoch: self.device_epoch,
                             rig: rig.clone(),
                             level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -1899,24 +2029,27 @@ impl MeshStreamer {
                             pool: self.staging.clone(),
                             jobs: jobs.clone(),
                         });
+                        // (known of one whose file left the memory)
+                        let header = e.header.clone();
+                        let want_skin = e.skin.is_none() && !e.skin_bad;
                         e.stage = Stage::Reading;
                         self.parsing += 1;
+                        let pack = self.pack.clone();
+                        let grid = self.grid;
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
-                                let bytes = path
-                                    .and_then(|path| crate::cache::read_touch(path).ok())
-                                    .and_then(MeshBytes::decode);
+                                let bytes = path.and_then(|file| mesh_pack::read(pack.as_deref(), &file, &id));
                                 crate::deep_profile::mesh_cache_read(bytes.is_some());
                                 let timer = crate::deep_profile::timer();
-                                let arrival = bytes.map(|bytes| Box::new(arrival(bytes, None, true)));
+                                let arrival = bytes.map(|bytes| Box::new(arrival(bytes, header, want_skin)));
                                 crate::deep_profile::mesh_parsed(timer.filter(|_| arrival.is_some()));
                                 match (first, arrival) {
                                     (Some(first), Some(a)) if a.bytes.is_whole() => first.continue_after_parse(id, a),
-                                    (_, arrival) => JobResult::MeshCache { id, arrival },
+                                    (_, arrival) => JobResult::MeshCache { id, grid, arrival },
                                 }
                             },
-                            move || JobResult::MeshCache { id, arrival: None },
+                            move || JobResult::MeshCache { id, grid, arrival: None },
                         );
                         break 'visit;
                     }
@@ -2189,6 +2322,7 @@ impl MeshStreamer {
                             && e.can_continue_high(jobs, self.parsing + self.builds)
                     })
                     .map(|rig| FirstUpload {
+                        grid: self.grid,
                         device_epoch: self.device_epoch,
                         rig: rig.clone(),
                         level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -2197,6 +2331,7 @@ impl MeshStreamer {
                         jobs: jobs.clone(),
                     });
                 self.parsing += usize::from(!extra);
+                self.admission.depth.also_started(usize::from(!extra));
                 jobs.spawn_or(
                     move || {
                         let timer = crate::deep_profile::timer();
@@ -2377,10 +2512,12 @@ impl MeshStreamer {
                 if !jobs.try_raw_write(e.bytes.capacity(), || {
                     let token = Arc::new(());
                     e.saving = Arc::downgrade(&token);
-                    let path = crate::cache::path(&self.tangents.dir, "mesh", &id, "mesh");
-                    let bytes = e.bytes.clone();
+                    let file = crate::cache::path(&self.tangents.dir, "mesh", &id, "mesh");
+                    let (pack, bytes, unsaved) = (self.pack.clone(), e.bytes.clone(), e.unsaved.clone());
+                    unsaved.store(true, Ordering::Release);
                     move || {
-                        let _ = bytes.save(&path);
+                        let saved = mesh_pack::save(pack.as_deref(), &file, &id, &bytes);
+                        unsaved.store(!saved, Ordering::Release);
                         drop(token);
                     }
                 }) {
@@ -2395,8 +2532,11 @@ impl MeshStreamer {
 
     /// The disk cache file of a mesh, parsed by its job (None: not there,
     /// or damaged).
-    pub fn on_cache(&mut self, id: Uuid, a: Option<MeshArrival>) {
+    pub fn on_cache(&mut self, id: Uuid, grid: u32, a: Option<MeshArrival>) {
         self.parsing = self.parsing.saturating_sub(1);
+        if grid != self.grid {
+            return;
+        }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
@@ -2491,6 +2631,7 @@ impl MeshStreamer {
             e.external &= !(1 << 3);
             self.first_builds += 1;
             self.builds += 1;
+            self.admission.depth.also_started(1);
         }
         Self::attend(&mut self.todo, id, e);
         true
@@ -2533,21 +2674,26 @@ impl MeshStreamer {
             }
         }
         let end = pass.ids.len().min(pass.counted + AT_ONCE);
-        for e in pass.ids[pass.counted..end].iter().filter_map(|id| self.entries.get(id)) {
+        for id in &pass.ids[pass.counted..end] {
+            let Some(e) = self.entries.get_mut(id) else {
+                continue;
+            };
             let bytes = e.bytes.held();
             if bytes == 0 {
                 continue;
             }
+            let unused = e.unused();
             pass.sum.meshes += 1;
             pass.sum.bytes += bytes;
-            if e.unused() {
-                pass.sum.unused += bytes;
-            }
+            pass.sum.unused += if unused { bytes } else { 0 };
+            self.idle.seen(*id, e, unused);
         }
         pass.counted = end;
         let done = end == pass.ids.len();
         if done {
             (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
+            let on_disk = !self.tangents.dir.as_os_str().is_empty();
+            self.idle.counted(pass.sum.bytes, pass.sum.unused, on_disk, &self.entries);
         }
         done
     }
@@ -2558,7 +2704,7 @@ impl MeshStreamer {
         for e in self.entries.values() {
             if e.stage == Stage::Fetching || !e.inflight.is_empty() {
                 c.1 += 1;
-            } else if e.stage == Stage::Known && e.ready() {
+            } else if (e.stage == Stage::Known || e.rests()) && e.ready() {
                 c.0 += 1;
             } else if e.stage == Stage::Failed {
                 c.2 += 1;
@@ -2570,7 +2716,9 @@ impl MeshStreamer {
     /// A download that failed, asked again after `backoff`; `gone` when the
     /// asset is missing or invalid (see `failed`). A block that failed more
     /// than three times leaves the mesh failed, as its header does, until
-    /// its next retry.
+    /// its next retry. So does at once the start of a file that had left the
+    /// memory (`rests`) and that the disk cache lost: its header is known, and
+    /// nothing would ask for it again.
     fn fail(&mut self, id: Uuid, backoff: Duration, gone: bool) {
         if let Some(e) = self.entries.get_mut(&id) {
             e.failures += 1;
@@ -2578,7 +2726,7 @@ impl MeshStreamer {
             e.plain = true;
             e.gone = gone;
             e.retry_at = Some(Instant::now() + backoff);
-            if e.header.is_none() || gone || e.failures > EXPECTED_FAILURES {
+            if e.header.is_none() || e.stage == Stage::Fetching || gone || e.failures > EXPECTED_FAILURES {
                 e.stage = Stage::Failed;
             }
             Self::attend(&mut self.todo, id, e);
@@ -2951,6 +3099,7 @@ struct FirstTicket {
 /// The scene needs the original high level of a complete asset. The
 /// worker may continue after sending the header, skin and raw bytes.
 struct FirstUpload {
+    grid: u32,
     device_epoch: u64,
     rig: Arc<super::anim::Rig>,
     level: Level,
@@ -2967,6 +3116,7 @@ impl FirstUpload {
             } else {
                 JobResult::MeshCache {
                     id,
+                    grid: self.grid,
                     arrival: Some(arrival),
                 }
             }
@@ -3149,10 +3299,12 @@ fn build_mesh_lod(
         Some(Ok(source)) => Ok(Cow::Borrowed(shared.insert(source).as_slice())),
         Some(Err(e)) => Err(e),
         // Only a small unmodified level can release attributes after each
-        // face. No geometry is published until the whole document validates.
+        // face, and one too small for the cache of the tangents, whose names
+        // take all the faces. No geometry is published until the whole
+        // document validates.
         None if requested.is_none() && block.small() => {
-            let mut serial = super::jobs::SerialFaces::new(xform, joints, Some(&level.tangents));
-            match block.decode_each(&mut |f| serial.push(f)) {
+            let mut serial = super::jobs::SerialFaces::new(xform, joints, None);
+            match block.decode_each(level.tangents.one_by_one(), &mut |f| serial.push(f)) {
                 Ok(None) => {
                     remember_upload();
                     let pool = target.as_ref().and_then(|t| t.pool.as_deref());
@@ -3367,6 +3519,9 @@ pub struct MaterialStreamer {
     /// Materials whose state changed with the generation, since the scene
     /// last took them (mat_changes.rs).
     changed: Vec<Uuid>,
+    /// Bumped by each [`MaterialStreamer::change_grid`]: what a job made for
+    /// the grid left is not taken (`on_job`).
+    grid: u32,
 }
 
 /// BLANK_MATERIAL_ASSET_ID has the default glTF appearance without a fetch.
@@ -3383,7 +3538,20 @@ impl MaterialStreamer {
             cache_dir,
             generation: 0,
             changed: Vec::new(),
+            grid: 0,
         }
+    }
+
+    /// Another grid's store (`Scene::change_store`): every material is
+    /// forgotten, as the same id can be another one there.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("mat"));
+        self.cache_dir = cache_dir;
+        self.grid = self.grid.wrapping_add(1);
+        self.by_key.clear();
+        self.todo.clear();
+        self.generation += 1;
+        self.changed.extend(self.entries.drain().map(|(id, _)| id));
     }
 
     /// The materials changed since the last call (mat_changes.rs).
@@ -3498,6 +3666,7 @@ impl MaterialStreamer {
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>) {
         let now = Instant::now();
+        let grid = self.grid;
         let mut todo = std::mem::take(&mut self.todo);
         for id in todo.drain(..) {
             let Some(e) = self.entries.get_mut(&id) else {
@@ -3515,9 +3684,9 @@ impl MaterialStreamer {
                                 let material = crate::cache::read_touch(path)
                                     .ok()
                                     .and_then(|d| aurora_assets::parse_material_asset(&d).ok());
-                                JobResult::Material { id, material }
+                                JobResult::Material { id, grid, material }
                             },
-                            move || JobResult::Material { id, material: None },
+                            move || JobResult::Material { id, grid, material: None },
                         );
                     }
                     // (without the capability yet: asked again at the next frame)
@@ -3563,16 +3732,18 @@ impl MaterialStreamer {
         match r.data {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "mat", &id, "mat");
+                let disk = jobs.raw_writer();
+                let grid = self.grid;
                 // (a failed parse is a material that does not parse)
                 jobs.kept().spawn_or(
                     move || {
                         let material = aurora_assets::parse_material_asset(&d).ok();
                         if material.is_some() {
-                            let _ = crate::cache::write(path, &d);
+                            disk.keep(path, d);
                         }
-                        JobResult::Material { id, material }
+                        JobResult::Material { id, grid, material }
                     },
-                    move || JobResult::Material { id, material: None },
+                    move || JobResult::Material { id, grid, material: None },
                 );
                 e.state = MatState::Fetching;
             }
@@ -3593,6 +3764,14 @@ impl MaterialStreamer {
                     Self::attend(&mut self.todo, id, e);
                 }
             }
+        }
+    }
+
+    /// What a job of `update` or `on_fetch` read, unless the grid changed
+    /// since.
+    pub fn on_job(&mut self, id: Uuid, grid: u32, material: Option<PbrMaterial>) {
+        if grid == self.grid {
+            self.on_material(id, material);
         }
     }
 
@@ -3651,6 +3830,7 @@ mod tests {
             next_key: 1,
             cache_dir: PathBuf::new(),
             generation: 0,
+            grid: 0,
             changed: Vec::new(),
         }
     }
@@ -3666,7 +3846,7 @@ mod tests {
         key
     }
 
-    fn failed(key: u64, status: u16) -> FetchResult {
+    pub(super) fn failed(key: u64, status: u16) -> FetchResult {
         FetchResult {
             key,
             status,
@@ -3895,7 +4075,7 @@ mod tests {
     }
 
     /// The next mesh part a job parsed, handed to the streamer.
-    fn take_part(s: &mut MeshStreamer, jobs: &Jobs, rx: &crossbeam_channel::Receiver<JobResult>) {
+    pub(super) fn take_part(s: &mut MeshStreamer, jobs: &Jobs, rx: &crossbeam_channel::Receiver<JobResult>) {
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).expect("job result") {
                 JobResult::MeshPart { id, arrival } => return s.on_part(id, *arrival, jobs),
@@ -3917,7 +4097,7 @@ mod tests {
         }
     }
 
-    fn reply(key: u64, data: &[u8], offset: usize) -> FetchResult {
+    pub(super) fn reply(key: u64, data: &[u8], offset: usize) -> FetchResult {
         FetchResult {
             key,
             status: 206,
@@ -3927,6 +4107,77 @@ mod tests {
             data: Ok(data.to_vec()),
             cancelled: false,
         }
+    }
+
+    #[test]
+    fn another_grid_s_meshes_are_forgotten_and_their_late_replies_ignored() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let asset = rigged_asset(&lib);
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-grid-{}", Uuid::new_v4()));
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let mut s = MeshStreamer::new(dir.join("a"));
+        let [held, reading, fetching, local] = [1, 2, 3, 4].map(Uuid::from_u128);
+        for (id, stage) in [(held, Stage::Known), (reading, Stage::Reading), (local, Stage::Known)] {
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    stage,
+                    local: id == local,
+                    bytes: MeshBytes::whole(Arc::new(asset.clone())),
+                    ..Default::default()
+                },
+            );
+        }
+        s.parsing = 1;
+        let key = mesh_fetching(&mut s, fetching);
+        s.change_grid(dir.join("b"), &jobs);
+        assert_eq!(s.tangents.dir, dir.join("b"));
+        assert!(!s.entries.contains_key(&held) && !s.entries.contains_key(&fetching));
+        assert!(s.entries[&local].bytes.is_whole(), "made on this computer");
+        assert_eq!(s.dropped, [key], "its download is cancelled");
+        assert!(s.todo.iter().all(|id| s.entries.contains_key(id)));
+        for id in [held, reading, fetching] {
+            assert!(s.changed_meta.contains(&id));
+        }
+        // the reply and the file of the grid left come after all
+        s.on_fetch(reply(key, &asset, 0), &jobs);
+        assert!(!s.entries.contains_key(&fetching));
+        // wanted again meanwhile, it is read from this grid's store, and the
+        // late read of the other one is not taken for it
+        s.want(reading, 3);
+        s.update(&jobs, &fetcher, CAP, &lib.rig);
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 2));
+        s.on_cache(reading, 0, Some(arrival(MeshBytes::whole(Arc::new(asset)), None, false)));
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 1));
+        assert!(!s.entries[&reading].bytes.is_whole() && s.entries[&reading].header.is_none());
+        // (not there: it is downloaded)
+        let JobResult::MeshCache { id, grid, arrival: None } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("a miss in the new store");
+        };
+        s.on_cache(id, grid, None);
+        s.update(&jobs, &fetcher, CAP, &lib.rig);
+        assert_eq!(s.entries[&reading].stage, Stage::Fetching);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_grid_s_materials_are_forgotten_and_their_late_replies_ignored() {
+        let dir = std::env::temp_dir().join(format!("aurora-material-grid-{}", Uuid::new_v4()));
+        let mut s = MaterialStreamer::new(dir.join("a"));
+        let (held, reading) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        s.insert(held, PbrMaterial::default());
+        s.get(&reading);
+        let (before, generation) = (s.grid, s.generation);
+        s.change_grid(dir.join("b"));
+        assert!(!s.is_loaded(&held) && s.generation != generation);
+        assert!(s.todo.is_empty() && s.changed.contains(&held));
+        s.get(&reading);
+        s.on_job(reading, before, Some(PbrMaterial::default()));
+        assert!(!s.is_loaded(&reading), "read from the store of the grid left");
+        s.on_job(reading, s.grid, Some(PbrMaterial::default()));
+        assert!(s.is_loaded(&reading));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3964,7 +4215,7 @@ mod tests {
             if cancel {
                 s.unwant(&id);
             }
-            s.on_cache(id, Some(*a));
+            s.on_cache(id, 0, Some(*a));
             assert_eq!(s.parsing, 0);
             assert!(s.meta(&id).unwrap().skin.is_some() && s.raw_saves.is_empty());
             assert_eq!(s.builds, usize::from(direct && !cancel));
@@ -4098,6 +4349,32 @@ mod tests {
             assert_eq!(crate::cache::read(cache_path(&dir, &id).unwrap()).unwrap(), vec![8; 256]);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_mesh_goes_to_the_pack_and_comes_back_from_it_without_a_file() {
+        let bench = mesh_pack::Bench::new();
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-packed-{}", Uuid::new_v4()));
+        let streamer = || MeshStreamer::with_pack(dir.clone(), Some(bench.pack()));
+        let (asset, _) = crate::demo::lod_repair::asset(false).unwrap();
+        let id = Uuid::new_v4();
+        let mut s = streamer();
+        let (jobs, _rx) = Jobs::single_worker();
+        s.entries.entry(id).or_default().bytes = MeshBytes::whole(Arc::new(asset.clone()));
+        s.save_raw(&jobs, id);
+        assert!(jobs.finish_with_mesh_saves(Duration::from_secs(60), || s.submit_saves(&jobs)));
+        let mut s = streamer();
+        let (jobs, rx) = Jobs::single_worker();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        s.want(id, 0);
+        s.update_with_room(&jobs, &fetcher, None, &rig, 1);
+        let JobResult::MeshCache { arrival: Some(a), .. } = rx.recv_timeout(Duration::from_secs(60)).unwrap() else {
+            panic!("it was not read");
+        };
+        assert!(a.bytes.is_whole() && a.bytes.first() == Some(&asset[..]));
+        assert_eq!(std::fs::read_dir(dir.join("mesh")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -5590,7 +5867,7 @@ mod tests {
         // the disk cache read
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.loading());
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         // not in the cache, and no capability yet: nothing can come
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.by_key.is_empty() && !s.loading());
@@ -5612,7 +5889,7 @@ mod tests {
         let failing = Uuid::from_u128(2);
         s.want(failing, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(failing, None);
+        s.on_cache(failing, 0, None);
         s.fail(failing, Duration::from_secs(60), false);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert!(!s.loading());
@@ -5959,7 +6236,7 @@ mod tests {
         let id = Uuid::from_u128(1);
         s.want(id, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         let (key, range) = s.entries[&id].inflight[0];
         assert_eq!(range, Some((0, 8 << 10)));
@@ -5985,7 +6262,7 @@ mod tests {
         let near = Uuid::from_u128(2);
         s.want(near, 3);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(near, None);
+        s.on_cache(near, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert_eq!(s.entries[&near].inflight[0].1, None);
     }
@@ -6059,7 +6336,7 @@ mod tests {
     }
 
     /// A fetcher whose requests go nowhere: its runtime is never driven.
-    fn idle_fetcher() -> (tokio::runtime::Runtime, Fetcher) {
+    pub(super) fn idle_fetcher() -> (tokio::runtime::Runtime, Fetcher) {
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
         let (fetcher, _results) = Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
         (rt, fetcher)
@@ -6230,7 +6507,7 @@ mod tests {
         assert_eq!(s.entries[&id].stage, Stage::Reading);
         assert!(s.todo.is_empty());
         // not in the cache, and no capability yet: asked again at each frame
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         assert_eq!(s.todo, [id]);
         s.update(&jobs, &fetcher, None, &rig);
         assert_eq!(s.todo, [id]);
@@ -6383,15 +6660,20 @@ mod tests {
     }
 
     /// A rigged mesh asset with its high level of detail.
-    fn rigged_asset(lib: &crate::scene::avatar::AvatarLibrary) -> Vec<u8> {
+    pub(super) fn rigged_asset(lib: &crate::scene::avatar::AvatarLibrary) -> Vec<u8> {
+        asset_of(lib, true, 1)
+    }
+
+    /// The same mesh, with its `skin` or without: its so many finest levels are alike.
+    pub(super) fn asset_of(lib: &crate::scene::avatar::AvatarLibrary, skin: bool, levels: usize) -> Vec<u8> {
         let mut model = crate::demo::auto_hover::rigged_model(lib);
         model.normalize().expect("model");
         aurora_assets::import_mesh::encode::asset(
-            &[None, None, None, Some(model)],
+            &std::array::from_fn(|lod| (lod + levels >= 4).then(|| model.clone())),
             None,
             &aurora_assets::import_mesh::process::Physics::default(),
             aurora_assets::import_mesh::encode::Options {
-                skin: true,
+                skin,
                 ..Default::default()
             },
         )

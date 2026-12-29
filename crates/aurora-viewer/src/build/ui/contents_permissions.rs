@@ -101,7 +101,7 @@ impl BulkPerms {
     }
 }
 
-struct Job {
+pub(crate) struct Job {
     options: BulkPerms,
     targets: VecDeque<Uuid>,
     failed: HashSet<Uuid>,
@@ -113,7 +113,7 @@ struct Job {
 #[derive(Default)]
 pub struct BulkState {
     pub options: BulkPerms,
-    job: Option<Job>,
+    pub(crate) job: Option<Job>,
     pub(crate) deep: Option<crate::build::deep_perms::Job>,
     pub(crate) status: String,
     /// `AURORA_DEMO_DEEP_PERMS=run`: started once.

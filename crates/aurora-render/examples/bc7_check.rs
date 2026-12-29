@@ -1,10 +1,11 @@
-//! Measurement: what BC7 compression gives over a folder of cached textures
-//! (`<cache>/tex`, complete `.j2c` files). Read-only.
+//! Measurement: what BC7 compression gives over a folder of textures (plain
+//! and complete `.j2c` files: those of a cache are sealed). Read-only.
 //!
 //! Usage: bc7_check <dir> [--sample N] [--discard D]
 //!
 //! Each texture of the sample is decoded, given its mip chain and passed to
-//! `aurora_render::bc7::encode_chain`, as a decode job of the viewer does.
+//! `aurora_render::bc7::encode_chain`, which keeps or refuses it by the same
+//! rule as the decode jobs of the viewer (these do it strip after strip).
 //! Prints how many textures the quality check lets through, the video
 //! memory with and without compression, and what the encoding costs next to
 //! the JPEG 2000 decode. Build with `--release`.

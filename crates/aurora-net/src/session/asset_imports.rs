@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llaisapi.cpp, newview/llaisapi.h, newview/llenvironment.cpp,
-//   newview/llenvironment.h, newview/llfloaterperms.cpp,
-//   newview/llfloaterperms.h, newview/llmaterialeditor.cpp,
-//   newview/llmaterialeditor.h, llinventory/llpermissions.cpp,
-//   llinventory/llpermissions.h, llinventory/llpermissionsflags.h,
+//   [Firestorm] newview/llaisapi.cpp, newview/llaisapi.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloaterperms.cpp, newview/llfloaterperms.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   llinventory/llpermissionsflags.h,
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
 //   llinventory/llsaleinfo.cpp, llinventory/llsaleinfo.h,
 //   newview/llsettingsvo.cpp, newview/llsettingsvo.h,
@@ -14,9 +15,12 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over
 //     UDP for OpenSim)
-//   newview/llfloaterscriptrecover.cpp
+//   [Firestorm] newview/llfloaterscriptrecover.cpp
 //     Copyright (c) 2011-2012, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/llappcorehttp.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -42,8 +46,31 @@ pub(super) struct Imports {
     creates: HashMap<u32, Pending>,
     /// New environment settings items waiting for their inventory callback.
     settings: HashMap<u32, SettingsCreate>,
+    /// The mesh prices asked and the offers received, by request.
     meshes: Arc<Mutex<HashMap<Uuid, MeshOffer>>>,
+    mesh_slots: MeshSlots,
     pub balance: Option<i32>,
+}
+
+/// Mesh prices asked at once: a queue of meshes asks for all of its prices
+/// together, and the grid fails some of the requests that arrive in a burst
+/// (AV-4869). The Second Life viewer gives its uploads two connections
+/// (AP_UPLOADS, indra/newview/llappcorehttp.cpp).
+const MESH_QUOTES_AT_ONCE: usize = 2;
+/// Mesh prices waiting and offers held at once: each keeps its mesh until it
+/// is uploaded, and a queue is uploaded only once all of it has its price.
+/// An offer has no time limit here: the import window alone knows the queue,
+/// so it decides how long a price is good for (`Imports::expire_quotes`) and
+/// gives back those it drops (DiscardMeshQuote). A second clock would refuse
+/// a price the window still shows.
+const MESH_OFFERS: usize = 64;
+
+struct MeshSlots(Arc<tokio::sync::Semaphore>);
+
+impl Default for MeshSlots {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(MESH_QUOTES_AT_ONCE)))
+    }
 }
 
 struct CreationPermissions {
@@ -64,27 +91,81 @@ impl CreationPermissions {
     }
 }
 struct MeshOffer {
-    started: Instant,
+    /// When the price was asked: None while the request waits for its turn,
+    /// as only the time it takes counts.
+    started: Option<Instant>,
     upload: crate::inventory::mesh_upload::Request,
     offer: Option<crate::inventory::mesh_upload::Offer>,
+    /// Dropped with the entry: its request ends there, sent or not
+    /// (`price_mesh`), and leaves its turn to the next one.
+    _held: tokio::sync::oneshot::Sender<()>,
 }
 
 impl MeshOffer {
-    fn expired(&self) -> bool {
-        let seconds = if self.offer.is_some() {
-            300
-        } else {
-            u64::from(self.upload.timeout_secs) + 40
+    /// A price to ask, and what tells its request that it was taken back.
+    fn waiting(upload: crate::inventory::mesh_upload::Request) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (held, taken_back) = tokio::sync::oneshot::channel();
+        let waiting = Self {
+            started: None,
+            upload,
+            offer: None,
+            _held: held,
         };
-        self.started.elapsed() > Duration::from_secs(seconds)
+        (waiting, taken_back)
     }
 
-    fn quoted(&mut self, offer: crate::inventory::mesh_upload::Offer) {
-        // A slow fee transfer must not consume the user's confirmation time.
-        self.started = Instant::now();
-        self.offer = Some(offer);
+    /// A price asked and never answered.
+    fn expired(&self) -> bool {
+        // the permission, the price, and their other tries
+        let patience = Duration::from_secs(u64::from(self.upload.timeout_secs) + 40) * crate::inventory::mesh_upload::QUOTE_ROUNDS;
+        self.offer.is_none() && self.started.is_some_and(|started| started.elapsed() > patience)
     }
 }
+
+/// Asks a mesh's price once one of `slots` is free, and keeps the offer. A
+/// request taken back while it waits is never sent; one the server already
+/// has is dropped, as it spends nothing.
+async fn price_mesh(
+    slots: &tokio::sync::Semaphore,
+    offers: &Mutex<HashMap<Uuid, MeshOffer>>,
+    token: Uuid,
+    taken_back: tokio::sync::oneshot::Receiver<()>,
+    ask: impl Future<Output = Result<crate::inventory::mesh_upload::Offer, Error>>,
+) -> Result<crate::inventory::mesh_upload::Quote, Error> {
+    let priced = async {
+        let Ok(_slot) = slots.acquire().await else {
+            return Err(Error::Unavailable);
+        };
+        match offers.lock().get_mut(&token) {
+            Some(pending) => pending.started = Some(Instant::now()),
+            None => return Err(Error::PriceChanged(None)),
+        }
+        ask.await
+    };
+    let answer = tokio::select! {
+        biased;
+        _ = taken_back => return Err(Error::PriceChanged(None)),
+        answer = priced => answer,
+    };
+    let mut offers = offers.lock();
+    match answer {
+        Ok(offer) => {
+            let pending = offers.get_mut(&token).ok_or(Error::PriceChanged(None))?;
+            let quote = crate::inventory::mesh_upload::Quote {
+                token,
+                cost: offer.cost,
+                data: offer.data.clone(),
+            };
+            pending.offer = Some(offer);
+            Ok(quote)
+        }
+        Err(error) => {
+            offers.remove(&token);
+            Err(error)
+        }
+    }
+}
+
 /// LLSettingsVOBase::createInventoryItem: the item first, its asset once the
 /// callback names it (onInventoryItemCreated → updateInventoryItem).
 struct SettingsCreate {
@@ -335,7 +416,7 @@ impl Session<'_> {
             );
             return;
         };
-        if upload.validate().is_err() || self.asset_imports.meshes.lock().len() >= 8 {
+        if upload.validate().is_err() || self.asset_imports.meshes.lock().len() >= MESH_OFFERS {
             emit(
                 self.sh,
                 NetEvent::MeshQuoted {
@@ -345,39 +426,17 @@ impl Session<'_> {
             );
             return;
         }
-        let token = Uuid::new_v4();
-        self.asset_imports.meshes.lock().insert(
-            token,
-            MeshOffer {
-                started: Instant::now(),
-                upload: upload.clone(),
-                offer: None,
-            },
-        );
+        // the offer goes by its request's id, so that a draft changed before
+        // its price came can take the request back (discard_mesh_quote)
+        let (waiting, taken_back) = MeshOffer::waiting(upload.clone());
+        self.asset_imports.meshes.lock().insert(request, waiting);
         let offers = self.asset_imports.meshes.clone();
+        let slots = self.asset_imports.mesh_slots.0.clone();
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let result = crate::inventory::mesh_upload::quote(&http, &cap, &permission, &upload).await;
-            let result = match result {
-                Ok(offer) => {
-                    let quote = crate::inventory::mesh_upload::Quote {
-                        token,
-                        cost: offer.cost,
-                        data: offer.data.clone(),
-                    };
-                    if let Some(pending) = offers.lock().get_mut(&token) {
-                        pending.quoted(offer);
-                        Ok(quote)
-                    } else {
-                        Err(Error::PriceChanged(None))
-                    }
-                }
-                Err(error) => {
-                    offers.lock().remove(&token);
-                    Err(error)
-                }
-            };
+            let ask = crate::inventory::mesh_upload::quote(&http, &cap, &permission, &upload);
+            let result = price_mesh(&slots, &offers, request, taken_back, ask).await;
             let _ = events.send(NetEvent::MeshQuoted { request, result });
         });
     }
@@ -394,9 +453,7 @@ impl Session<'_> {
         let owner = self.agent_id();
         tokio::spawn(async move {
             let result = if let Some(pending) = pending {
-                if pending.expired() {
-                    Err(Error::PriceChanged(None))
-                } else if let Some(offer) = pending.offer {
+                if let Some(offer) = pending.offer {
                     crate::inventory::mesh_upload::upload(&http, offer.uploader, owner, offer.cost, pending.upload).await
                 } else {
                     Err(Error::Invalid)
@@ -1135,31 +1192,125 @@ mod tests {
         assert_eq!((update.next_owner_mask, update.group_mask, update.everyone_mask), (0x2000, 0, 0));
     }
 
+    fn mesh_upload() -> crate::inventory::mesh_upload::Request {
+        crate::inventory::mesh_upload::Request {
+            folder: Uuid::from_u128(1),
+            texture_folder: Uuid::from_u128(2),
+            name: "Mesh".into(),
+            description: String::new(),
+            query: Arc::new(vec![1]),
+            resources: Arc::new(vec![1]),
+            timeout_secs: 600,
+        }
+    }
+
     #[test]
-    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_and_confirmation_windows() {
-        let mut pending = MeshOffer {
-            started: Instant::now() - Duration::from_secs(400),
-            upload: crate::inventory::mesh_upload::Request {
-                folder: Uuid::from_u128(1),
-                texture_folder: Uuid::from_u128(2),
-                name: "Mesh".into(),
-                description: String::new(),
-                query: Arc::new(vec![1]),
-                resources: Arc::new(vec![1]),
-                timeout_secs: 600,
-            },
-            offer: None,
-        };
+    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_window_and_its_offer_waits_for_the_window() {
+        let (mut pending, _taken_back) = MeshOffer::waiting(mesh_upload());
+        assert!(!pending.expired(), "the time spent waiting for its turn does not count");
+        pending.started = Some(Instant::now() - Duration::from_secs(400));
         assert!(!pending.expired(), "a fee request can take the configured 600 seconds");
-        pending.quoted(crate::inventory::mesh_upload::Offer {
+        pending.upload.timeout_secs = 1;
+        assert!(pending.expired(), "a price never answered ends");
+        pending.offer = Some(crate::inventory::mesh_upload::Offer {
             uploader: String::new(),
             cost: 0,
             data: Llsd::Undef,
         });
-        assert!(!pending.expired(), "confirmation time starts when the quote arrives");
-        pending.started = Instant::now() - Duration::from_secs(301);
-        assert!(pending.expired());
+        assert!(!pending.expired(), "the import window alone says when a price is too old");
     }
+
+    /// A queue of meshes asks for its prices two at a time, and a request
+    /// taken back while it waits is never sent.
+    #[tokio::test]
+    async fn mesh_prices_are_asked_two_at_a_time_and_not_once_taken_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let slots = MeshSlots::default().0;
+        let offers = Arc::new(Mutex::new(HashMap::new()));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (asked, busy, peak) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let ids: Vec<_> = (1..=6).map(Uuid::from_u128).collect();
+        let mut tasks = Vec::new();
+        for (index, id) in ids.iter().copied().enumerate() {
+            let (waiting, taken_back) = MeshOffer::waiting(mesh_upload());
+            offers.lock().insert(id, waiting);
+            let (slots, offers, gate) = (slots.clone(), offers.clone(), gate.clone());
+            let (asked, busy, peak) = (asked.clone(), busy.clone(), peak.clone());
+            tasks.push(tokio::spawn(async move {
+                let ask = async {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    peak.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    gate.acquire().await.expect("an open gate").forget();
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    // the second one fails: it gives its turn back all the same
+                    if index == 1 {
+                        return Err(Error::Rejected);
+                    }
+                    Ok(crate::inventory::mesh_upload::Offer {
+                        uploader: String::new(),
+                        cost: index as i32,
+                        data: Llsd::Undef,
+                    })
+                };
+                price_mesh(&slots, &offers, id, taken_back, ask).await
+            }));
+            // in the queue's order
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            crate::test_http::eventually(Duration::from_secs(5), || asked.load(Ordering::SeqCst) == 2).await,
+            "two prices are asked"
+        );
+        assert!(offers.lock()[&ids[5]].started.is_none(), "it waits for its turn");
+        offers.lock().remove(&ids[4]);
+        gate.add_permits(ids.len());
+        let mut results = Vec::new();
+        for task in tasks {
+            results.push(task.await.expect("price"));
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), MESH_QUOTES_AT_ONCE);
+        assert_eq!(asked.load(Ordering::SeqCst), 5, "the one taken back is never sent");
+        assert!(matches!(results[1], Err(Error::Rejected)));
+        assert!(matches!(results[4], Err(Error::PriceChanged(None))));
+        for index in [0, 2, 3, 5] {
+            let quote = results[index].as_ref().expect("a price");
+            assert_eq!((quote.token, quote.cost), (ids[index], index as i32));
+        }
+        let mut held: Vec<_> = offers.lock().keys().copied().collect();
+        held.sort();
+        assert_eq!(held, [ids[0], ids[2], ids[3], ids[5]], "the offers go by their requests");
+    }
+
+    /// A request taken back while the server has it leaves its turn at once:
+    /// a server slow to answer does not hold the next prices.
+    #[tokio::test]
+    async fn a_mesh_price_taken_back_leaves_its_turn_at_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let slots = tokio::sync::Semaphore::new(1);
+        let offers = Mutex::new(HashMap::new());
+        let id = Uuid::from_u128(1);
+        let (waiting, taken_back) = MeshOffer::waiting(mesh_upload());
+        offers.lock().insert(id, waiting);
+        let asked = AtomicBool::new(false);
+        let ask = async {
+            asked.store(true, Ordering::SeqCst);
+            std::future::pending::<Result<crate::inventory::mesh_upload::Offer, Error>>().await
+        };
+        let take_back = async {
+            assert!(crate::test_http::eventually(Duration::from_secs(5), || asked.load(Ordering::SeqCst)).await);
+            assert_eq!(slots.available_permits(), 0);
+            offers.lock().remove(&id);
+        };
+        let both = async { tokio::join!(price_mesh(&slots, &offers, id, taken_back, ask), take_back) };
+        let (price, ()) = tokio::time::timeout(Duration::from_secs(10), both).await.expect("the request ends");
+        assert!(matches!(price, Err(Error::PriceChanged(None))));
+        assert_eq!(slots.available_permits(), 1);
+    }
+
     #[test]
     fn legacy_rights_update_preserves_identity_and_clamps_to_owned_permissions() {
         let item = InvItem {

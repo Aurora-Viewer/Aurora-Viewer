@@ -166,6 +166,147 @@ fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("visible {label}"))
 }
 
+/// While an upload runs, its bar is on the line of the count, right beside
+/// "Cancel remaining", and a long name stops before it.
+#[test]
+fn the_upload_bar_is_beside_its_cancel_button_on_the_line_of_the_text() {
+    for name in ["short", "a very long material name ".repeat(12).as_str()] {
+        let mut f = Fixture::new();
+        f.imports.entries[1].name = name.to_owned();
+        f.imports.entries[1].status = Status::Uploading;
+        let entry = &f.imports.entries[1];
+        let step = crate::imports::tests::step_of(entry);
+        f.imports.current = Some((Uuid::new_v4(), step));
+        f.imports.batch = 4;
+        let output = f.settle();
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("visible {label}"))
+        };
+        let count = text(&aurora_i18n::tr!("import-uploading-count", done = 4, all = 4));
+        let cancel = text(aurora_i18n::tr!("import-cancel-remaining"));
+        let track = f.theme.palette().raised;
+        let bar = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == track && r.rect.height() == 6.0 && r.rect.width() == 220.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("the bar is drawn");
+        assert!(
+            (bar.center().y - count.center().y).abs() <= 1.5,
+            "on the text's line: {bar:?} / {count:?}"
+        );
+        assert!(
+            (bar.center().y - cancel.center().y).abs() <= 1.5,
+            "on the button's line: {bar:?} / {cancel:?}"
+        );
+        let gap = cancel.left() - bar.right();
+        assert!((0.0..=32.0).contains(&gap), "beside the button: {gap}");
+        // (the queue's row has the name too: the one of the footer is on the bar's line)
+        let shown = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .find(|r| (r.center().y - bar.center().y).abs() <= 1.5)
+            .expect("the name is on the line");
+        assert!(
+            shown.left() > count.right() && shown.right() <= bar.left(),
+            "between them: {shown:?} / {bar:?}"
+        );
+    }
+}
+
+/// A row put back after an upload whose outcome is not known says so, even
+/// once the footer says something else.
+#[test]
+fn a_row_that_may_be_in_the_inventory_already_says_so() {
+    let mut f = Fixture::new();
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    f.imports.message = "No price".into();
+    assert!(!has_text(&f.settle(), doubt));
+    let id = f.imports.active.expect("a row is shown");
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.unsure = Some(doubt.into());
+    assert!(matches!(entry.status, Status::Ready));
+    assert_eq!(status(entry), doubt, "the queue's tooltip");
+    assert!(has_text(&f.settle(), doubt));
+    // the footer says it: once is enough
+    f.imports.message = doubt.into();
+    let output = f.settle();
+    let said = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == doubt);
+    assert_eq!(output.shapes.iter().filter(said).count(), 1);
+
+    // refused when sent again: the refusal shows, and the doubt with it
+    let refused = aurora_i18n::tr!("import-rejected");
+    f.imports.message = "No price".into();
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.status = Status::Error(refused.into());
+    assert_eq!(status(entry), format!("{refused}\n{doubt}"));
+    let output = f.settle();
+    assert!(has_text(&output, refused) && has_text(&output, doubt));
+    // the doubt is the error itself: not said once more than any error (the
+    // settings and the try band)
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.status = Status::Error(doubt.into());
+    assert_eq!(status(entry), doubt);
+    let with_doubt = f.settle().shapes.iter().filter(said).count();
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.unsure = None;
+    let error_alone = f.settle().shapes.iter().filter(said).count();
+    assert!(error_alone > 0);
+    assert_eq!(with_doubt, error_alone);
+}
+
+/// "Checked for you" never says that a file can go as it is while an earlier
+/// upload of it may have reached the inventory.
+#[test]
+fn the_checks_card_does_not_clear_a_row_that_may_be_in_the_inventory_already() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[1].id;
+    f.settle();
+    f.click_row(id);
+    let clear = [
+        aurora_i18n::tr!("import-checks-all-good"),
+        aurora_i18n::tr!("import-checks-nothing"),
+    ];
+    let unsure = [
+        aurora_i18n::tr!("import-checks-unsure"),
+        aurora_i18n::tr!("import-checks-nothing-unsure"),
+    ];
+    let output = f.settle();
+    assert!(clear.iter().all(|said| has_text(&output, said)));
+    assert!(!unsure.iter().any(|said| has_text(&output, said)));
+
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    let refused = aurora_i18n::tr!("import-rejected");
+    f.imports.entries[1].unsure = Some(doubt.into());
+    // put back, failed with the doubt itself, or refused since
+    for status in [Status::Ready, Status::Error(doubt.into()), Status::Error(refused.into())] {
+        f.imports.entries[1].status = status;
+        let output = f.settle();
+        assert!(!clear.iter().any(|said| has_text(&output, said)));
+        assert!(unsure.iter().all(|said| has_text(&output, said)));
+    }
+
+    // a tip left as it is takes the sentence's place: the title still says it
+    f.imports.entries[1].status = Status::Ready;
+    f.imports.entries[1].checks.skipped.push(crate::imports::checks::Kind::LargeTexture);
+    let output = f.settle();
+    assert!(!clear.iter().any(|said| has_text(&output, said)));
+    assert!(has_text(&output, unsure[0]) && !has_text(&output, unsure[1]));
+}
+
 #[test]
 fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();
