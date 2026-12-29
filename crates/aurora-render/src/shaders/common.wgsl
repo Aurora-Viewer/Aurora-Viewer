@@ -1482,6 +1482,18 @@ fn world_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return remove_curvature(w.xyz / w.w, frame.curvature);
 }
 
+// From the eye to the point drawn at pixel `frag` with depth `depth`, by the
+// view's rotation alone: a skybox's height rounds a region position to a
+// quarter of a millimetre. The shading of a polished face and the traced
+// reflections that take its reflection out again (ssr.wgsl `fs_ssr_rt`) both
+// read their place here, so that what is taken out is what was given.
+fn view_ray_to(frag: vec2<f32>, depth: f32) -> vec3<f32> {
+    let uv = screen_uv(frag);
+    let seen = frame.inv_view_proj_rot * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let bent = seen.xyz / seen.w;
+    return bent + vec3<f32>(0.0, 0.0, curvature_drop(frame.camera_pos.xy + bent.xy, frame.curvature));
+}
+
 fn scene_depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<i32>(textureDimensions(depth_tex));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
@@ -2252,6 +2264,9 @@ const GRAIN_OWN_OFF: u32 = 0x10000u;
 // which works it out again from the G-buffer's roughness (object.wgsl
 // `env_roughness`)
 const TRACED_REFLECTIONS: u32 = 0x4000u;
+// with it: the G-buffer holds 16-bit floats, on a device without 16
+// normalized bits (renderer.rs `gbuf_format`; object.wgsl `held_normal`)
+const GBUF_FLOAT: u32 = 0x40000u;
 // the traced bounce and the light the probes hold of it: the larger of the
 // two, not their sum (`ambient_with_bounce`, RtTuning::larger_bounce)
 const TRACED_LARGER: u32 = 0x20000u;

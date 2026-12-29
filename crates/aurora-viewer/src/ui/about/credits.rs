@@ -101,6 +101,7 @@ pub const AUTHORS: &[&str] = &[
     "Discrete Dreamscape",
     "Drake Arconis",
     "Fernando Navarro",
+    "Gaia Clary",
     "Greatfox Snowpaw",
     "HadetTheUndying",
     "Hecklezz",
@@ -170,6 +171,7 @@ pub const AUTHORS: &[&str] = &[
     "WolfGang Senizen",
     "Wolfspirit Magic",
     "Xenhat Liamano",
+    "Zanibar",
     "Zi Ree",
     "Zwagoth Klaar",
 ];
@@ -195,7 +197,7 @@ const SECONDLIFE_CONTRIBUTIONS: &str = include_str!("../../../assets/credits/sec
 /// The every-contributor page of the repository.
 const GITHUB_CONTRIBUTORS: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/graphs/contributors";
 /// The website's Attributions page: who wrote what, and under which licence.
-const ATTRIBUTIONS: &str = "https://aurora-viewer.org/attributions/";
+const ATTRIBUTIONS: &str = "https://auroraviewer.com/attributions/";
 
 /// The names of a `doc/contributions.txt`, as `extract_names` reads them: its
 /// header runs to the first blank line; after it, a line that starts with a

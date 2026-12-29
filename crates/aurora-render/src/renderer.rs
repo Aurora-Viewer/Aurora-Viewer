@@ -1932,6 +1932,8 @@ struct Pipelines {
     glow_water: wgpu::RenderPipeline,
     glow_max: wgpu::RenderPipeline,
     glow_suppress: wgpu::RenderPipeline,
+    /// The lens's lights in their mask (`DrawLists::lens_lights`).
+    lens_light: wgpu::RenderPipeline,
     /// Debug "Show transparency": red and blue translucent faces.
     debug_red: wgpu::RenderPipeline,
     land_overlay: wgpu::RenderPipeline,
@@ -2105,10 +2107,8 @@ struct GpuTimer {
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
     period_ns: f32,
-    last_ms: Option<f32>,
-    /// The world pixels of the frame `last_ms` measures (a photo frame's are
-    /// the photo's): the cost of a pixel, which plans the photo's tiles.
-    last_pixels: u64,
+    /// The frames' times read back (gpu_times.rs).
+    readings: crate::gpu_times::Readings,
     /// The photo or capture frame last measured, and its `slot_sent`.
     last_snapshot: Option<(u64, crate::SnapshotTime)>,
     /// The order of each readback slot's frame among those timed (the slots
@@ -2120,17 +2120,17 @@ struct GpuTimer {
     slot_snapshot: [std::cell::Cell<Option<(u32, (u32, u32))>>; 3],
     /// The world pixels of each readback slot's frame.
     slot_pixels: [std::cell::Cell<u64>; 3],
-    /// What a photo of `last_pixels` is planned by: `last_ms` and the
-    /// rounds its traced passes run that the view's frame does not
-    /// (rt_shadows.rs `STILL_ROUNDS`).
-    last_photo_ms: Option<f32>,
-    /// Those rounds, for each readback slot's frame (0: a frame that
-    /// traces nothing over frames, or a photo's own).
+    /// The rounds a photo's traced passes run that the view's frame does not
+    /// (rt_shadows.rs `STILL_ROUNDS`), for each readback slot's frame (0: a
+    /// frame that traces nothing over frames, or a photo's own).
     slot_rounds: [std::cell::Cell<u32>; 3],
     /// Whether each readback slot's frame traced (`rt_now`): its readback
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
+    /// Whether each readback slot's frame drew the volumetric clouds, then
+    /// the far terrain: their marks are written every frame.
+    slot_sky: [std::cell::Cell<(bool, bool)>; 3],
     /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
     /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
@@ -2142,37 +2142,6 @@ struct GpuTimer {
     pass_marks: bool,
     /// The marks each slot's frame wrote (bit per timestamp).
     slot_written: [std::cell::Cell<u64>; 3],
-    /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
-    last_elements: Option<[f32; GpuElement::ALL.len()]>,
-    /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
-    /// [`GPU_SHADOW_PARTS`] order.
-    last_shadow_parts: Option<[f32; 5]>,
-    /// Last times of the depth prepasses (ms), in [`GPU_DEPTH`] order.
-    last_depth: Option<[f32; 2]>,
-    /// Last time of the ambient occlusion (ms).
-    last_ssao: Option<f32>,
-    /// Last time of the contact shadows (ms).
-    last_contact: Option<f32>,
-    /// Last time of the ray-traced passes (ms): their depth layer, the
-    /// levels' builds, the traced shadows and lights and the indirect light;
-    /// None for a frame that traced nothing. The traced reflections come
-    /// later, in `MARK_COPY_END`'s range.
-    last_traced: Option<f32>,
-    /// Last time of the volumetric clouds' compute (ms).
-    last_clouds: Option<f32>,
-    /// Last time of the far terrain's draws (ms).
-    last_far: Option<f32>,
-    /// Last time of the soft sun shadows (ms).
-    last_soft: Option<f32>,
-    /// Last time of the bloom levels (ms).
-    last_bloom: Option<f32>,
-    /// The automatic exposure's dispatch, then the local exposure's (ms).
-    last_exposure: Option<[f32; 2]>,
-    /// Last times of the rest of the effects (ms), in [`GPU_EFFECT_PARTS`]
-    /// order.
-    last_effects: Option<[f32; 4]>,
-    /// Last times of the weather (ms), in [`GPU_WEATHER_PARTS`] order.
-    last_weather: Option<[f32; 7]>,
     /// AURORA_MSAA_PREPASS=alt: the variant each readback slot's frame was
     /// drawn with, and the frames measured since the variant last changed.
     slot_prepass: [std::cell::Cell<bool>; 3],
@@ -2180,8 +2149,6 @@ struct GpuTimer {
     /// logged every 120 (with `AURORA_PROFILE=1`).
     st_sum: [f32; 4],
     st_n: u32,
-    /// The last frame's stochastic pass times (`AURORA_PROFILE_FRAMES`).
-    last_st: Option<[f32; 4]>,
     /// Whether each readback slot's frame drew the stochastic transparency:
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
@@ -2189,8 +2156,6 @@ struct GpuTimer {
     /// Whether each readback slot's frame drew its probe captures one pass
     /// a frame (`ProbeFrame::split`), and the probe face it captured.
     slot_probe: [std::cell::Cell<(bool, Option<ProbeFaceTag>)>; 3],
-    /// The last measured frame's probe face and its times.
-    last_probe: Option<ProbeFaceTimes>,
     /// The probe captures' times, logged by variant of
     /// `AURORA_PROBE_SPLIT`.
     probe_faces: crate::probes::FaceProfile,
@@ -2205,8 +2170,6 @@ struct GpuTimer {
     fg_resolve: wgpu::Buffer,
     /// Whether each readback slot's frame wrote them
     slot_fg: [std::cell::Cell<bool>; 3],
-    /// Last time of frame generation's work (ms; None in a frame without it)
-    last_fg: Option<f32>,
     /// AURORA_PROFILE: two timestamps around each frame's whole submit,
     /// for the GPU time outside its passes (gpu_outside.rs); with the
     /// marks, off Metal (its timestamps are read per slot, later).
@@ -2635,167 +2598,167 @@ impl GpuTimer {
             readback,
             next: 0,
             period_ns: queue.get_timestamp_period(),
-            last_ms: None,
-            last_pixels: 0,
+            readings: Default::default(),
             last_snapshot: None,
             slot_sent: [0; 3],
             sent: 0,
             slot_snapshot: Default::default(),
             slot_pixels: Default::default(),
-            last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
+            slot_sky: Default::default(),
             marks,
             pass_marks,
             slot_written: Default::default(),
             slot_sets,
             awaiting: Vec::new(),
             resolved: Vec::new(),
-            last_elements: None,
-            last_shadow_parts: None,
-            last_depth: None,
-            last_ssao: None,
-            last_contact: None,
-            last_traced: None,
-            last_clouds: None,
-            last_far: None,
-            last_soft: None,
-            last_bloom: None,
-            last_exposure: None,
             st_sum: [0.0; 4],
             st_n: 0,
-            last_st: None,
             slot_st: Default::default(),
             slot_probe: Default::default(),
-            last_probe: None,
             probe_faces: Default::default(),
-            last_effects: None,
-            last_weather: None,
             slot_prepass: Default::default(),
             compare: PrepassCompare::default(),
             fg_query,
             fg_resolve,
             slot_fg: Default::default(),
-            last_fg: None,
             span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
     /// Collect finished readbacks.
     fn harvest(&mut self) {
-        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
-            if *pending && ready.load(Ordering::Acquire) {
-                if let Ok(view) = buf.get_mapped_range(..) {
-                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
-                    if self.marks && !self.pass_marks {
-                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
-                    }
+        // in the order the frames were sent, whatever their slots
+        let mut slots = [0, 1, 2];
+        slots.sort_unstable_by_key(|&slot| self.slot_sent[slot]);
+        for slot in slots {
+            let (buf, ready, pending) = &mut self.readback[slot];
+            if !*pending || !ready.load(Ordering::Acquire) {
+                continue;
+            }
+            let mut times = None;
+            if let Ok(view) = buf.get_mapped_range(..) {
+                let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                if self.marks && !self.pass_marks {
+                    fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                }
+                if ts[1] > ts[0] {
                     if let Some(span) = &mut self.span
                         && let Some(frame) = span.slot_frame[slot].get()
-                        && ts[1] > ts[0]
                     {
                         let at = SPAN_AT as usize;
                         span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
                     }
-
-                    let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
-                    self.last_fg = self.slot_fg[slot].get().then(|| {
-                        let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
-                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
-                    });
-                    if ts[1] > ts[0] {
-                        let all = ms(0, 1);
-                        self.last_ms = Some(all);
-                        self.last_pixels = self.slot_pixels[slot].get();
-                        if let Some((id, size)) = self.slot_snapshot[slot].get() {
-                            let time = crate::SnapshotTime { id, size, ms: all };
-                            self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
-                        }
-                        // the traced passes are in the contact shadows'
-                        // range, with the levels' builds, which a photo
-                        // does once: counted with them, the estimate errs
-                        // slow; the whole frame without the marks
-                        let round = if self.marks { ms(MARK_SSAO_END, MARK_CONTACT_END) } else { all };
-                        self.last_photo_ms = Some(crate::rt_shadows::still_gpu_ms(all, round, self.slot_rounds[slot].get()));
-                        if self.marks {
-                            let mut e = [0.0; GpuElement::ALL.len()];
-                            for (t, ranges) in e.iter_mut().zip(GPU_ELEMENTS) {
-                                *t = ranges.iter().map(|&(a, b)| ms(a, b)).sum();
-                            }
-                            self.last_elements = Some(e);
-                            let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
-                            self.last_shadow_parts = Some(GPU_SHADOW_PARTS.map(sum));
-                            let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
-                            self.last_depth = Some(d);
-                            self.last_ssao = Some(ms(MARK_DEPTH_END, MARK_SSAO_END));
-                            self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
-                            self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
-                            self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
-                            self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
-                            self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
-                            self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
-                            self.last_exposure = Some([
-                                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
-                                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
-                            ]);
-                            self.last_st = None;
-                            if self.slot_st[slot].get() {
-                                let parts = [
-                                    ms(MARK_ST_BEGIN, MARK_ST_ALPHA_END),
-                                    ms(MARK_ST_ALPHA_END, MARK_ST_DEPTH_END),
-                                    ms(MARK_ST_DEPTH_END, MARK_ST_ACCUM_END),
-                                    ms(MARK_ST_ACCUM_END, MARK_ST_COMPOSITE_END),
-                                ];
-                                self.last_st = Some(parts);
-                                for (sum, p) in self.st_sum.iter_mut().zip(parts) {
-                                    *sum += p;
-                                }
-                                self.st_n += 1;
-                                if self.st_n >= 120 {
-                                    let n = self.st_n as f32;
-                                    let p = self.st_sum.map(|v| v / n);
-                                    log::info!(
-                                        "oit stochastic gpu ms: alpha={:.3} depth={:.3} accum={:.3} resolve_composite={:.3} total={:.3}",
-                                        p[0],
-                                        p[1],
-                                        p[2],
-                                        p[3],
-                                        p.iter().sum::<f32>()
-                                    );
-                                    self.st_sum = [0.0; 4];
-                                    self.st_n = 0;
-                                }
-                            }
-                            self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
-                            let (split, tag) = self.slot_probe[slot].get();
-                            self.last_probe = tag.map(|tag| ProbeFaceTimes {
-                                tag,
-                                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
-                            });
-                            // (the timer runs without AURORA_PROFILE too, for the
-                            // performance window)
-                            if profile() {
-                                self.probe_faces.add_frame(split, self.last_probe);
-                            }
-                            self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
-                            if msaa_prepass() == MsaaPrepass::Alternate {
-                                let mut times = [0.0; COMPARE_KEYS.len()];
-                                times[0] = ms(0, 1);
-                                times[1..1 + e.len()].copy_from_slice(&e);
-                                times[1 + e.len()..].copy_from_slice(&d);
-                                self.compare.add(self.slot_prepass[slot].get(), times);
-                            }
-                        }
-                    }
+                    times = Some((ts, crate::readback::u64_array::<2>(&view[at..at + 16])));
                 }
-                buf.unmap();
-                *pending = false;
-                ready.store(false, Ordering::Release);
+            }
+            buf.unmap();
+            *pending = false;
+            ready.store(false, Ordering::Release);
+            match times {
+                Some((ts, fg)) => self.measured(slot, &ts, &fg),
+                None => self.readings.miss(),
             }
         }
         if let Some(span) = &mut self.span {
             span.finish_harvest(self.period_ns, profile_frames());
+        }
+    }
+
+    /// The timestamps of `slot`'s frame, then those of its frame generation.
+    fn measured(&mut self, slot: usize, ts: &[u64; GPU_TIMESTAMPS as usize], fg: &[u64; 2]) {
+        let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(ts, a, b, self.period_ns);
+        let all = ms(0, 1);
+        if let Some((id, size)) = self.slot_snapshot[slot].get() {
+            let time = crate::SnapshotTime { id, size, ms: all };
+            self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
+        }
+        // the traced passes are in the contact shadows' range, with the
+        // levels' builds, which a photo does once: counted with them, the
+        // estimate errs slow; the whole frame without the marks
+        let round = if self.marks { ms(MARK_SSAO_END, MARK_CONTACT_END) } else { all };
+        let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
+        let (split, tag) = self.slot_probe[slot].get();
+        let (clouds, far) = self.slot_sky[slot].get();
+        let passes = self.marks.then(|| crate::gpu_times::PassTimes {
+            elements: GPU_ELEMENTS.map(sum),
+            shadow: GPU_SHADOW_PARTS.map(sum),
+            depth: GPU_DEPTH.map(|(a, b)| ms(a, b)),
+            ssao: ms(MARK_DEPTH_END, MARK_SSAO_END),
+            contact: ms(MARK_SSAO_END, MARK_TRACE_BEGIN),
+            traced: self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END)),
+            clouds: clouds.then(|| ms(MARK_AURORA_END, MARK_CLOUDS_END)),
+            far: far.then(|| ms(MARK_FAR_BEGIN, MARK_SCENE_A_END)),
+            soft: ms(MARK_CONTACT_END, MARK_SOFT_END),
+            bloom: ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END),
+            exposure: [
+                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
+                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
+            ],
+            effects: GPU_EFFECT_PARTS.map(sum),
+            weather: GPU_WEATHER_PARTS.map(sum),
+            probe: tag.map(|tag| ProbeFaceTimes {
+                tag,
+                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
+            }),
+            stochastic: self.slot_st[slot].get().then(|| {
+                [
+                    ms(MARK_ST_BEGIN, MARK_ST_ALPHA_END),
+                    ms(MARK_ST_ALPHA_END, MARK_ST_DEPTH_END),
+                    ms(MARK_ST_DEPTH_END, MARK_ST_ACCUM_END),
+                    ms(MARK_ST_ACCUM_END, MARK_ST_COMPOSITE_END),
+                ]
+            }),
+        });
+        let times = crate::gpu_times::GpuTimes {
+            ms: all,
+            pixels: self.slot_pixels[slot].get(),
+            photo_ms: crate::rt_shadows::still_gpu_ms(all, round, self.slot_rounds[slot].get()),
+            passes,
+            fg: self.slot_fg[slot]
+                .get()
+                .then(|| crate::readback::elapsed_gpu_ms(fg, 0, 1, self.period_ns)),
+        };
+        self.readings.read(self.slot_sent[slot], times);
+        if profile_frames() {
+            log::info!("gpu profile: {}", frame_times_text(all, passes.as_ref()));
+        }
+        let Some(p) = passes else {
+            return;
+        };
+        if let Some(parts) = p.stochastic {
+            for (sum, p) in self.st_sum.iter_mut().zip(parts) {
+                *sum += p;
+            }
+            self.st_n += 1;
+            if self.st_n >= 120 {
+                let n = self.st_n as f32;
+                let p = self.st_sum.map(|v| v / n);
+                log::info!(
+                    "oit stochastic gpu ms: alpha={:.3} depth={:.3} accum={:.3} resolve_composite={:.3} total={:.3}",
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p.iter().sum::<f32>()
+                );
+                self.st_sum = [0.0; 4];
+                self.st_n = 0;
+            }
+        }
+        // (the timer runs without AURORA_PROFILE too, for the performance
+        // window)
+        if profile() {
+            self.probe_faces.add_frame(split, p.probe);
+        }
+        if msaa_prepass() == MsaaPrepass::Alternate {
+            let mut compared = [0.0; COMPARE_KEYS.len()];
+            compared[0] = all;
+            compared[1..1 + p.elements.len()].copy_from_slice(&p.elements);
+            compared[1 + p.elements.len()..].copy_from_slice(&p.depth);
+            self.compare.add(self.slot_prepass[slot].get(), compared);
         }
     }
 
@@ -2813,8 +2776,81 @@ impl GpuTimer {
                 return Some(idx);
             }
         }
+        self.readings.miss();
         None
     }
+
+    /// The frame timed in `slot` is submitted: its times are asked for. A
+    /// `rejected` one wrote none, and its slot still holds an older frame's.
+    fn submitted(&mut self, queue: &wgpu::Queue, slot: Option<usize>, rejected: bool) {
+        let mut to_map = std::mem::take(&mut self.resolved);
+        if rejected {
+            // Metal: the copies of the frames before went with it, and the
+            // next frame makes them again from their query sets
+            let again = to_map.drain(..).map(|slot| (slot, Arc::new(AtomicBool::new(true))));
+            self.awaiting.extend(again);
+            if slot.is_some() {
+                self.readings.miss();
+            }
+        } else if let Some(slot) = slot {
+            self.readback[slot].2 = true;
+            if self.slot_sets.is_empty() {
+                // its copy is in this submission
+                to_map.push(slot);
+            } else {
+                // Metal: the slot waits for the GPU to finish the frame
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                self.awaiting.push((slot, done));
+            }
+        }
+        for slot in to_map {
+            let ready = self.readback[slot].1.clone();
+            self.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                if r.is_ok() {
+                    ready.store(true, Ordering::Release);
+                }
+            });
+        }
+    }
+}
+
+/// One frame's `gpu profile` line (AURORA_PROFILE_FRAMES).
+fn frame_times_text(all: f32, passes: Option<&crate::gpu_times::PassTimes>) -> String {
+    let mut out = format!("gpu={all:.3} ");
+    let Some(p) = passes else {
+        return out;
+    };
+    for (el, ms) in GpuElement::ALL.iter().zip(p.elements) {
+        out.push_str(&format!("{}={ms:.3} ", el.key()));
+    }
+    // the stochastic transparency's passes (oit_stochastic.rs)
+    if let Some(st) = p.stochastic {
+        out.push_str(&format!(
+            "st={:.3} st_alpha={:.3} st_depth={:.3} st_accum={:.3} st_resolve={:.3}",
+            st.iter().sum::<f32>(),
+            st[0],
+            st[1],
+            st[2],
+            st[3]
+        ));
+    }
+    // the probe face the frame captured: its slot and face, and what was
+    // drawn of it (`CapturePass`)
+    if let Some(p) = &p.probe {
+        out.push_str(&format!(
+            " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
+            p.tag.slot,
+            p.tag.face,
+            p.tag.pass.name(),
+            p.ms[0],
+            p.ms[1],
+            p.ms[2],
+            p.ms[3]
+        ));
+    }
+    out
 }
 
 /// The photo frame to tell of, `read` coming after `last`, each with the order
@@ -3560,6 +3596,7 @@ pub(crate) struct Backend {
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
+    rt_retired: crate::rt_retirement::Retired<wgpu::Blas>,
     /// The ray tracer, or what an effect turned on needs, being made.
     rt_build: Option<RtBuild>,
     /// The worker making it stopped (a panic) or could not start: nothing is
@@ -3748,6 +3785,7 @@ pub(crate) struct Backend {
     depth_pick: crate::pick::DepthPick,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
+    pick_bounds: Option<pick_bounds::Cache>,
     /// The poser's part under the cursor (part_pick.rs), and this frame's
     /// pixel to read; whether the part overlay draws this frame (a part is
     /// lit: the subject's faces are also listed for the pick alone).
@@ -4068,6 +4106,8 @@ impl Drop for Backend {
             self.present_gate.leak();
             return;
         }
+        self.stop_tracing();
+        self.rt_retired.finish(&self.queue);
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
         self.pipeline_build = None;
@@ -4457,6 +4497,8 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 
 #[path = "depth_commands.rs"]
 mod depth_commands;
+#[path = "pick_bounds.rs"]
+mod pick_bounds;
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
@@ -6355,18 +6397,20 @@ fn dof_targets(
     device: &wgpu::Device,
     post: &crate::dof::PostInputs,
     size: (u32, u32),
+    scene: (u32, u32),
+    (lens, cutout): (&crate::DepthOfField, bool),
     lost: bool,
 ) -> bool {
     let d = dof.get_or_insert_with(|| crate::dof::Dof::new(device, HDR_FORMAT));
-    if d.has_targets(size) {
+    if d.has_targets(size, scene, lens, cutout) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, HDR_FORMAT, post));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, scene, lens, cutout, HDR_FORMAT, post));
     if first_use(oom, "depth of field", false, refused && !lost) {
-        d.release();
+        d.refused();
         return false;
     }
     true
@@ -7249,6 +7293,7 @@ struct Ranges {
     blend_under: (u64, u32),
     glow: (u64, u32),
     glow_alpha: (u64, u32),
+    lens_lights: (u64, u32),
     debug_red: (u64, u32),
     land_overlay: (u64, u32),
     debug_blue: (u64, u32),
@@ -8356,6 +8401,7 @@ impl Backend {
         });
         let depth_pick = crate::pick::DepthPick::new(&device);
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
+        let pick_bounds = gpu_cull.then(|| pick_bounds::Cache::new(&device));
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
@@ -8479,6 +8525,7 @@ impl Backend {
             far_terrain: None,
             far_survey: None,
             rt,
+            rt_retired: Default::default(),
             rt_build: None,
             rt_failed: false,
             rt_now: false,
@@ -8569,6 +8616,7 @@ impl Backend {
             gpu_cull,
             depth_pick,
             drawn_pick,
+            pick_bounds,
             part_pick,
             part_pick_px: None,
             part_lit: false,
@@ -10027,6 +10075,29 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             ..base("parcel overlays", "vs_land_overlay", "fs_land_overlay")
         });
+        // what is a light, for the discs of the lens: into their own mask, over
+        // the scene's single-sample depth. Pulled a little toward the camera:
+        // that depth is the prepass's, and the mask is no colour to show
+        let most = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
+        };
+        let lens_light = pipe(PipeDesc {
+            cull: None,
+            blend: Some(wgpu::BlendState { color: most, alpha: most }),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            depth_bias: wgpu::DepthBiasState {
+                constant: 16,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+            samples: 1,
+            format: Some(crate::bokeh::LIGHTS_FORMAT),
+            ..base("lens lights", "vs_main", "fs_lens_light")
+        });
         let debug_red = debug(
             "debug red",
             &[("debug_r", 1.0), ("debug_g", 0.0), ("debug_b", 0.0), ("debug_a", 0.35)],
@@ -10841,7 +10912,7 @@ impl Backend {
         );
         let mut done = batch.compile(device, schedule)?;
         let pipelines = Pipelines {
-            fold: fold.finish(pipeline_fold::foldable(&src), read),
+            fold: fold.finish(pipeline_fold::foldable(&src), read, paths),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),
@@ -10908,6 +10979,7 @@ impl Backend {
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
             glow_suppress: glow_suppress.resolve(&mut done),
+            lens_light: lens_light.resolve(&mut done),
             debug_red: debug_red.resolve(&mut done),
             land_overlay: land_overlay.resolve(&mut done),
             debug_blue: debug_blue.resolve(&mut done),
@@ -13499,8 +13571,20 @@ impl Backend {
         matches!(self.settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(self.settings.dlss)
     }
 
+    /// Even when the surface and device live on, the old tracer will
+    /// receive no more frames to collect its bottom levels (#7388).
+    fn stop_tracing(&mut self) {
+        if let Some(mut rt) = self.rt.take() {
+            let levels = rt.stop();
+            if profile() {
+                log::info!("ray tracer {} stopped, {} bottom levels left for the GPU", rt.made, levels.len());
+            }
+            self.rt_retired.submit(&self.queue, levels);
+        }
+    }
+
     /// The ray tracer follows the settings: made when they turn ray
-    /// tracing on, dropped with the levels it built when they turn it off
+    /// tracing on, retired when they turn it off
     /// (its targets go with the others, `make_targets`). It is made on a
     /// worker thread ([`RtBuild`]), as is what an effect turned on later
     /// needs: called again at each frame until the worker is done. A worker
@@ -13513,7 +13597,8 @@ impl Backend {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
             self.rt_failed = false;
-            if self.rt.take().is_some() {
+            if self.rt.is_some() {
+                self.stop_tracing();
                 log::info!("ray tracing off");
             }
             return;
@@ -15048,6 +15133,11 @@ impl Backend {
         let films = self.film_reads.answers();
         self.film_reads.let_go();
         stats.unshown = self.present_gate.holds();
+        // (here, for the frames that are not drawn too)
+        if let Some(t) = &mut self.timer {
+            stats.gpu_new = t.readings.take();
+            stats.gpu_outside = t.span.as_mut().and_then(|s| s.take());
+        }
         FrameResult {
             index,
             stats,
@@ -15716,6 +15806,7 @@ impl Backend {
     }
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
+        self.rt_retired.collect();
         // the 360° snapshot's panorama, before the frame: projected from the
         // cube the faces filled, its readback begun and answered by a later
         // frame (equirect.rs). The cube is let go once the GPU has the job.
@@ -16108,6 +16199,10 @@ impl Backend {
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
                 fresh.present_gate = std::mem::take(&mut self.present_gate);
+                // Same device, same queue. Its new renderer continues
+                // releasing the old one's levels within the frame budget.
+                self.stop_tracing();
+                fresh.rt_retired = std::mem::take(&mut self.rt_retired);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -17288,7 +17383,14 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows
+            && self.shader_paths.traced()
+            && self.targets.rt.is_some()
+            && self
+                .rt
+                .as_mut()
+                .zip(rt_faces.as_ref())
+                .is_some_and(|(rt, faces)| rt.prepare_scene(&self.device, faces, &self.queue, &mut self.rt_retired));
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -17768,6 +17870,10 @@ impl Backend {
             && self.rt.as_ref().is_some_and(|rt| rt.reflects())
         {
             main.light_sets.mode[3] |= 0x4000;
+            // (common.wgsl GBUF_FLOAT)
+            if self.targets.gbuf.as_ref().is_some_and(|g| g.texture().format() == HDR_FORMAT) {
+                main.light_sets.mode[3] |= 0x40000;
+            }
         }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
@@ -17934,6 +18040,8 @@ impl Backend {
             pipeline_fold::Blend::Stochastic(p.pass_samples)
         } else if exact_mode && self.targets.depth_msaa.is_none() {
             pipeline_fold::Blend::Exact
+        } else if plain_view && method == crate::oit_stochastic::Method::Off && lists.split_materials() {
+            pipeline_fold::Blend::Split
         } else {
             pipeline_fold::Blend::Sorted
         };
@@ -17996,6 +18104,7 @@ impl Backend {
         } else {
             None
         };
+        let mut pick_projection = None;
         if let Some((x, y, mode)) = drawn_px {
             let narrow = crate::drawn_pick::narrow(x, y, self.config.width, self.config.height);
             let mut u = main;
@@ -18005,7 +18114,10 @@ impl Backend {
             // (what fades is still there to be clicked on)
             u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
-            u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
+            let clip = narrow * Mat4::from_cols_array_2d(&main.eye_view_proj);
+            u.eye_view_proj = clip.to_cols_array_2d();
+            // A press, photo or editing tool always gets the original lists.
+            pick_projection = (mode == crate::DrawnMode::Hover).then_some(clip);
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
         }
         if let Some(view) = lists.hud_view {
@@ -18767,6 +18879,7 @@ impl Backend {
         let hud_outline_root = push(cpu, &lists.hud_select_outline_root);
         let hud_outline_child = push(cpu, &lists.hud_select_outline_child);
         let hud_select_pattern_range = push(cpu, &lists.hud_select_pattern);
+        rg.lens_lights = push(cpu, &lists.lens_lights);
         rg.debug_red = push(cpu, &lists.debug_red);
         rg.land_overlay = push(cpu, &lists.land_overlay);
         rg.debug_blue = push(cpu, &lists.debug_blue);
@@ -19178,9 +19291,26 @@ impl Backend {
             }
         };
 
-        // ---- faces drawn under a clicked pixel: opaque and masked, then
-        // blended ones in front of them (only in the frame of a click)
+        // ---- faces drawn under a requested pixel: opaque and masked, then
+        // blended ones in front of them. Only hover uses the filtered copy.
+        let pick_commands = pick_projection.filter(|_| gpu_on).and_then(|projection| {
+            self.pick_bounds.as_mut()?.prepare(
+                &self.device,
+                &self.queue,
+                pick_bounds::View {
+                    cull: cull.casters(&scene.faces, &scene.objects),
+                    commands: &self.indirect,
+                    alpha: [rg.blend, rg.blend_under],
+                    projection,
+                    eye: main.eye,
+                    curve: main.curvature,
+                },
+            )
+        });
         let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+            if let Some(filtered) = &pick_commands {
+                filtered.encode(encoder);
+            }
             let mode = mode.alpha_mode();
             let blend_pick = match mode {
                 crate::DrawnMode::Visible => &self.pipelines.pick_visible,
@@ -19259,9 +19389,28 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.refl[6]);
                 for (pipe, range, bin) in draws.iter() {
-                    draw(&mut pass, pipe, *range);
-                    if let Some(b) = bin {
-                        draw_bin(&mut pass, Some(pipe), *b, *b);
+                    if let Some(filtered) = &pick_commands {
+                        if let Some(part) = filtered.blend(*range) {
+                            draw_from(&mut pass, pipe, &filtered.buffer, part);
+                        } else {
+                            draw(&mut pass, pipe, *range);
+                        }
+                        if let Some(b) = bin {
+                            calls.set(calls.get() + 1);
+                            pass.set_pipeline(pipe);
+                            pass.multi_draw_indexed_indirect_count(
+                                &filtered.buffer,
+                                filtered.bin(*b),
+                                cull.counts(),
+                                GpuCull::count_offset(*b),
+                                filtered.cap,
+                            );
+                        }
+                    } else {
+                        draw(&mut pass, pipe, *range);
+                        if let Some(b) = bin {
+                            draw_bin(&mut pass, Some(pipe), *b, *b);
+                        }
                     }
                 }
                 // Last in the opaque layer so the card's depth also hides
@@ -21951,6 +22100,12 @@ impl Backend {
         let rt_reflect = rt_reflect
             && match (&mut self.rt, &self.targets.rt, &self.targets.gbuf) {
                 (Some(rt), Some(t), Some(gbuf)) if rt.reflects() => {
+                    // (the occlusion the view's shading read this frame)
+                    let shown_ao = if self.targets.gtao_shown {
+                        self.targets.gtao.as_ref().map(|g| &g.result)
+                    } else {
+                        self.targets.ao.as_ref().map(|a| &a.1)
+                    };
                     let light = crate::rt_shadows::TraceLight {
                         light_sets: traced_light_sets,
                         clip_from_world: rt_clip_from_world,
@@ -21987,6 +22142,7 @@ impl Backend {
                         ),
                         &self.dummies.black,
                         &self.targets.scene_copy,
+                        shown_ao,
                         &scene,
                         &self.probes,
                         rt_still,
@@ -22177,12 +22333,18 @@ impl Backend {
         // the first blended face the last part still draws over the others
         let rest_from = if exact.is_some() { bn } else { n_depth };
         let folded_blend = folded.map(|s| &s.blend);
-        let (colour, solid, fringe) = match folded_blend {
-            Some(pipeline_fold::Blended::Sorted { colour, solid, fringe }) => (colour, solid, fringe),
+        let (colour, solid, fringe, color_only) = match folded_blend {
+            Some(pipeline_fold::Blended::Sorted {
+                colour,
+                solid,
+                fringe,
+                color_only,
+            }) => (colour, solid, fringe, color_only.as_deref()),
             _ => (
                 &self.pipelines.blend_depth_color,
                 &self.pipelines.blend_depth_solid,
                 &self.pipelines.blend_depth_fringe,
+                None,
             ),
         };
         // The early static pass and the rigged colour pass have the same
@@ -22208,6 +22370,36 @@ impl Backend {
                     draw(pass, &self.pipelines.glow_water, (b0 + last as u64 * stride, 1));
                 }
             });
+        };
+        let split_object = |pass: &mut wgpu::RenderPass, from: u32, end: u32| {
+            let Some([plain_solid, plain_fringe]) = color_only else {
+                blended(pass, solid, from, end, Coverage::Half);
+                draw_covered(pass, fringe, (b0 + u64::from(from) * stride, end - from), from, fringe_test);
+                return;
+            };
+            // Choose the shader only after glow, culling and coverage have
+            // fixed each indirect call. Keep every solid draw before the
+            // first fringe, even when a material changes within an object.
+            let issue = |pass: &mut wgpu::RenderPass, full: &SidedPipelines, plain: &SidedPipelines, range, test| {
+                for (run, side) in blend_runs(&lists.blend_double_sided, range) {
+                    for part in covered_runs(run, coverage, test, &lists.blend) {
+                        let pipes = if lists.color_only_run(part.clone()) { plain } else { full };
+                        draw(
+                            pass,
+                            &pipes[usize::from(side)],
+                            (b0 + u64::from(part.start) * stride, part.end - part.start),
+                        );
+                    }
+                }
+            };
+            blend_calls(from, end, turned, glows, |first, count, glow| {
+                issue(pass, solid, plain_solid, first..first + count, Coverage::Half);
+                if glow {
+                    let last = first + count - 1;
+                    draw(pass, &self.pipelines.glow_water, (b0 + u64::from(last) * stride, 1));
+                }
+            });
+            issue(pass, fringe, plain_fringe, from..end, fringe_test);
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -22749,8 +22941,7 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, solid, from, end, Coverage::Half);
-                        draw_covered(&mut pass, fringe, (b0 + from as u64 * stride, end - from), from, fringe_test);
+                        split_object(&mut pass, from, end);
                         from = end;
                     }
                 }
@@ -22788,8 +22979,7 @@ impl Backend {
                             draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
                             blended(&mut pass, colour, from, end, Coverage::All);
                         } else {
-                            blended(&mut pass, solid, from, end, Coverage::Half);
-                            draw_covered(&mut pass, fringe, run, from, fringe_test);
+                            split_object(&mut pass, from, end);
                             // For the runs after this one: the last one's
                             // colour is complete.
                             if end < n_depth {
@@ -23122,10 +23312,35 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     post_size,
+                    world_size,
+                    (params, f.cutout),
                     self.lost.get(),
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
+                // the lights of the scene, which its discs are drawn for
+                if let Some(lights) = dof.lights() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("lens lights"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: lights,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.targets.depth_ss,
+                            depth_ops: None,
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    bind_mesh(&mut pass, &self.groups.b);
+                    draw(&mut pass, &self.pipelines.lens_light, rg.lens_lights);
+                }
                 (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
@@ -23143,6 +23358,7 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     f.cutout,
+                    None,
                 );
             }
             // (refused by a full video memory: the frame goes without it)
@@ -24302,6 +24518,7 @@ impl Backend {
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_written[slot].set(marks_written.get());
+            t.slot_sky[slot].set((self.clouds_now, self.far_terrain.is_some()));
             // Metal: read later, once the GPU has finished this frame
             if t.slot_sets.is_empty() {
                 encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
@@ -24632,6 +24849,11 @@ impl Backend {
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
+                if self.rt_now
+                    && let Some(rt) = &mut self.rt
+                {
+                    self.rt_retired.submit(&self.queue, rt.submitted(false));
+                }
                 let spent = Spent { writes, lists: draw_lists };
                 return self.skip(index, stats, upload_cmds, frame_uploads, spent);
             }
@@ -24653,7 +24875,7 @@ impl Backend {
         });
         // (noted for the line of a device loss, device_lost.rs)
         let errors = crate::device_lost::gpu_errors();
-        let submission = crate::device_lost::submit_frame(
+        let (submission, draw_rejected) = crate::device_lost::submit_frame(
             &self.lost,
             &self.queue,
             index,
@@ -24662,6 +24884,12 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        if self.rt_now
+            && let Some(rt) = &mut self.rt
+        {
+            stats.traced = !draw_rejected;
+            self.rt_retired.submit(&self.queue, rt.submitted(!draw_rejected));
+        }
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
         }
@@ -24704,35 +24932,8 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        // Metal: this frame's slot waits for the GPU to finish it; on
-        // Vulkan its copy is in this submission
-        let frame_done = self
-            .timer
-            .as_ref()
-            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
-            .map(|_| {
-                let done = Arc::new(AtomicBool::new(false));
-                let flag = done.clone();
-                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
-                done
-            });
         if let Some(t) = &mut self.timer {
-            let mut to_map = std::mem::take(&mut t.resolved);
-            if let Some(slot) = timer_slot {
-                t.readback[slot].2 = true;
-                match frame_done {
-                    Some(done) => t.awaiting.push((slot, done)),
-                    None => to_map.push(slot),
-                }
-            }
-            for slot in to_map {
-                let ready = t.readback[slot].1.clone();
-                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                    if r.is_ok() {
-                        ready.store(true, Ordering::Release);
-                    }
-                });
-            }
+            t.submitted(&self.queue, timer_slot, draw_rejected);
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
@@ -24899,10 +25100,12 @@ impl Backend {
             log::info!("render profile: {out}");
         }
 
-        stats.gpu_ms = self.timer.as_ref().and_then(|t| t.last_ms);
-        stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
+        let timed = self.timer.as_ref().and_then(|t| t.readings.last()).copied();
+        let passes = timed.and_then(|t| t.passes);
+        stats.gpu_ms = timed.map(|t| t.ms);
+        stats.gpu_pixels = timed.map_or(0, |t| t.pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
-        stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
+        stats.gpu_photo_ms = timed.map(|t| t.photo_ms);
         stats.target_memory = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
@@ -24925,56 +25128,23 @@ impl Backend {
                 }
             });
         stats.target_bytes_per_pixel = stats.target_memory.map(|m| (m.world + m.taa) as f32 / m.world_pixels as f32);
-        stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_elements = passes.map(|p| p.elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
-        stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
-        stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
-        stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
-        stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
-        stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
-        stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
-        stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
+        stats.shadow.gpu_ms = passes.map(|p| p.shadow);
+        stats.gpu_depth = passes.map(|p| p.depth);
+        stats.gpu_ssao = passes.map(|p| p.ssao);
+        stats.gpu_contact = passes.map(|p| p.contact);
+        stats.gpu_traced = passes.and_then(|p| p.traced);
+        stats.gpu_clouds = passes.and_then(|p| p.clouds).filter(|_| self.clouds_now);
+        stats.gpu_far = passes.and_then(|p| p.far).filter(|_| self.far_terrain.is_some());
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
-        stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
-        stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
-        stats.gpu_exposure = self.timer.as_ref().and_then(|t| t.last_exposure);
-        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
-        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
-        stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
-        stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
-        stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
-        if profile_frames && let Some(e) = stats.gpu_elements {
-            let mut out = format!("gpu={:.3} ", stats.gpu_ms.unwrap_or(0.0));
-            for (el, ms) in GpuElement::ALL.iter().zip(e) {
-                out.push_str(&format!("{}={ms:.3} ", el.key()));
-            }
-            // the stochastic transparency's passes (oit_stochastic.rs)
-            if let Some(st) = self.timer.as_ref().and_then(|t| t.last_st) {
-                out.push_str(&format!(
-                    "st={:.3} st_alpha={:.3} st_depth={:.3} st_accum={:.3} st_resolve={:.3}",
-                    st.iter().sum::<f32>(),
-                    st[0],
-                    st[1],
-                    st[2],
-                    st[3]
-                ));
-            }
-            // the probe face of the frame measured: its slot and face, and
-            // what was drawn of it (`CapturePass`)
-            if let Some(p) = stats.gpu_probe {
-                out.push_str(&format!(
-                    " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
-                    p.tag.slot,
-                    p.tag.face,
-                    p.tag.pass.name(),
-                    p.ms[0],
-                    p.ms[1],
-                    p.ms[2],
-                    p.ms[3]
-                ));
-            }
-            log::info!("gpu profile: {out}");
-        }
+        stats.gpu_soft = passes.map(|p| p.soft);
+        stats.gpu_bloom = passes.map(|p| p.bloom);
+        stats.gpu_exposure = passes.map(|p| p.exposure);
+        stats.gpu_fg = timed.and_then(|t| t.fg);
+        stats.gpu_effects = passes.map(|p| p.effects);
+        stats.gpu_probe = passes.and_then(|p| p.probe);
+        stats.gpu_weather = passes.map(|p| p.weather);
         stats.cpu_encode_ms = encode_ms;
         stats.water_reflection = do_water_refl;
         stats.mirror = mirror.is_some();
@@ -27019,6 +27189,80 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(&data[256..264], &[0; 8], "a new page cannot alias the old one");
     }
 
+    /// The slot of a rejected frame still holds the times of the frame it
+    /// timed before.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_timer_counts_a_rejected_frame_as_missed() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let mut timer = GpuTimer::new(&device, &queue, false);
+        let mut frame = |rejected: bool| {
+            let slot = timer.slot().expect("a free slot");
+            if !rejected {
+                // (what the frame's own copy brings: its first and last pass)
+                queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 3_000_000]));
+            }
+            queue.submit([]);
+            timer.submitted(&queue, Some(slot), rejected);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            timer.harvest();
+            let sums = timer.readings.take();
+            (sums.frames, sums.missed)
+        };
+        let told: Vec<_> = [false, false, false, true, false].map(&mut frame).into();
+        assert_eq!(told, [(1, 0), (1, 0), (1, 0), (0, 1), (1, 0)]);
+
+        // Metal: a frame's times are copied by a later frame. When that one
+        // is rejected the copy is lost too, and the next one makes it again
+        let mut timer = GpuTimer::new(&device, &queue, true);
+        let wait = || device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let first = timer.slot();
+        timer.submitted(&queue, first, false);
+        wait();
+        let mut told = Vec::new();
+        for rejected in [true, false] {
+            // (what `render_frame` does before its submit)
+            for (slot, done) in timer.awaiting.drain(..) {
+                assert!(done.load(Ordering::Acquire));
+                if !rejected {
+                    queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 3_000_000]));
+                } else {
+                    // an older frame's times, still there
+                    queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 9_000_000]));
+                }
+                timer.resolved.push(slot);
+            }
+            let slot = timer.slot().filter(|_| rejected);
+            queue.submit([]);
+            timer.submitted(&queue, slot, rejected);
+            wait();
+            timer.harvest();
+            let sums = timer.readings.take();
+            told.push((sums.frames, sums.missed));
+        }
+        assert_eq!(told, [(0, 1), (1, 0)]);
+        let period = queue.get_timestamp_period();
+        assert_eq!(
+            timer.readings.last().map(|t| t.ms),
+            Some(crate::readback::elapsed_gpu_ms(&[1_000_000, 3_000_000], 0, 1, period))
+        );
+    }
+
+    /// A card without timestamps between passes has its line too.
+    #[test]
+    fn a_measured_frame_has_its_line_without_the_passes() {
+        assert_eq!(frame_times_text(2.5, None), "gpu=2.500 ");
+        let with = frame_times_text(2.5, Some(&Default::default()));
+        assert!(with.starts_with("gpu=2.500 ") && with.len() > 20, "{with}");
+    }
+
     #[test]
     fn specular_aa_follows_the_setting_unless_forced_and_alternates_each_second() {
         assert_eq!(SpecularAa::parse(None), SpecularAa::Setting);
@@ -27809,6 +28053,41 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {
             assert!(common.contains(line), "common.wgsl lacks `{line}`");
+        }
+    }
+
+    /// The traced reflections take the shading's reflection out from the
+    /// place the shading looked it up at, a centimetre in front of the face
+    /// (common.wgsl `probe_point`): from the face itself a box probe's image
+    /// was a little beside the one to take out, and what differed stayed on
+    /// the mirror, pale lines and dashes over the room it shows.
+    #[test]
+    fn the_traced_reflections_take_out_the_probes_from_where_the_shading_read_them() {
+        let common = crate::common_wgsl();
+        assert!(common.contains("let s = sample_probes_pair(probe_point(world_pos, n), frag,"));
+        let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
+        let (_, traced) = ssr.split_once("fn fs_ssr_rt(").expect("the traced reflections' composite");
+        let traced = traced.split_once("\n}\n").map_or(traced, |(body, _)| body);
+        assert!(traced.contains("let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());"));
+        assert!(!traced.contains("sample_probes(p,"));
+        // the place itself, the same on both sides
+        assert!(traced.contains("let away = view_ray_to(in.clip.xy, d);"));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains("let away = view_ray_to(clip.xy, clip.z);"));
+        // and the normal as the G-buffer holds it, in each of its formats
+        assert!(object.contains("-normalize(away), held_normal(m.n));"));
+        assert!(object.contains("return oct_decode(unpack2x16unorm(pack2x16unorm(e)));"));
+        assert_eq!(
+            (gbuf_format(true, true), gbuf_format(true, false)),
+            (wgpu::TextureFormat::Rgba16Unorm, HDR_FORMAT)
+        );
+        assert!(common.contains("const GBUF_FLOAT: u32 = 0x40000u;"));
+        for shading in ["ll_classic_pbr", "shade_pbr"] {
+            let call = format!("col = {shading}(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at,");
+            assert!(
+                object.contains(&call),
+                "{shading} is not lit from where the traced reflections look"
+            );
         }
     }
 

@@ -1040,6 +1040,13 @@ impl Camera {
         (self.avatar.root, rotation)
     }
 
+    /// Our avatar's root as it is drawn, and how its body is turned: with the
+    /// vehicle it sits on, and as it stands in the photo mode's frozen world.
+    /// For what goes with the body (the studio lights that follow it).
+    pub fn drawn_avatar(&self) -> (Vec3, Quat) {
+        (self.avatar.render_root, self.avatar.render_rotation)
+    }
+
     // ------------------------------------------------------------ transitions
 
     /// LLAgentCamera::startCameraAnimation.

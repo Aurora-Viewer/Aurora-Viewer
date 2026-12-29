@@ -674,6 +674,11 @@ pub struct CameraShot {
     /// switch alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_only: Option<bool>,
+    /// The angles of the studio lights are measured from the level of what
+    /// holds the camera, as their positions are. False in a preset of the
+    /// 0.9.16 betas of December 2026: from the level of the world.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed_beams: bool,
 }
 
 fn avatar_anchor() -> Option<super::presets::Anchor> {
@@ -694,6 +699,7 @@ impl CameraShot {
             light: None,
             placed: None,
             placed_only: None,
+            placed_beams: false,
         }
     }
 

@@ -396,6 +396,15 @@ impl Default for DrawRecord {
 }
 
 impl DrawRecord {
+    /// Facts baked into the split colour pipelines. Only the reserved
+    /// constant maps qualify, even while a real texture is still loading.
+    pub(crate) fn blend_color_only(&self) -> bool {
+        use flags::*;
+        let excluded = PBR | LEGACY_MAT | EMISSIVE_MASK | PORTAL_EFFECT | ALPHA_MASK | TERRAIN;
+        self.flags[0] & (SKINNED | ALPHA_BLEND | excluded) == (SKINNED | ALPHA_BLEND)
+            && self.tex[1..] == [crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE]
+    }
+
     /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
@@ -824,6 +833,9 @@ pub struct DrawLists {
     /// Filled at packet submission from this frame's draw records, in
     /// the order of the rigged prefix. Missing entries keep every face.
     pub blend_coverage: Vec<RiggedCoverage>,
+    /// Colour-only material eligibility in the submitted rigged prefix.
+    /// Empty outside the two split passes and before packet submission.
+    pub blend_color_only: Vec<bool>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
@@ -890,6 +902,10 @@ pub struct DrawLists {
     /// each first dims the glow under it by its alpha, then adds its own,
     /// so stacked body / clothing layers do not add up.
     pub glow_alpha: Vec<DrawCmd>,
+    /// The faces that are lights (glowing, full bright, of a light prim), while
+    /// the lens draws discs (`DepthOfField::highlights`): drawn once more into
+    /// the mask it knows them by (bokeh.rs). Empty otherwise.
+    pub lens_lights: Vec<DrawCmd>,
     /// Debug "Show transparency" (LLDrawPoolAlpha::renderDebugAlpha):
     /// blended, alpha-masked and invisible faces in translucent red...
     pub debug_red: Vec<DrawCmd>,
@@ -991,6 +1007,19 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// An Exact view can temporarily arrive sorted while short of memory.
+    pub(crate) fn split_materials(&self) -> bool {
+        !self.blend_exact_held && matches!(self.blend_depth_mode, RiggedBlendDepth::Split | RiggedBlendDepth::Layers)
+    }
+
+    /// Keep a mixed or incomplete indirect draw on the full shader. Never
+    /// turn alternating materials into extra commands to switch pipelines.
+    pub(crate) fn color_only_run(&self, run: std::ops::Range<u32>) -> bool {
+        self.blend_color_only
+            .get(run.start as usize..run.end as usize)
+            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&plain| plain))
+    }
+
     /// Remove build object decorations from a photo while retaining HUD
     /// attachments and the other lists used by photo tools.
     pub(crate) fn clear_object_highlights(&mut self) {
@@ -1057,6 +1086,8 @@ impl DrawLists {
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
+        // Classification belongs to the submitted records of this packet.
+        self.blend_color_only.clear();
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_exact_held = src.blend_exact_held;
         self.blend_precision = src.blend_precision;
@@ -1083,6 +1114,7 @@ impl DrawLists {
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
+        self.lens_lights.clone_from(&src.lens_lights);
         self.debug_red.clone_from(&src.debug_red);
         self.debug_blue.clone_from(&src.debug_blue);
         self.debug_green.clone_from(&src.debug_green);
@@ -1133,6 +1165,7 @@ impl DrawLists {
         self.blend_under_water.clear();
         self.blend_depth = 0;
         self.blend_coverage.clear();
+        self.blend_color_only.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_exact_held = false;
         self.blend_precision = BlendPrecision::default();
@@ -1160,6 +1193,7 @@ impl DrawLists {
         self.blend_double_sided.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
+        self.lens_lights.clear();
         self.debug_red.clear();
         self.debug_blue.clear();
         self.debug_green.clear();
@@ -3064,6 +3098,15 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+    /// How strongly small bright points out of focus become discs of light
+    /// (bokeh.rs), 0 (none) to 1.
+    pub highlights: f32,
+    /// The sides of the lens's opening, which what is out of focus takes the
+    /// shape of: under 3, round.
+    pub blades: u32,
+    /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
+    /// ring.
+    pub rim: f32,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
@@ -3376,7 +3419,13 @@ pub struct RenderStats {
     pub geometry_bytes: u64,
     pub geometry_used: u64,
     pub records: u32,
+    /// The GPU time of the newest frame measured, the same until a newer
+    /// one comes, as for the other `gpu_*` times: an average takes
+    /// `gpu_new`.
     pub gpu_ms: Option<f32>,
+    /// The frames measured since the last result, each counted once
+    /// (gpu_times.rs).
+    pub gpu_new: crate::gpu_times::GpuSums,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
     /// the photo's).
     pub gpu_pixels: u64,
@@ -3449,6 +3498,9 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// This draw submitted the traced mask. Unlike `gpu_traced` this
+    /// needs no timestamp and belongs to this frame.
+    pub traced: bool,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
@@ -3708,6 +3760,64 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_rigged_blends_with_reserved_maps_qualify() {
+        use super::{DrawRecord, flags::*};
+        let mut r = DrawRecord::default();
+        r.flags[0] = SKINNED | ALPHA_BLEND;
+        r.tex[0] = 18;
+        assert!(r.blend_color_only());
+        let ordinary = r;
+        for flag in [
+            PBR,
+            LEGACY_MAT,
+            EMISSIVE_MASK,
+            PORTAL_EFFECT,
+            ALPHA_MASK,
+            TERRAIN,
+            SKINNED,
+            ALPHA_BLEND,
+        ] {
+            r = ordinary;
+            r.flags[0] ^= flag;
+            assert!(!r.blend_color_only(), "flag {flag}");
+        }
+        for map in 1..=3 {
+            r = ordinary;
+            r.tex[map] = 23;
+            assert!(!r.blend_color_only(), "texture {map}");
+        }
+        r = ordinary;
+        r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | PORTAL_CLIP;
+        r.emissive[3] = 0.1;
+        assert!(r.blend_color_only());
+    }
+
+    #[test]
+    fn split_materials_are_local_to_a_complete_draw_and_a_single_packet() {
+        use super::{DrawLists, RiggedBlendDepth::*};
+        let mut packet = DrawLists::default();
+        for order in [Write, HalfCovered, Layered, Runs, Split, Layers, Exact] {
+            packet.blend_depth_mode = order;
+            packet.blend_exact_held = false;
+            assert_eq!(packet.split_materials(), matches!(order, Split | Layers));
+            packet.blend_exact_held = true;
+            assert!(!packet.split_materials());
+        }
+        packet.blend_color_only.extend([false, true, true, false, true]);
+        assert!(packet.color_only_run(1..3));
+        assert!(packet.color_only_run(4..5));
+        for range in [0..3, 1..4, 2..5, 4..6, 1..1] {
+            assert!(!packet.color_only_run(range));
+        }
+        let mut other = DrawLists::default();
+        other.blend_color_only.push(true);
+        packet.copy_from(&other);
+        assert!(packet.blend_color_only.is_empty());
+        other.clear();
+        assert!(other.blend_color_only.is_empty());
+    }
+
     #[test]
     fn a_projector_size_is_read_in_metres_edge_to_edge() {
         use super::radius_of_size;

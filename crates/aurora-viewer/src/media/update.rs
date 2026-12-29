@@ -524,9 +524,9 @@ impl MediaManager {
     /// The media filter (filterMediaUrl), before any plugin or type request
     /// reaches the site: a wanted media whose site has no answer yet waits
     /// unloaded, a refused one is no longer wanted. Media on items we wear
-    /// (whoever made them) is not asked about (`filter_trust_own_worn`). A
-    /// script, a file of this computer or a browser page never loads, with
-    /// the filter off too (`filter::refused_scheme`).
+    /// (whoever made them) is not asked about (`filter_trust_own_worn`). Only
+    /// the web loads: a script, a file or a browser page never does, with the
+    /// filter off too (`filter::refused_scheme`).
     fn apply_filter(&mut self, world: &mut World, f: &MediaFrame) {
         let objects = &self.objects;
         for m in &mut self.impls {
@@ -699,7 +699,8 @@ impl MediaManager {
                         Some(t) => m.mime = t,
                         None => match f.net.as_ref() {
                             Some((rt, http)) => m.probe = Some(probe_mime(rt, http.clone(), m.url.clone())),
-                            None => m.mime = "text/html".into(),
+                            // the demo asks no server
+                            None => m.mime = crate::demo::media_type(&m.url).into(),
                         },
                     }
                 }
@@ -718,8 +719,8 @@ impl MediaManager {
                     }
                 }
             }
-            let plugin_name = aurora_media::plugin_for_mime(&m.mime);
-            if m.plugin.as_ref().is_some_and(|p| p.plugin_name != plugin_name) {
+            let host = aurora_media::host_for_mime(&m.mime);
+            if m.plugin.as_ref().is_some_and(|p| !p.is_for(host)) {
                 // another kind of media: another plugin
                 m.plugin = None;
                 m.texture.ready = false;
@@ -733,16 +734,22 @@ impl MediaManager {
                     continue;
                 };
                 self.last_create = now;
-                match MediaPlugin::launch(paths, plugin_name, m.width, m.height, &browser, "") {
+                match MediaPlugin::launch(paths, host, m.width, m.height, &browser, "") {
                     Ok(mut p) => {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
                         m.nav_pending = true;
-                        log::info!("media: {plugin_name} for {} ({})", sanitize(&m.url), m.mime);
+                        log::info!(
+                            "media: {}{} for {} ({})",
+                            host.plugin,
+                            if host.player { " (player)" } else { "" },
+                            sanitize(&m.url),
+                            m.mime
+                        );
                     }
                     Err(e) => {
-                        log::warn!("media: cannot start {plugin_name}: {e}");
+                        log::warn!("media: cannot start {}: {e}", host.plugin);
                         let stop = page_stop(&e);
                         no_pages = stop.or(no_pages);
                         m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));
@@ -757,7 +764,7 @@ impl MediaManager {
             if m.nav_pending {
                 m.nav_pending = false;
                 m.status = MediaStatus::Loading;
-                p.load_uri(&m.url);
+                p.load_uri(&super::filter::address(&m.url));
                 if m.paused {
                     p.pause();
                 }
@@ -786,8 +793,9 @@ impl MediaManager {
                     MediaEvent::StatusChanged(s) => m.status = s,
                     MediaEvent::NameChanged(t) => m.title = t,
                     MediaEvent::NavigateComplete { uri, .. } | MediaEvent::LocationChanged(uri) => {
-                        // the browser plugin reports no "loaded" status
-                        if complete && m.status == MediaStatus::Loading && p.plugin_name == "media_plugin_cef" {
+                        // the browser plugin reports no "loaded" status for
+                        // a page; a video says its own
+                        if complete && m.status == MediaStatus::Loading && !p.is_time_media() {
                             m.status = MediaStatus::Loaded;
                         }
                         if uri.is_empty() || uri == m.location {
@@ -1152,7 +1160,7 @@ fn attachment_avatar(world: &World, mut idx: usize) -> Option<Uuid> {
 /// up to ';', "text/html" when absent or on failure.
 fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -> crossbeam_channel::Receiver<String> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let url = if url.contains("://") { url } else { format!("http://{url}") };
+    let url = super::filter::address(&url);
     rt.spawn(async move {
         let t = match http.head(&url).timeout(Duration::from_secs(15)).send().await {
             Ok(resp) => resp
