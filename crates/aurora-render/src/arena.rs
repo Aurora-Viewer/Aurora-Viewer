@@ -1259,6 +1259,11 @@ impl RecordStore {
         rec.identity[2] &= DrawRecord::MARKS;
         self.live += 1;
         if let Some(id) = self.free.pop() {
+            // the binding of whoever had the slot before is not this face's
+            if let Some(slot) = self.mirror.get_mut(id as usize) {
+                slot.cloth = [0; 4];
+                self.mark(id as usize);
+            }
             self.set(id, rec);
             self.faces.set(id as usize, CullFace::NONE);
             self.fresh.push(id);
@@ -1328,6 +1333,9 @@ impl RecordStore {
                 self.skin_products.detach(slot);
             }
             rec.identity[2] = (slot.identity[2] & !DrawRecord::MARKS) | (rec.identity[2] & DrawRecord::MARKS);
+            // worn motion survives a face being written again; its vertex
+            // range keeps it off any other geometry (scene/worn_motion.rs)
+            rec.cloth = slot.cloth;
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
             *slot = rec;
             self.mark(id as usize);
@@ -1389,6 +1397,17 @@ impl RecordStore {
             && slot.identity[3] != value
         {
             slot.identity[3] = value;
+            self.mark(id as usize);
+        }
+    }
+
+    /// The worn motion of a face (`DrawRecord::cloth`), uploaded only when
+    /// it changes.
+    pub fn set_cloth(&mut self, id: u32, cloth: [u32; 4]) {
+        if let Some(slot) = self.mirror.get_mut(id as usize)
+            && slot.cloth != cloth
+        {
+            slot.cloth = cloth;
             self.mark(id as usize);
         }
     }

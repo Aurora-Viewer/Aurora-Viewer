@@ -1,0 +1,13 @@
+[package]
+name = "aurora-cloth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Motion of worn mesh (hair, skirts) on top of its skinned pose. Physics only: no renderer, no dependencies."
+
+[dependencies]
+
+[lints]
+workspace = true

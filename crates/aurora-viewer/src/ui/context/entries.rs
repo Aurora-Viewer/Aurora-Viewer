@@ -565,6 +565,17 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         );
         ui.separator();
     }
+    if let Some((item, moves, why)) = &f.object.worn_motion {
+        ui.check(
+            "wind",
+            aurora_i18n::tr!("worn-motion-moves"),
+            *moves,
+            true,
+            CtxAction::SetWornMotion(*item, !*moves),
+        );
+        ui.info("wind", why);
+        ui.separator();
+    }
     ui.item_if("click-filled", touch_label(&f.object), f.object.touch, CtxAction::Touch(key));
     ui.item_if(
         "briefcase-filled",

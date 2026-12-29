@@ -214,6 +214,9 @@ pub struct ObjectFacts {
     /// build tools can select it.
     pub edit: bool,
     pub attachment_item: Option<Uuid>,
+    /// Worn motion of the clicked rigged mesh: its item, whether it moves,
+    /// and why it was judged so (worn_motion.rs).
+    pub worn_motion: Option<(Uuid, bool, String)>,
     /// enable_detach: our attachment, not held by an RLVa remove lock.
     pub detach: bool,
     /// The prim the menu is about (nil in the menus of avatars and land).
@@ -445,6 +448,8 @@ pub enum CtxAction {
     ForgetHudScale(ObjKey),
     SetHudMoveLock(ObjKey, bool),
     Detach(ObjKey),
+    /// The wearer's say on whether a worn item moves.
+    SetWornMotion(Uuid, bool),
     /// Take a worn attachment off, then move its item to the Trash, after
     /// Inventory's "Detach and Delete" confirmation.
     DetachDelete(ObjKey),

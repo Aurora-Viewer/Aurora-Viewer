@@ -50,7 +50,8 @@ const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
-const RECORD_VEC4S: u32 = 19u;
+const RECORD_VEC4S: u32 = 20u;
+const RECORD_CLOTH: u32 = 19u;
 const RECORD_BASE_COLOR: u32 = 4u;
 const RECORD_EMISSIVE: u32 = 5u;
 const RECORD_UV_ST: u32 = 6u;
@@ -181,6 +182,23 @@ fn joint_matrix(flags: vec4<u32>, j: u32) -> mat4x4<f32> {
     return palettes[flags.y + b.joint.x] * b.inverse_bind;
 }
 
+// object.wgsl `cloth_offset`: what worn motion moved vertex `v` of `record`
+// away from its skinned place.
+fn cloth_offset(record: u32, v: u32) -> vec3<f32> {
+    let cloth = record_vec(record, RECORD_CLOTH);
+    let k = v - cloth.z;
+    if (k >= cloth.w) {
+        return vec3<f32>(0.0);
+    }
+    let b = palette_vector(cloth.x + k);
+    let p = u32(b.w);
+    let a = f32(p & 4095u) / 4095.0;
+    let c = f32(p >> 12u) / 4095.0;
+    let at = vec3<u32>(b.xyz) + vec3<u32>(cloth.y);
+    return palette_vector(at.x).xyz * a + palette_vector(at.y).xyz * c
+        + palette_vector(at.z).xyz * max(1.0 - a - c, 0.0);
+}
+
 // Where the vertex shaders put vertex `v` of `record` (object.wgsl
 // `placed_model`).
 fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
@@ -201,10 +219,14 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
         if (weights.z > 0.0) { sm += joint_matrix(flags, joints.z) * weights.z; }
         if (weights.w > 0.0) { sm += joint_matrix(flags, joints.w) * weights.w; }
         sm = sm * (1.0 / ws);
+        var placed: mat4x4<f32>;
         if ((flags.x & FLAG_ANCHORED) != 0u) {
-            return palettes[flags.y + SKELETON_ANCHOR] * sm;
+            placed = palettes[flags.y + SKELETON_ANCHOR] * sm;
+        } else {
+            placed = record_model(record) * sm;
         }
-        return record_model(record) * sm;
+        placed[3] = vec4<f32>(placed[3].xyz + cloth_offset(record, v), placed[3].w);
+        return placed;
     }
     if ((flags.x & FLAG_ANCHORED) != 0u) {
         return palettes[flags.y] * record_model(record);

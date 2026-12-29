@@ -243,6 +243,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_DEMO=1` | Offline demo mode. It never opens the user's entries of the system's credential store (logins, proxy, GitHub): nothing there is read, saved or removed |
 | `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1\|empty` | Open the avatar display-exceptions editor |
 | `AURORA_DEMO_POS="x,y"` | Start position |
+| `AURORA_DEMO_WORN_MOTION=walk\|spin\|still` | Wear generated hair and a skirt with worn-mesh motion on, then walk, turn or stand |
 | `AURORA_DEMO_PORTALS=1\|near\|no-build\|return` | Open the portal creator with our portal ahead, on us, refused on land without building, or a return behind us |
 | `AURORA_DEMO_PORTALS=walk\|walk-chat` | Walk through our portal with the Forward key, with the scene or nearby chat focused |
 | `AURORA_PORTAL_CLIP=0` | Disable avatar portal clipping for before/after comparison |

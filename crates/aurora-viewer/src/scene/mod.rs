@@ -153,6 +153,7 @@ pub mod thunder;
 mod tree_detail;
 pub mod tumbleweeds;
 mod world_overlays;
+pub mod worn_motion;
 pub use sync_plan::LodInfo;
 mod decode_queue;
 pub mod sync_sets;
@@ -1610,6 +1611,8 @@ pub struct Scene {
     pub live_morphs: live_morphs::LiveMorphs,
     /// Avatar body physics: which avatars move, and their motions.
     pub body_physics: body_physics::Config,
+    /// Hair and hanging clothes of the own avatar (worn_motion.rs).
+    worn_motion: worn_motion::WornMotion,
     physics_rig: Option<Arc<body_physics::PhysicsRig>>,
     physics: FastMap<Uuid, body_physics::BodyPhysics>,
     last_palette_gc: Instant,
@@ -2714,6 +2717,7 @@ impl Scene {
             palettes: lips.matrices.clone(),
             live_morphs: lips,
             body_physics: body_physics::Config::default(),
+            worn_motion: Default::default(),
             physics_rig,
             physics: Default::default(),
             last_palette_gc: Instant::now(),
@@ -3755,6 +3759,7 @@ impl Scene {
         self.palette_free.clear();
         self.palette_fresh.clear();
         self.palette_count = self.live_morphs.slots;
+        self.worn_motion.forget();
         self.live_morphs.uploaded = false;
     }
 

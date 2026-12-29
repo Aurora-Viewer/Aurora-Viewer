@@ -2611,8 +2611,17 @@ aurora-viewer ──► aurora-net ──► aurora-msg, aurora-llsd
       ├──► aurora-assets ──► aurora-j2k ──► aurora-bc7 (the viewer uses aurora-j2k too, and aurora-render aurora-bc7)
       ├──► aurora-audio, aurora-voice, aurora-media
       ├──► aurora-editor-sync
+      ├──► aurora-cloth
       └──► aurora-proxy (also used by aurora-net, aurora-audio, aurora-updater)
 ```
+
+### Worn-mesh motion
+
+`aurora-cloth` (no dependencies) is a small position based dynamics engine for hair and hanging cloth, with the rule
+that decides which worn items may move (`classify.rs`: face or finger weights and whole-body meshes never move by
+themselves). `aurora-viewer/src/scene/worn_motion.rs` drives it for the own avatar's rigged attachments, off by
+default and local only. Skinning stays on the GPU: the engine moves a coarse net, and a per-vertex offset from that
+net is added after skinning (bindings and offsets travel in the joint palette buffer, `DrawRecord::cloth`).
 
 ### The texture codec
 
