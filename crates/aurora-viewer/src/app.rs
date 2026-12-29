@@ -2692,6 +2692,7 @@ impl App {
             render_info: Default::default(),
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
+            // (a demo neither reads nor writes what the user uses often)
             command_search: Default::default(),
             chat_ui,
             toolbar_ui: Default::default(),
@@ -4610,6 +4611,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.command_search.close();
+        self.command_search.account(None);
         self.vf_end_session();
         self.director.session_ended();
         self.attention.title.set_account(None);
@@ -5737,6 +5739,8 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                let folder = crate::settings::account_dir(&l.agent_id);
+                self.command_search.account((!self.demo).then_some(folder.as_path()));
                 // the bars drawn before this frame's copy of the choice
                 // find it already (no arrow flashing in or out at login)
                 self.chat_ui.recent_emojis.control = self.recent_emojis_control();
@@ -16918,7 +16922,8 @@ impl App {
         // not (Loading, interface hidden), and the cross of their window
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
-        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+        let palette_changed = self.command_search.take_unsaved();
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) || palette_changed {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
@@ -21810,10 +21815,13 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
-        // the account settings the grid keeps, asked at each opening
+        // the account settings the grid keeps, asked at each opening, and
+        // when the command palette lists one of them
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
-        self.world.follow_preferences(self.panels.settings, second_life);
+        let looked_at = self.panels.settings || self.command_search.shows_account();
+        self.world.follow_preferences(looked_at, second_life);
+        self.options_ui.logged_out = self.world.login.is_none();
         self.options_ui.account = self.world.login.is_some().then(|| ui::options::privacy::Account {
             info: self.world.user_info.info.clone(),
             show_in_search: self.world.show_in_search(),
@@ -21912,6 +21920,9 @@ impl App {
                 res.changed = true;
                 log::info!("demo text size: frame={} scale={scale:.1}", self.frame_count);
             }
+        }
+        if res.clear_command_search {
+            self.command_search.forget_usage();
         }
         if res.reset_anti_spam {
             self.world.anti_spam.reset();
@@ -23093,7 +23104,24 @@ impl App {
                         generation: self.world.inventory.generation,
                         menus: self.settings.command_search_menus,
                     };
-                    let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    let (camera, time_of_day) = (self.settings.camera.clone(), self.settings.time_of_day);
+                    // (`draw_options` comes later in the frame)
+                    self.options_ui.rlva_camera_preset_locked = self.world.rlva.camera_preset_locked(uuid::Uuid::nil());
+                    self.options_ui.rlva_sendim_locked = self.world.rlva.has("sendim");
+                    let preferences = ui::command_search::Preferences {
+                        settings: &mut self.settings,
+                        state: &mut self.options_ui,
+                    };
+                    let (bar, action) = self
+                        .command_search
+                        .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences));
+                    // the palette draws controls of Preferences: what
+                    // `draw_options` does around its window for the settings
+                    // another place holds too
+                    self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &camera);
+                    if self.settings.time_of_day != time_of_day {
+                        self.panels.time_of_day = self.settings.time_of_day;
+                    }
                     if !self.command_search.is_open() {
                         self.command_search.mark_closed(self.frame_count);
                     }

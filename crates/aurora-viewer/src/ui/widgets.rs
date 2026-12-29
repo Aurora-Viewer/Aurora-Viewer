@@ -94,7 +94,7 @@ mod unread;
 mod volume;
 mod workspace;
 pub use choice::{ChoiceList, choice_entry, choice_label, choice_value, reveal_choice};
-pub use color::color_button;
+pub use color::{close_color_picker, color_button, color_picker_open};
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};

@@ -561,6 +561,19 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
     resp
 }
 
+/// Whether the picker of the swatch `id` is open.
+pub fn color_picker_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<ColorPickState>(id)).is_some()
+}
+
+/// Closes the picker of the swatch `id`, for a window around it that takes
+/// Escape itself.
+pub fn close_color_picker(ctx: &egui::Context, id: egui::Id) {
+    if color_picker_open(ctx, id) {
+        close(ctx, id);
+    }
+}
+
 /// Forget the state of a picker its caller shows in a menu, once that menu
 /// is closed: opened again, it starts from the color of then ("original
 /// color"), which may be another item's. Not while its eyedropper samples.

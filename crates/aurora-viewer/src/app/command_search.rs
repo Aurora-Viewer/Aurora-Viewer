@@ -33,6 +33,10 @@ impl App {
             Action::Environment(action) if !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere") => {
                 self.env_actions([action]);
             }
+            Action::Setting(row) => {
+                self.options_ui.open_row(&row);
+                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+            }
             Action::Preferences(page, tab) => {
                 self.options_ui.open(page, tab);
                 crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
@@ -120,7 +124,9 @@ impl App {
                 if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
                     self.gesture_state.manager.release(Some(key));
                 }
-                if pressed && dismisses(code, &event.logical_key) {
+                // (from a control of the list, back to its field first:
+                // `List::step_back`)
+                if pressed && dismisses(code, &event.logical_key) && !self.command_search.steps_back() {
                     self.command_search.dismiss(&self.egui_ctx);
                     self.egui_ctx.request_repaint();
                 }

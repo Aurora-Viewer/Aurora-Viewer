@@ -305,11 +305,6 @@ impl LongList<'_> {
             let f = f.as_mut()?;
             f.matches += count;
             f.shown = Some(self.path(rows, last.folders));
-            #[cfg(test)]
-            LISTED.with_borrow_mut(|listed| {
-                let entries = rows.found.iter().filter_map(|row| (self.entry)(row.at));
-                listed.extend(entries.map(|entry| (self.path(rows, entry.folders), entry.label.to_owned())));
-            });
             if !self.enabled {
                 return None;
             }

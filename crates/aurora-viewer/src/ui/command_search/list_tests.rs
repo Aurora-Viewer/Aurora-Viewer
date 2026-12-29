@@ -1,0 +1,1107 @@
+//! The palette as it is used: opened, typed in, its settings changed with
+//! the keyboard and the pointer.
+
+use super::*;
+use crate::settings::Settings;
+use crate::ui::options::cx::{SettingRow, Slot};
+use crate::ui::options::{self, OptionsUi};
+use aurora_i18n::UiUpper;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
+
+struct Bench {
+    ctx: egui::Context,
+    p: Palette,
+    panels: Panels,
+    settings: Settings,
+    options: OptionsUi,
+    search: CommandSearch,
+    size: Vec2,
+    /// The toggle in the field (`Settings::command_search_menus`).
+    menus: bool,
+    places: Vec<crate::world::landmarks::SavedPlace>,
+    environments: crate::world::env_select::SettingsCatalog,
+    time: f64,
+    action: Option<Action>,
+    /// What an entry of the menus did at once.
+    bar: Option<BarAction>,
+    shapes: Vec<egui::Shape>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let settings = Settings::default();
+        let ctx = egui::Context::default();
+        let mut search = CommandSearch::default();
+        search.toggle(&ctx, false);
+        let mut bench = Self {
+            ctx,
+            p: crate::theme::Theme::default().palette(),
+            panels: Panels::from_settings(&settings),
+            settings,
+            options: OptionsUi::default(),
+            search,
+            size: Vec2::new(1600.0, 900.0),
+            menus: false,
+            places: Vec::new(),
+            environments: Default::default(),
+            time: 0.0,
+            action: None,
+            bar: None,
+            shapes: Vec::new(),
+        };
+        bench.idle(3);
+        bench
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let status = crate::ui::bars::islands::tests::status(false, false);
+        let out = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
+            if self.search.is_open() {
+                let preferences = Preferences {
+                    settings: &mut self.settings,
+                    state: &mut self.options,
+                };
+                let sources = Sources {
+                    places: &self.places,
+                    can_teleport: true,
+                    can_show_map: true,
+                    environments: Some(&self.environments),
+                    generation: 0,
+                    menus: self.menus,
+                };
+                let (bar, action) = self
+                    .search
+                    .show_with(ui.ctx(), &self.p, &mut self.panels, &status, sources, Some(preferences));
+                match action {
+                    Some(Action::ShowMenus(on)) => self.menus = on,
+                    Some(action) => self.action = Some(action),
+                    None => {}
+                }
+                if !matches!(bar, BarAction::None) {
+                    self.bar = Some(bar);
+                }
+            }
+        }));
+        self.shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+    }
+
+    fn idle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.to_owned())]);
+        self.idle(4);
+    }
+
+    fn clear(&mut self) {
+        self.frame(vec![key(Key::A, Modifiers::COMMAND)]);
+        self.frame(vec![key(Key::Backspace, Modifiers::NONE)]);
+        self.idle(1);
+    }
+
+    fn press(&mut self, pressed: Key) {
+        self.press_with(pressed, Modifiers::NONE);
+    }
+
+    fn press_with(&mut self, pressed: Key, modifiers: Modifiers) {
+        self.frame(vec![key(pressed, modifiers)]);
+        self.idle(4);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.idle(4);
+    }
+
+    fn lit(&self) -> String {
+        self.search.list.lit_name().unwrap_or_default()
+    }
+
+    fn text_at(&self, text: &str) -> Option<Pos2> {
+        find(&self.shapes, text)
+    }
+}
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// The middle of the first text `text` among `shapes`.
+fn find(shapes: &[egui::Shape], text: &str) -> Option<Pos2> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+        egui::Shape::Vec(inner) => find(inner, text),
+        _ => None,
+    })
+}
+
+/// The tests run in French too, where a part of a name is another one.
+fn french() -> bool {
+    aurora_i18n::language() == "fr"
+}
+
+#[test]
+fn enter_flips_a_switch_and_the_palette_stays() {
+    let mut b = Bench::new();
+    let before = b.settings.snap_windows;
+    b.type_in(tr!("ui-options-snap-windows"));
+    assert_eq!(b.lit(), tr!("ui-options-snap-windows"));
+    b.press(Key::Enter);
+    assert_eq!(b.settings.snap_windows, !before);
+    assert!(b.search.is_open());
+    // the keyboard is still the field's: Enter puts it back
+    b.press(Key::Enter);
+    assert_eq!(b.settings.snap_windows, before);
+    b.press(Key::Escape);
+    assert!(!b.search.is_open());
+    assert!(b.search.take_unsaved(), "saved once it is closed");
+    assert!(!b.search.take_unsaved());
+}
+
+#[test]
+fn a_list_opens_and_is_chosen_from_with_the_keyboard() {
+    use crate::settings::RecentEmojisToggle;
+    let mut b = Bench::new();
+    b.settings.recent_emojis_toggle = RecentEmojisToggle::RightClick;
+    b.type_in(tr!("ui-options-recent-emojis-toggle"));
+    assert_eq!(b.lit(), tr!("ui-options-recent-emojis-toggle"));
+    b.press(Key::Enter);
+    assert!(egui::Popup::is_any_open(&b.ctx), "Enter opens the list");
+    assert!(b.search.is_open(), "the list belongs to the palette");
+    assert!(b.search.steps_back(), "the app leaves Escape to the palette");
+    // Escape closes the list and goes back to the field, once
+    b.press(Key::Escape);
+    assert!(!egui::Popup::is_any_open(&b.ctx));
+    assert!(b.search.is_open());
+    assert!(!b.search.steps_back());
+    b.press(Key::Enter);
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowDown);
+    b.press(Key::Enter);
+    assert!(b.search.is_open());
+    assert_ne!(b.settings.recent_emojis_toggle, RecentEmojisToggle::RightClick);
+    b.press(Key::Escape);
+    b.press(Key::Escape);
+    assert!(!b.search.is_open());
+}
+
+#[test]
+fn a_word_that_brings_many_rows_draws_their_controls_over_a_few_frames() {
+    let mut b = Bench::new();
+    assert_eq!(b.search.list.drawn_controls(), 0);
+    b.frame(vec![Event::Text(
+        tr!("ui-options-shadow-quality").split(' ').next().unwrap().to_owned(),
+    )]);
+    let mut drawn = vec![b.search.list.drawn_controls()];
+    for _ in 0..12 {
+        b.idle(1);
+        drawn.push(b.search.list.drawn_controls());
+    }
+    assert!(drawn[0] <= list::CONTROLS_A_FRAME);
+    assert!(drawn.windows(2).all(|w| w[1] - w[0] <= list::CONTROLS_A_FRAME), "{drawn:?}");
+    assert!(drawn[12] > 2 * list::CONTROLS_A_FRAME, "all of them in the end: {drawn:?}");
+    assert_eq!(drawn[11], drawn[12], "{drawn:?}");
+}
+
+#[test]
+fn enter_in_a_list_takes_the_choice_and_comes_back_to_the_field() {
+    use crate::settings::RecentEmojisToggle;
+    for key in [Key::Enter, Key::Space] {
+        let mut b = Bench::new();
+        b.settings.recent_emojis_toggle = RecentEmojisToggle::RightClick;
+        b.type_in(tr!("ui-options-recent-emojis-toggle"));
+        b.press(Key::Enter);
+        assert!(egui::Popup::is_any_open(&b.ctx));
+        b.press(Key::ArrowDown);
+        assert!(egui::Popup::is_any_open(&b.ctx), "the arrows only move in it");
+        b.press(Key::ArrowDown);
+        b.press(key);
+        assert_ne!(b.settings.recent_emojis_toggle, RecentEmojisToggle::RightClick);
+        assert!(!egui::Popup::is_any_open(&b.ctx), "{key:?} closes the list");
+        assert!(b.search.is_open());
+        assert!(!b.search.steps_back(), "the keyboard is in the field again");
+        b.press(Key::Enter);
+        assert!(egui::Popup::is_any_open(&b.ctx), "and the list opens again");
+    }
+}
+
+#[test]
+fn a_list_opens_and_is_chosen_from_with_the_pointer() {
+    use crate::settings::RecentEmojisToggle;
+    let mut b = Bench::new();
+    b.settings.recent_emojis_toggle = RecentEmojisToggle::RightClick;
+    b.type_in(tr!("ui-options-recent-emojis-toggle"));
+    let at = b
+        .text_at(tr!("ui-options-recent-emojis-toggle-right-click"))
+        .expect("the list's button");
+    b.click(at);
+    assert!(b.search.is_open());
+    let off = b.text_at(tr!("ui-options-recent-emojis-toggle-off")).expect("the list is open");
+    b.click(off);
+    assert_eq!(b.settings.recent_emojis_toggle, RecentEmojisToggle::Off);
+    assert!(b.search.is_open(), "a click in the list is not one outside the palette");
+    b.click(pos2(20.0, 880.0));
+    assert!(!b.search.is_open(), "a click outside closes it");
+}
+
+#[test]
+fn a_slider_is_moved_with_the_arrows_and_keeps_its_limits() {
+    let mut b = Bench::new();
+    b.settings.draw_distance = crate::settings::DRAW_DISTANCE_MAX;
+    b.type_in(tr!("common-draw-distance"));
+    assert_eq!(b.lit(), tr!("common-draw-distance"));
+    b.press(Key::Enter);
+    assert!(b.search.steps_back(), "the keyboard is on the slider");
+    b.press(Key::ArrowRight);
+    assert_eq!(b.settings.draw_distance, crate::settings::DRAW_DISTANCE_MAX);
+    b.press(Key::ArrowLeft);
+    assert!(b.settings.draw_distance < crate::settings::DRAW_DISTANCE_MAX);
+    assert_eq!(b.lit(), tr!("common-draw-distance"), "the arrows move the slider, not the choice");
+    b.press(Key::Escape);
+    assert!(b.search.is_open());
+    // and the letters typed next go to the field again
+    b.type_in("x");
+    assert!(b.search.list.query().ends_with('x'));
+}
+
+#[test]
+fn a_colour_opens_its_picker_over_the_palette() {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-my-messages"));
+    assert_eq!(b.lit(), tr!("ui-options-my-messages"));
+    b.press(Key::Enter);
+    assert!(b.search.is_open());
+    let title = b.text_at(tr!("color-picker-title")).expect("the picker is open");
+    b.click(title);
+    assert!(b.search.is_open(), "a click in the picker is not one outside the palette");
+    assert!(b.text_at(tr!("color-picker-title")).is_some());
+    b.press(Key::Escape);
+    assert!(b.search.is_open());
+    assert!(b.text_at(tr!("color-picker-title")).is_none());
+}
+
+#[test]
+fn ctrl_enter_goes_to_the_row_in_preferences() {
+    let mut b = Bench::new();
+    b.type_in(tr!("common-draw-distance"));
+    b.press_with(Key::Enter, Modifiers::COMMAND);
+    assert!(!b.search.is_open());
+    let Some(Action::Setting(row)) = b.action.take() else {
+        panic!("no row asked for")
+    };
+    assert_eq!(row.page, Page::Graphics);
+    assert_eq!(row.label, tr!("common-draw-distance"));
+}
+
+#[test]
+fn a_setting_that_needs_its_window_opens_it() {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-window-scale"));
+    assert_eq!(b.lit(), tr!("ui-options-window-scale"));
+    b.press(Key::Enter);
+    assert!(matches!(b.action, Some(Action::Setting(_))));
+    assert!(!b.search.is_open());
+}
+
+#[test]
+fn a_row_without_a_control_opens_its_page() {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-per-sound-choices"));
+    assert_eq!(b.lit(), tr!("ui-options-per-sound-choices"));
+    b.press(Key::Enter);
+    assert!(matches!(b.action, Some(Action::Setting(_))));
+}
+
+#[test]
+fn a_locked_setting_shows_and_does_not_move() {
+    let mut b = Bench::new();
+    b.options.rlva_camera_preset_locked = true;
+    b.type_in(tr!("ui-options-camera-preset"));
+    let before = b.settings.camera.clone();
+    assert_eq!(b.lit(), tr!("ui-options-camera-preset"));
+    b.press(Key::Enter);
+    b.press(Key::ArrowRight);
+    b.press(Key::ArrowLeft);
+    b.press(Key::Enter);
+    assert!(b.settings.camera == before);
+    assert!(b.search.is_open());
+}
+
+#[test]
+fn letters_in_order_find_a_setting() {
+    let mut b = Bench::new();
+    b.type_in(if french() { "distaffi" } else { "drdist" });
+    assert_eq!(b.lit(), tr!("common-draw-distance"));
+}
+
+#[test]
+fn what_is_used_often_comes_first_until_it_is_switched_off() {
+    let mut b = Bench::new();
+    b.menus = true;
+    let name = tr!("ui-options-snap-windows").to_owned();
+    b.type_in(&name);
+    b.press(Key::Enter);
+    b.clear();
+    assert_eq!(b.search.list.names().first(), Some(&name), "shown before anything is typed");
+    b.settings.command_search_usage = false;
+    b.type_in("a");
+    b.clear();
+    assert!(b.search.list.names().is_empty());
+    b.settings.command_search_usage = true;
+    b.search.forget_usage();
+    b.type_in("a");
+    b.clear();
+    assert!(b.search.list.names().is_empty());
+}
+
+/// Without its menus the palette is its field alone: what is used often
+/// stands with them.
+#[test]
+fn nothing_stands_under_the_empty_field_until_the_menus_are_asked_for() {
+    let mut b = Bench::new();
+    let often = &tr!("command-search-often-used").ui_upper();
+    let name = tr!("ui-options-snap-windows").to_owned();
+    b.type_in(&name);
+    b.press(Key::Enter);
+    let flipped = b.settings.snap_windows;
+    b.clear();
+    b.idle(2);
+    assert!(b.search.list.names().is_empty() && b.text_at(often).is_none());
+    // no row that is not seen is lit, or run
+    b.press(Key::ArrowDown);
+    b.press(Key::Enter);
+    assert!(b.search.is_open() && b.lit().is_empty() && b.action.is_none());
+    assert_eq!(b.settings.snap_windows, flipped);
+
+    b.menus = true;
+    b.idle(3);
+    assert!(b.text_at(often).is_some() && b.text_at(tr!("common-preferences")).is_some());
+    assert_eq!(b.search.list.names(), [name]);
+    b.menus = false;
+    b.idle(1);
+    assert!(b.search.list.names().is_empty() && b.text_at(often).is_none());
+}
+
+/// The list ends after 9 of its rows, whatever the size of the text; both
+/// lines of a row fit it, and 16 rows of a menu fit the list.
+#[test]
+fn the_list_ends_after_9_whole_rows_at_any_size_of_the_text() {
+    for text in [1.0, 2.0] {
+        let mut b = Bench::new();
+        crate::theme::Theme::default().apply(&b.ctx, text);
+        b.size.y = 3000.0;
+        b.type_in("e");
+        b.idle(20);
+        assert!(b.search.list.names().len() > 40);
+        let palette = b.ctx.memory(|m| m.area_rect(popup_id())).expect("the palette");
+        let high = b.search.list.row_h;
+        let rows = palette.height() / high;
+        assert!((9.0..11.0).contains(&rows), "{text}: {rows} rows of {high}");
+        let line = |size| b.ctx.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+        assert!(line(13.0) + line(11.0) < high, "{text}: {high}");
+        // (`menu::row_height`)
+        let in_a_menu = (line(12.5) + 6.0).ceil().max(22.0);
+        assert!(16.0 * in_a_menu <= 9.0 * high, "{text}: {in_a_menu} in {high}");
+    }
+}
+
+#[test]
+fn an_empty_field_shows_the_menus_and_enter_does_nothing() {
+    let mut b = Bench::new();
+    b.menus = true;
+    b.idle(1);
+    assert!(b.text_at(tr!("common-preferences")).is_some());
+    b.press(Key::Enter);
+    assert!(b.search.is_open());
+    assert!(b.action.is_none());
+}
+
+/// What each tab of Preferences shows now, with every row drawn once in
+/// `width`: the row, whether it is there and the size of its control.
+fn drawn_everywhere(b: &mut Bench) -> Vec<(SettingRow, bool, Vec2)> {
+    let index = options::palette_index().expect("built at once in a test");
+    let mut out = Vec::new();
+    let (p, settings, state) = (b.p, &mut b.settings, &mut b.options);
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+        ..Default::default()
+    };
+    // (a context of its own: this is not the palette's frame)
+    let ctx = egui::Context::default();
+    crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+        out.clear();
+        for page in Page::ALL {
+            for tab in 0..page.tabs().len().max(1) {
+                let rows: Vec<&SettingRow> = index.iter().map(|r| &r.row).filter(|r| r.page == page && r.tab == tab).collect();
+                let mut slots: Vec<Slot> = rows.iter().map(|row| slot(row)).collect();
+                let mut met = Default::default();
+                options::palette_rows(ui, &p, settings, state, &[(page, tab)], &mut slots, &mut met);
+                let answers = rows.into_iter().zip(slots).map(|(row, slot)| (row.clone(), slot.shown, slot.size));
+                out.extend(answers);
+            }
+        }
+    }));
+    out
+}
+
+fn slot(row: &SettingRow) -> Slot {
+    Slot {
+        page: row.page,
+        tab: row.tab,
+        id: row.id,
+        room: row.inline.then(|| Rect::from_min_size(pos2(100.0, 100.0), Vec2::new(300.0, 24.0))),
+        dot: pos2(80.0, 100.0),
+        shown: false,
+        off: false,
+        changed: false,
+        size: Vec2::ZERO,
+        parts: Vec::new(),
+        reset: None,
+    }
+}
+
+#[test]
+fn every_setting_is_listed_once_where_it_lives() {
+    let index = options::palette_index().expect("built at once in a test");
+    let mut rows = std::collections::HashSet::new();
+    let mut keys = std::collections::HashMap::new();
+    for row in index.iter().map(|r| &r.row) {
+        assert!(!row.label.is_empty(), "a row of {:?} has no name", row.page);
+        assert!(rows.insert((row.page, row.tab, row.id)), "{} is listed twice", row.label);
+        // two rows with one key would share how often they are used
+        if let Some(other) = keys.insert(row.key.clone(), row.label.clone()) {
+            assert_eq!(other, row.label, "{} names two rows", row.key);
+        }
+    }
+    // every path Preferences describes has a row of that name here
+    let labels: std::collections::HashSet<&str> = index.iter().map(|r| r.row.label.as_str()).collect();
+    for (path, label, _) in options::describe_settings() {
+        assert!(labels.contains(label.as_str()), "{path} ({label}) is not in the palette");
+    }
+    assert!(index.len() > 500, "only {} rows", index.len());
+}
+
+#[test]
+fn every_setting_preferences_shows_is_found_by_its_name() {
+    let mut b = Bench::new();
+    let mut missing = Vec::new();
+    let mut alone = 0;
+    let shown = drawn_everywhere(&mut b);
+    for (row, there, _) in &shown {
+        // a query typed over the last one
+        b.search.list.set_query(&row.label);
+        b.frame(Vec::new());
+        let listed = b.search.list.rows_listed().contains(&row.key);
+        if listed != *there {
+            missing.push(format!("{} ({}): listed {listed}, shown {there}", row.label, row.key));
+        }
+        alone += usize::from(!there);
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    assert!(alone * 4 < shown.len(), "{alone} of {} rows are not on this computer", shown.len());
+}
+
+#[test]
+fn every_control_fits_the_palette() {
+    let mut b = Bench::new();
+    let room = WIDTH - 60.0;
+    let rows = drawn_everywhere(&mut b);
+    let inline = rows.iter().filter(|(row, _, _)| row.inline).count();
+    for (row, there, size) in &rows {
+        assert!(!there || size.x <= room, "{} is {} wide", row.label, size.x);
+        assert!(!there || size.y <= 200.0, "{} is {} high", row.label, size.y);
+    }
+    let window: Vec<&str> = rows
+        .iter()
+        .filter(|(row, ..)| !row.inline)
+        .map(|(row, ..)| row.label.as_str())
+        .collect();
+    println!(
+        "{inline} of {} rows change in place; the others open Preferences: {window:#?}",
+        rows.len()
+    );
+}
+
+#[test]
+fn a_page_run_for_its_rows_draws_nothing_else() {
+    let mut b = Bench::new();
+    let (p, settings, state) = (b.p, &mut b.settings, &mut b.options);
+    let ctx = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+        ..Default::default()
+    };
+    let bare = crate::ui::login::test_output(ctx.run_ui(input(), |_| {})).shapes.len();
+    for page in Page::ALL {
+        for tab in 0..page.tabs().len().max(1) {
+            let mut used = Vec2::ZERO;
+            let out = crate::ui::login::test_output(ctx.run_ui(input(), |ui| {
+                let mut met = Default::default();
+                let before = ui.min_rect();
+                let changed = options::palette_rows(ui, &p, settings, state, &[(page, tab)], &mut [], &mut met);
+                used = ui.min_rect().size() - before.size();
+                assert!(!changed);
+            }));
+            assert_eq!(out.shapes.len(), bare, "{} tab {tab} paints", page.name());
+            assert_eq!(used, Vec2::ZERO, "{} tab {tab} takes room", page.name());
+        }
+    }
+}
+#[test]
+fn thousands_of_landmarks_are_found_without_waiting_for_them() {
+    let mut b = Bench::new();
+    b.places = (1..=3000u128)
+        .map(|i| crate::world::landmarks::SavedPlace {
+            name: format!("Harbour club {i}"),
+            asset: uuid::Uuid::from_u128(i),
+            favorite: false,
+            folders: "Trips".into(),
+        })
+        .collect();
+    b.type_in("club 2999");
+    // (listed by a thread of its own)
+    for _ in 0..500 {
+        b.idle(20);
+        if !b.lit().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(b.lit(), "Harbour club 2999");
+    b.press(Key::Enter);
+    assert!(matches!(b.action, Some(Action::Teleport { .. })));
+    // and they go with the inventory
+    b.search.toggle(&b.ctx.clone(), false);
+    b.places.clear();
+    b.idle(20);
+    b.type_in("club 2999");
+    assert!(b.lit().is_empty());
+}
+
+/// Thousands of rows fit "e": they are matched once a letter, not once a
+/// frame, and only those in sight are written, as with a short list.
+#[test]
+fn a_long_list_is_matched_once_and_written_in_sight_only() {
+    use crate::world::env_select::SettingsChoice;
+    let work = |places: u128, environments: u128| {
+        let mut b = Bench::new();
+        b.places = (1..=places)
+            .map(|i| crate::world::landmarks::SavedPlace {
+                name: format!("Elven forest {i}"),
+                asset: uuid::Uuid::from_u128(i),
+                favorite: false,
+                folders: "Trips".into(),
+            })
+            .collect();
+        b.environments.sky = (1..=environments)
+            .map(|i| SettingsChoice {
+                item: uuid::Uuid::from_u128(1 << 70 | i),
+                asset: uuid::Uuid::from_u128(1 << 71 | i),
+                name: format!("Evening {i}"),
+            })
+            .collect();
+        // each landmark is listed twice: to go there and on the map
+        let all = (places * 2 + environments) as usize;
+        for _ in 0..500 {
+            b.idle(1);
+            if b.search.saved.entries.len() == all {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(b.search.saved.entries.len(), all);
+        // every tab of Preferences is run through first, one a frame
+        b.idle(120);
+        rank::take_work();
+        b.frame(vec![Event::Text("e".to_owned())]);
+        let letter = rank::take_work();
+        assert!(letter.matched >= all, "{letter:?}");
+        // the controls of the rows in view come over the next frames
+        b.idle(40);
+        rank::take_work();
+        b.idle(60);
+        (letter, rank::take_work())
+    };
+    let (few, few_later) = work(30, 10);
+    let (many, many_later) = work(3000, 300);
+    assert_eq!(
+        (few_later.matched, many_later.matched),
+        (0, 0),
+        "nothing changed: nothing is matched again"
+    );
+    let in_sight = |work: rank::Work, frames: usize| work.written.div_ceil(frames);
+    // (720 points of list, 40 a row)
+    assert!((1..=20).contains(&in_sight(many_later, 60)), "{many_later:?}");
+    assert!(
+        in_sight(many_later, 60) <= in_sight(few_later, 60) + 1,
+        "{few_later:?} {many_later:?}"
+    );
+    // the letter itself: once for each entry (a frame may match twice, when
+    // next to nothing fits)
+    assert!(many.matched <= few.matched + 2 * (6300 - 70), "{few:?} {many:?}");
+    assert!(many.written <= 20, "{many:?}");
+}
+
+#[test]
+fn a_new_list_of_landmarks_is_taken_as_soon_as_it_is_made() {
+    let mut b = Bench::new();
+    b.type_in("quokka");
+    assert!(b.lit().is_empty());
+    b.places = vec![crate::world::landmarks::SavedPlace {
+        name: "Quokka quay".into(),
+        asset: uuid::Uuid::from_u128(1),
+        favorite: false,
+        folders: String::new(),
+    }];
+    b.idle(1);
+    assert_eq!(b.lit(), "Quokka quay", "without waiting for the next look at the menus");
+}
+
+#[test]
+fn a_button_pressed_with_enter_leaves_the_keyboard_in_the_field() {
+    let mut b = Bench::new();
+    b.type_in(tr!("command-search-forget"));
+    assert_eq!(b.lit(), tr!("command-search-forget"));
+    b.press(Key::Enter);
+    assert!(b.search.is_open() && !b.search.steps_back(), "still in the field");
+    b.frame(vec![Event::Text("zz".to_owned())]);
+    assert!(b.search.list.query().ends_with("zz"));
+}
+
+#[test]
+fn a_switch_the_app_carries_out_leaves_the_keyboard_in_the_field_and_counts() {
+    let mut b = Bench::new();
+    b.options.login_favorites = Some(false);
+    b.type_in(tr!("ui-options-login-favorites"));
+    assert_eq!(b.lit(), tr!("ui-options-login-favorites"));
+    b.press(Key::Enter);
+    assert!(!b.search.steps_back(), "still in the field");
+    b.menus = true;
+    b.clear();
+    b.idle(2);
+    assert_eq!(b.search.list.names(), [tr!("ui-options-login-favorites")]);
+}
+
+#[test]
+fn enter_on_a_row_that_just_went_does_nothing() {
+    let place = |i: u128, name: &str| crate::world::landmarks::SavedPlace {
+        name: name.to_owned(),
+        asset: uuid::Uuid::from_u128(i),
+        favorite: false,
+        folders: String::new(),
+    };
+    let listed = || {
+        let mut b = Bench::new();
+        b.places = vec![place(1, "Quokka quay"), place(2, "Quokka quay north")];
+        b.idle(20);
+        b.type_in("quokka");
+        assert_eq!(b.lit(), "Quokka quay");
+        b.places.remove(0);
+        b
+    };
+    // the frame on which the list is read again: the same both times
+    let mut b = listed();
+    let frames = (0..60).take_while(|_| {
+        b.idle(1);
+        b.lit() == "Quokka quay"
+    });
+    let frames = frames.count();
+    assert_eq!(b.lit(), "", "a row that went lights nothing");
+    let mut b = listed();
+    b.idle(frames);
+    assert_eq!(b.lit(), "Quokka quay");
+    b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(b.lit(), "");
+    b.press(Key::Enter);
+    assert!(b.search.is_open() && b.action.is_none(), "and Enter runs nothing");
+    // Down goes to the one that moved up into its place
+    b.press(Key::ArrowDown);
+    assert_eq!(b.lit(), "Quokka quay north");
+    b.press(Key::Enter);
+    assert!(matches!(b.action, Some(Action::Teleport { .. })));
+}
+
+#[test]
+fn a_namesake_never_takes_the_place_of_the_lit_landmark() {
+    let place = |i: u128| crate::world::landmarks::SavedPlace {
+        name: "Quokka quay".to_owned(),
+        asset: uuid::Uuid::from_u128(i),
+        favorite: false,
+        folders: "Trips".to_owned(),
+    };
+    let mut b = Bench::new();
+    // (one of them twice in the folder: two rows, told apart)
+    b.places = vec![place(1), place(2), place(2)];
+    b.idle(20);
+    b.type_in("quokka");
+    assert_eq!(b.lit(), "Quokka quay");
+    b.places.remove(0);
+    b.idle(20);
+    assert_eq!(b.lit(), "");
+    b.press(Key::Enter);
+    assert!(b.search.is_open() && b.action.is_none());
+    // the one that comes back is lit again
+    b.places.insert(0, place(1));
+    b.idle(20);
+    b.press(Key::Enter);
+    assert!(matches!(&b.action, Some(Action::Teleport { asset, .. }) if *asset == uuid::Uuid::from_u128(1)));
+}
+
+#[test]
+fn choices_one_above_the_other_stay_in_their_row() {
+    let mut b = Bench::new();
+    let name = tr!("ui-options-proxy-http-type");
+    // (high enough for the rows around it)
+    b.size.y = 3000.0;
+    b.idle(2);
+    // ("Other", which other rows have in their names too)
+    b.type_in(name.split(' ').next().unwrap());
+    b.idle(20);
+    let row = b.text_at(name).expect("the row is listed");
+    let names = b.search.list.names();
+    let at = names.iter().position(|n| n == name).expect("the row is listed");
+    let next = b.text_at(names.get(at + 1).expect("a row after it")).expect("in view");
+    for choice in [tr!("ui-options-proxy-http-none"), tr!("ui-options-proxy-http-socks")] {
+        let y = b.text_at(choice).expect("its choices").y;
+        assert!(y > row.y && y + 10.0 < next.y, "{choice} at {y}, between {} and {}", row.y, next.y);
+    }
+}
+
+#[test]
+fn log_and_enter_does_not_log_out() {
+    let out = tr!("ui-bars-log-out");
+    let part = if french() {
+        ["déco", "dé", "se dé"]
+    } else {
+        ["log", "lo", "log o"]
+    };
+    for typed in part {
+        let mut b = Bench::new();
+        // (not even one used often)
+        b.type_in(out);
+        assert_eq!(b.lit(), out, "its whole name puts it first");
+        b.press(Key::Enter);
+        assert!(!b.search.is_open());
+        b.search.toggle(&b.ctx.clone(), false);
+        b.idle(3);
+        b.type_in(typed);
+        let names = b.search.list.names();
+        assert_ne!(b.lit(), out, "{typed}: {names:?}");
+        assert!(
+            typed != part[0] || names.iter().any(|name| name == out),
+            "found all the same: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn enter_never_runs_a_rendering_types_switch_the_arrows_did_not_light() {
+    let menu = tr!("render-types-menu");
+    let mut b = Bench::new();
+    b.type_in(menu);
+    let listed = b.search.listed();
+    assert!(!listed.is_empty(), "the switches are found");
+    assert!(listed.iter().all(|(place, _)| place.iter().any(|part| part == menu)), "{listed:?}");
+    assert_eq!(b.search.lit(), None);
+    b.press(Key::Enter);
+    assert!(b.search.is_open() && b.bar.is_none(), "nothing ran");
+    b.press(Key::ArrowDown);
+    assert_eq!(b.search.lit().as_ref(), listed.first().map(|(_, name)| name));
+}
+
+#[test]
+fn a_rendering_types_switch_comes_after_its_namesakes() {
+    let menu = tr!("render-types-menu");
+    let mut b = Bench::new();
+    b.type_in(tr!("render-types-avatars"));
+    // more rows fit than are listed; the last ones come over a few frames
+    b.idle(20);
+    let listed = b.search.listed();
+    let hides = |(place, _): &(Vec<String>, String)| place.iter().any(|part| part == menu);
+    assert!(listed.iter().any(hides), "found all the same: {listed:?}");
+    assert!(listed.iter().skip_while(|row| !hides(row)).all(hides), "{listed:?}");
+    assert_eq!(b.search.lit().as_ref(), b.search.list.names().first());
+}
+
+#[test]
+fn log_out_and_teleport_home_ask_first() {
+    for (name, asks) in [
+        (tr!("ui-bars-log-out"), Action::LogOut),
+        (tr!("common-go-home"), Action::TeleportHome),
+    ] {
+        let mut b = Bench::new();
+        b.type_in(name);
+        assert_eq!(b.lit(), name);
+        b.press(Key::Enter);
+        assert_eq!(b.action, Some(asks));
+        assert!(b.bar.is_none(), "{name} waits for the answer");
+    }
+}
+
+#[test]
+fn each_account_has_its_own_most_used() {
+    let root = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
+    let (first, second) = (root.join("first"), root.join("second"));
+    let uses = |b: &Bench| -> Vec<String> { b.search.usage.most_used(usage::now()).into_iter().map(str::to_owned).collect() };
+    let choose = |b: &mut Bench, name: &str| {
+        if !b.search.is_open() {
+            b.search.toggle(&b.ctx.clone(), false);
+            b.idle(3);
+        }
+        b.type_in(name);
+        assert_eq!(b.lit(), name);
+        b.press(Key::Enter);
+    };
+    let mut b = Bench::new();
+    b.search.account(Some(&first));
+    choose(&mut b, tr!("ui-bars-log-out"));
+    let of_first = uses(&b);
+    assert_eq!(of_first.len(), 1);
+
+    // another account in the same session, without the first one's
+    b.search.account(Some(&second));
+    assert!(uses(&b).is_empty());
+    choose(&mut b, tr!("common-go-home"));
+    let of_second = uses(&b);
+    assert_eq!(of_second.len(), 1);
+    assert_ne!(of_first, of_second);
+
+    // nobody: kept nowhere
+    b.search.account(None);
+    choose(&mut b, tr!("common-go-home"));
+
+    // each one's file has its own only, and is emptied alone
+    b.search.account(Some(&first));
+    assert_eq!(uses(&b), of_first);
+    b.search.forget_usage();
+    b.search.account(Some(&second));
+    assert_eq!(uses(&b), of_second);
+    b.search.account(Some(&first));
+    assert!(uses(&b).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_very_long_folder_path_leaves_the_palette_its_width() {
+    let field = |b: &Bench| b.ctx.memory(|m| m.area_rect(popup_id())).expect("the palette is drawn");
+    let mut b = Bench::new();
+    let before = field(&b).width();
+    b.places = vec![crate::world::landmarks::SavedPlace {
+        name: "Quokka quay ".repeat(20),
+        asset: uuid::Uuid::from_u128(1),
+        favorite: false,
+        folders: "A folder in a folder › ".repeat(40),
+    }];
+    b.idle(20);
+    b.type_in("quokka");
+    assert!(b.lit().starts_with("Quokka quay"));
+    assert_eq!(field(&b).width(), before);
+    b.clear();
+    b.idle(4);
+    assert_eq!(field(&b).width(), before);
+}
+
+#[test]
+fn escape_on_the_dot_of_a_changed_setting_comes_back_to_the_field() {
+    let mut b = Bench::new();
+    b.settings.snap_windows = !b.settings.snap_windows;
+    b.type_in(tr!("ui-options-snap-windows"));
+    // from the field through what the row holds
+    for _ in 0..6 {
+        b.press(Key::Tab);
+        if b.search.steps_back() {
+            break;
+        }
+    }
+    assert!(b.search.steps_back(), "in the switch");
+    b.press(Key::Tab);
+    assert!(b.search.steps_back(), "on its dot");
+    b.press(Key::Escape);
+    assert!(b.search.is_open() && !b.search.steps_back());
+}
+
+#[test]
+fn a_colour_picker_closes_with_the_palette() {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-my-messages"));
+    b.press(Key::Enter);
+    assert!(b.text_at(tr!("color-picker-title")).is_some());
+    b.search.dismiss(&b.ctx.clone());
+    b.idle(2);
+    b.search.toggle(&b.ctx.clone(), false);
+    b.idle(3);
+    b.type_in(tr!("ui-options-my-messages"));
+    assert_eq!(b.lit(), tr!("ui-options-my-messages"));
+    assert!(b.text_at(tr!("color-picker-title")).is_none(), "and does not come back by itself");
+}
+
+/// Lists much shorter than their choices need.
+fn short_lists(b: &Bench) {
+    b.ctx.all_styles_mut(|style| style.spacing.combo_height = 80.0);
+}
+
+/// The keyboard's place in the open list: the choice's rectangle and whether
+/// all of it is in view. None while the keyboard is not on a choice (it is on
+/// the list's button until an arrow is pressed).
+fn marked(b: &Bench) -> Option<(Rect, bool)> {
+    let focused = b.ctx.memory(|m| m.focused())?;
+    let choice = b.ctx.read_response(focused)?;
+    egui::Popup::is_id_open(&b.ctx, choice.layer_id.id).then(|| (choice.rect, choice.interact_rect.height() >= choice.rect.height() - 0.5))
+}
+
+/// The text drawn last inside `rect`: a list is over its row.
+fn text_in(shapes: &[egui::Shape], rect: Rect) -> Option<String> {
+    shapes.iter().rev().find_map(|shape| match shape {
+        egui::Shape::Text(t) if rect.contains(t.pos + t.galley.size() / 2.0) => Some(t.galley.text().to_owned()),
+        egui::Shape::Vec(inner) => text_in(inner, rect),
+        _ => None,
+    })
+}
+
+/// The names of the choices in view in the open list.
+fn shown_choices(b: &Bench) -> Vec<String> {
+    fn texts(shape: &egui::Shape, list: Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) if list.contains(t.pos + t.galley.size() / 2.0) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(inner) => inner.iter().for_each(|shape| texts(shape, list, out)),
+            _ => {}
+        }
+    }
+    let list = b.search.list.open_choices(&b.ctx).expect("a list is open");
+    let mut out = Vec::new();
+    b.shapes.iter().for_each(|shape| texts(shape, list, &mut out));
+    out
+}
+
+fn saved(b: &Bench) -> serde_json::Value {
+    serde_json::to_value(&b.settings).expect("settings are written as JSON")
+}
+
+#[test]
+fn a_long_list_opens_on_its_current_choice() {
+    let mut b = Bench::new();
+    short_lists(&b);
+    b.settings.time_of_day = *crate::world::env::TIME_OF_DAY_ORDER.last().expect("the day has times");
+    let names = crate::ui::bars::time_of_day();
+    let current = names[b.settings.time_of_day as usize];
+    let before = saved(&b);
+    b.type_in(tr!("common-time-of-day"));
+    assert_eq!(b.lit(), tr!("common-time-of-day"));
+    b.press(Key::Enter);
+    assert!(shown_choices(&b).iter().any(|name| name == current), "{current} is out of sight");
+    // Enter at once changes nothing
+    b.press(Key::Enter);
+    assert!(!egui::Popup::is_any_open(&b.ctx));
+    assert_eq!(saved(&b), before);
+    // the arrows start from it, and what they mark stays in view
+    b.press(Key::Enter);
+    let order: Vec<u8> = std::iter::once(0).chain(crate::world::env::TIME_OF_DAY_ORDER).collect();
+    for time in order.iter().rev().skip(1) {
+        b.press(Key::ArrowUp);
+        let (at, in_view) = marked(&b).expect("a choice is marked");
+        assert_eq!(text_in(&b.shapes, at).as_deref(), Some(names[*time as usize]));
+        assert!(in_view, "{} is out of sight", names[*time as usize]);
+    }
+    assert!(
+        !shown_choices(&b).iter().any(|name| name == current),
+        "the list is long enough to test with"
+    );
+    b.press(Key::Enter);
+    assert_eq!(b.settings.time_of_day, 0);
+}
+
+/// Every list of choices the palette draws on this computer.
+#[test]
+fn every_list_is_used_with_the_keyboard() {
+    let mut b = Bench::new();
+    short_lists(&b);
+    let index = options::palette_index().expect("built at once in a test");
+    let before = saved(&b);
+    let mut lists = 0;
+    let mut wrong = Vec::new();
+    for row in index.iter().map(|r| &r.row).filter(|row| row.inline) {
+        b.clear();
+        b.type_in(&row.label);
+        if !b.search.list.light(&row.key) {
+            continue;
+        }
+        b.idle(2);
+        b.press(Key::Enter);
+        b.idle(4);
+        if egui::Popup::is_any_open(&b.ctx) && b.text_at(tr!("color-picker-title")).is_none() {
+            lists += 1;
+            b.press(Key::Enter);
+            if saved(&b) != before || egui::Popup::is_any_open(&b.ctx) {
+                wrong.push(format!("{}: Enter at once changed it or left it open", row.key));
+            }
+            b.press(Key::Enter);
+            // (the current choice may be the last one, or the first)
+            let reached = [Key::ArrowDown, Key::ArrowUp].into_iter().any(|arrow| {
+                b.press(arrow);
+                marked(&b).is_some_and(|(_, in_view)| in_view)
+            });
+            if !reached {
+                wrong.push(format!("{}: the arrows mark nothing in view", row.key));
+            }
+        }
+        b.press(Key::Escape);
+        b.settings = Settings::default();
+        if !b.search.is_open() {
+            b.search.toggle(&b.ctx.clone(), false);
+            b.idle(3);
+        }
+    }
+    println!("{lists} lists");
+    assert!(lists > 20, "{lists} lists opened");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_list_without_a_current_choice_starts_on_its_first() {
+    let mut b = Bench::new();
+    b.settings.audio.output_device = "A headset that is unplugged".to_owned();
+    b.type_in(tr!("ui-options-audio-output"));
+    assert_eq!(b.lit(), tr!("ui-options-audio-output"));
+    b.press(Key::Enter);
+    b.press(Key::ArrowDown);
+    let (at, in_view) = marked(&b).expect("a choice is marked");
+    assert_eq!(text_in(&b.shapes, at).as_deref(), Some(tr!("ui-options-system-default")));
+    assert!(in_view);
+    b.press(Key::Enter);
+    assert_eq!(b.settings.audio.output_device, "");
+    // and the same from the list's own button
+    b.settings.audio.output_device = "A headset that is unplugged".to_owned();
+    for _ in 0..6 {
+        if !b.search.steps_back() {
+            b.press(Key::Tab);
+        }
+    }
+    b.press(Key::Space);
+    b.press(Key::ArrowDown);
+    let (at, _) = marked(&b).expect("a choice is marked");
+    assert_eq!(text_in(&b.shapes, at).as_deref(), Some(tr!("ui-options-system-default")));
+}

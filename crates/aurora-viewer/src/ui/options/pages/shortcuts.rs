@@ -6,9 +6,10 @@
 //! keys.
 
 use super::super::binding_cell;
-use super::super::cx::{Custom, Cx, field};
+use super::super::cx::{Custom, Cx, Nothing, field};
 use crate::keybinds::Action;
 use crate::settings::Settings;
+use crate::ui::widgets;
 use std::ops::Range;
 
 /// The first section of each tab with a name of its own: Movement, Camera,
@@ -56,6 +57,26 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     aurora_i18n::tr!("command-search-enable-hint"),
                     &field!(command_search),
                 );
+                cx.toggle(
+                    aurora_i18n::tr!("command-search-usage"),
+                    aurora_i18n::tr!("command-search-usage-hint"),
+                    &field!(command_search_usage),
+                );
+                // kept for each account (command_search/usage.rs)
+                let nobody = cx.st.logged_out;
+                let forgets = if nobody {
+                    aurora_i18n::tr!("command-search-forget-login")
+                } else {
+                    aurora_i18n::tr!("command-search-forget-hint")
+                };
+                cx.link_as("command_search_usage.forget")
+                    .keywords(aurora_i18n::tr!("command-search-title"))
+                    .anywhere()
+                    .row_with(aurora_i18n::tr!("command-search-forget"), forgets, &Nothing, |ui, _, _, r| {
+                        let forget = |ui: &mut egui::Ui| widgets::flat_button(ui, &p, aurora_i18n::tr!("command-search-forget-button"));
+                        r.clear_command_search |= ui.add_enabled_ui(!nobody, forget).inner.clicked();
+                        false
+                    });
             }
             if actions.iter().any(|(action, _)| *action == Action::HudDrag) {
                 cx.note(aurora_i18n::tr!("hud-local-scale-help"));

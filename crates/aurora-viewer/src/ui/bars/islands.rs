@@ -1859,7 +1859,7 @@ pub(crate) mod tests {
                 let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
             }));
         }
-        menu::listed()
+        search.listed()
     }
 
     fn enter_key() -> egui::Event {
@@ -1976,7 +1976,7 @@ pub(crate) mod tests {
                 let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
             }));
         }
-        assert!(crate::ui::menu::listed().iter().any(|(_, label)| label == world_map));
+        assert!(search.listed().iter().any(|(_, label)| label == world_map));
     }
 
     #[test]
@@ -1998,7 +1998,7 @@ pub(crate) mod tests {
             let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
             }));
-            let lit = crate::ui::menu::lit();
+            let lit = search.lit();
             assert!(lit.is_none() || lit.as_deref() == Some(world_map), "frame {n}: {lit:?}");
             if n == 4 {
                 assert_eq!(lit.as_deref(), Some(world_map));
@@ -2025,9 +2025,9 @@ pub(crate) mod tests {
                 let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
             }));
         }
-        let listed = crate::ui::menu::listed();
+        let listed = search.listed();
         assert!(!listed.is_empty(), "the switches are found");
-        assert_eq!(crate::ui::menu::lit(), None, "among {listed:?}");
+        assert_eq!(search.lit(), None, "among {listed:?}");
     }
 
     /// The palette opened, then these frames of input; what it ran.
