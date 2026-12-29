@@ -5845,7 +5845,7 @@ impl Targets {
                 2 * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
             )
             .1,
             direct: crate::renderer::make_view(

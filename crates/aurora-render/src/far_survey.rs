@@ -218,7 +218,13 @@ impl Surveyor {
         use wgpu::TextureUsages as U;
         let colors = picture(device, "far survey colours", COLOR, LAYERS, U::COPY_SRC);
         let heights = picture(device, "far survey heights", HEIGHT, LAYERS, U::COPY_SRC | U::TEXTURE_BINDING);
-        let depth = picture(device, "far survey depth", crate::renderer::DEPTH_FORMAT, 1, U::empty());
+        let depth = picture(
+            device,
+            "far survey depth",
+            crate::renderer::DEPTH_FORMAT,
+            1,
+            U::TRANSIENT_ATTACHMENT,
+        );
         let ground = layer(&heights, 0);
         let cut_groups = (0..CUTS.len() as u64)
             .map(|k| {
