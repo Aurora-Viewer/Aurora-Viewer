@@ -252,6 +252,10 @@ pub struct TrackFile {
     #[serde(default)]
     pub ease_ends: bool,
     pub keys: Vec<KeyFile>,
+    /// Its studio lights and how they change; absent without any, and from
+    /// older files. An older viewer opens the track without them.
+    #[serde(default, skip_serializing_if = "TrackLights::is_empty")]
+    pub lights: TrackLights,
 }
 
 /// The name a track is saved under, as a file's: letters, digits, spaces,
@@ -415,13 +419,15 @@ impl Track {
                     extra: ExtraFile::of(&key.extra),
                 })
                 .collect(),
+            lights: self.lights.saved(),
         }
     }
 
     /// The track a file holds, for a main region at `origin`. A file is
     /// data from outside: `None` when it holds no keyframe, too many, or a
     /// value that is no number; times out of order or too close are put
-    /// right, a view angle out of range brought in. A locked keyframe of a
+    /// right, a view angle out of range brought in, and the lights mended
+    /// (`TrackLights::mended`). A locked keyframe of a
     /// file of 1, which named no target, looks at `older` (the lock's now,
     /// as it did then).
     pub fn from_file(file: &TrackFile, origin: (u32, u32), older: Aim) -> Option<Track> {
@@ -467,7 +473,7 @@ impl Track {
             keys,
             curve: if file.linear { Curve::Linear } else { Curve::Smooth },
             ease_ends: file.ease_ends,
-            lights: TrackLights::default(),
+            lights: file.lights.clone().mended()?,
         };
         track.tidy();
         for i in 1..track.keys.len() {
