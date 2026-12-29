@@ -902,10 +902,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                     ..lamp(MIDDLE, MIDDLE + i as f32, 1.0)
                 })
                 .collect();
-            let lens = DepthOfField {
-                highlights: 0.6,
-                ..PLAIN
-            };
+            let lens = DepthOfField { highlights: 0.6, ..PLAIN };
             let image = drawn(&gpu, &whole(0.7, &pixels), &lens);
             (-30..30).map(|i| image.at(MIDDLE + 10.0, MIDDLE + i as f32)).collect::<Vec<_>>()
         };
