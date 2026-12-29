@@ -3498,6 +3498,7 @@ impl BuildTool {
         self.advance_link(world, now);
         if let Some(scene) = scene {
             self.follow_new_pictures(world, scene);
+            self.follow_color_materials(world, scene);
         }
         self.update_material_preview(world, s);
         // "Place on surface" lives in the Edit tool of the open tools

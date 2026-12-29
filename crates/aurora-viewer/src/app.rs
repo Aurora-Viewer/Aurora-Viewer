@@ -10303,6 +10303,10 @@ impl App {
         if let Some((id, m)) = crate::demo::material_arrival_due() {
             self.scene.legacy_mats.insert(id, m);
         }
+        // AURORA_DEMO_BUILD_TAB=texture:bp-loading: the edited object's material
+        if let Some((id, m)) = crate::build::demo::late_material_due() {
+            self.scene.legacy_mats.insert(id, m);
+        }
         // AURORA_DEMO_HOVER=1: the cursor swept over the scene, then still
         if let Some(g) = &self.gfx
             && let Some(cursor) = crate::demo::hover_sweep(self.frame_count, g.renderer.size())
@@ -19051,6 +19055,7 @@ impl App {
                         self.build.edit_mode = m;
                         crate::build::demo::apply_tab(&mut self.build);
                         crate::build::demo::alpha_pictures(&mut self.world);
+                        crate::build::demo::late_material(&mut self.world, &v);
                         crate::build::demo::apply_handle_size(&mut self.settings.build);
                         crate::build::demo::apply_object_snap(&mut self.settings.build);
                         self.settings.build.land_action = land;
