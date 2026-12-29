@@ -1454,6 +1454,10 @@ pub enum NetEvent {
         sources: Vec<Uuid>,
     },
     InventoryContents(Vec<crate::inventory::FolderContents>),
+    /// Complete UDP InventoryDescendents snapshot. Distinct from
+    /// [`Self::InventoryContents`] so stale rejection applies while a folder
+    /// refetch is in flight, without gating HTTP refetches.
+    InventoryUdpContents(Vec<crate::inventory::FolderContents>),
     /// Unsolicited server changes, distinct from snapshots fetched by the client.
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,
@@ -1462,6 +1466,15 @@ pub enum NetEvent {
         /// unpack, whose folders the viewer reads at once so they sort by
         /// their contents (#3025). Every other server change leaves it false.
         bulk: bool,
+    },
+    /// OpenSim InventoryDescendents listing (bought contents and similar).
+    /// Carries the listed folder and version so a delayed older listing is
+    /// rejected before any folder or item records are applied.
+    InventoryDescendents {
+        folder_id: Uuid,
+        version: i32,
+        folders: Vec<crate::inventory::InvFolder>,
+        items: Vec<crate::inventory::InvItem>,
     },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
