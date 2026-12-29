@@ -151,9 +151,11 @@ impl PlacedLight {
         self.place(way, f64::from(distance));
     }
 
-    /// Bring a cloud back behind the subject, as far from it as it is.
-    pub fn bring_behind(&mut self, eye: [f64; 3]) {
-        self.move_behind(eye, self.orbit(eye).distance);
+    /// Bring a cloud behind `subject`, as far from it as it is from its own.
+    pub fn bring_behind(&mut self, subject: [f64; 3], eye: [f64; 3]) {
+        let distance = self.orbit(eye).distance;
+        self.aim_at(subject);
+        self.move_behind(eye, distance);
     }
 
     /// The points of the frame of a cloud that shines, its places in `space`.
@@ -262,7 +264,8 @@ mod tests {
         let mut light = cloud();
         light.move_behind([SUBJECT[0], SUBJECT[1], 45.0], 6.0);
         assert!((light.orbit(EYE).distance - 6.0).abs() < 1e-3);
-        // brought back from the side, it keeps the distance chosen
+        // brought back from the side, it keeps the distance chosen, behind
+        // another subject too
         for distance in [11.0, 0.5] {
             light.set_orbit(
                 Orbit {
@@ -272,12 +275,13 @@ mod tests {
                 },
                 EYE,
             );
-            light.bring_behind(EYE);
-            let o = light.orbit(EYE);
-            assert!(
-                (o.around.abs() - 180.0).abs() < 0.1 && (o.distance - distance).abs() < 1e-3,
-                "{o:?}"
-            );
+            for subject in [SUBJECT, [SUBJECT[0] + 9.0, SUBJECT[1] - 4.0, SUBJECT[2]]] {
+                light.bring_behind(subject, EYE);
+                let o = light.orbit(EYE);
+                assert!(light.target == subject && (o.around.abs() - 180.0).abs() < 0.1, "{o:?}");
+                assert!((o.distance - distance).abs() < 1e-3, "{o:?}");
+            }
+            light.aim_at(SUBJECT);
         }
     }
 

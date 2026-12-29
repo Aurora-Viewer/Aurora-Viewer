@@ -514,8 +514,7 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: 
                 .on_hover_text(tr!("photo-placed-behind-tip"))
                 .clicked()
             {
-                light.aim_at(seen.subject);
-                light.bring_behind(seen.eye);
+                light.bring_behind(seen.subject, seen.eye);
             }
             return;
         }
