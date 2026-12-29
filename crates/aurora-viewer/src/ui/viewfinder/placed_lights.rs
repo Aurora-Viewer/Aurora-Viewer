@@ -443,14 +443,14 @@ fn opened(
     ask
 }
 
-/// "Keep on": it shines when nothing of the page is open, and is back after
-/// the next login. One of the Avatar Studio is seen there alone, where they
+/// "Keep on": it shines when nothing of the page is open, in the Director's
+/// films too, and is back after the next login. One of the Avatar Studio is seen there alone, where they
 /// all shine: it is back there.
 fn keep_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, room: bool) {
     let told = if light.stays == Stays::Studio {
         tr!("studio-lights-keep-hint-studio")
     } else {
-        tr!("studio-lights-keep-hint")
+        tr!("studio-lights-keep-films-hint")
     };
     ui.add_enabled_ui(room || light.keep, |ui| {
         level_switch(ui, p, tr!("studio-lights-keep"), told, &mut light.keep);

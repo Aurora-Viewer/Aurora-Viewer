@@ -1241,6 +1241,10 @@ of Preferences, and `spot:follow` goes with our avatar as it walks and turns
 changes nothing there: the world's lamps stay, and the window has no such switch.
 With `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>`, those kept on are in the file, and
 back at the next start with `none` or without the variable.
+With `AURORA_DEMO_DIRECTOR=play` or `render` and `AURORA_FPS_LIMIT=60`, those kept
+on shine while the track plays and in the film's images (`four:kept`), and the
+others go out for it, their window open or not (`four:panel`): the avatar is lit
+as without them, and no handle nor bulb is in the picture.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
