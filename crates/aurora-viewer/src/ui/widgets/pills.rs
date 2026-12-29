@@ -636,18 +636,9 @@ pub fn field_frame(ui: &egui::Ui, p: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(9, 4))
 }
 
-/// A text field on that face, a Tabler `icon` before the text. Not a
-/// search: it keeps the caret where a click puts it (the place menu's
-/// destination, as the Legacy Viewer's location_input.xml sets
-/// `select_on_focus="false"`).
-pub fn icon_field(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, icon, text, hint, width, Field::Plain, None)
-}
-
 /// What an `icon_field_inner` is.
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
-    Plain,
     /// It selects its text when it takes the keyboard (`select_on_focus`).
     Search,
     /// A search with the clear action while filled.
@@ -694,9 +685,7 @@ fn icon_field_inner(
                     edit = edit.id(id);
                 }
                 let mut response = ui.add(edit);
-                if kind != Field::Plain {
-                    select_on_focus(ui, &response, text);
-                }
+                select_on_focus(ui, &response, text);
                 if clear {
                     clear_filter(ui, p, text, &mut response);
                 }

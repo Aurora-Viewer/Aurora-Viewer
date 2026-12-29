@@ -356,7 +356,7 @@ const BEFORE: &[&str] = &[
     "show_bug_report",
     "show_stand_fly_panel",
     "place_bar_stretch",
-    "place_bar_rights_text",
+    // place_bar_rights_text was retired: rights are now always one icon group.
     "favorites_access",
     "show_net_stats",
     "show_balance",

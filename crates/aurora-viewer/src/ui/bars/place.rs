@@ -15,9 +15,9 @@
 //! The place island of the Aurora bars: back, forward, home, favourites,
 //! then the place (rating, parcel, region and position, the parcel's
 //! rights) and the landmark star. A click on the place opens its menu
-//! (SLURL, destination, rights, About Land, history, home, Places, recent
-//! places), the destination field ready to type or paste into, replacing
-//! the location field Firestorm edits in place
+//! (SLURL, About Land, history, home, Places, recent places). The next click
+//! edits the address in place; the parcel rights have their own popup, like
+//! a separate status control. The location editor follows Firestorm
 //! (LLLocationInputCtrl, LLNavigationBar). The island stretches to the
 //! account island, or takes the width of its content
 //! (`Settings::place_bar_stretch`); what it shows follows the room it has
@@ -29,7 +29,7 @@ use crate::theme::Palette;
 use crate::ui::Panels;
 use crate::ui::icons::Icons;
 use crate::ui::menu;
-use crate::ui::parcel_icons::{GLYPH, ParcelIcon, SLOT_HEIGHT, SLOT_WIDTH};
+use crate::ui::parcel_icons::{GLYPH, SLOT_HEIGHT, SLOT_WIDTH};
 use crate::world::tphistory::HistoryItem;
 use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Vec2};
 
@@ -45,12 +45,9 @@ const BEFORE_RIGHTS: f32 = 20.0;
 const _: () = assert!(BEFORE_RIGHTS >= crate::ui::shader_notice::BAR_WIDTH + RIGHT_GAP);
 /// The rating badge.
 const BADGE: f32 = 15.0;
-/// Between two rights; after the name of a right.
+/// Between the rights icons, which are one compact button.
 const RIGHT_GAP: f32 = 2.0;
-const NAME_AFTER: f32 = 6.0;
-const NAME_SIZE: f32 = 11.5;
-/// Set once the destination field of the open place menu took the focus.
-const DEST_FOCUSED: &str = "bars_place_destination_focused";
+const RIGHTS_PAD: f32 = 6.0;
 
 /// How much the place island says, from the most to the least: every right
 /// named, the forbidden ones named, the position, the parcel and the region
@@ -102,41 +99,14 @@ pub fn choose(w: &Widths, room: f32, names: bool) -> Detail {
     levels.iter().copied().find(|d| w.natural(*d) <= room).unwrap_or(Detail::Bare)
 }
 
-/// Whether a right is named at `detail`.
-fn named(it: &ParcelIcon, detail: Detail) -> bool {
-    match detail {
-        Detail::AllNamed => true,
-        Detail::ForbiddenNamed => !it.ok,
-        _ => false,
+/// The visible rights are icons only, whatever room the location leaves.
+fn rights_group_width(count: usize) -> f32 {
+    if count == 0 {
+        0.0
+    } else {
+        RIGHTS_PAD * 2.0 + SLOT_WIDTH * count as f32 + RIGHT_GAP * count.saturating_sub(1) as f32
     }
 }
-
-fn name_font() -> FontId {
-    FontId::proportional(NAME_SIZE)
-}
-
-/// The text after a right's icon: its name, the health when damage is on.
-fn right_text(it: &ParcelIcon, detail: Detail) -> Option<String> {
-    match (named(it, detail), &it.label) {
-        (true, Some(l)) => Some(format!("{} {l}", it.name)),
-        (true, None) => Some(it.name.to_owned()),
-        (false, Some(l)) => Some(l.clone()),
-        (false, None) => None,
-    }
-}
-
-fn right_width(ui: &egui::Ui, it: &ParcelIcon, detail: Detail) -> f32 {
-    SLOT_WIDTH
-        + right_text(it, detail).map_or(0.0, |t| {
-            RIGHT_GAP + ui.painter().layout_no_wrap(t, name_font(), Color32::PLACEHOLDER).size().x.ceil() + NAME_AFTER
-        })
-}
-
-fn rights_width(ui: &egui::Ui, items: &[ParcelIcon], detail: Detail) -> f32 {
-    let n = items.len() as f32;
-    items.iter().map(|it| right_width(ui, it, detail)).sum::<f32>() + RIGHT_GAP * (n - 1.0).max(0.0)
-}
-
 fn parcel_font(ctx: &egui::Context) -> FontId {
     FontId::new(13.0, crate::ui::fonts::semibold(ctx))
 }
@@ -228,15 +198,15 @@ fn measure(ui: &egui::Ui, st: &StatusInfo) -> Widths {
     };
     let buttons = PAD + SLOT * 3.0 + favorites + SLOT + GAP * 4.0 + PAD;
     let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + BEFORE_RIGHTS + LOC_RIGHT;
-    let icons = rights_width(ui, &st.parcel_icons, Detail::Bare);
+    let icons = rights_group_width(st.parcel_icons.len());
     let rights_gap = if st.parcel_icons.is_empty() { 0.0 } else { LOC_GAP };
     Widths {
         fixed: buttons + place + icons + rights_gap,
         parcel: width(parcel, parcel_font(ui.ctx())),
         region: region_w,
         region_position: with_position,
-        forbidden_names: rights_width(ui, &st.parcel_icons, Detail::ForbiddenNamed) - icons,
-        all_names: rights_width(ui, &st.parcel_icons, Detail::AllNamed) - icons,
+        forbidden_names: 0.0,
+        all_names: 0.0,
     }
 }
 
@@ -244,7 +214,7 @@ fn measure(ui: &egui::Ui, st: &StatusInfo) -> Widths {
 /// the account islands) and what it shows there.
 pub fn layout(ui: &egui::Ui, st: &StatusInfo, span: Rect) -> (Rect, Detail) {
     let widths = measure(ui, st);
-    let detail = choose(&widths, span.width(), st.islands.rights_text);
+    let detail = choose(&widths, span.width(), false);
     let natural = widths.natural(detail);
     let width = if st.islands.stretch {
         span.width()
@@ -263,7 +233,7 @@ pub(super) fn minimum_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
 /// navigation block grows to before stretch spaces share the rest (#5338).
 pub(super) fn natural_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
     let widths = measure(ui, st);
-    widths.natural(choose(&widths, f32::INFINITY, st.islands.rights_text))
+    widths.natural(choose(&widths, f32::INFINITY, false))
 }
 
 /// The place island at `rect`. Returns the action of a click.
@@ -378,19 +348,6 @@ fn options_body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut Op
             rights_text: look.rights_text,
         });
     }
-    if menu::check(
-        ui,
-        p,
-        "text-size",
-        aurora_i18n::tr!("ui-options-place-bar-rights-text"),
-        look.rights_text,
-        true,
-    ) {
-        *action = Some(BarAction::PlaceBar {
-            stretch: look.stretch,
-            rights_text: !look.rights_text,
-        });
-    }
     crate::ui::toolbar::native_context::fallback(ui, p);
 }
 
@@ -451,17 +408,16 @@ fn place(
         return super::location_field(&mut field, p, panels, st, &st.slurl, (rect.width() - LOC_LEFT * 2.0).max(1.0));
     }
     let mut action = None;
-    let resp = ui.interact(rect, Id::unique("bars_place_location"), Sense::click());
+    let rights_w = rights_group_width(st.parcel_icons.len());
+    let rights_left = rect.right() - LOC_RIGHT - rights_w;
+    let location_rect = Rect::from_min_max(rect.min, Pos2::new((rights_left - BEFORE_RIGHTS).max(rect.left()), rect.bottom()));
+    let resp = ui.interact(location_rect, Id::unique("bars_place_location"), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let hot = resp.hovered() || open;
     slot_face(ui, p, rect, hot, false);
-    let under = if hot { p.raised } else { p.bar };
+
     let painter = ui.painter_at(rect);
     let cy = rect.center().y;
-
-    // from the right: the rights
-    let rights_w = rights_width(ui, &st.parcel_icons, detail);
-    let rights_left = rect.right() - LOC_RIGHT - rights_w;
 
     // from the left: the badge, the parcel, the region
     let mut x = rect.left() + LOC_LEFT;
@@ -525,47 +481,65 @@ fn place(
         }
     }
 
-    // the rights: each one says what it is; a click opens About Land
-    let mut rx = rights_left;
-    // (in front of them, in the room the text leaves: the shader notice)
+    // One target for the entire permission group, including gaps and padding.
+    // The bar keeps icons only; their labels live in the popup.
     if let Some(work) = crate::ui::shader_notice::in_bar(ui.ctx()) {
         let size = Vec2::new(crate::ui::shader_notice::BAR_WIDTH, SLOT_HEIGHT);
-        let slot = Rect::from_min_size(Pos2::new(rx - RIGHT_GAP - size.x, cy - SLOT_HEIGHT / 2.0), size);
+        let slot = Rect::from_min_size(Pos2::new(rights_left - RIGHT_GAP - size.x, cy - SLOT_HEIGHT / 2.0), size);
         crate::ui::shader_notice::bar_slot(ui, p, slot, work);
     }
-    for (i, it) in st.parcel_icons.iter().enumerate() {
-        let w = right_width(ui, it, detail);
-        let slot = Rect::from_min_size(Pos2::new(rx, cy - SLOT_HEIGHT / 2.0), Vec2::new(w, SLOT_HEIGHT));
-        rx += w + RIGHT_GAP;
-        let r = ui.interact(slot, Id::unique(("bars_place_right", i)), Sense::click());
-        if r.hovered() {
-            ui.painter()
-                .rect_filled(slot.expand(1.0), ui.visuals().window_corner_radius, p.raised);
+    if rights_w > 0.0 {
+        let group_rect = Rect::from_min_size(Pos2::new(rights_left, cy - SLOT / 2.0), Vec2::new(rights_w, SLOT));
+        let group = ui.interact(group_rect, Id::unique("bars_place_rights_group"), Sense::click());
+        let opened = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&group));
+        let hot = group.hovered() || opened;
+        let fill = if hot { p.raised.lerp_to_gamma(p.ink, 0.12) } else { p.raised };
+        ui.painter()
+            .rect_filled(group_rect, ui.visuals().widgets.inactive.corner_radius, fill);
+        if group.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let col = if it.ok { p.muted_dim } else { p.danger };
-        let glyph = crate::ui::parcel_icons::glyph_rect(slot);
-        paint_icon(ui, icons, it.icon, glyph, GLYPH, col);
-        if it.strike {
-            let bg = if r.hovered() { p.raised } else { under };
-            crate::ui::parcel_icons::paint_strike(ui.painter(), glyph, bg, col);
+        let mut rx = rights_left + RIGHTS_PAD;
+        for it in &st.parcel_icons {
+            let slot = Rect::from_min_size(Pos2::new(rx, cy - SLOT_HEIGHT / 2.0), Vec2::new(SLOT_WIDTH, SLOT_HEIGHT));
+            rx += SLOT_WIDTH + RIGHT_GAP;
+            let col = if it.ok { p.muted_dim } else { p.danger };
+            let glyph = crate::ui::parcel_icons::glyph_rect(slot);
+            paint_icon(ui, icons, it.icon, glyph, GLYPH, col);
+            if it.strike {
+                crate::ui::parcel_icons::paint_strike(ui.painter(), glyph, fill, col);
+            }
         }
-        if let Some(t) = right_text(it, detail) {
-            let g = ui.painter().layout_no_wrap(t, name_font(), col);
-            crate::ui::widgets::paint_ink_left(ui.painter(), g, Pos2::new(glyph.right() + RIGHT_GAP, cy), col);
-        }
-        if r.on_hover_text(aurora_i18n::tr!("ui-parcel-icons-click-about-land", value0 = it.tip.to_string()))
-            .clicked()
-        {
-            let id = crate::ui::land::window_id(panels.about_land_classic);
-            crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
-        }
+        let group = group.on_hover_text(aurora_i18n::tr!("ui-bars-parcel-rights"));
+        menu::dropdown_placed(
+            &group,
+            p,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            Some((egui::RectAlign::BOTTOM_END, 10.0)),
+            |ui| {
+                menu::fixed_width(ui, 260.0, |ui| parcel_rights(ui, p, st));
+            },
+        );
     }
-
     demo_open(ui.ctx(), &resp, super::demo::Open::Place);
-    if !open {
-        // the next opening gives the destination field the keyboard again
-        ui.ctx().data_mut(|d| d.remove::<bool>(Id::unique(DEST_FOCUSED)));
+    // A second click while the information menu is open edits the address
+    // in the top bar. The existing editor retains suggestions and privacy.
+    if (open && resp.clicked())
+        || (super::demo::get().locations && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == super::location_suggest::DEMO_FRAME)
+    {
+        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+        panels.nav_edit = Some(
+            if super::demo::get().locations
+                && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == super::location_suggest::DEMO_FRAME
+            {
+                super::location_suggest::DEMO_TYPED.to_owned()
+            } else {
+                st.slurl.clone()
+            },
+        );
+        panels.nav_edit_new = true;
+        ui.ctx().request_repaint();
+        return action;
     }
     menu::dropdown_placed(
         &resp,
@@ -585,217 +559,148 @@ fn place(
 }
 
 /// The place's menu: its head (rating, parcel, region, position and
-/// rating's name), About Land, the SLURL to copy, a destination to type,
-/// the rights in words, then the teleport history, home, Places and the
-/// places seen last.
+/// rating's name), About Land, the SLURL to copy, then teleport history,
+/// home, Places and the places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
     let p = &p.window();
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)
-    menu::fixed_width(ui, MENU_WIDTH, |ui| place_menu_content(ui, p, icons, panels, st))
+    let width = MENU_WIDTH.min((ui.ctx().content_rect().width() - 24.0).max(240.0));
+    menu::fixed_width(ui, width, |ui| place_menu_content(ui, p, icons, panels, st, width))
 }
 
-/// The place menu's width, that of its cards: About Land, the SLURL and the
-/// destination field.
-const MENU_WIDTH: f32 = 400.0;
-/// The head's star, with the room at its right.
-const HEAD_STAR: f32 = SLOT + 4.0;
+/// Wide information menu, with About Land and the read-only SLURL side by side.
+const MENU_WIDTH: f32 = 680.0;
 
-fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
+fn place_menu_content(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    _icons: &Icons,
+    panels: &mut Panels,
+    st: &StatusInfo,
+    width: f32,
+) -> Option<BarAction> {
     let mut action = None;
     let (parcel, region, _) = texts(st);
-    // the head
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.add_space(6.0);
-        crate::ui::widgets::maturity_badge(ui, p, st.maturity, BADGE);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // a long parcel name wraps before the star, which keeps its
-            // place at the right end (the name took the whole line and
-            // pushed the star out of the menu, widening it)
-            if !st.location_hidden {
-                ui.set_max_width((ui.available_width() - 10.0 - HEAD_STAR).max(0.0));
-            }
-            ui.label(
-                egui::RichText::new(&parcel)
-                    .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
-                    .color(p.ink),
-            );
-            let mut sub = vec![];
-            if !region.is_empty() {
-                sub.push(region.clone());
-            }
-            if !st.location_hidden {
-                sub.push(format!("{:.0}, {:.0}, {:.0}", st.position.x, st.position.y, st.position.z));
-            }
-            if !st.maturity.is_empty() {
-                sub.push(st.maturity.to_owned());
-            }
-            ui.label(egui::RichText::new(sub.join(" · ")).size(12.0).color(p.muted));
-        });
-        // the star: edits this parcel's landmark, or creates one (none
-        // under @showloc, as the island's)
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if st.location_hidden {
-                return;
-            }
-            ui.add_space(HEAD_STAR - SLOT);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT), Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                ui.visuals().window_corner_radius,
-                if resp.hovered() {
-                    p.raised.lerp_to_gamma(p.ink, 0.16)
-                } else {
-                    p.raised
-                },
-            );
-            let lit = st.parcel_landmark.as_ref();
-            let (icon, tint) = if lit.is_some() { ("star-filled", p.amber) } else { ("star", p.ink) };
-            paint_icon(ui, icons, icon, rect, ICON, tint);
-            let tip = match lit {
-                Some(lm) if lm.favorite => aurora_i18n::tr!("landmark-star-in-favorites", name = lm.name.clone()),
-                Some(lm) => aurora_i18n::tr!("landmark-star-in-landmarks", name = lm.name.clone()),
-                None => aurora_i18n::tr!("landmark-star-add").to_owned(),
-            };
-            if resp.on_hover_text(tip).clicked() {
-                action = Some(BarAction::LandmarkStar(match lit {
-                    Some(lm) => StarAction::Edit(lm.item),
-                    None => StarAction::MoreOptions,
-                }));
-            }
-        });
-    });
-    ui.add_space(6.0);
-    // About Land first, the width of the menu: what this menu is opened for
-    // most (it was a row among the others, below the rights)
-    if crate::ui::widgets::action_button(
-        ui,
-        p,
-        "info-circle-filled",
-        aurora_i18n::tr!("common-about-land"),
-        crate::ui::widgets::ActionKind::Flat,
-        Vec2::new(MENU_WIDTH, 28.0),
-    )
-    .clicked()
-    {
-        let id = crate::ui::land::window_id(panels.about_land_classic);
-        crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
-        ui.close();
-    }
-    ui.add_space(6.0);
-    // the SLURL, to copy
-    crate::ui::widgets::pills::field_frame(ui, p).show(ui, |ui| {
-        ui.set_width(MENU_WIDTH - 18.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            crate::ui::widgets::glyph(ui, "link", p.muted, 14.0);
-            let copy = aurora_i18n::tr!("ui-bars-copy");
-            let button_w = 80.0;
-            let text_w = ui.available_width() - button_w - 7.0;
-            ui.add_sized(
-                Vec2::new(text_w, 20.0),
-                egui::Label::new(egui::RichText::new(&st.slurl).size(12.5).color(p.ink)).truncate(),
-            );
-            if crate::ui::widgets::action_button_if(
-                ui,
-                p,
-                "copy-filled",
-                copy,
-                crate::ui::widgets::ActionKind::Flat,
-                Vec2::new(button_w, 22.0),
-                slurl_copy_enabled(st),
-            )
-            .clicked()
-            {
-                ui.ctx().copy_text(st.slurl.clone());
-            }
-        });
-    });
-    ui.add_space(6.0);
-    // a destination: SLURL, Region/x/y/z or a region's name, then Enter
-    let dest_id = Id::unique("bars_place_destination");
-    let (field_key, picker_key) = (dest_id.with("field"), dest_id.with("picker"));
-    let mut text = ui.ctx().data_mut(|d| d.get_temp::<String>(dest_id)).unwrap_or_default();
-    if super::demo::get().locations && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == super::location_suggest::DEMO_FRAME {
-        text = super::location_suggest::DEMO_TYPED.to_owned();
-    }
-    // the landmarks and places the text names (kept under @showloc, as
-    // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test)
-    let mut picker = super::location_suggest::Picker::load(ui.ctx(), picker_key);
-    picker.refresh(&st.landmarks, st.tp_session.items, &text, true);
-    // the arrows and Enter go to the list before the field takes them
-    let field_id = ui.ctx().data(|d| d.get_temp::<Id>(field_key));
-    let (mut take, moved) = match field_id {
-        Some(id) if ui.memory(|m| m.has_focus(id)) => picker.keys(ui, id),
-        _ => (None, false),
+    const ROW_H: f32 = 28.0;
+    let about_label = aurora_i18n::tr!("common-about-land");
+    let about_width = crate::ui::widgets::action_button_keyed_content(ui, "info-circle-filled", about_label, None) + 24.0;
+    let about = |ui: &mut egui::Ui, panels: &mut Panels, w: f32| {
+        if crate::ui::widgets::action_button(
+            ui,
+            p,
+            "info-circle-filled",
+            about_label,
+            crate::ui::widgets::ActionKind::Flat,
+            Vec2::new(w, ROW_H),
+        )
+        .clicked()
+        {
+            let id = crate::ui::land::window_id(panels.about_land_classic);
+            crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
+            ui.close();
+        }
     };
-    let dest = &mut text;
-    let field = ui
-        .horizontal(|ui| {
-            crate::ui::widgets::pills::icon_field(
-                ui,
-                p,
-                "send-filled",
-                dest,
-                aurora_i18n::tr!("ui-bars-slurl-region-x-y-z-or-region-name"),
-                MENU_WIDTH,
-            )
-        })
-        .inner;
-    // the field takes the keyboard as the menu opens: a click on the place,
-    // paste, Enter teleports, as the Legacy Viewer's location field does
-    // (LLLocationInputCtrl, #1569); once only, so a click elsewhere in the
-    // menu keeps its focus
-    let focused_id = Id::unique(DEST_FOCUSED);
-    if !ui.ctx().data(|d| d.get_temp::<bool>(focused_id)).unwrap_or(false) {
-        field.request_focus();
-        if field.has_focus() {
-            ui.ctx().data_mut(|d| d.insert_temp(focused_id, true));
-        }
+    let head = |ui: &mut egui::Ui, w: f32| {
+        ui.allocate_ui_with_layout(Vec2::new(w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_space(6.0);
+            crate::ui::widgets::maturity_badge(ui, p, st.maturity, BADGE);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_max_width((w - BADGE - 24.0).max(0.0));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&parcel)
+                            .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
+                            .color(p.ink),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&parcel);
+                let mut sub = vec![];
+                if !region.is_empty() {
+                    sub.push(region.clone());
+                }
+                if !st.location_hidden {
+                    sub.push(format!("{:.0}, {:.0}, {:.0}", st.position.x, st.position.y, st.position.z));
+                }
+                if !st.maturity.is_empty() {
+                    sub.push(st.maturity.to_owned());
+                }
+                let sub = sub.join(" · ");
+                ui.add(egui::Label::new(egui::RichText::new(&sub).size(12.0).color(p.muted)).truncate())
+                    .on_hover_text(&sub);
+            });
+        });
+    };
+    let gap = ui.spacing().item_spacing.x;
+    if width >= about_width + 180.0 + gap {
+        ui.horizontal(|ui| {
+            head(ui, width - about_width - gap);
+            about(ui, panels, about_width);
+        });
+    } else {
+        head(ui, width);
+        about(ui, panels, about_width.min(width));
     }
-    picker.refresh(&st.landmarks, st.tp_session.items, dest, true);
-    // what the text names, under the field; Enter or a click takes a row
-    if !picker.list().is_empty() {
-        ui.add_space(4.0);
-        if let Some(i) = super::location_suggest::rows(ui, p, picker.list(), picker.chosen(), moved) {
-            take = picker.list().get(i).cloned();
+    ui.add_space(6.0);
+
+    // Independent controls with identical height. The full URL is available on hover.
+    let copy = aurora_i18n::tr!("ui-bars-copy");
+    let copy_width = crate::ui::widgets::action_button_keyed_content(ui, "copy-filled", copy, None) + 24.0;
+    ui.horizontal(|ui| {
+        let address_width = (width - copy_width - gap).max(1.0);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(address_width, ROW_H), Sense::hover());
+        ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.bar);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(9.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 7.0;
+        crate::ui::widgets::glyph(&mut child, "link", p.muted, 14.0);
+        let remaining = child.available_width().max(1.0);
+        child.add_sized(
+            Vec2::new(remaining, ROW_H),
+            egui::Label::new(egui::RichText::new(&st.slurl).size(12.5).color(p.ink)).truncate(),
+        );
+        response.on_hover_text(&st.slurl);
+        if crate::ui::widgets::action_button_if(
+            ui,
+            p,
+            "copy-filled",
+            copy,
+            crate::ui::widgets::ActionKind::Flat,
+            Vec2::new(copy_width, ROW_H),
+            slurl_copy_enabled(st),
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(st.slurl.clone());
         }
-    }
-    if let Some(s) = take {
-        action = Some(s.action());
-        dest.clear();
-    } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        let typed = std::mem::take(dest);
-        if !typed.trim().is_empty() {
-            action = Some(BarAction::TeleportTo(typed));
-        }
-    }
-    picker.store(ui.ctx(), picker_key);
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(dest_id, text);
-        d.insert_temp(field_key, field.id);
     });
-    // the rights, in words
-    menu::heading(ui, p, aurora_i18n::tr!("ui-bars-parcel-rights"));
-    for it in &st.parcel_icons {
-        let color = if it.ok { p.ink } else { p.danger };
-        let icon_color = if it.ok { p.muted } else { p.danger };
-        let text = crate::ui::parcel_icons::headline(&it.tip);
-        menu::info_colored(ui, it.icon, text, icon_color, color).on_hover_text(&it.tip);
-    }
+    ui.add_space(6.0);
+    // Keep the three travel actions compact and aligned, not stretched as menu rows.
+    ui.horizontal_wrapped(|ui| {
+        let size = Vec2::new(0.0, ROW_H);
+        let kind = crate::ui::widgets::ActionKind::Flat;
+        if crate::ui::widgets::action_button_if(ui, p, "home-filled", aurora_i18n::tr!("common-go-home"), kind, size, st.home_entry)
+            .clicked()
+        {
+            action = Some(BarAction::TeleportHome);
+        }
+        let history = format!("{}  Alt+H", aurora_i18n::tr!("common-teleport-history"));
+        if crate::ui::widgets::action_button(ui, p, "history", &history, kind, size).clicked() {
+            action = Some(BarAction::TeleportHistory);
+        }
+        if crate::ui::widgets::action_button(ui, p, "map-pin-filled", aurora_i18n::tr!("common-places"), kind, size).clicked() {
+            crate::ui::widgets::toggle_floater(ui.ctx(), "places", &mut panels.places);
+            ui.close();
+        }
+    });
     menu::separator(ui, p);
-    if menu::item_keys(ui, p, "history", aurora_i18n::tr!("common-teleport-history"), "Alt+H") {
-        action = Some(BarAction::TeleportHistory);
-    }
-    if menu::item_if(ui, p, "home-filled", aurora_i18n::tr!("common-go-home"), st.home_entry) {
-        action = Some(BarAction::TeleportHome);
-    }
-    if menu::item(ui, p, "map-pin-filled", aurora_i18n::tr!("common-places")) {
-        crate::ui::widgets::toggle_floater(ui.ctx(), "places", &mut panels.places);
-    }
     if !st.recent.is_empty() {
         menu::heading(ui, p, aurora_i18n::tr!("ui-bars-recent-places"));
         for item in &st.recent {
@@ -808,6 +713,21 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     action
 }
 
+/// Parcel permissions have their own popup, independent of the address.
+fn parcel_rights(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo) {
+    menu::heading(ui, p, aurora_i18n::tr!("ui-bars-parcel-rights"));
+    for it in &st.parcel_icons {
+        let color = if it.ok { p.ink } else { p.danger };
+        let icon_color = if it.ok { p.muted } else { p.danger };
+        let headline = crate::ui::parcel_icons::headline(&it.tip);
+        let headline = if headline.is_empty() { it.name } else { headline };
+        let text = match &it.label {
+            Some(label) if !headline.contains(label.as_str()) => format!("{headline} · {label}"),
+            _ => headline.to_owned(),
+        };
+        menu::info_colored(ui, it.icon, &text, icon_color, color).on_hover_text(&it.tip);
+    }
+}
 /// The last places of the saved teleport history for the place menu,
 /// newest first, without the one we stand in (its last entry): two, as in
 /// the mockup. Keep each visit's destination even when two positions coincide.
@@ -823,6 +743,110 @@ fn recent_label(title: &str) -> (&str, &str) {
 mod address_tests {
     use super::*;
 
+    #[test]
+    fn first_click_shows_info_second_click_edits_and_escape_restores() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = super::super::super::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let ctx = frames.ctx.clone();
+        let mut st = super::super::islands::tests::status(true, false);
+        st.slurl = "secondlife://Aurora%20Demo/132/126/33".into();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(800.0, SLOT));
+        let mut frame = |events| {
+            frames.run(events, |ui| {
+                place(ui, &p, &Icons::default(), &mut panels, &st, rect, Detail::Bare);
+            });
+            panels.nav_edit.clone()
+        };
+        let pos = pos_at(rect);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![press(true)]);
+        assert!(frame(vec![press(false)]).is_none());
+        let response = ctx.read_response(Id::unique("bars_place_location")).expect("location");
+        let popup = egui::Popup::default_response_id(&response);
+        frame(vec![]);
+        assert!(egui::Popup::is_id_open(&ctx, popup));
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![press(false)]).as_deref(), Some(st.slurl.as_str()));
+        frame(vec![]);
+        frame(vec![]);
+        assert!(ctx.read_response(Id::unique("nav_location_edit")).is_some());
+        assert!(!egui::Popup::is_id_open(&ctx, popup));
+        assert!(
+            frame(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }])
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rights_are_one_button_even_with_the_old_text_preference() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = super::super::super::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let ctx = frames.ctx.clone();
+        let mut st = super::super::islands::tests::status(true, false);
+        st.islands.rights_text = true;
+        for _ in 0..7 {
+            st.parcel_icons.push(crate::ui::parcel_icons::ParcelIcon {
+                icon: "plane",
+                ok: true,
+                strike: false,
+                label: Some("55".into()),
+                tip: "Flight allowed".into(),
+                name: "Flight",
+            });
+        }
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(1100.0, SLOT));
+        let mut frame = |events| {
+            frames.run(events, |ui| {
+                assert_eq!(layout(ui, &st, rect).1, Detail::Position);
+                place(ui, &p, &Icons::default(), &mut panels, &st, rect, Detail::Position);
+            });
+            assert!(panels.nav_edit.is_none());
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let r = ctx
+            .read_response(Id::unique("bars_place_rights_group"))
+            .expect("one permission button");
+        assert!((r.rect.width() - rights_group_width(7)).abs() < 0.5);
+        assert!(ctx.read_response(Id::unique(("bars_place_right", 0usize))).is_none());
+        assert_eq!(rights_group_width(8) - rights_group_width(7), SLOT_WIDTH + RIGHT_GAP);
+        let pos = r.rect.left_center() + egui::vec2(2.0, 0.0);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&r)));
+    }
+    fn pos_at(rect: Rect) -> Pos2 {
+        rect.left_center() + egui::vec2(80.0, 0.0)
+    }
     #[test]
     fn the_island_renders_and_focuses_the_requested_slurl_and_keeps_it_under_showloc() {
         let ctx = egui::Context::default();
