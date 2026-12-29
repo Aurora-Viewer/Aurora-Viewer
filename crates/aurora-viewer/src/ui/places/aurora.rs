@@ -2018,6 +2018,7 @@ fn place_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::inventory::FetchState;
     use aurora_net::inventory::{FolderContents, InvFolder, InvItem};
 
     fn id(n: u128) -> Uuid {
@@ -2603,6 +2604,55 @@ mod tests {
         // a favourite only: back to Landmarks
         let change = toggle_favorite(&inv, &place(&inv, 1002)).expect("back");
         assert_eq!(parent_of(&change, 201), Some(id(10)));
+    }
+
+    /// With a Suitcase Favorites whose id is smaller than My Inventory's,
+    /// starring still copies into My Inventory > Favorites.
+    #[test]
+    fn the_star_copies_into_my_inventory_favorites_not_the_suitcase() {
+        let mut inv = inventory();
+        // `inventory()` upserts Landmarks / Favorites / Trash under the root
+        // id without inserting the root folder itself; put one in so
+        // `system_folder` can prefer root children over a Suitcase Favorites.
+        let root_children = [10u128, 20, 30, 60].map(id).to_vec();
+        inv.folders.insert(
+            id(1),
+            crate::world::inventory::Folder {
+                info: folder(1, 0, 8),
+                children: root_children,
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        // Suitcase (60) under root, with Favorites (5) under it: id 5 < 20.
+        inv.folders.insert(
+            id(60),
+            crate::world::inventory::Folder {
+                info: folder(60, 1, 100),
+                children: vec![id(5)],
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.folders.insert(
+            id(5),
+            crate::world::inventory::Folder {
+                info: folder(5, 60, model::FOLDER_FAVORITES),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.generation += 1;
+        assert_eq!(system_folder(&inv, model::FOLDER_FAVORITES), Some(id(20)));
+        let mut plain = place(&inv, 1001);
+        plain.item = Some(id(100));
+        plain.favorite = None;
+        let change = toggle_favorite(&inv, &plain).expect("copied");
+        assert!(matches!(&change.copies[..], [c] if c.item == id(100) && c.parent == id(20)));
     }
 
     #[test]
