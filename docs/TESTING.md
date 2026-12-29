@@ -21135,9 +21135,7 @@ What the inventory must show with these scenarios:
   `alt` moves the frame's threads alone: the workers and the voice's threads
   keep the priority they started with, and are compared in two launches.
   On macOS the raised threads use User Interactive QoS and normal threads
-  use Default QoS. On Macs with different core types, frame helpers leave
-  two performance cores for the main and render threads when possible.
-  The priority switch does not change the helper count.
+  use Default QoS. The priority switch does not change the helper count.
   On Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
