@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::settings::Settings;
-use crate::ui::options::cx::{SettingRow, Slot};
+use crate::ui::options::cx::{Press, SettingRow, Slot};
 use crate::ui::options::{self, OptionsUi};
 use aurora_i18n::UiUpper;
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
@@ -33,12 +33,15 @@ impl Bench {
         let ctx = egui::Context::default();
         let mut search = CommandSearch::default();
         search.toggle(&ctx, false);
+        // (no button acts on the computer the tests run on)
+        let mut options = OptionsUi::default();
+        options.stand_in = Some(Vec::new());
         let mut bench = Self {
             ctx,
             p: crate::theme::Theme::default().palette(),
             panels: Panels::from_settings(&settings),
             settings,
-            options: OptionsUi::default(),
+            options,
             search,
             size: Vec2::new(1600.0, 900.0),
             menus: false,
@@ -115,7 +118,19 @@ impl Bench {
 
     fn press_with(&mut self, pressed: Key, modifiers: Modifiers) {
         self.frame(vec![key(pressed, modifiers)]);
-        self.idle(4);
+        self.let_go(pressed);
+        self.idle(3);
+    }
+
+    /// (egui takes a key that never went up as held down)
+    fn let_go(&mut self, key: Key) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
     }
 
     fn click(&mut self, at: Pos2) {
@@ -476,10 +491,12 @@ fn slot(row: &SettingRow) -> Slot {
         tab: row.tab,
         id: row.id,
         room: row.inline.then(|| Rect::from_min_size(pos2(100.0, 100.0), Vec2::new(300.0, 24.0))),
+        held: false,
         dot: pos2(80.0, 100.0),
         shown: false,
         off: false,
         changed: false,
+        press: Press::Acts,
         size: Vec2::ZERO,
         parts: Vec::new(),
         reset: None,
@@ -1234,10 +1251,165 @@ fn a_long_list_opens_on_its_current_choice() {
     assert_eq!(b.settings.time_of_day, 0);
 }
 
-/// Rows whose control acts on this computer and not on the settings: links
-/// registered with the desktop, GitHub's authorization in the credential
-/// store, a folder opened. No test presses them.
-const OUTSIDE: [&str; 3] = ["system.slurl_links", "privacy.crash_github", "network.session_log"];
+impl Bench {
+    /// The buttons pressed since the last call; none of them acts here.
+    fn buttons_pressed(&mut self) -> Vec<String> {
+        self.options.stand_in.replace(Vec::new()).expect("a stand-in for every button")
+    }
+
+    /// The rows of Preferences that are only a button and are there now, each
+    /// lit in a palette of its own word.
+    fn each_button(&mut self, mut test: impl FnMut(&mut Self, &options::cx::SettingRow)) -> usize {
+        let index = options::palette_index().expect("built at once in a test");
+        let mut rows = 0;
+        for row in index.iter().map(|r| &r.row).filter(|row| row.asks.is_some() || row.opens) {
+            if !self.search.is_open() {
+                self.search.toggle(&self.ctx.clone(), false);
+                self.idle(3);
+            }
+            self.clear();
+            self.type_in(&row.label);
+            if self.search.list.light(&row.key) {
+                self.idle(2);
+                test(self, row);
+                rows += 1;
+            }
+        }
+        rows
+    }
+
+    /// Long enough for a question to take an answer.
+    fn wait(&mut self) {
+        self.idle(40);
+    }
+}
+
+/// What only opens something is pressed by the first Enter; the others ask,
+/// the ones nobody marked too.
+#[test]
+fn a_button_that_takes_something_away_asks_for_a_second_enter() {
+    let mut b = Bench::new();
+    // (something to reset for the buttons that are greyed otherwise)
+    b.settings.interface_colors.teal = Some([255, 0, 0, 255]);
+    let (mut asking, mut wrong) = (0, Vec::new());
+    let rows = b.each_button(|b, row| {
+        let before = saved(b);
+        b.press(Key::Enter);
+        let first = b.buttons_pressed();
+        let Some(question) = &row.asks else {
+            if first != [row.label.as_str()] || b.search.is_open() {
+                wrong.push(format!("{}: opens at the first Enter: {first:?}", row.key));
+            }
+            return;
+        };
+        if b.text_at(question).is_none() {
+            // greyed: nothing to press
+            assert!(first.is_empty(), "{}", row.key);
+            return;
+        }
+        asking += 1;
+        b.wait();
+        if !first.is_empty() || saved(b) != before {
+            wrong.push(format!("{}: the first Enter did it", row.key));
+        }
+        b.press(Key::Enter);
+        if b.buttons_pressed() != [row.label.as_str()] || b.text_at(question).is_some() {
+            wrong.push(format!("{}: the second Enter did not do it", row.key));
+        }
+    });
+    println!("{rows} buttons, {asking} ask");
+    assert!(asking >= 6 && rows > asking, "{asking} of {rows} ask");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// "Every color", which asks.
+fn asking() -> (Bench, &'static str) {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-all-colors"));
+    let question = tr!("command-search-asks-colors");
+    assert_eq!(b.lit(), tr!("ui-options-all-colors"));
+    b.press(Key::Enter);
+    assert!(b.text_at(question).is_some(), "asked");
+    (b, question)
+}
+
+#[test]
+fn escape_an_arrow_and_typing_take_the_question_back() {
+    let (mut b, question) = asking();
+    b.wait();
+    b.press(Key::Escape);
+    assert!(b.text_at(question).is_none() && b.search.is_open(), "Escape ends the question only");
+    b.press(Key::Enter);
+    b.wait();
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new(), "asked again");
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowUp);
+    assert!(b.text_at(question).is_none(), "an arrow");
+    assert_eq!(b.lit(), tr!("ui-options-all-colors"));
+    b.press(Key::Enter);
+    b.wait();
+    b.press(Key::Backspace);
+    assert!(b.text_at(question).is_none(), "typing");
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new());
+}
+
+/// Neither Enter held down nor a double one is the second.
+#[test]
+fn only_a_new_press_answers_the_question() {
+    let (mut b, question) = asking();
+    // a double one, whose second stays down
+    for _ in 0..90 {
+        b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    }
+    b.let_go(Key::Enter);
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new());
+    assert!(b.text_at(question).is_some(), "still asked");
+    // the same with the keyboard on the button itself
+    b.press(Key::Escape);
+    for _ in 0..6 {
+        if !b.search.steps_back() {
+            b.press(Key::Tab);
+        }
+    }
+    assert!(b.search.steps_back(), "the keyboard is on the button");
+    for _ in 0..90 {
+        b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    }
+    b.let_go(Key::Enter);
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new());
+    assert!(b.text_at(question).is_some(), "asked");
+    b.press(Key::Enter);
+    assert_eq!(b.buttons_pressed(), [tr!("ui-options-all-colors")]);
+}
+
+#[test]
+fn a_click_on_the_button_asks_too() {
+    let mut b = Bench::new();
+    b.type_in(tr!("ui-options-all-colors"));
+    b.wait();
+    let question = tr!("command-search-asks-colors");
+    let button = b.text_at(tr!("ui-options-default-colors")).expect("its button");
+    b.click(button);
+    assert!(b.text_at(question).is_some(), "asked");
+    b.click(button);
+    assert_eq!(b.buttons_pressed(), Vec::<String>::new(), "a double click");
+    b.wait();
+    b.click(button);
+    assert_eq!(b.buttons_pressed(), [tr!("ui-options-all-colors")]);
+}
+
+#[test]
+fn the_second_enter_does_what_the_button_is_for() {
+    let mut b = Bench::new();
+    b.options.stand_in = None;
+    b.settings.colors.chat_mine = [255, 0, 0, 255];
+    b.type_in(tr!("ui-options-all-colors"));
+    b.press(Key::Enter);
+    b.wait();
+    assert_ne!(b.settings.colors, crate::settings::ColorSettings::default());
+    b.press(Key::Enter);
+    assert_eq!(b.settings.colors, crate::settings::ColorSettings::default(), "what the button does");
+}
 
 /// Every list of choices the palette draws on this computer.
 #[test]
@@ -1248,16 +1420,7 @@ fn every_list_is_used_with_the_keyboard() {
     let before = saved(&b);
     let mut lists = 0;
     let mut wrong = Vec::new();
-    let outside = |key: &str| OUTSIDE.iter().any(|path| key.ends_with(path));
-    let rows: Vec<_> = index.iter().map(|r| &r.row).filter(|row| row.inline).collect();
-    let left = rows.iter().filter(|row| outside(&row.key)).count();
-    // (macOS registers no links)
-    assert_eq!(
-        left,
-        OUTSIDE.len() - usize::from(!crate::url_scheme::supported()),
-        "a row of OUTSIDE has another name"
-    );
-    for row in rows.into_iter().filter(|row| !outside(&row.key)) {
+    for row in index.iter().map(|r| &r.row).filter(|row| row.inline) {
         b.clear();
         b.type_in(&row.label);
         if !b.search.list.light(&row.key) {

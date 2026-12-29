@@ -429,23 +429,23 @@ fn mode_rows(cx: &mut Cx, mode: Mode) {
         }
         // one per mode: each restores its own mode's actions
         let mode_name = mode_path(mode).rsplit('.').next().unwrap_or_default();
-        cx.link_as(format_args!("game_controls.restore_actions.{mode_name}")).row(
-            tr!("game-control-restore-actions"),
-            tr!("game-control-restore-actions-hint"),
-            &Nothing,
-            |ui, s| {
-                let on = s.game_control.mode_enabled(mode);
-                let clicked = ui
-                    .add_enabled_ui(on, |ui| {
+        cx.link_as(format_args!("game_controls.restore_actions.{mode_name}"))
+            .asks(tr!("command-search-asks-controller-actions"))
+            .press(
+                tr!("game-control-restore-actions"),
+                tr!("game-control-restore-actions-hint"),
+                |ui, s, _| {
+                    let on = s.game_control.mode_enabled(mode);
+                    ui.add_enabled_ui(on, |ui| {
                         widgets::flat_button(ui, &p, tr!("game-control-restore-defaults")).clicked()
                     })
-                    .inner;
-                if clicked {
+                    .inner
+                },
+                |s, _, _| {
                     s.game_control.restore_mode_defaults(mode);
-                }
-                clicked
-            },
-        );
+                    true
+                },
+            );
     });
     let axes_title = format!("{title} · {}", tr!("game-control-axes"));
     cx.group(&axes_title, |cx| {
@@ -658,6 +658,7 @@ fn device_mappings_tab(cx: &mut Cx) {
     let p = cx.p;
     let mut all = cx.st.game_control_show_all;
     cx.link_as("game_controls.show_all_devices")
+        .at_once()
         .row(tr!("game-control-show-all-devices"), "", &Nothing, |ui, _| {
             widgets::switch(ui, &p, &mut all);
             false
@@ -667,76 +668,81 @@ fn device_mappings_tab(cx: &mut Cx) {
     let devices = cx.st.game_control.devices.clone();
     {
         let (id, devices) = (id.clone(), devices.clone());
-        cx.link_as("game_controls.restore_device").row(
-            tr!("game-control-restore-device"),
-            tr!("game-control-restore-device-hint"),
-            &Nothing,
-            move |ui, s| {
-                if widgets::flat_button(ui, &p, tr!("game-control-restore-defaults")).clicked() {
+        cx.link_as("game_controls.restore_device")
+            .asks(tr!("command-search-asks-controller"))
+            .press(
+                tr!("game-control-restore-device"),
+                tr!("game-control-restore-device-hint"),
+                |ui, _, _| widgets::flat_button(ui, &p, tr!("game-control-restore-defaults")).clicked(),
+                move |s, _, _| {
                     let (_, name) = device_options(s, &devices, &id);
                     save_device(s, &id, &name, &Options::default());
-                    return true;
-                }
-                false
-            },
-        );
+                    true
+                },
+            );
     }
     cx.group(tr!("game-control-axes"), |cx| {
         for phys in 0..NUM_AXES {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.link_as(format_args!("game_controls.device_axis_map.{phys}")).series().row(
-                axis_input_name(phys),
-                tr!("game-control-device-axis-hint"),
-                &Nothing,
-                move |ui, s| {
-                    let (mut o, name) = device_options(s, &devices, &id);
-                    let current = o.axis_map[phys];
-                    let mut choice = current;
-                    egui::ComboBox::from_id_salt(("game-control-axis-map", phys))
-                        .selected_text(with_glyph(ui, output_input(current), output_name(current), None))
-                        .show_choices(ui, |ui| {
-                            for out in AXIS_OUTPUTS {
-                                let text = with_glyph(ui, output_input(out), output_name(out), None);
-                                widgets::choice_value(ui, &mut choice, out, text);
-                            }
-                        });
-                    if choice == current {
-                        return false;
-                    }
-                    o.axis_map[phys] = choice;
-                    save_device(s, &id, &name, &o);
-                    true
-                },
-            );
+            cx.link_as(format_args!("game_controls.device_axis_map.{phys}"))
+                .series()
+                .steady()
+                .row(
+                    axis_input_name(phys),
+                    tr!("game-control-device-axis-hint"),
+                    &Nothing,
+                    move |ui, s| {
+                        let (mut o, name) = device_options(s, &devices, &id);
+                        let current = o.axis_map[phys];
+                        let mut choice = current;
+                        egui::ComboBox::from_id_salt(("game-control-axis-map", phys))
+                            .selected_text(with_glyph(ui, output_input(current), output_name(current), None))
+                            .show_choices(ui, |ui| {
+                                for out in AXIS_OUTPUTS {
+                                    let text = with_glyph(ui, output_input(out), output_name(out), None);
+                                    widgets::choice_value(ui, &mut choice, out, text);
+                                }
+                            });
+                        if choice == current {
+                            return false;
+                        }
+                        o.axis_map[phys] = choice;
+                        save_device(s, &id, &name, &o);
+                        true
+                    },
+                );
         }
     });
     cx.group(tr!("game-control-buttons"), |cx| {
         for phys in 0..NUM_BUTTONS {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.link_as(format_args!("game_controls.device_button_map.{phys}")).series().row(
-                &button_input_name(phys),
-                tr!("game-control-device-button-hint"),
-                &Nothing,
-                move |ui, s| {
-                    let (mut o, name) = device_options(s, &devices, &id);
-                    let current = usize::from(o.button_map[phys]);
-                    let mut choice = current;
-                    egui::ComboBox::from_id_salt(("game-control-button-map", phys))
-                        .selected_text(with_glyph(ui, &gc::button_name(current), &button_input_name(current), None))
-                        .show_choices(ui, |ui| {
-                            for out in 0..NUM_BUTTONS {
-                                let text = with_glyph(ui, &gc::button_name(out), &button_input_name(out), None);
-                                widgets::choice_value(ui, &mut choice, out, text);
-                            }
-                        });
-                    if choice == current {
-                        return false;
-                    }
-                    o.button_map[phys] = choice as u8;
-                    save_device(s, &id, &name, &o);
-                    true
-                },
-            );
+            cx.link_as(format_args!("game_controls.device_button_map.{phys}"))
+                .series()
+                .steady()
+                .row(
+                    &button_input_name(phys),
+                    tr!("game-control-device-button-hint"),
+                    &Nothing,
+                    move |ui, s| {
+                        let (mut o, name) = device_options(s, &devices, &id);
+                        let current = usize::from(o.button_map[phys]);
+                        let mut choice = current;
+                        egui::ComboBox::from_id_salt(("game-control-button-map", phys))
+                            .selected_text(with_glyph(ui, &gc::button_name(current), &button_input_name(current), None))
+                            .show_choices(ui, |ui| {
+                                for out in 0..NUM_BUTTONS {
+                                    let text = with_glyph(ui, &gc::button_name(out), &button_input_name(out), None);
+                                    widgets::choice_value(ui, &mut choice, out, text);
+                                }
+                            });
+                        if choice == current {
+                            return false;
+                        }
+                        o.button_map[phys] = choice as u8;
+                        save_device(s, &id, &name, &o);
+                        true
+                    },
+                );
         }
     });
 }
@@ -748,20 +754,19 @@ fn device_options_tab(cx: &mut Cx) {
     let live = devices.iter().find(|d| d.id == id).cloned().unwrap_or_default();
     {
         let (id, devices) = (id.clone(), devices.clone());
-        cx.link_as("game_controls.restore_device_options").row(
-            tr!("game-control-restore-device-options"),
-            tr!("game-control-restore-device-options-hint"),
-            &Nothing,
-            move |ui, s| {
-                if widgets::flat_button(ui, &p, tr!("game-control-restore-defaults")).clicked() {
+        cx.link_as("game_controls.restore_device_options")
+            .asks(tr!("command-search-asks-controller-axes"))
+            .press(
+                tr!("game-control-restore-device-options"),
+                tr!("game-control-restore-device-options-hint"),
+                |ui, _, _| widgets::flat_button(ui, &p, tr!("game-control-restore-defaults")).clicked(),
+                move |s, _, _| {
                     let (mut o, name) = device_options(s, &devices, &id);
                     o.axes = Default::default();
                     save_device(s, &id, &name, &o);
-                    return true;
-                }
-                false
-            },
-        );
+                    true
+                },
+            );
     }
     {
         let id = id.clone();
@@ -790,47 +795,50 @@ fn device_options_tab(cx: &mut Cx) {
         for axis in 0..NUM_AXES {
             let (id, devices) = (id.clone(), devices.clone());
             let (raw, fixed) = (live.raw[axis], live.fixed[axis]);
-            cx.link_as(format_args!("game_controls.device_axis_options.{axis}")).wide().row(
-                axis_input_name(axis),
-                tr!("game-control-axis-options-hint"),
-                &Nothing,
-                move |ui, s| {
-                    let (mut o, name) = device_options(s, &devices, &id);
-                    let before = o.axes;
-                    ui.horizontal(|ui| {
-                        // (fixed widths: the live values do not shift the row)
-                        ui.add_sized(
-                            egui::vec2(VALUE_W, 20.0),
-                            egui::Label::new(tr!("game-control-raw-value", value = raw.to_string())),
-                        );
-                        let a = &mut o.axes[axis];
-                        let mut offset = i32::from(a.offset);
-                        ui.label(tr!("game-control-offset"));
-                        ui.add(egui::DragValue::new(&mut offset).range(-MAX_AXIS_OFFSET..=MAX_AXIS_OFFSET));
-                        a.offset = offset as i16;
-                        let mut invert = a.multiplier == -1;
-                        if widgets::checkbox(ui, &p, &mut invert, tr!("game-control-invert")).changed() {
-                            a.multiplier = if invert { -1 } else { 1 };
-                            // the triggers are inverted together
-                            if axis >= 4 {
-                                o.axes[9 - axis].multiplier = o.axes[axis].multiplier;
+            cx.link_as(format_args!("game_controls.device_axis_options.{axis}"))
+                .wide()
+                .at_once()
+                .row(
+                    axis_input_name(axis),
+                    tr!("game-control-axis-options-hint"),
+                    &Nothing,
+                    move |ui, s| {
+                        let (mut o, name) = device_options(s, &devices, &id);
+                        let before = o.axes;
+                        ui.horizontal(|ui| {
+                            // (fixed widths: the live values do not shift the row)
+                            ui.add_sized(
+                                egui::vec2(VALUE_W, 20.0),
+                                egui::Label::new(tr!("game-control-raw-value", value = raw.to_string())),
+                            );
+                            let a = &mut o.axes[axis];
+                            let mut offset = i32::from(a.offset);
+                            ui.label(tr!("game-control-offset"));
+                            ui.add(egui::DragValue::new(&mut offset).range(-MAX_AXIS_OFFSET..=MAX_AXIS_OFFSET));
+                            a.offset = offset as i16;
+                            let mut invert = a.multiplier == -1;
+                            if widgets::checkbox(ui, &p, &mut invert, tr!("game-control-invert")).changed() {
+                                a.multiplier = if invert { -1 } else { 1 };
+                                // the triggers are inverted together
+                                if axis >= 4 {
+                                    o.axes[9 - axis].multiplier = o.axes[axis].multiplier;
+                                }
                             }
+                            let a = &mut o.axes[axis];
+                            ui.label(tr!("game-control-dead-zone"));
+                            ui.add(egui::DragValue::new(&mut a.dead_zone).range(0..=MAX_AXIS_DEAD_ZONE));
+                            ui.add_sized(
+                                egui::vec2(VALUE_W, 20.0),
+                                egui::Label::new(tr!("game-control-adjusted-value", value = fixed.to_string())),
+                            );
+                        });
+                        if o.axes == before {
+                            return false;
                         }
-                        let a = &mut o.axes[axis];
-                        ui.label(tr!("game-control-dead-zone"));
-                        ui.add(egui::DragValue::new(&mut a.dead_zone).range(0..=MAX_AXIS_DEAD_ZONE));
-                        ui.add_sized(
-                            egui::vec2(VALUE_W, 20.0),
-                            egui::Label::new(tr!("game-control-adjusted-value", value = fixed.to_string())),
-                        );
-                    });
-                    if o.axes == before {
-                        return false;
-                    }
-                    save_device(s, &id, &name, &o);
-                    true
-                },
-            );
+                        save_device(s, &id, &name, &o);
+                        true
+                    },
+                );
         }
     });
     cx.link_as("game_controls.device_buttons_live").below().row(

@@ -185,13 +185,12 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.link_as("graphics.saved_regions").row_with(
+        cx.link_as("graphics.saved_regions").opens().press(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "map",
@@ -200,9 +199,9 @@ fn environment(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_far_regions = true;
-                }
+            },
+            |_, _, r| {
+                r.open_far_regions = true;
                 false
             },
         );
@@ -2149,13 +2148,12 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.link_as("graphics.world_look_filters").row_with(
+        cx.link_as("graphics.world_look_filters").opens().press(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "color-filter",
@@ -2164,9 +2162,9 @@ fn world_look(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_world_look = true;
-                }
+            },
+            |_, _, r| {
+                r.open_world_look = true;
                 false
             },
         );

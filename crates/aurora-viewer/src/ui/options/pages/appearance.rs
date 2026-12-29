@@ -207,22 +207,27 @@ fn interface_colors(cx: &mut Cx) {
             skin.teal,
         );
         cx.link_as("appearance.interface_colors")
-            .row(tr!("ui-options-all-interface-colors"), "", &Nothing, |ui, s| {
-                let reset = crate::ui::widgets::action_button_if(
-                    ui,
-                    &p,
-                    "restore",
-                    tr!("ui-options-reset-all"),
-                    crate::ui::widgets::ActionKind::Flat,
-                    egui::vec2(0.0, 26.0),
-                    !s.interface_colors.is_default(),
-                )
-                .clicked();
-                if reset {
+            .asks(tr!("command-search-asks-interface-colors"))
+            .press(
+                tr!("ui-options-all-interface-colors"),
+                "",
+                |ui, s, _| {
+                    crate::ui::widgets::action_button_if(
+                        ui,
+                        &p,
+                        "restore",
+                        tr!("ui-options-reset-all"),
+                        crate::ui::widgets::ActionKind::Flat,
+                        egui::vec2(0.0, 26.0),
+                        !s.interface_colors.is_default(),
+                    )
+                    .clicked()
+                },
+                |s, _, _| {
                     s.interface_colors = Default::default();
-                }
-                reset
-            });
+                    true
+                },
+            );
         if !high_contrast {
             let adjusted = crate::interface_colors::adjusted(&cx.s.interface_colors);
             if adjusted.text {
@@ -558,9 +563,11 @@ fn colors(cx: &mut Cx) {
     // the colours of the names are on Avatars › Name tags; every colour
     // back to its default, as the button of the former Colors page
     cx.series().group(tr!("ui-options-all-colors"), |cx| {
-        cx.link_as("appearance.all_colors")
-            .row(tr!("ui-options-all-colors"), "", &Nothing, |ui, s| {
-                let reset = crate::ui::widgets::action_button(
+        cx.link_as("appearance.all_colors").asks(tr!("command-search-asks-colors")).press(
+            tr!("ui-options-all-colors"),
+            "",
+            |ui, _, _| {
+                crate::ui::widgets::action_button(
                     ui,
                     &p,
                     "restore",
@@ -568,12 +575,13 @@ fn colors(cx: &mut Cx) {
                     crate::ui::widgets::ActionKind::Flat,
                     egui::vec2(0.0, 26.0),
                 )
-                .clicked();
-                if reset {
-                    s.colors = crate::settings::ColorSettings::default();
-                }
-                reset
-            });
+                .clicked()
+            },
+            |s, _, _| {
+                s.colors = crate::settings::ColorSettings::default();
+                true
+            },
+        );
     });
 }
 

@@ -568,6 +568,11 @@ pub struct OptionsUi {
     /// What the rows the command palette drew ask of the app: the next
     /// result of `show` starts from it.
     from_palette: Option<Box<OptionsResult>>,
+    /// What a click on a row that is only a button does (`cx::Cx::press`).
+    press: cx::Press,
+    /// Set in a test, no such button acts: the names of those pressed.
+    #[cfg(test)]
+    pub(crate) stand_in: Option<Vec<String>>,
     undo: Option<Undo>,
     /// Reset the page shown at the next frame (`AURORA_DEMO_OPTIONS=…:reset`).
     pub demo_reset: bool,

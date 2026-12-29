@@ -6,7 +6,7 @@
 //! keys.
 
 use super::super::binding_cell;
-use super::super::cx::{Custom, Cx, Nothing, field};
+use super::super::cx::{Custom, Cx, field};
 use crate::keybinds::Action;
 use crate::settings::Settings;
 use crate::ui::widgets;
@@ -71,12 +71,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 };
                 cx.link_as("command_search_usage.forget")
                     .keywords(aurora_i18n::tr!("command-search-title"))
-                    .anywhere()
-                    .row_with(aurora_i18n::tr!("command-search-forget"), forgets, &Nothing, |ui, _, _, r| {
-                        let forget = |ui: &mut egui::Ui| widgets::flat_button(ui, &p, aurora_i18n::tr!("command-search-forget-button"));
-                        r.clear_command_search |= ui.add_enabled_ui(!nobody, forget).inner.clicked();
-                        false
-                    });
+                    .asks(aurora_i18n::tr!("command-search-asks-forget"))
+                    .press(
+                        aurora_i18n::tr!("command-search-forget"),
+                        forgets,
+                        |ui, _, _| {
+                            let forget = |ui: &mut egui::Ui| widgets::flat_button(ui, &p, aurora_i18n::tr!("command-search-forget-button"));
+                            ui.add_enabled_ui(!nobody, forget).inner.clicked()
+                        },
+                        |_, _, r| {
+                            r.clear_command_search = true;
+                            false
+                        },
+                    );
             }
             if actions.iter().any(|(action, _)| *action == Action::HudDrag) {
                 cx.note(aurora_i18n::tr!("hud-local-scale-help"));

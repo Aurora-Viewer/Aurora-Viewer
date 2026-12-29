@@ -425,6 +425,13 @@ struct Next {
     jump: bool,
     /// Its control works outside the Preferences window too (`anywhere`).
     anywhere: bool,
+    /// The palette may use its control as it is (`at_once`).
+    at_once: bool,
+    /// It is only a button (`press`), and what that asks first (`asks`).
+    press: bool,
+    asks: String,
+    /// The button only opens something (`opens`).
+    opens: bool,
     keywords: String,
 }
 
@@ -455,6 +462,23 @@ pub(crate) struct SettingRow {
     /// Enter on it in the palette may change something at once: a switch,
     /// a button, or a control of its page's own.
     pub acts: bool,
+    /// It is only a button, and one that may take something away: what the
+    /// palette asks before it presses it (`Cx::asks`).
+    pub asks: Option<String>,
+    /// It is only a button that opens something: the palette closes then.
+    pub opens: bool,
+}
+
+/// What a click on a row that is only a button does (`Cx::press`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum Press {
+    /// It acts, as on its page.
+    #[default]
+    Acts,
+    Acted,
+    /// The palette asks first: nothing happens yet.
+    Held,
+    Asked,
 }
 
 /// Where the command palette draws the control of a row, and what the row
@@ -466,6 +490,8 @@ pub(crate) struct Slot {
     pub id: egui::Id,
     /// The room of the control, `None`: only asked about.
     pub room: Option<Rect>,
+    /// A click on its button does nothing yet (`Press::Held`).
+    pub held: bool,
     /// Where the dot of a modified row goes.
     pub dot: egui::Pos2,
     /// The row is there (answered, as what follows).
@@ -473,6 +499,8 @@ pub(crate) struct Slot {
     /// It is greyed: by another setting, or by an RLVa lock.
     pub off: bool,
     pub changed: bool,
+    /// What its button did on this frame, for a row that is only one.
+    pub press: Press,
     pub size: Vec2,
     /// The parts of the control the keyboard can reach, and whether the
     /// first one is only ever clicked (a switch, a list's button).
@@ -791,9 +819,33 @@ impl<'a> Cx<'a> {
         self
     }
 
+    /// The next row edits no saved setting, and the palette may use its
+    /// control all the same, at once: a switch that switches back, a picture.
+    /// Without this, `asks`, `opens` or `steady`, such a row leads to its
+    /// page, or asks first when it is only a button (`press`).
+    pub fn at_once(&mut self) -> &mut Self {
+        self.next.at_once = true;
+        self
+    }
+
+    /// The next row's button (`press`) only opens something: a window, a
+    /// folder, a page. The palette presses it at once.
+    pub fn opens(&mut self) -> &mut Self {
+        self.next.opens = true;
+        self.at_once()
+    }
+
+    /// What the palette asks before it presses the next row's button
+    /// (`press`), which resets, deletes or signs out: "Press Enter again to
+    /// …".
+    pub fn asks(&mut self, question: &str) -> &mut Self {
+        question.clone_into(&mut self.next.asks);
+        self
+    }
+
     /// The next row's control only takes the keyboard or opens its choices:
     /// Enter on it in the palette changes nothing yet.
-    fn steady(&mut self) -> &mut Self {
+    pub fn steady(&mut self) -> &mut Self {
         self.next.steady = true;
         self
     }
@@ -1018,6 +1070,37 @@ impl<'a> Cx<'a> {
         })
     }
 
+    /// A row that is only a button and edits no saved setting of its own:
+    /// `face` draws it and says whether it was clicked, `act` does it and
+    /// says whether a setting changed. On its page it acts at once. In the
+    /// palette, where a word and Enter reach it unseen, it asks first
+    /// (`asks`), unless it is known to be harmless (`opens`, `at_once`).
+    pub fn press(
+        &mut self,
+        label: &str,
+        hint: &str,
+        face: impl FnOnce(&mut egui::Ui, &Settings, &OptionsUi) -> bool,
+        act: impl FnOnce(&mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
+    ) -> bool {
+        self.next.press = true;
+        self.anywhere().row_with(label, hint, &Nothing, |ui, s, st, r| {
+            if !face(ui, s, st) {
+                return false;
+            }
+            if st.press == Press::Held {
+                st.press = Press::Asked;
+                return false;
+            }
+            st.press = Press::Acted;
+            #[cfg(test)]
+            if let Some(pressed) = &mut st.stand_in {
+                pressed.push(label.to_owned());
+                return false;
+            }
+            act(s, st, r)
+        })
+    }
+
     /// `row_with` for every row of Preferences: one copy, not one per
     /// control (`widgets::dyn_body`).
     fn row_dyn(&mut self, label: &str, hint: &str, t: &dyn Track, body: &mut RowBody<'_>) -> bool {
@@ -1069,7 +1152,7 @@ impl<'a> Cx<'a> {
                 }
                 if !next.jump {
                     let link = self.linked.get(first).map(|(link, _, _)| link.clone());
-                    self.collect_row(id, label, hint, &next, link);
+                    self.collect_row(id, label, hint, &next, link, !paths.is_empty());
                 }
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
@@ -1131,7 +1214,7 @@ impl<'a> Cx<'a> {
         changed
     }
 
-    fn collect_row(&mut self, id: egui::Id, label: &str, hint: &str, next: &Next, link: Option<String>) {
+    fn collect_row(&mut self, id: egui::Id, label: &str, hint: &str, next: &Next, link: Option<String>, edits: bool) {
         let tabs = self.page.tabs();
         let tab = tabs.get(self.tab).filter(|_| tabs.len() > 1).copied().unwrap_or_default();
         let parent = self.parent.as_ref().map_or("", |p| p.label.as_str());
@@ -1143,7 +1226,13 @@ impl<'a> Cx<'a> {
         }
         // a setting shown on two pages is two rows with one link
         let what = link.unwrap_or_else(|| aurora_i18n::key_of(label).map_or_else(|| label.to_owned(), str::to_owned));
-        let inline = next.anywhere && !next.below && !next.section_body;
+        // (what edits no saved setting is not used from afar by accident)
+        let known = edits || next.press || next.at_once || next.steady;
+        let inline = known && next.anywhere && !next.below && !next.section_body;
+        let asks = (next.press && !next.at_once).then(|| match next.asks.as_str() {
+            "" => aurora_i18n::tr!("command-search-asks").to_owned(),
+            own => own.to_owned(),
+        });
         self.rows.push(SettingRow {
             page: self.page,
             tab: self.tab,
@@ -1157,6 +1246,8 @@ impl<'a> Cx<'a> {
             inline,
             series: next.series || self.series,
             acts: inline && !next.steady,
+            asks,
+            opens: next.opens,
         });
     }
 
@@ -1183,9 +1274,11 @@ impl<'a> Cx<'a> {
                 let layer = self.ui.layer_id();
                 let drawn = |ui: &egui::Ui| ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
                 let before = drawn(self.ui);
+                self.st.press = if slot.held { Press::Held } else { Press::Acts };
                 // (its own id, not one counted from the palette's: the list
                 // around it changes while it is used)
                 (changed, slot.size) = self.draw_control(egui::UiBuilder::new().scope_id(own), room, slot.off, body);
+                slot.press = std::mem::take(&mut self.st.press);
                 slot.parts = self.ui.ctx().viewport(|v| {
                     let parts = v.this_pass.widgets.get_layer(layer).skip(before);
                     let reached = parts.filter(|w| w.enabled && w.sense.is_focusable());

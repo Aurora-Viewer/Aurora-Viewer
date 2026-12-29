@@ -2904,6 +2904,10 @@ fits alike, the commands right in a menu and the pages of Preferences, and last
 the few commands that change the avatar, its home or the interface at once
 (`Entry::acts`). A switch found by its help or its place alone is listed but not
 lit (`list.rs`, `lights_first`), so that Enter does not flip it unseen.
+A row that is only a button is declared with `Cx::press` (`ui/options/cx.rs`):
+the palette presses it at once when it only opens something (`opens`), and
+asks in the row first otherwise (`asks`), also when nothing is said of it. What
+edits no saved setting and is not marked at all leads to its page.
 Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
 (`ui/command_search.rs`, `asks_first`), not in the wolf menu.

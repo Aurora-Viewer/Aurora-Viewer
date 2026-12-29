@@ -10,7 +10,7 @@ use super::{Action, Sources};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use crate::ui::bars::{BarAction, StatusInfo};
-use crate::ui::options::cx::{SettingRow, Slot};
+use crate::ui::options::cx::{Press, SettingRow, Slot};
 use crate::ui::options::{self, OptionsUi, Page, PaletteRow};
 use crate::ui::{Panels, menu, widgets};
 use aurora_i18n::tr;
@@ -138,6 +138,10 @@ const FRAME_SHARE: std::time::Duration = std::time::Duration::from_millis(3);
 /// a slow computer gets through the list too.
 const ROWS_ANYWAY: usize = 4;
 
+/// A question is answered by a press of Enter, or a click, this long after it
+/// came at the earliest, in seconds: a double one only asks it.
+const ANSWER_AFTER: f64 = 0.5;
+
 /// The tab whose first rows are kept by the grid, and asked for when they
 /// are looked at.
 const ACCOUNT: (Page, usize) = (Page::Privacy, 0);
@@ -147,6 +151,8 @@ const ACCOUNT: (Page, usize) = (Page::Privacy, 0);
 struct Keys {
     step: isize,
     enter: bool,
+    /// Enter was pressed on this frame, and not only held down.
+    fresh: bool,
     /// Ctrl+Enter: the setting on its page.
     go: bool,
 }
@@ -183,6 +189,11 @@ pub(super) struct List {
     known: HashMap<Id, Known>,
     /// Enter on a row whose control is not drawn yet.
     pressed: Option<RowKey>,
+    /// The row that asks whether to press its button (`SettingRow::asks`),
+    /// and since when: the lit one, until something else is done.
+    asked: Option<(RowKey, f64)>,
+    /// A button that opens something was pressed on this frame.
+    leaves: bool,
     /// The part of a control to click on the next frame; after the click,
     /// the keyboard goes to it unless it changed the setting at once.
     click: Option<Id>,
@@ -326,6 +337,9 @@ impl List {
     /// the palette stays. Before the palette is drawn, which closes on
     /// Escape.
     pub(super) fn step_back(&mut self, ctx: &egui::Context) {
+        if self.asked.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.asked = None;
+        }
         if self.inside && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             egui::Popup::close_all(ctx);
             for part in &self.parts {
@@ -382,7 +396,9 @@ impl List {
             self.rows = self.row_keys();
         }
         let into_menus = self.choose(keys, typed);
-        let mut act = keys.enter.then(|| (self.selected.clone(), keys.go));
+        // (Enter held down does not answer the question it brought)
+        let held = !keys.fresh && !keys.go && self.selected.as_ref().is_some_and(|row| self.question(row).is_some());
+        let mut act = (keys.enter && !held).then(|| (self.selected.clone(), keys.go));
         ui.add_space(4.0);
         self.row_h = row_height(ui);
         let room = room.min(MOST_ROWS * self.row_h);
@@ -413,6 +429,9 @@ impl List {
         if taken {
             egui::Popup::close_all(ui.ctx());
         }
+        if self.asked.as_ref().is_some_and(|(row, _)| self.selected.as_ref() != Some(row)) {
+            self.asked = None;
+        }
         if let Some((Some(row), go)) = act {
             self.act(ui, f, &row, go);
         }
@@ -427,7 +446,23 @@ impl List {
         self.parts.clear();
         self.selected = None;
         self.pressed = None;
+        self.asked = None;
         self.ranked = false;
+    }
+
+    /// What the row asks before its button is pressed.
+    fn question(&self, row: &RowKey) -> Option<&str> {
+        let Some(Hit::Setting(i)) = self.position(row).and_then(|n| self.hits.get(n)) else {
+            return None;
+        };
+        self.index.as_ref()?.get(*i)?.row.asks.as_deref()
+    }
+
+    /// Its question was asked long enough ago for a press to answer it.
+    fn answers(&self, row: &RowKey, now: f64) -> bool {
+        self.asked
+            .as_ref()
+            .is_some_and(|(asked, since)| asked == row && now - since >= ANSWER_AFTER)
     }
 
     /// The keys of the list, taken before the field sees them and only
@@ -438,6 +473,7 @@ impl List {
             return Keys::default();
         }
         ui.input_mut(|i| {
+            let fresh = pressed_anew(i);
             let mut step = 0;
             for (key, by) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, 8), (Key::PageUp, -8)] {
                 step += by * i.count_and_consume_key(Modifiers::NONE, key) as isize;
@@ -446,6 +482,7 @@ impl List {
             Keys {
                 step,
                 enter: go || i.consume_key(Modifiers::NONE, Key::Enter),
+                fresh,
                 go,
             }
         })
@@ -468,6 +505,7 @@ impl List {
             self.ranked = false;
             self.selected = None;
             self.pressed = None;
+            self.asked = None;
             self.scroll = true;
         }
     }
@@ -669,6 +707,7 @@ impl List {
             return false;
         }
         self.pressed = None;
+        self.asked = None;
         let last = count.saturating_sub(1);
         let went = at.is_none() && self.selected.is_some();
         if !typed && keys.step > 0 && (count == 0 || at == Some(last) || went && self.place > last) {
@@ -720,6 +759,9 @@ impl List {
         let mut unmeasured: Vec<(usize, Slot)> = Vec::new();
         let hits = self.hits.clone();
         let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+        let now = ui.input(|i| i.time);
+        // (Enter held down on a button is a click on every frame)
+        let only_held = ui.input(|i| (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) && !pressed_anew(i));
         for (n, hit) in hits.iter().enumerate() {
             let setting = match hit {
                 Hit::Setting(i) => index.as_ref().and_then(|index| index.get(*i)),
@@ -756,6 +798,9 @@ impl List {
                 selected: self.selected.as_ref() == Some(&row),
                 hovered: resp.hovered(),
                 written: self.written.contains(&row) || fresh < ROWS_ANYWAY || started.elapsed() < FRAME_SHARE,
+                asks: setting
+                    .and_then(|s| s.row.asks.clone())
+                    .filter(|_| self.asked.as_ref().is_some_and(|(asked, _)| *asked == row)),
             };
             if !line.written {
                 ui.ctx().request_repaint();
@@ -776,7 +821,8 @@ impl List {
                     if go {
                         chosen = Some((Some(row.clone()), true));
                     }
-                    let slot = line.slot(setting, known);
+                    let mut slot = line.slot(setting, known);
+                    slot.held = setting.row.asks.is_some() && (only_held || !self.answers(&row, now));
                     if known.is_some() || slot.room.is_none() {
                         slots.push((n, slot));
                     } else if ran {
@@ -791,7 +837,7 @@ impl List {
                 _ => {}
             }
             let name = match (hit, setting) {
-                (_, Some(setting)) => setting.row.label.as_str(),
+                (_, Some(setting)) => line.asks.as_deref().unwrap_or(&setting.row.label),
                 (Hit::Entry(i), None) => self.entry(*i).map_or("", |e| e.name.as_str()),
                 _ => "",
             };
@@ -803,6 +849,11 @@ impl List {
         }
         self.scroll = false;
         self.controls(ui, f, slots, unmeasured, clicked);
+        if std::mem::take(&mut self.leaves) {
+            // (as after a command: what the button opened is under here)
+            menu::note_row_chosen(ui.ctx());
+            ui.close();
+        }
         chosen
     }
 
@@ -852,7 +903,8 @@ impl List {
                 let Some(Hit::Setting(i)) = self.hits.get(n).copied() else {
                     continue;
                 };
-                let Some(key) = self.index.as_ref().and_then(|index| index.get(i)).map(|r| r.row.key.clone()) else {
+                let setting = self.index.as_ref().and_then(|index| index.get(i)).map(|r| &r.row);
+                let Some((key, opens)) = setting.map(|row| (row.key.clone(), row.opens)) else {
                     continue;
                 };
                 if !slot.shown {
@@ -875,6 +927,21 @@ impl List {
                     known.off = slot.off;
                 }
                 self.account |= (slot.page, slot.tab) == ACCOUNT;
+                match slot.press {
+                    Press::Asked => {
+                        // (one that comes too early leaves the question)
+                        if self.asked.as_ref().is_none_or(|(asked, _)| *asked != row) {
+                            self.asked = Some((row.clone(), ui.input(|i| i.time)));
+                        }
+                        self.selected = Some(row.clone());
+                        ui.ctx().request_repaint();
+                    }
+                    Press::Acted => {
+                        self.asked = None;
+                        self.leaves |= opens;
+                    }
+                    Press::Acts | Press::Held => {}
+                }
                 let own = slot.parts.iter().map(|(part, _)| *part).chain(slot.reset);
                 self.parts.extend(own.clone());
                 // the keyboard moved into another row's control (Tab)
@@ -891,6 +958,7 @@ impl List {
                 // here: the app does what it asks for)
                 let pressed = |part| ui.ctx().read_response(part).is_some_and(|r| r.clicked());
                 let used = slot.changed || !opened && (entered.is_some() || own.clone().any(pressed));
+                let used = used && slot.press != Press::Asked;
                 if used && self.counted.insert(key.clone()) && pr.settings.command_search_usage {
                     f.usage.record(&key, usage::now());
                 }
@@ -982,6 +1050,23 @@ fn parts_after(ui: &egui::Ui, before: usize) -> Vec<(Id, bool)> {
     })
 }
 
+/// Enter or Space went down on this frame, and is not only still held.
+fn pressed_anew(i: &egui::InputState) -> bool {
+    use egui::{Event, Key};
+    let anew = |event: &Event| {
+        matches!(
+            event,
+            Event::Key {
+                key: Key::Enter | Key::Space,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+        )
+    };
+    i.events.iter().any(anew)
+}
+
 /// Clicks `part` when it is next drawn, as a screen reader does: the
 /// control's own code answers it.
 fn click(ctx: &egui::Context, part: Id) {
@@ -1005,6 +1090,8 @@ struct Line {
     hovered: bool,
     /// Its text is drawn on this frame.
     written: bool,
+    /// What it asks now, in place of where it lives.
+    asks: Option<String>,
 }
 
 impl Line {
@@ -1044,15 +1131,18 @@ impl Line {
         job.append(&name[at..], 0.0, format(ink));
         job.wrap = egui::text::TextWrapping::truncate_at_width(width);
         let name = ui.painter().layout_job(job);
-        let place = egui::RichText::new(place).size(PLACE_SIZE).color(p.muted);
+        let (place, place_ink) = match &self.asks {
+            Some(question) => (question.as_str(), p.amber),
+            None => (place, if on { p.muted } else { p.muted_dim }),
+        };
+        let place = egui::RichText::new(place).size(PLACE_SIZE).color(place_ink);
         let place = widgets::elided_galley(ui, place, width);
         let gap = 1.0;
         let place_h = if place.text().is_empty() { 0.0 } else { place.size().y + gap };
         let top = center - (name.size().y + place_h) / 2.0;
         let name_h = name.size().y;
         ui.painter().galley(pos2(left + TEXT, top), name, ink);
-        ui.painter()
-            .galley(pos2(left + TEXT, top + name_h + gap), place, if on { p.muted } else { p.muted_dim });
+        ui.painter().galley(pos2(left + TEXT, top + name_h + gap), place, place_ink);
     }
 
     /// A command: its check mark and its keys at the end.
@@ -1134,10 +1224,12 @@ impl Line {
             tab: row.tab,
             id: row.id,
             room: row.inline.then_some(room),
+            held: row.asks.is_some(),
             dot,
             shown: false,
             off: false,
             changed: false,
+            press: Press::Acts,
             size: Vec2::ZERO,
             parts: Vec::new(),
             reset: None,
