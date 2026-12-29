@@ -22,6 +22,13 @@
 //! indra/newview/llviewercamera.cpp). A tag stays inside the screen, the
 //! camera moving or not, as LLHUDNameTag::updateScreenPos keeps it.
 //!
+//! Who gives way is Aurora's own: there both tags of a pair move, half each,
+//! so even the tag of the person in front leaves its avatar. Here the
+//! nearest tag of a pile stays and the farther ones move around it (the
+//! idea of ClifHofmann, pull request #6762; `freedom`). Two people about as
+//! far away do not take turns at being the nearest (`far_first`), and the
+//! places are worked out again only when something changed (`solved`).
+//!
 //! Aurora's own: a tag slides at most `REACH` of its heights, the screen
 //! edges are a setting; a plate pushes with its size at rest, so one that
 //! grows under the pointer or changes level pushes nobody meanwhile (it
@@ -43,8 +50,12 @@ const SPRING: f32 = 0.7;
 const BUFFER: f32 = 2.0;
 /// MAX_STABLE_CAMERA_VELOCITY, in metres per second.
 const STILL_SPEED: f32 = 0.1;
+/// How far a tag's distance may change, in metres, before it counts in the
+/// order of the tags.
+const HOLD: f32 = 0.25;
 
 /// A name tag on screen, where its avatar puts it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub id: Uuid,
     /// The tag and the chat bubble under it, in egui points; its bottom
@@ -84,9 +95,12 @@ impl Options {
 /// Where each tag goes (offsets from where its avatar puts it); `screen`
 /// is the view. From the avatars' points each time, as Firestorm
 /// starts each frame (`updateScreenPos(LLVector2::zero)`).
+///
+/// `items` come far first: the nearest of a pile stays.
 pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
     let mut off: Vec<Vec2> = items.iter().map(|it| settle(it, Vec2::ZERO, screen, o)).collect();
     let soft = |it: &Item, off: Vec2| it.rect.translate(off).expand(BUFFER * 0.5);
+    let free = freedom(items);
     for _ in 0..PASSES {
         for i in 0..items.len() {
             for j in i + 1..items.len() {
@@ -99,18 +113,39 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
                 let (w, h) = (overlap.width(), overlap.height());
                 let dir = (rb.center() - ra.center()).normalized();
                 let dir = if dir == Vec2::ZERO { Vec2::Y } else { dir };
-                // half each (the same mass for every tag); the vertical part
-                // grows with the tag's width
-                let push = |dir: Vec2, r: Rect| {
+                // each by its freedom, where the reference viewers give every
+                // tag the same mass; of two that are to stay (the screen's
+                // edge pushed them together), the farther one moves
+                let sum = free[i] + free[j];
+                let share = if sum > 0.0 { free[i] / sum } else { 1.0 };
+                // the vertical part grows with the tag's width
+                let push = |dir: Vec2, r: Rect, share: f32| {
                     let d = Vec2::new(dir.x, dir.y * r.width() / r.height()).normalized();
-                    Vec2::new(d.x * (w * 0.5).min(h * SPRING), d.y * (h * 0.5).min(w * SPRING))
+                    Vec2::new(d.x * (w * share).min(h * SPRING), d.y * (h * share).min(w * SPRING))
                 };
-                off[i] = settle(a, off[i] + push(-dir, ra), screen, o);
-                off[j] = settle(b, off[j] + push(dir, rb), screen, o);
+                off[i] = settle(a, off[i] + push(-dir, ra, share), screen, o);
+                off[j] = settle(b, off[j] + push(dir, rb, 1.0 - share), screen, o);
             }
         }
     }
     off
+}
+
+/// How freely each of `items` (far first) gives way: 0 for a tag no nearer
+/// one touches where the avatars put them, 1 for one covered as deep as it is
+/// high. In between it grows with the depth, so a tag that starts to touch
+/// another begins to move without a jump.
+fn freedom(items: &[Item]) -> Vec<f32> {
+    let soft: Vec<Rect> = items.iter().map(|it| it.rect.expand(BUFFER * 0.5)).collect();
+    let deepest = |i: usize| {
+        let covers = soft[i + 1..].iter().map(|near| soft[i].intersect(*near));
+        covers.map(|c| c.width().min(c.height())).fold(0.0, f32::max)
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| (deepest(i) / it.height).clamp(0.0, 1.0))
+        .collect()
 }
 
 /// `offset` within the tag's reach, then its tag inside the screen
@@ -156,6 +191,17 @@ pub struct Declutter {
     offsets: HashMap<Uuid, Vec2>,
     /// The camera's position and the time, last frame.
     camera: Option<(Vec3, f64)>,
+    /// The distance each tag is sorted by (`far_first`).
+    distances: HashMap<Uuid, f32>,
+    /// What the places were last worked out from, and those places.
+    solved: Option<Solved>,
+}
+
+struct Solved {
+    items: Vec<Item>,
+    screen: Rect,
+    options: Options,
+    places: Vec<Vec2>,
 }
 
 impl Declutter {
@@ -163,7 +209,37 @@ impl Declutter {
         *self = Self::default();
     }
 
-    /// This frame's offset of each of `items`, in their order.
+    /// Sorts the tags far first by a distance that follows the real one
+    /// `HOLD` behind: two people about as far away keep their order, whatever
+    /// their small moves, and with it who stays on the avatar.
+    pub fn far_first<T>(&mut self, tags: &mut Vec<T>, of: impl Fn(&T) -> (Uuid, f32)) {
+        let mut sorted: Vec<(f32, Uuid, T)> = tags
+            .drain(..)
+            .map(|tag| {
+                let (id, d) = of(&tag);
+                let held = self.distances.get(&id).map_or(d, |h| h.max(d - HOLD).min(d + HOLD));
+                (held, id, tag)
+            })
+            .collect();
+        sorted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.distances = sorted.iter().map(|(held, id, _)| (*id, *held)).collect();
+        tags.extend(sorted.into_iter().map(|(.., tag)| tag));
+    }
+
+    /// `solve`, kept until one of its inputs changes: in a still crowd it
+    /// would give the same places every frame.
+    fn places(&mut self, items: &[Item], screen: Rect, o: &Options) -> &[Vec2] {
+        let same = |s: &Solved| s.screen == screen && s.options == *o && s.items == items;
+        let solved = self.solved.take().filter(same).unwrap_or_else(|| Solved {
+            items: items.to_vec(),
+            screen,
+            options: *o,
+            places: solve(items, screen, o),
+        });
+        &self.solved.insert(solved).places
+    }
+
+    /// This frame's offset of each of `items` (far first), in their order.
     pub fn update(&mut self, items: &[Item], screen: Rect, o: &Options, eye: Vec3, now: f64) -> Vec<Vec2> {
         let dt = self.camera.map_or(0.0, |(_, t)| (now - t).clamp(0.0, 0.25)) as f32;
         let moving = self.camera.is_some_and(|(e, _)| dt > 0.0 && e.distance(eye) / dt > STILL_SPEED);
@@ -176,10 +252,10 @@ impl Declutter {
             current
         } else {
             let k = interpolant(dt, o.ease);
-            solve(items, screen, o)
-                .into_iter()
+            self.places(items, screen, o)
+                .iter()
                 .zip(&current)
-                .map(|(target, &c)| c + (target - c) * k)
+                .map(|(&target, &c)| c + (target - c) * k)
                 .collect()
         };
         self.offsets = items.iter().map(|it| it.id).zip(next.iter().copied()).collect();
@@ -350,5 +426,157 @@ mod tests {
         // back alone where it was: from its avatar's point again
         let back = d.update(&items[1..], SCREEN, &OPTIONS, Vec3::ZERO, 0.6);
         assert_eq!(back, vec![Vec2::ZERO]);
+    }
+
+    const NAME: Vec2 = vec2(120.0, 30.0);
+
+    #[test]
+    fn the_nearest_tag_of_each_pile_stays_on_its_avatar() {
+        for people in 2..=5 {
+            let mut items: Vec<Item> = (0..people).map(|n| tag(n, pos2(300.0, 400.0 + n as f32), NAME)).collect();
+            // another pile elsewhere, farther away as a whole
+            items.insert(0, tag(11, pos2(700.0, 400.0), NAME));
+            items.insert(0, tag(10, pos2(700.0, 405.0), NAME));
+            let off = solve(&items, SCREEN, &OPTIONS);
+            assert_eq!(off.last(), Some(&Vec2::ZERO), "{people}: {off:?}");
+            assert_eq!(off[1], Vec2::ZERO, "{people}: {off:?}");
+            let r = placed(&items, &off);
+            for i in 0..r.len() {
+                for j in i + 1..r.len() {
+                    assert!(cover(r[i], r[j]) < 2.0, "{people}: {i} and {j} overlap: {r:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tag_begins_to_give_way_without_a_jump() {
+        // the nearest one comes down on a pair, half a point at a time: the
+        // middle one stays, then moves
+        let places = |y: f32| {
+            let items = [
+                tag(1, pos2(500.0, 415.0), NAME),
+                tag(2, pos2(500.0, 400.0), NAME),
+                tag(3, pos2(500.0, y), NAME),
+            ];
+            solve(&items, SCREEN, &OPTIONS)
+        };
+        let mut last = places(360.0);
+        assert_eq!(last[1], Vec2::ZERO);
+        for step in 1..=40 {
+            let now = places(360.0 + step as f32 * 0.5);
+            for (n, (a, b)) in last.iter().zip(&now).enumerate() {
+                assert!((*a - *b).length() < 3.0, "step {step}, tag {n}: {a:?} to {b:?}");
+            }
+            assert_eq!(now[2], Vec2::ZERO);
+            last = now;
+        }
+        assert!(last[1].y > 5.0, "{last:?}");
+    }
+
+    #[test]
+    fn two_people_about_as_far_away_keep_their_order() {
+        let sorted = |d: &mut Declutter, one: f32, two: f32| {
+            let mut tags = vec![(Uuid::from_u128(1), one), (Uuid::from_u128(2), two)];
+            d.far_first(&mut tags, |t| *t);
+            tags.iter().map(|t| t.0.as_u128()).collect::<Vec<_>>()
+        };
+        let mut d = Declutter::default();
+        assert_eq!(sorted(&mut d, 3.0, 3.01), [2, 1]);
+        for frame in 0..20 {
+            let sway = if frame % 2 == 0 { 0.2 } else { -0.2 };
+            assert_eq!(sorted(&mut d, 3.0 + sway, 3.0 - sway), [2, 1], "frame {frame}");
+        }
+        // one really walks past the other: they change once
+        let mut orders: Vec<_> = (0..=20).map(|n| sorted(&mut d, 3.0 + n as f32 * 0.1, 3.0)).collect();
+        orders.dedup();
+        assert_eq!(orders, [[2, 1], [1, 2]]);
+        // exactly as far away: one order, whichever comes first in the list
+        let mut d = Declutter::default();
+        let first = sorted(&mut d, 5.0, 5.0);
+        let mut tags = vec![(Uuid::from_u128(2), 5.0), (Uuid::from_u128(1), 5.0)];
+        d.far_first(&mut tags, |t| *t);
+        assert_eq!(tags.iter().map(|t| t.0.as_u128()).collect::<Vec<_>>(), first);
+        // the setting switched off and on: by the real distances again
+        d.clear();
+        assert_eq!(sorted(&mut d, 5.0, 4.9), [1, 2]);
+    }
+
+    #[test]
+    fn a_still_crowd_is_worked_out_once() {
+        let items = [
+            tag(1, pos2(500.0, 400.0), NAME),
+            tag(2, pos2(505.0, 405.0), NAME),
+            tag(3, pos2(800.0, 400.0), NAME),
+        ];
+        let mark = vec2(7.0, 7.0);
+        // `next` after a still frame of `items`: true when the places were
+        // the kept ones, marked in between
+        let kept = |next: &[Item], screen: Rect, o: &Options| {
+            let mut d = Declutter::default();
+            d.places(&items, SCREEN, &OPTIONS);
+            d.solved.as_mut().unwrap().places[0] = mark;
+            let places = d.places(next, screen, o).to_vec();
+            if places[0] != mark {
+                assert_eq!(places, solve(next, screen, o));
+            }
+            places[0] == mark
+        };
+        assert!(kept(&items, SCREEN, &OPTIONS));
+        // someone moves, a tag's text grows, a bubble opens under it
+        for change in [
+            tag(3, pos2(800.5, 400.0), NAME),
+            tag(3, pos2(800.0, 400.0), vec2(140.0, 30.0)),
+            Item {
+                height: 30.0,
+                ..tag(3, pos2(800.0, 420.0), vec2(120.0, 70.0))
+            },
+        ] {
+            let mut next = items.to_vec();
+            next[2] = change;
+            assert!(!kept(&next, SCREEN, &OPTIONS));
+        }
+        // someone leaves, someone arrives, the nearest changes
+        assert!(!kept(&items[..2], SCREEN, &OPTIONS));
+        let mut next = items.to_vec();
+        next.push(tag(4, pos2(500.0, 400.0), NAME));
+        assert!(!kept(&next, SCREEN, &OPTIONS));
+        let mut next = items.to_vec();
+        next.swap(0, 1);
+        assert!(!kept(&next, SCREEN, &OPTIONS));
+        // the window or the settings change
+        assert!(!kept(&items, SCREEN.shrink(1.0), &OPTIONS));
+        let o = Options {
+            keep_on_screen: false,
+            ..OPTIONS
+        };
+        assert!(!kept(&items, SCREEN, &o));
+    }
+
+    #[test]
+    fn a_tag_leaves_its_kept_place_without_a_jump() {
+        let still = [tag(1, pos2(500.0, 400.0), NAME), tag(2, pos2(505.0, 405.0), NAME)];
+        let mut d = Declutter::default();
+        let mut now = 0.0;
+        let mut last = Vec::new();
+        for _ in 0..120 {
+            last = d.update(&still, SCREEN, &OPTIONS, Vec3::ZERO, now);
+            now += 1.0 / 60.0;
+        }
+        let target = solve(&still, SCREEN, &OPTIONS);
+        assert!((last[0] - target[0]).length() < 0.1, "{last:?} {target:?}");
+        // the nearer one walks away, a point each frame: the next frame
+        // already heads for the new place, a small step of the way
+        for step in 1..=60 {
+            let walk = [still[0].clone(), tag(2, pos2(505.0 + step as f32, 405.0), NAME)];
+            let off = d.update(&walk, SCREEN, &OPTIONS, Vec3::ZERO, now);
+            now += 1.0 / 60.0;
+            let k = interpolant(1.0 / 60.0, EASE);
+            let expected = last[0] + (solve(&walk, SCREEN, &OPTIONS)[0] - last[0]) * k;
+            assert!((off[0] - expected).length() < 1e-2, "step {step}: {off:?} {expected:?}");
+            assert!((off[0] - last[0]).length() < 2.0, "step {step}: {off:?} {last:?}");
+            assert_eq!(off[1], Vec2::ZERO);
+            last = off;
+        }
     }
 }
