@@ -3655,6 +3655,9 @@ impl App {
                     log::info!("demo IncrementCOFVersion: {version:?}");
                     let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
                 }
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}")
+                }
                 _ => {}
             }
             let expense = match &cmd {
