@@ -2722,6 +2722,9 @@ impl GpuTimer {
                 .then(|| crate::readback::elapsed_gpu_ms(fg, 0, 1, self.period_ns)),
         };
         self.readings.read(self.slot_sent[slot], times);
+        if profile_frames() {
+            log::info!("gpu profile: {}", frame_times_text(all, passes.as_ref()));
+        }
         let Some(p) = passes else {
             return;
         };
@@ -2757,9 +2760,6 @@ impl GpuTimer {
             compared[1 + p.elements.len()..].copy_from_slice(&p.depth);
             self.compare.add(self.slot_prepass[slot].get(), compared);
         }
-        if profile_frames() {
-            log::info!("gpu profile: {}", frame_times_text(all, &p));
-        }
     }
 
     /// Index of a free readback buffer for this frame, if any.
@@ -2784,8 +2784,14 @@ impl GpuTimer {
     /// `rejected` one wrote none, and its slot still holds an older frame's.
     fn submitted(&mut self, queue: &wgpu::Queue, slot: Option<usize>, rejected: bool) {
         let mut to_map = std::mem::take(&mut self.resolved);
-        if rejected && slot.is_some() {
-            self.readings.miss();
+        if rejected {
+            // Metal: the copies of the frames before went with it, and the
+            // next frame makes them again from their query sets
+            let again = to_map.drain(..).map(|slot| (slot, Arc::new(AtomicBool::new(true))));
+            self.awaiting.extend(again);
+            if slot.is_some() {
+                self.readings.miss();
+            }
         } else if let Some(slot) = slot {
             self.readback[slot].2 = true;
             if self.slot_sets.is_empty() {
@@ -2811,8 +2817,11 @@ impl GpuTimer {
 }
 
 /// One frame's `gpu profile` line (AURORA_PROFILE_FRAMES).
-fn frame_times_text(all: f32, p: &crate::gpu_times::PassTimes) -> String {
+fn frame_times_text(all: f32, passes: Option<&crate::gpu_times::PassTimes>) -> String {
     let mut out = format!("gpu={all:.3} ");
+    let Some(p) = passes else {
+        return out;
+    };
     for (el, ms) in GpuElement::ALL.iter().zip(p.elements) {
         out.push_str(&format!("{}={ms:.3} ", el.key()));
     }
@@ -27162,6 +27171,49 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let told: Vec<_> = [false, false, false, true, false].map(&mut frame).into();
         assert_eq!(told, [(1, 0), (1, 0), (1, 0), (0, 1), (1, 0)]);
+
+        // Metal: a frame's times are copied by a later frame. When that one
+        // is rejected the copy is lost too, and the next one makes it again
+        let mut timer = GpuTimer::new(&device, &queue, true);
+        let wait = || device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let first = timer.slot();
+        timer.submitted(&queue, first, false);
+        wait();
+        let mut told = Vec::new();
+        for rejected in [true, false] {
+            // (what `render_frame` does before its submit)
+            for (slot, done) in timer.awaiting.drain(..) {
+                assert!(done.load(Ordering::Acquire));
+                if !rejected {
+                    queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 3_000_000]));
+                } else {
+                    // an older frame's times, still there
+                    queue.write_buffer(&timer.readback[slot].0, 0, bytemuck::bytes_of(&[1_000_000u64, 9_000_000]));
+                }
+                timer.resolved.push(slot);
+            }
+            let slot = timer.slot().filter(|_| rejected);
+            queue.submit([]);
+            timer.submitted(&queue, slot, rejected);
+            wait();
+            timer.harvest();
+            let sums = timer.readings.take();
+            told.push((sums.frames, sums.missed));
+        }
+        assert_eq!(told, [(0, 1), (1, 0)]);
+        let period = queue.get_timestamp_period();
+        assert_eq!(
+            timer.readings.last().map(|t| t.ms),
+            Some(crate::readback::elapsed_gpu_ms(&[1_000_000, 3_000_000], 0, 1, period))
+        );
+    }
+
+    /// A card without timestamps between passes has its line too.
+    #[test]
+    fn a_measured_frame_has_its_line_without_the_passes() {
+        assert_eq!(frame_times_text(2.5, None), "gpu=2.500 ");
+        let with = frame_times_text(2.5, Some(&Default::default()));
+        assert!(with.starts_with("gpu=2.500 ") && with.len() > 20, "{with}");
     }
 
     #[test]
