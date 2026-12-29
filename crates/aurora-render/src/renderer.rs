@@ -10035,17 +10035,15 @@ impl Backend {
         // what is a light, for the discs of the lens: into their own mask, over
         // the scene's single-sample depth. Pulled a little toward the camera:
         // that depth is the prepass's, and the mask is no colour to show
+        let most = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
+        };
         let lens_light = pipe(PipeDesc {
             cull: None,
-            blend: Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Max,
-                },
-                alpha: wgpu::BlendComponent::REPLACE,
-            }),
-            write_mask: wgpu::ColorWrites::COLOR,
+            blend: Some(wgpu::BlendState { color: most, alpha: most }),
+            write_mask: wgpu::ColorWrites::ALL,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             depth_bias: wgpu::DepthBiasState {

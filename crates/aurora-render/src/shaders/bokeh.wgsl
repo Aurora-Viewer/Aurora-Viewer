@@ -113,21 +113,17 @@ fn in_scene(px: vec2<i32>) -> vec2<i32> {
 
 // The scene's light in the four pixels of the half pixel `px`, or right beside
 // them, as a thin one falls between the pixels of its mask: how much there is one,
-// how bright the own light of an emissive face is, and how near the nearest is.
-fn lamp_at(px: vec2<i32>) -> vec3<f32> {
+// how bright the own light of an emissive face is, and 1 over the distance of the
+// nearest, then of the nearest faint one (`fs_lens_light`).
+fn lamp_at(px: vec2<i32>) -> vec4<f32> {
     let at = in_scene(px);
     let last = vec2<i32>(textureDimensions(t_lights)) - 1;
-    var lamp = vec3<f32>(0.0);
+    var lamp = vec4<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let q = clamp(at + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), last);
-        lamp = max(lamp, textureLoad(t_lights, q, 0).rgb);
+        lamp = max(lamp, textureLoad(t_lights, q, 0));
     }
     return lamp;
-}
-
-// How far a light of the mask is (m), from its blue (`fs_lens_light`).
-fn light_away(near: f32) -> f32 {
-    return 0.05 / max(near * near, 1e-6);
 }
 
 // Around the half pixel `at`: how bright it is, blurred (t_b), and how much of it
@@ -176,10 +172,11 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         }
         // The circle of a light is its own: that of the image is the one of what is
         // behind a lamp of glass, or of what is before a lamp seen past its edge.
-        // (A faint one gives no distance: it has the image's.)
+        // (Of a faint one alone, its own too; with another behind it, that one's.)
         let lamp = lamp_at(px);
-        let marked = lamp.z > 0.0;
-        let away = light_away(lamp.z);
+        let near = select(lamp.w, lamp.z, lamp.z > 0.0);
+        let marked = near > 0.0;
+        let away = 1.0 / max(near, 1e-5);
         let own = select(s.a, lens_circle(away, bokeh.lens.x, bokeh.lens.y, bokeh.lens.z, bokeh.lens.w), marked);
         let circle = abs(own) / bokeh.look.w;
         if (!(circle > 1.5)) {
@@ -218,7 +215,8 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             }
             // (its light, not how bright it is: a lamp between pixels has as much)
             let lit = min(peak, BRIGHT);
-            let shines = max(lamp.x, smoothstep(0.4, 0.8, lamp.y / peak));
+            // (faint glass is as much of a light: how faint is in its colour)
+            let shines = max(smoothstep(0.05, 0.3, lamp.x), smoothstep(0.4, 0.8, lamp.y / peak));
             let known = max(shines, smoothstep(0.02, 0.1, c.a)) * apart * smoothstep(DIM, LIT, peak);
             let glint = GLINT * smoothstep(4.0, 10.0, min(peak, 64.0) / around.x) * smoothstep(1.0, 2.0, peak);
             let w = 0.25 * lit * blurred * share(max(known, glint));

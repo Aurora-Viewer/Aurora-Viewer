@@ -5169,10 +5169,11 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
 // (bokeh.wgsl). Only the faces that are lights are drawn (glowing, full bright,
 // emissive, of a light prim: `DrawLists::lens_lights`). Red: how much of one it
 // is, by what its texture lets through. Green, of an emissive one: how bright its
-// own light is, since the sun on its edge is no light of its own. Blue: how near
-// it is (bokeh.wgsl `light_away`), 0 for a faint one: a lamp seen through it is
-// where it is itself. The depth of the image does not tell: a lamp of blended glass
-// writes none, and would be as far as what is behind it.
+// own light is, since the sun on its edge is no light of its own. Blue, 1 over its
+// distance along the view (m), which the lens focuses by: the depth of the image
+// does not tell, a lamp of blended glass writes none and would be as far as what is
+// behind it. Alpha, the same for a faint one in place of the blue: a lamp seen
+// through it is where it is itself. (The nearest of each: `Max`.)
 @fragment
 fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
@@ -5205,10 +5206,8 @@ fn fs_lens_light(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
         }
     }
     if (light.x + light.y <= 0.0) { discard; }
-    // (clip.w is 1 over the distance along the view, which the lens focuses by; from
-    // 5 cm, nearer than any camera sees)
-    let near = sqrt(clamp(0.05 * in.clip.w, 0.0, 1.0));
-    return vec4<f32>(light, select(0.0, near, through >= 0.5), 1.0);
+    let solid = through >= 0.5;
+    return vec4<f32>(light, select(0.0, in.clip.w, solid), select(in.clip.w, 0.0, solid));
 }
 
 // Debug overlays ("Show transparency", wireframe): one flat

@@ -31,8 +31,9 @@ use bytemuck::{Pod, Zeroable};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The mask of the scene's lights (`Targets::lights`): how much of a light there
-/// is, the own light of an emissive face, and how near it is.
-pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// is, the own light of an emissive face, and how near it is. Half floats: through
+/// a long lens wide open, ten bits put a jewel in focus 5 pixels out of it.
+pub(crate) const LIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Half pixels per tile whose bright points are one disc, in the window.
 const TILE: u32 = 4;
 /// The largest, in a photo of many more pixels: a tile of 64 of its pixels,
@@ -373,8 +374,10 @@ mod tests {
         /// It is of blended glass, which leaves the depth of what is behind it:
         /// its own circle.
         glass: Option<f32>,
-        /// A faint light, which lets most of what is behind it through.
-        faint: bool,
+        /// How much of what is behind it a light covers.
+        cover: f32,
+        /// A faint light of glass before it, by its circle.
+        veil: Option<f32>,
     }
 
     fn lamp(x: f32, y: f32, size: f32) -> Square {
@@ -387,7 +390,8 @@ mod tests {
             lamp: true,
             own: None,
             glass: None,
-            faint: false,
+            cover: 1.0,
+            veil: None,
         }
     }
 
@@ -477,20 +481,21 @@ mod tests {
             "test lights",
             side,
             side,
-            LIGHTS_FORMAT,
+            wgpu::TextureFormat::Rgba32Float,
             1,
             read | wgpu::TextureUsages::COPY_DST,
         );
-        // (as fs_lens_light writes it: ten bits each, the last how near)
-        let lit: Vec<u32> = (0..side * side)
+        // (as fs_lens_light writes it)
+        let lit: Vec<[f32; 4]> = (0..side * side)
             .map(|i| {
-                let bits = |v: f32| (v.clamp(0.0, 1.0) * 1023.0).round() as u32;
                 let Some(s) = square_at(i % side, i / side).filter(|s| s.lamp || s.own.is_some()) else {
-                    return 0;
+                    return [0.0; 4];
                 };
-                let (sure, own) = s.own.map_or((1.0, 0.0), |own| (0.0, own));
-                let away = focus / (1.0 + s.glass.unwrap_or(s.circle) / infinity);
-                bits(sure) | bits(own) << 10 | bits(if s.faint { 0.0 } else { (0.05 / away).sqrt() }) << 20
+                let (sure, own) = s.own.map_or((s.cover, 0.0), |own| (0.0, own));
+                let near = |circle: f32| (1.0 + circle / infinity) / focus;
+                let its = near(s.glass.unwrap_or(s.circle));
+                let (solid, faint) = if s.cover >= 0.5 { (its, 0.0) } else { (0.0, its) };
+                [sure, own, solid, s.veil.map_or(faint, |veil| near(veil).max(faint))]
             })
             .collect();
         queue.write_texture(
@@ -498,7 +503,7 @@ mod tests {
             bytemuck::cast_slice(&lit),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(side * 4),
+                bytes_per_row: Some(side * 16),
                 rows_per_image: None,
             },
             lights.size(),
@@ -1013,7 +1018,8 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             lamp: false,
             own: None,
             glass: None,
-            faint: false,
+            cover: 1.0,
+            veil: None,
         };
         let behind = [lamp(MIDDLE - 2.0, 88.0, 4.0), subject];
         let (plain, with) = (
@@ -1103,21 +1109,21 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let most = plain.light.iter().zip(&with.light).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(most < 0.01, "{most} apart");
-        // (a faint one gives no distance: it has that of the image)
-        let faint = [Square {
-            glass: Some(0.0),
-            faint: true,
+        // a faint one before the wall: its own distance too, and less of a disc
+        let faint = Square {
+            cover: 0.3,
+            light: 0.4,
+            ..before
+        };
+        let faint = drawn(&gpu, &whole(0.1, &[wall, faint]), &discs(0, 0.0)).around(45.0, 16.0);
+        assert!((0.25..0.41).contains(&faint), "{faint}");
+        // and a far lamp behind faint glass in focus keeps its own
+        let veiled = [Square {
+            veil: Some(0.0),
             ..small_lamp()[0]
         }];
-        let seen_through = drawn(&gpu, &whole(0.1, &faint), &discs(0, 0.0));
-        assert!(seen_through.around(45.0, 16.0) > 0.8);
-    }
-
-    /// The distance of a light is written and read alike (two modules).
-    #[test]
-    fn a_lights_distance_is_read_as_it_is_written() {
-        assert!(include_str!("shaders/object.wgsl").contains("sqrt(clamp(0.05 * in.clip.w, 0.0, 1.0))"));
-        assert!(include_str!("shaders/bokeh.wgsl").contains("return 0.05 / max(near * near, 1e-6);"));
+        let veiled = drawn(&gpu, &whole(0.1, &veiled), &discs(0, 0.0)).around(45.0, 16.0);
+        assert!(veiled > 0.8, "{veiled}");
     }
 
     /// A far lamp right beside a blurred foreground is still behind it: it shares
@@ -1170,7 +1176,8 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                 lamp: true,
                 own: None,
                 glass: None,
-                faint: false,
+                cover: 1.0,
+                veil: None,
             });
             let scene = whole(0.02, &squares);
             let (plain, with) = (drawn(&gpu, &scene, &PLAIN), drawn(&gpu, &scene, &discs(0, 0.0)));
