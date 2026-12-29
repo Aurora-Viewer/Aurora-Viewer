@@ -298,6 +298,15 @@ impl GeomKey {
             GeomKey::Grass { .. } | GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => None,
         }
     }
+
+    /// Its level, the versions of the high level of a mesh told apart: 3 for
+    /// the lightest, one more for each finer one.
+    pub fn detail(self) -> Option<u8> {
+        match self {
+            GeomKey::Mesh { lod: 3, alt, .. } => Some(3 + HIGH_BANDS.saturating_sub(alt)),
+            _ => self.level(),
+        }
+    }
 }
 
 /// How a system body part is drawn, whatever the alpha class of its baked
@@ -2840,18 +2849,14 @@ impl Scene {
     /// each object, no more than a camera close to our avatar needs, until it
     /// is drawn again or taken off.
     fn keep_worn_level(&mut self, idx: usize, own: bool, before: Option<GeomKey>) {
-        let fineness = |k: &GeomKey| match *k {
-            GeomKey::Mesh { lod: 3, alt, .. } => 3 + HIGH_BANDS.saturating_sub(alt),
-            _ => k.level().unwrap_or(0),
-        };
         let g = &self.gpu[idx];
         let kept = g.kept_geom;
         let finest = match g.geom {
             Some(drawn @ GeomKey::Mesh { id, .. }) if own => [kept, before]
                 .into_iter()
                 .flatten()
-                .filter(|k| matches!(k, GeomKey::Mesh { id: other, .. } if *other == id) && fineness(k) > fineness(&drawn))
-                .max_by_key(fineness),
+                .filter(|k| matches!(k, GeomKey::Mesh { id: other, .. } if *other == id) && k.detail() > drawn.detail())
+                .max_by_key(|k| k.detail()),
             _ => None,
         };
         if finest == kept {

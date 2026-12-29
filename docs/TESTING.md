@@ -8610,7 +8610,9 @@ both open states and the selection count. Capture at frame 620.
   metres from our avatar, is among them between these two seconds, a second
   and a half of flight each way included. Once a second, `demo arrival: our outfit at … s` tells the
   levels our clothes are drawn with, and how many are below the level they
-  ask for. With `AURORA_GPU_OOM=1,100,20` the card gives the meshes no more
+  ask for, a lighter version of the high level than the one asked for
+  included. The `front` lines are not told with `away=`, that leads the
+  camera. With `AURORA_GPU_OOM=1,100,20` the card gives the meshes no more
   memory from the 20th second on: nothing of ours may be below its level at
   the return, with `AURORA_MAX_TEXTURE_RES=2048` (the readings of the card
   are not followed) or with `1024` and an `AURORA_VRAM_BUDGET_MB` low

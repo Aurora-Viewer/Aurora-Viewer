@@ -1,4 +1,4 @@
-//! AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]:
+//! AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,own=<n>][,away=<from>-<to>][,pbr=1][,meshfail=<s>][,run=<number>]:
 //! an arrival in a busy region, to measure what the loading shows first.
 //! With `meshfail`, the server refuses mesh requests (403) for that many
 //! seconds, to see the meshes come back after their downloads failed.
@@ -25,10 +25,14 @@
 //! what the earlier one downloaded and made (the generated levels of
 //! detail of the meshes among them), as a place seen again. `turn` seconds after the first objects
 //! (3 by default) the avatar turns round: what was behind is now in front.
+//! With `own`, our avatar wears that many rigged meshes, and the log tells
+//! once a second how they are drawn. With `away`, the camera leaves it for the
+//! others between these two seconds, then comes back.
 //!
 //! The log tells when half, nine tenths and all of what is in front of the
 //! camera after the turn showed (its geometry built and its texture with its
-//! first pixels), weighted by size on screen (`demo arrival: front`),
+//! first pixels), weighted by size on screen (`demo arrival: front`; not with
+//! `away`, that leads the camera),
 //! the same for everything around (`demo arrival: all`), when the
 //! animations arrived (`demo arrival: animations`), when what the avatars
 //! wear showed (`demo arrival: worn`, with `worn`), then what the server
@@ -229,6 +233,12 @@ fn option<T: std::str::FromStr>(value: &str, name: &str) -> Option<T> {
         .find_map(|p| p.trim().strip_prefix(name)?.strip_prefix('=')?.trim().parse().ok())
 }
 
+/// Whether what is drawn has less detail than what is asked for: a coarser
+/// level, or a lighter version of the high one.
+fn below(wanted: Option<GeomKey>, drawn: Option<GeomKey>) -> bool {
+    wanted.and_then(GeomKey::detail) > drawn.and_then(GeomKey::detail)
+}
+
 /// The `w`th thing worn: a rigged mesh of the folder with its texture, on
 /// the avatar `wearer`.
 fn rigged_mesh(wearer: u32, w: u32, objects: u32) -> super::ObjectUpdate {
@@ -290,15 +300,13 @@ impl ArrivalDemo {
             let wants = g.and_then(|g| g.wanted_geom).and_then(|k| k.level());
             levels[drawn.map_or(4, usize::from)] += 1;
             asked += usize::from(wants == Some(3));
-            lower += usize::from(wants > drawn);
+            lower += usize::from(g.is_some_and(|g| below(g.wanted_geom, g.geom)));
         }
         let others = scene
             .gpu
             .iter()
             .filter(|g| g.rigged && matches!(g.wanted_geom, Some(GeomKey::Mesh { .. })));
-        let short = others
-            .filter(|g| g.wanted_geom.and_then(|k| k.level()) > g.geom.and_then(|k| k.level()))
-            .count();
+        let short = others.filter(|g| below(g.wanted_geom, g.geom)).count();
         log::info!("demo arrival: {short} worn meshes in all below their level at {second} s");
         log::info!(
             "demo arrival: our outfit at {second} s: lowest {} low {} medium {} high {} none {}; {asked} ask for the high level, {lower} drawn below what they ask for",
@@ -583,7 +591,7 @@ impl ArrivalDemo {
                 return;
             }
         }
-        let turn = self.turn;
+        let (turn, led) = (self.turn, self.away.is_some());
         let Some(run) = self.run.as_mut() else {
             return;
         };
@@ -713,7 +721,9 @@ impl ArrivalDemo {
             ),
         ];
         for (k, (name, share)) in shares.iter().enumerate() {
-            if *name == "worn" && run.worn.is_empty() {
+            // (nothing to tell: nobody is dressed, or the camera is led
+            // elsewhere)
+            if (*name == "worn" && run.worn.is_empty()) || (*name == "front" && led) {
                 run.told[k] = STEPS.len();
                 continue;
             }
@@ -781,6 +791,22 @@ mod tests {
         for id in of_the_sky.into_iter().chain([water.normal_map]) {
             assert!(id.is_nil() || ENVIRONMENT.contains(&id), "{id}");
         }
+    }
+
+    /// A lighter version of the high level than the one asked for is counted
+    /// as well, not only a coarser level.
+    #[test]
+    fn what_is_drawn_lighter_than_asked_for_is_below_it() {
+        let key = |lod, alt| {
+            Some(GeomKey::Mesh {
+                id: Uuid::from_u128(1),
+                lod,
+                alt,
+            })
+        };
+        let lighter = |drawn| below(key(3, 1), drawn);
+        assert_eq!([None, key(0, 0), key(2, 0), key(3, 3), key(3, 2)].map(lighter), [true; 5]);
+        assert_eq!([key(3, 1), key(3, 0)].map(lighter), [false; 2]);
     }
 
     #[test]
