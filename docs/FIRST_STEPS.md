@@ -14,8 +14,16 @@ only official downloads are there and in this repository's
 > testing; [what is not there yet](FEATURES.md#not-there-yet).
 
 **No account yet, or just curious?** The offline demo simulates a server on your
-own computer, with no connection:
-[how to start it](BUILDING.md#demo-mode-and-test-switches).
+own computer, with no connection and no account:
+
+- **Windows**: in the folder of the viewer, open PowerShell (Shift + right-click,
+  then **Open PowerShell window here** or **Open in Terminal**) and run
+  `$env:AURORA_DEMO = "1"; .\aurora-viewer.exe`
+- **Linux**: `AURORA_DEMO=1 ./aurora-viewer`, in the folder of the viewer.
+- **macOS**: `AURORA_DEMO=1 "/Applications/Aurora Viewer.app/Contents/MacOS/aurora-viewer"`,
+  in the Terminal.
+
+The next start without that variable is the ordinary viewer again.
 
 ## Accounts and login
 
