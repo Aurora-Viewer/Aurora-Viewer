@@ -72,6 +72,10 @@ pub struct Manager {
     pub open: bool,
     previous: Option<String>,
     draft: Grid,
+    /// The service that filled the draft: the saved grid shown, or the last
+    /// one retrieved. The draft's own address is the one being typed, which
+    /// may already be another grid's. None for a new grid typed by hand.
+    source: Option<String>,
     result: Option<crossbeam_channel::Receiver<Result<Grid, Error>>>,
     error: Option<Error>,
     remove: Option<(String, String)>,
@@ -93,6 +97,7 @@ impl Manager {
         );
         if let Ok(grid) = grid {
             self.previous = Some(grid.service.clone());
+            self.source = self.previous.clone();
             self.draft = grid.clone();
             let _ = grids::store(settings, grid, None);
         }
@@ -107,9 +112,15 @@ impl Manager {
             ..Grid::default()
         };
         self.previous = None;
+        self.source = None;
         self.error = None;
         self.tab = 0;
         self.open = true;
+    }
+
+    fn take_answer(&mut self, grid: Grid) {
+        let source = self.source.replace(grid.service.clone());
+        self.draft = answered(std::mem::take(&mut self.draft), source.as_deref(), grid);
     }
 
     pub fn show(&mut self, ctx: &Context, p: &Palette, settings: &mut Settings, can_edit: bool, runtime: &tokio::runtime::Handle) {
@@ -129,6 +140,7 @@ impl Manager {
                     .iter()
                     .find(|grid| grid.service == self.draft.service)
                     .map(|grid| grid.service.clone());
+                self.source = (!self.draft.service.is_empty()).then(|| self.draft.service.clone());
             }
         }
         if let Some(rx) = &self.result {
@@ -137,7 +149,7 @@ impl Manager {
                     self.result = None;
                     match result {
                         Ok(grid) => {
-                            self.draft = answered(std::mem::take(&mut self.draft), self.previous.as_deref(), grid);
+                            self.take_answer(grid);
                             self.error = None;
                         }
                         Err(error) => self.error = Some(error),
@@ -211,6 +223,7 @@ impl Manager {
                                 {
                                     self.draft = grid.clone();
                                     self.previous = Some(grid.service.clone());
+                                    self.source = self.previous.clone();
                                     self.error = None;
                                     self.tab = 0;
                                 }
@@ -232,6 +245,7 @@ impl Manager {
                     {
                         self.draft = Grid::default();
                         self.previous = None;
+                        self.source = None;
                         self.error = None;
                         self.tab = 0;
                     }
@@ -350,6 +364,7 @@ impl Manager {
                                     self.draft = grid.clone();
                                 }
                                 self.previous = Some(self.draft.service.clone());
+                                self.source = self.previous.clone();
                                 self.error = None;
                                 settings.save();
                             }
@@ -400,6 +415,7 @@ impl Manager {
                 if answer == Some(true) {
                     settings.grids.retain(|grid| grid.service != service);
                     self.previous = None;
+                    self.source = None;
                     self.draft = Grid::default();
                     self.error = None;
                     settings.save();
@@ -440,13 +456,13 @@ fn web_edit(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut String, edi
 }
 
 /// Retrieve's answer laid over the window's draft. The fields typed by hand
-/// are kept only for the same grid: another address typed over a saved grid
-/// starts afresh. The same grid is the same host and port, whatever its
-/// scheme: a saved `https://host:8002` corrected to `http://host:8002` so
-/// that Retrieve can reach it is still that grid, and keeps the login typed
-/// for it.
-fn answered(draft: Grid, previous: Option<&str>, grid: Grid) -> Grid {
-    let other = previous.is_some_and(|previous| grids::authority(previous) != grids::authority(&grid.service));
+/// are kept only for the same grid: another address typed over a grid saved
+/// or retrieved before (`source`) starts afresh. The same grid is the same
+/// address, whatever its scheme: a saved `https://host:8002` corrected to
+/// `http://host:8002` so that Retrieve can reach it is still that grid, and
+/// keeps the login typed for it.
+fn answered(draft: Grid, source: Option<&str>, grid: Grid) -> Grid {
+    let other = source.is_some_and(|source| !grids::same_service(source, &grid.service));
     if other { grid } else { draft.refreshed(grid) }
 }
 
@@ -467,6 +483,46 @@ mod tests {
         let other = Grid::manual("https://other.example:8002").expect("a valid address");
         let fresh = answered(draft, Some(&other.service), answer);
         assert_eq!(fresh.login, "http://grid.example:8002/", "another grid starts afresh");
+    }
+
+    #[test]
+    fn another_grid_on_the_same_host_takes_its_own_login() {
+        let mut manager = Manager::default();
+        manager.open_new("https://grid.example:8002");
+        let mut a = Grid::manual("https://grid.example:8002").expect("grid");
+        a.login = "https://grid.example/".into();
+        manager.take_answer(a);
+        assert_eq!(manager.draft.login, "https://grid.example/");
+        // a grid not saved yet, its address changed to another port
+        manager.draft.service = "http://grid.example:8003".into();
+        let b = Grid::manual("http://grid.example:8003").expect("grid");
+        manager.take_answer(b.clone());
+        assert_eq!(manager.draft.login, "http://grid.example:8003/");
+        // retrieved again, the second grid keeps what is typed for it
+        manager.draft.login = "https://grid.example/b".into();
+        manager.take_answer(b);
+        assert_eq!(manager.draft.login, "https://grid.example/b");
+    }
+
+    #[test]
+    fn a_new_grid_typed_by_hand_keeps_its_fields_at_the_first_retrieve() {
+        let mut manager = Manager::default();
+        manager.open_new("grid.example:8002");
+        manager.draft.search = "https://grid.example/find".into();
+        manager.take_answer(Grid::manual("grid.example:8002").expect("grid"));
+        assert_eq!(manager.draft.search, "https://grid.example/find");
+    }
+
+    #[test]
+    fn another_path_on_the_same_host_is_another_grid() {
+        let mut draft = Grid::manual("http://grid.example/service-b").expect("grid");
+        draft.search = "http://grid.example/a/search".into();
+        let b = Grid::manual("http://grid.example/service-b").expect("grid");
+        let fresh = answered(draft.clone(), Some("http://grid.example/service-a"), b.clone());
+        assert_eq!(fresh.search, "");
+        // only the scheme changed: the same grid
+        let kept = answered(draft, Some("https://grid.example/service-b/"), b);
+        assert_eq!(kept.search, "http://grid.example/a/search");
     }
 
     #[test]

@@ -104,6 +104,14 @@ pub fn authority(input: &str) -> Option<String> {
     Some(url.origin().ascii_serialization().split_once("://")?.1.to_owned())
 }
 
+/// Whether two addresses name the same discovery service: the whole address
+/// but its scheme, so that a path or a port tells two grids on one host
+/// apart, and `https://` corrected to `http://` is still the same grid.
+pub fn same_service(a: &str, b: &str) -> bool {
+    let key = |uri: &str| service(uri).ok()?.split_once("://").map(|(_, rest)| rest.to_owned());
+    key(a).is_some() && key(a) == key(b)
+}
+
 fn protected(uri: &str) -> bool {
     web_url(uri)
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -193,17 +201,16 @@ impl Grid {
         // http://host:8002/). Firestorm always takes the published `login`
         // (LLGridManager::gridInfoResponderCB, indra/newview/fsgridhandler.cpp):
         // keeping the user's https is a deliberate difference, which saves
-        // their login from going out unencrypted. Only for the same grid,
-        // and on its own host (the host of the login it publishes or of its
-        // address): a new grid's draft keeps the address the user typed, so
-        // a grid retrieved again after its address changed is told apart by
-        // the login's host and takes its own login. Never the mixed form
+        // their login from going out unencrypted. Only for the same grid
+        // (the grid window starts afresh for another one, `answered`), and
+        // on its own host: the host of the login it publishes or of its
+        // address. Never the mixed form
         // `https://host:8002/` on the published plain login's own host and
         // port, which never works: Retrieve repairs it.
         let host = |uri: &str| web_url(uri).and_then(|url| url.host_str().map(str::to_owned));
         let host_port = |uri: &str| web_url(uri).map(|url| (url.host_str().map(str::to_owned), url.port_or_known_default()));
         let encrypted = |uri: &str| web_url(uri).is_some_and(|url| url.scheme() == "https");
-        let same_grid = authority(&self.service).is_some() && authority(&self.service) == authority(&retrieved.service);
+        let same_grid = same_service(&self.service, &retrieved.service);
         let own_host = host(&self.login).is_some_and(|mine| {
             [&retrieved.login, &retrieved.service]
                 .into_iter()

@@ -312,6 +312,18 @@ fn server_error_text(status: u16) -> String {
 }
 
 impl LoginError {
+    /// Something the user is asked before the login goes on, not a failure.
+    pub fn is_question(&self) -> bool {
+        matches!(
+            self,
+            LoginError::MfaRequired(_)
+                | LoginError::TosRequired(_)
+                | LoginError::CriticalMessage(_)
+                | LoginError::NextServer(_)
+                | LoginError::Unencrypted(_)
+        )
+    }
+
     /// The grid still holds a session of this account: the login server
     /// asks to wait while it logs it out (reason "presence", and the
     /// LoginFailedPendingLogout / LoginFailedLoggingOutSession /
@@ -707,7 +719,10 @@ fn read_failure(error: &http_body::BodyError, limit: usize) -> String {
 /// grid owner or a user can tell the failures apart.
 fn transport_error(uri: &str, first: bool, e: reqwest::Error) -> LoginError {
     let asked = reqwest::Url::parse(uri).ok().filter(|url| url.scheme() == "https");
-    let at_asked = first && asked.is_some() && e.url() == asked.as_ref();
+    // a connect error: the handshake itself failed. A server that completes
+    // it and then answers in plain text gives the same rustls error, but
+    // after the login was written.
+    let at_asked = first && e.is_connect() && asked.is_some() && e.url() == asked.as_ref();
     let e = e.without_url();
     let mut text = e.to_string();
     let mut plain_http = false;
@@ -1362,6 +1377,69 @@ mod tests {
                 };
                 assert!(text.starts_with("error sending request: "), "{text}");
             }
+        }
+    }
+
+    /// A TLS server that completes the handshake, reads the login, then
+    /// answers in plain text. Tells whether the login reached it.
+    fn plain_text_after_tls() -> (u16, std::thread::JoinHandle<bool>) {
+        use std::io::{Read, Write};
+        let key = rcgen::KeyPair::generate().expect("key");
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .and_then(|params| params.self_signed(&key))
+            .expect("certificate");
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key.into())
+            .expect("server");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let port = listener.local_addr().expect("address").port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let mut tls = rustls::ServerConnection::new(config.into()).expect("session");
+            let mut request = [0u8; 4096];
+            let read = rustls::Stream::new(&mut tls, &mut socket).read(&mut request).unwrap_or(0);
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            // until the client gives up
+            while matches!(socket.read(&mut request), Ok(n) if n > 0) {}
+            read > 0
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn plain_text_after_the_handshake_is_not_told_as_nothing_sent() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("client");
+        let (port, server) = plain_text_after_tls();
+        let failed = login(&http, &synthetic_request(&format!("https://localhost:{port}/"), &[])).await;
+        let Err(LoginError::Http(text)) = &failed else {
+            panic!("{failed:?}")
+        };
+        assert!(text.contains("InvalidContentType"), "the same rustls error: {text}");
+        assert!(server.join().expect("server"), "the login was sent");
+    }
+
+    #[test]
+    fn a_question_to_the_user_is_not_a_failure() {
+        for question in [
+            LoginError::MfaRequired(String::new()),
+            LoginError::TosRequired(String::new()),
+            LoginError::CriticalMessage(String::new()),
+            LoginError::NextServer(String::new()),
+            LoginError::Unencrypted(String::new()),
+        ] {
+            assert!(question.is_question(), "{question:?}");
+        }
+        for failure in [LoginError::NotHttps, LoginError::Http(String::new()), LoginError::TimedOut(1)] {
+            assert!(!failure.is_question(), "{failure:?}");
         }
     }
 
