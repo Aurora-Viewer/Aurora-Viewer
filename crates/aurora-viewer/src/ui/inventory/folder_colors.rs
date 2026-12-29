@@ -471,6 +471,12 @@ pub(super) struct Submenu {
 }
 
 impl Submenu {
+    /// A command closed the menu: opened again in the next frame already, it
+    /// starts afresh as it does after a pause (`drop_closed` sees only that).
+    pub(super) fn menu_closed(&mut self) {
+        self.picker = None;
+    }
+
     /// Drops the picker, and the folders gathered for it, once the menu was
     /// closed a frame ago.
     fn drop_closed(&mut self, frame: u64) {

@@ -439,6 +439,7 @@ fn show_catalog(
     if let Some(command) = picked.or_else(|| catalog.commands.get_mut(chosen?).and_then(Option::take)) {
         super::context_catalog::execute(command, ui, inv, st, prefs, facts, actions);
         ui.close();
+        st.folder_color_menu.menu_closed();
     }
 }
 #[cfg(test)]

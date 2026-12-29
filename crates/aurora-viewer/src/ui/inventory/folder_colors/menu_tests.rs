@@ -169,7 +169,8 @@ impl Bench {
         }
     }
 
-    fn click(&mut self, pos: Pos2) {
+    /// A click, without the frames that follow it.
+    fn press_and_release(&mut self, pos: Pos2) {
         for pressed in [true, false] {
             self.frame(vec![
                 Event::PointerMoved(pos),
@@ -181,6 +182,10 @@ impl Bench {
                 },
             ]);
         }
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        self.press_and_release(pos);
         self.settle();
     }
 
@@ -327,6 +332,29 @@ fn the_switch_colors_the_folders_below_at_once_and_gives_theirs_back() {
     assert!(b.on());
     b.click_switch();
     assert_eq!(b.colored(), [PERSONAL]);
+}
+
+/// A color closes the menu for good: opened again in the very next frame, as
+/// when the frames are long, it knows no more than after a pause.
+#[test]
+fn a_menu_opened_again_right_after_a_color_starts_afresh() {
+    for pause in [0, 4] {
+        let mut b = Bench::new(&[PERSONAL]);
+        set(&mut b.prefs, &[PERSONAL], Some(PRESETS[GREEN]));
+        set(&mut b.prefs, &[CLOTHING], Some(PRESETS[0]));
+        b.opened().click_switch();
+        let pos = b.st.folder_color_menu.swatch(7).expect("the sub-menu is open");
+        b.press_and_release(pos);
+        assert!(!b.open, "a color closes the menu");
+        assert_eq!(b.colored(), [PERSONAL, ATTACHMENTS, CLOTHING, BODY]);
+        for _ in 0..pause {
+            b.frame(Vec::new());
+        }
+        b.opened();
+        assert!(b.on(), "all of them have it");
+        b.click_switch();
+        assert_eq!(b.colored(), [PERSONAL], "the usual icons below, {pause} frames later");
+    }
 }
 
 #[test]
