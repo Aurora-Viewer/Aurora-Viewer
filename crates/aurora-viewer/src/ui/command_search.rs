@@ -1,4 +1,5 @@
 use super::bars::{self, BarAction, StatusInfo};
+use super::menu::long_list::{Entry, LongList, Version};
 use super::options::Page;
 use super::{Panels, menu};
 use crate::theme::Palette;
@@ -22,6 +23,8 @@ pub(crate) struct Sources<'a> {
     pub can_teleport: bool,
     pub can_show_map: bool,
     pub environments: Option<&'a crate::world::env_select::SettingsCatalog>,
+    /// Of the inventory they were read from (`Inventory::generation`).
+    pub generation: u64,
 }
 
 /// The palette's width, wider than a menu so that long paths stay readable.
@@ -162,16 +165,17 @@ impl CommandSearch {
         let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
-            ui.set_min_width(width);
-            menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
-                bars::main_menus(ui, p, panels, status, &mut bar, true);
-                preferences(ui, p, &mut action);
-                if let Some(catalog) = sources.environments {
-                    environments(ui, p, catalog, &mut action);
-                }
-                if !status.location_hidden {
-                    saved_places(ui, p, &sources, &mut action);
-                }
+            menu::fixed_width(ui, width, |ui| {
+                menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
+                    bars::main_menus(ui, p, panels, status, &mut bar, true);
+                    preferences(ui, p, &mut action);
+                    if let Some(catalog) = sources.environments {
+                        environments(ui, p, catalog, sources.generation, &mut action);
+                    }
+                    if !status.location_hidden {
+                        saved_places(ui, p, &sources, &mut action);
+                    }
+                });
             });
         });
         ask_first(&mut bar, &mut action);
@@ -244,21 +248,42 @@ fn preferences(ui: &mut egui::Ui, p: &Palette, action: &mut Option<Action>) {
     });
 }
 
-fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_select::SettingsCatalog, action: &mut Option<Action>) {
+fn environments(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    catalog: &crate::world::env_select::SettingsCatalog,
+    generation: u64,
+    action: &mut Option<Action>,
+) {
     use crate::world::env_select::SettingsKind;
-    for (kind, label, icon) in [
-        (SettingsKind::Sky, tr!("ui-environment-sky-environment"), "sun-filled"),
-        (SettingsKind::Water, tr!("ui-environment-water-environment"), "droplet-filled"),
-        (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled"),
+    for (kind, label, icon, id) in [
+        (SettingsKind::Sky, tr!("ui-environment-sky-environment"), "sun-filled", "skies"),
+        (
+            SettingsKind::Water,
+            tr!("ui-environment-water-environment"),
+            "droplet-filled",
+            "waters",
+        ),
+        (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled", "days"),
     ] {
+        let choices = catalog.list(kind);
+        let list = LongList {
+            id,
+            icon,
+            enabled: true,
+            version: Version::of(generation, choices),
+            entry: &|at| {
+                choices.get(at).map(|choice| Entry {
+                    label: &choice.name,
+                    folders: "",
+                    asset: choice.asset,
+                })
+            },
+        };
         menu::submenu(ui, p, icon, label, true, |ui| {
             scrolled(ui, |ui| {
-                for choice in catalog.list(kind) {
-                    menu::row_identity(&choice.asset.to_string(), || {
-                        if menu::item(ui, p, icon, &choice.name) {
-                            *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
-                        }
-                    });
+                if let Some(choice) = list.show(ui, p).and_then(|at| choices.get(at)) {
+                    *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
                 }
             });
         });
@@ -266,26 +291,35 @@ fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_sele
 }
 
 fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &mut Option<Action>) {
-    for (favorite, label, icon) in [
-        (true, tr!("common-favorites"), "star-filled"),
-        (false, tr!("common-landmarks"), "map-pin-filled"),
+    for (favorite, label, icon, ids) in [
+        (true, tr!("common-favorites"), "star-filled", ["favorites", "favorites_on_map"]),
+        (false, tr!("common-landmarks"), "map-pin-filled", ["landmarks", "landmarks_on_map"]),
     ] {
         if !sources.places.iter().any(|place| place.favorite == favorite) {
             continue;
         }
+        let entry = |at: usize| {
+            let place = sources.places.get(at).filter(|place| place.favorite == favorite)?;
+            Some(Entry {
+                label: &place.name,
+                folders: &place.folders,
+                asset: place.asset,
+            })
+        };
+        let list = |id, icon, enabled| LongList {
+            id,
+            icon,
+            enabled,
+            version: Version::of(sources.generation, sources.places),
+            entry: &entry,
+        };
         menu::submenu(ui, p, icon, label, true, |ui| {
-            let matching = || sources.places.iter().filter(|place| place.favorite == favorite);
             scrolled(ui, |ui| {
-                for place in matching() {
-                    menu::search_path(&place.folders, || {
-                        menu::row_identity(&place.asset.to_string(), || {
-                            if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
-                                *action = Some(Action::Teleport {
-                                    asset: place.asset,
-                                    name: place.name.clone(),
-                                });
-                            }
-                        });
+                let chosen = list(ids[0], icon, sources.can_teleport).show(ui, p);
+                if let Some(place) = chosen.and_then(|at| sources.places.get(at)) {
+                    *action = Some(Action::Teleport {
+                        asset: place.asset,
+                        name: place.name.clone(),
                     });
                 }
             });
@@ -294,14 +328,9 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
             }
             menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
                 scrolled(ui, |ui| {
-                    for place in matching() {
-                        menu::search_path(&place.folders, || {
-                            menu::row_identity(&place.asset.to_string(), || {
-                                if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
-                                    *action = Some(Action::ShowOnMap(place.asset));
-                                }
-                            });
-                        });
+                    let chosen = list(ids[1], "map", true).show(ui, p);
+                    if let Some(place) = chosen.and_then(|at| sources.places.get(at)) {
+                        *action = Some(Action::ShowOnMap(place.asset));
                     }
                 });
             });

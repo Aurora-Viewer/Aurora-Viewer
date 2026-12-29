@@ -31,6 +31,7 @@ pub mod gallery;
 pub mod gobos;
 pub mod inventory;
 pub mod isolate;
+pub mod kept_lights;
 pub mod knobs;
 pub mod light;
 pub mod look_thumbs;

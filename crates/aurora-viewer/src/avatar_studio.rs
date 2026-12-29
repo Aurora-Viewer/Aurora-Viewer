@@ -190,8 +190,6 @@ pub struct Studio {
     pub pose: Pose,
     pub lighting: Lighting,
     pub animation_editor: bool,
-    /// The window of the studio lights is open (`app::placed_lights`).
-    pub lights: bool,
     pub reset_animation_confirm: bool,
     pub rotating: bool,
     pub panning: bool,

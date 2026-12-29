@@ -167,7 +167,10 @@ fn place(grid: &str, cache_dir: &Path, region: RegionHandle) -> Option<(Vec<u8>,
         let grid_number = grid.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
         });
-        let file = crate::cache::path(cache_dir, "objects", &Uuid::from_u64_pair(grid_number, region), "places");
+        // (in the store itself: its name has the grid in it, and no grid has
+        // an `objects` folder of its own)
+        let store = crate::cache::shared_store(cache_dir);
+        let file = crate::cache::path(store, "objects", &Uuid::from_u64_pair(grid_number, region), "places");
         ([grid.as_bytes(), &region.to_le_bytes()].concat(), file)
     })
 }
