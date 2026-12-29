@@ -21403,6 +21403,15 @@ What the inventory must show with these scenarios:
   `pace` stays at 0 (`aurora-render/src/pacing.rs`). `always` waits on
   every frame, whoever sets the pace, as 0.8.4 did: the "before" of a
   comparison in a busy region.
+- On Macs with multiple CPU tiers, compare two release builds of the
+  crowd demo with the same frame priority, one with the helper limit and
+  one without. The limit uses the physical cores in `hw.perflevel0`,
+  subtracts two for the main and render threads and stays between one
+  and seven. Four top-tier cores give two helpers. On an M5 Pro with
+  six Super cores and twelve Performance cores it gives four. The
+  scheduler still chooses the cores. With one tier or no count the
+  ceiling stays at seven. Compare the frame-time histograms (`ft=`)
+  with and without competing decodes on a Mac with four fast cores.
 - **`AURORA_FRAME_PRIORITY=normal|alt`**: by default the threads a frame
   waits for (the main thread, the render thread, the pool workers that
   help the main thread in the frame's parallel loops, those that end the
