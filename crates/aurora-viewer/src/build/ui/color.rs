@@ -183,6 +183,7 @@ impl BuildTool {
         }
         let mixed = saved.iter().any(|s| s.original.rgb() != saved[0].original.rgb());
         self.ui.color_picker.open_from(rgb, mixed, egui::Id::unique(super::INSPECTOR_ID));
+        self.ui.color_sent = false;
         self.ui.color_edit = Some(Session {
             target,
             saved,
@@ -200,6 +201,8 @@ impl BuildTool {
         self.discard_color_edit();
         if session.applied {
             self.set_session_color(world, &session, None);
+        } else if self.session_loading(world, &session) {
+            self.say_material_left();
         }
     }
 
@@ -217,6 +220,7 @@ impl BuildTool {
             self.ui.before_preview.clear();
             return;
         };
+        let mut changed_elsewhere = false;
         for saved in &session.saved {
             let Some(idx) = world.objects.index_of_uuid(&saved.object) else {
                 continue;
@@ -226,6 +230,8 @@ impl BuildTool {
                 continue;
             };
             let key = (saved.object, saved.face);
+            let new = self.ui.color_materials.get(&key).is_some_and(|(id, _)| *id != te.material_id);
+            changed_elsewhere |= new && self.from_elsewhere(saved.object, saved.face, te.material_id);
             // (while a new one is loading the entry keeps the id before it,
             // so `color_material` sees that it is out of date)
             let loaded = !self.material_missing(scene, world, idx, te);
@@ -234,10 +240,21 @@ impl BuildTool {
                 self.ui.color_materials.insert(key, (te.material_id, loaded.then_some(material)));
             }
         }
-        // (the button can go up, or Cancel come, without another colour)
-        if !self.color_preview.is_empty() && self.session_loading(world, session) {
+        // The colour being tried was made for the material before. (The button
+        // can go up, or Cancel come, without another colour.)
+        let loading = self.session_loading(world, session);
+        if !self.color_preview.is_empty() && (loading || changed_elsewhere) {
             self.take_back_preview();
-            self.say_material_loading();
+            if loading {
+                self.say_material_loading();
+            }
+        }
+        // nothing was sent and nothing waits: Cancel has nothing to restore
+        if self.color_preview.is_empty()
+            && !self.ui.color_sent
+            && let Some(session) = &mut self.ui.color_edit
+        {
+            session.applied = false;
         }
     }
 
@@ -1120,6 +1137,90 @@ mod tests {
                     let mut faces = materials_put(&mut tool).1;
                     faces.sort();
                     assert_eq!(faces, [(other as u8, [0, 255, 0]), (70, [0, 255, 0])], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The same when the new material is loaded already, or by the time the
+    /// picker goes on: only a colour chosen after it goes into it. Cancel
+    /// restores the colour only when one was sent.
+    #[test]
+    fn a_specular_colour_being_tried_does_not_go_over_a_loaded_material_from_elsewhere() {
+        #[derive(Debug, Clone, Copy)]
+        enum Then {
+            Preview,
+            Accept,
+            Cancel,
+            Release,
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Before {
+            Nothing,
+            /// The new material is seen loading first.
+            Loading,
+            /// A colour was sent, and its own new materials come while the
+            /// next one is tried.
+            OwnColour,
+        }
+        let green = [0, 255, 0];
+        let theirs = LegacyMaterial {
+            specular_color: [7, 8, 9, 255],
+            ..glossy(70)
+        };
+        for then in [Then::Release, Then::Cancel, Then::Preview, Then::Accept] {
+            for before in [Before::Nothing, Before::Loading, Before::OwnColour] {
+                for changed in [0, 1] {
+                    let case = format!("{then:?}, {before:?}, changed: {changed}");
+                    let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                    let other = 1 - changed;
+                    if before == Before::OwnColour {
+                        tool.color_event(&mut world, Event::Preview([0.0, 0.0, 1.0]));
+                        tool.commit_color_edit();
+                        assert_eq!(materials_put(&mut tool).1.len(), 2, "{case}");
+                    }
+                    tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+                    if before == Before::OwnColour {
+                        for (n, &idx) in prims.iter().enumerate() {
+                            let mut blue = glossy(n as u8);
+                            blue.specular_color = [0, 0, 255, 255];
+                            give(&mut world, idx, 770 + n as u128);
+                            scene.legacy_mats.insert(Uuid::from_u128(770 + n as u128), blue);
+                        }
+                        frame(&mut tool, &mut world, &scene);
+                        for &idx in &prims {
+                            shown(&mut tool, &world, &scene, idx);
+                        }
+                    }
+                    assert_eq!(tool.color_preview.len(), 1, "{case}: the colour still waits");
+
+                    give(&mut world, prims[changed], 760);
+                    if before == Before::Loading {
+                        frame(&mut tool, &mut world, &scene);
+                    }
+                    scene.legacy_mats.insert(Uuid::from_u128(760), theirs.clone());
+                    frame(&mut tool, &mut world, &scene);
+                    match then {
+                        Then::Preview => tool.color_event(&mut world, Event::Preview([0.0, 1.0, 0.0])),
+                        Then::Accept => tool.color_event(&mut world, Event::Accept([0.0, 1.0, 0.0])),
+                        Then::Cancel => tool.color_event(&mut world, Event::Cancel),
+                        Then::Release => {}
+                    }
+                    tool.commit_color_edit();
+                    let mut sent = materials_put(&mut tool).1;
+                    sent.sort();
+                    let expected = match then {
+                        Then::Preview | Then::Accept => vec![(other as u8, green), (70, green)],
+                        Then::Cancel if before == Before::OwnColour => {
+                            vec![(other as u8, [40, 50, 60]), (70, [40, 50, 60])]
+                        }
+                        Then::Cancel | Then::Release => Vec::new(),
+                    };
+                    assert_eq!(sent, expected, "{case}");
+                    if sent.is_empty() {
+                        let now = shown(&mut tool, &world, &scene, prims[changed]);
+                        assert_eq!(now.as_ref(), Some(&theirs), "{case}");
+                    }
                 }
             }
         }

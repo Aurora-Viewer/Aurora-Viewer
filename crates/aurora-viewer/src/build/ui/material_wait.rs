@@ -137,6 +137,11 @@ impl BuildTool {
         }
     }
 
+    /// The face's material is certainly not one sent from here.
+    pub(super) fn from_elsewhere(&self, object: Uuid, face: u8, material: Uuid) -> bool {
+        self.sent_here(object, face, material) == SentHere::No
+    }
+
     /// The request of a colour still being tried, not sent yet.
     fn preview_queued(&self, tag: u64) -> bool {
         self.color_preview

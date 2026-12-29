@@ -388,6 +388,8 @@ pub struct FloaterState {
     color_materials: material_wait::LoadedMaterials,
     /// What `take_back_preview` puts back.
     before_preview: material_wait::BeforePreview,
+    /// A colour tried since the colour picker was opened was sent.
+    pub(super) color_sent: bool,
     /// Faces given another picture, whose stored alpha mode is still to
     /// follow it, per (object, face).
     new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
