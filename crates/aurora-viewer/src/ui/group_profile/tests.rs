@@ -141,7 +141,7 @@ fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>
 /// A text of the window, or a card title (in capitals).
 fn has(texts: &[String], key: &'static str) -> bool {
     let want = aurora_i18n::text(key);
-    texts.iter().any(|t| *t == want || *t == want.to_uppercase())
+    texts.iter().any(|t| *t == want || *t == aurora_i18n::upper(want))
 }
 
 /// The window opened last.
@@ -277,7 +277,7 @@ fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
         let want = aurora_i18n::text(key);
         texts
             .iter()
-            .position(|t| *t == want || *t == want.to_uppercase())
+            .position(|t| *t == want || *t == aurora_i18n::upper(want))
             .unwrap_or_else(|| panic!("{key} in {texts:?}"))
     };
     let order = [

@@ -1509,9 +1509,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
             }
             let heading_label = aurora_i18n::tr!("parcel-visibility-always-visible");
             let heading = if mode == Mode::Show {
-                let filtering = text(&shapes, &aurora_i18n::tr!("parcel-visibility-filter").to_uppercase()).pos;
-                let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
-                let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
+                let filtering = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-filter"))).pos;
+                let scope = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-parcels"))).pos;
+                let exceptions = text(&shapes, &aurora_i18n::upper(heading_label)).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
                 exceptions + egui::vec2(14.0, 0.0)
             } else {

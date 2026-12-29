@@ -156,7 +156,7 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
             tr("ui-profile-aurora-tab-first-life"),
             tr("ui-profile-aurora-tab-web"),
             tr("common-notes"),
-            &tr("ui-profile-aurora-about").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-about")),
             "Musicienne du dimanche",
         ],
     );
@@ -165,14 +165,14 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
         &texts,
         &[
             tr("common-notes"),
-            &tr("ui-profile-aurora-infos").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-infos")),
             tr("ui-profile-aurora-account"),
             tr("ui-profile-aurora-partner"),
             tr("ui-profile-aurora-permissions"),
             tr("ui-profile-aurora-key"),
-            &aurora_i18n::tr!("ui-profile-aurora-groups", count = 1).to_uppercase(),
+            &aurora_i18n::upper(&aurora_i18n::tr!("ui-profile-aurora-groups", count = 1)),
             "Aurora Builders",
-            &tr("ui-profile-aurora-private-notes").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-private-notes")),
             "Rencontrée à la plage",
         ],
     );

@@ -903,10 +903,18 @@ mod tests {
         assert_eq!(
             acquired_date(t),
             match aurora_i18n::language() {
-                "fr" => "mar. 02 avr. 2024 07:42:28",
+                "fr" => "mar. 02 avr. 2024 07:42:28".to_owned(),
                 // the order of the Legacy Viewer's xui/ja acquired_date
-                "ja" => "2024年4月02日（火）07:42:28",
-                _ => "Tue 02 Apr 2024 07:42:28",
+                "ja" => "2024年4月02日（火）07:42:28".to_owned(),
+                english if english.starts_with("en") => "Tue 02 Apr 2024 07:42:28".to_owned(),
+                _ => aurora_i18n::tr!(
+                    "land-claim-date",
+                    weekday = aurora_i18n::tr!("extra-tue"),
+                    day = "02",
+                    month = aurora_i18n::tr!("extra-apr"),
+                    year = "2024",
+                    time = "07:42:28"
+                ),
             }
         );
         assert_eq!(acquired_date(0), aurora_i18n::tr!("status-unknown"));
