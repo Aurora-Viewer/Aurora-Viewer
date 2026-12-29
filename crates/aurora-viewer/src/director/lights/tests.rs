@@ -944,3 +944,22 @@ fn the_fullest_track_can_be_imported_again() {
     d.track.lights = track(&lights, &changes);
     assert_eq!(back(&d.track).changes().len(), MAX_CHANGES);
 }
+
+/// A bokeh light is a light of the track like another, seen and lighting
+/// nothing.
+#[test]
+fn a_bokeh_light_of_the_track_is_seen_as_it_is_then() {
+    let cloud = PlacedLight {
+        kind: Kind::Bokeh,
+        ..light(0)
+    };
+    let lights = track(&[cloud, light(1)], &[change(3.0, 2.0, &[strength(0, false, 1.0)])]);
+    let glows = |time| lights.glows(Moment::At(time), &STAGE);
+    let own = PlacedLights::of(vec![cloud], None).glows(&STAGE, false);
+    assert!(!own.is_empty());
+    let same = |a: &Glow, b: &Glow| (a.which, a.at, a.color) == (b.which, b.at, b.color);
+    assert!(glows(0.0).len() == own.len() && glows(0.0).iter().zip(&own).all(|(a, b)| same(a, b)));
+    assert!(glows(4.0)[0].color.length() < own[0].color.length() * 0.5);
+    assert!(glows(5.0).is_empty());
+    assert_eq!(lights.frame_lights(Moment::At(0.0), &STAGE, 7, &|_| None).len(), 1);
+}

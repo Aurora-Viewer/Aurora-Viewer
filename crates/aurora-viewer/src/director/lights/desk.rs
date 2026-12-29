@@ -25,6 +25,11 @@ pub enum Side {
 pub struct Marks([[bool; 2]; MAX]);
 
 impl Marks {
+    #[cfg(test)]
+    pub const NONE: Self = Self([[false; 2]; MAX]);
+    #[cfg(test)]
+    pub const ALL: Self = Self([[true; 2]; MAX]);
+
     /// Whether the change sets that side of the light `slot`.
     pub fn get(&self, slot: u8, side: Side) -> bool {
         self.0.get(usize::from(slot)).is_some_and(|sides| sides[side as usize])

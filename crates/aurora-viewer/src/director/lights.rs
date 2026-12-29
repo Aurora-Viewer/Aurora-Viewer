@@ -17,8 +17,10 @@
 pub mod desk;
 
 use super::{Director, Mode};
+use crate::snapshot::placed_lights::cloud::Glow;
 use crate::snapshot::placed_lights::{
-    FrameLight, LightTexture, MAX, PlacedLight, Stage, Stays, TRACK_IDS, Tint, mend_brightness, mend_tint, mend_track, tint_linear, tint_of,
+    FrameLight, LightTexture, MAX, PlacedLight, PlacedLights, Stage, Stays, TRACK_IDS, Tint, mend_brightness, mend_tint, mend_track,
+    tint_linear, tint_of,
 };
 use glam::Vec3;
 use serde::de::DeserializeOwned;
@@ -348,6 +350,13 @@ impl TrackLights {
             Some(frame)
         };
         self.at(moment).into_iter().filter_map(shines).collect()
+    }
+
+    /// The points of the track's bokeh lights at `moment`
+    /// (`PlacedLights::glows`).
+    pub fn glows(&self, moment: Moment, stage: &Stage) -> Vec<Glow> {
+        let lights = self.at(moment).into_iter().map(|lit| lit.light).collect();
+        PlacedLights::of(lights, None).glows(stage, false)
     }
 }
 

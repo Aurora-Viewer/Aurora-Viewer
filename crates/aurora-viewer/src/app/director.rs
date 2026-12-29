@@ -139,6 +139,10 @@ pub(super) struct DirectorState {
     filed: Option<Result<String, String>>,
     /// The changes of the track, for Ctrl+Z and Ctrl+Y.
     history: History,
+    /// The light of the track open in the Studio lights window, and what the
+    /// window edited in the last frame (`App::placed_desk`).
+    pub(super) light_open: Option<u8>,
+    pub(super) desk: Option<Option<usize>>,
     /// The Director has the keyboard (`ui::director::keys`): Delete, Ctrl+Z
     /// and Ctrl+Y are its own.
     keys: bool,
@@ -788,6 +792,7 @@ impl App {
         self.director.lost = found.len() < wanted.len();
         self.director.aim = self.director.d.current_aim().and_then(|aim| found.get(&aim).copied());
         let view = self.director.d.view(|aim| found.get(&aim).copied());
+        self.director.d.settle_light();
         self.director.aims = found;
         self.camera.set_track_view(view);
         if open {
