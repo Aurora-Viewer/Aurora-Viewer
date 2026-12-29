@@ -1658,7 +1658,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
-| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Command Search, shows its menus, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2528,17 +2528,17 @@ when unfocused") is ignored during a screenshot.
   opens the existing teleport confirmation even with "Ask before teleporting" (`confirm_teleports`) off.
   For before/after profiling with `AURORA_PROFILE=1`, use `off` (disabled),
   `closed` (enabled with the palette closed), or a broad query such as `e`
-  (open with results). These modes do not save the preference. Command Search
+  (open with results). These modes do not save the preference. Quick Find
   is enabled by default, including when loading older settings without this
   field. An explicitly saved disabled choice is preserved.
-  The toolbar command `command_search` (Customize interface, "Command
-  Search") opens the palette without a keyboard; a click on it while the
+  The toolbar command `command_search` (Customize interface, "Quick
+  Find") opens the palette without a keyboard; a click on it while the
   palette is open only closes it, and so does a key given to that button.
-  "Enable Command Search" turns the shortcut off, not the button. The palette does not open while the
+  "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
-  "Override Command Search's opacity"), while the other menus keep theirs.
+  "Override Quick Find's opacity"), while the other menus keep theirs.
   It opens as its field alone; the toggle at the field's right end shows the
   menus under it, and is remembered (`command_search_menus`). For this run
   only, `AURORA_DEMO_COMMAND_SEARCH=,menus` shows them. With

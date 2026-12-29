@@ -965,7 +965,7 @@ Outfit demos use this same reconciliation instead of removing links themselves.
 `world/inventory/items.rs` holds those records behind `Items`, which indexes
 the links by parent on every write: a readback looks only at its folder's own
 links, not at every record (#1963). It indexes the environments too, for
-Command Search. Reads go through `Deref` to the map; a
+Quick Find. Reads go through `Deref` to the map; a
 record lent out by `get_mut` is indexed again before the next lookup.
 
 `imports/folders.rs` owns editable relative destinations for bulk uploads.
@@ -2863,7 +2863,8 @@ remain in progress.
 
 ## `aurora-viewer` in detail
 
-`app/command_search.rs` owns the rebindable world shortcut, enabled by default. It
+`app/command_search.rs` owns the rebindable world shortcut of Quick Find, which
+the code and the settings call `command_search`, enabled by default. It
 yields to every other owner of the key as it is pressed (viewer bindings,
 their fallback without modifiers, Pass through walls' derived shortcut,
 toolbar shortcuts, gestures and the focused inventory list's chords), never
