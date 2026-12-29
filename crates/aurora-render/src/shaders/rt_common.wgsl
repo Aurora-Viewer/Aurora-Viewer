@@ -42,6 +42,7 @@ const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
 const FLAG_LIP_SYNC: u32 = 8192u;
+const FLAG_PORTAL_CLIP: u32 = 16384u;
 const FLAG_DOUBLE_SIDED: u32 = 2048u;
 // (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
 const PASS_BITS: u32 = 7u;
@@ -63,6 +64,7 @@ const RECORD_LEGACY: u32 = 12u;
 const RECORD_SPEC_COLOR: u32 = 13u;
 const RECORD_ANIM: u32 = 14u;
 const RECORD_ANIM_XF: u32 = 15u;
+const RECORD_PORTAL_CLIP: u32 = 17u;
 // u32 words of an arena vertex and of a skin vertex (types.rs)
 const VERTEX_WORDS: u32 = 6u;
 const SKIN_WORDS: u32 = 3u;
@@ -225,6 +227,17 @@ fn live_weight(flags: vec4<u32>, k: u32) -> f32 {
 fn live_delta(record: u32, v: u32) -> vec3<f32> {
     let flags = record_vec(record, RECORD_FLAGS);
     var delta = vec3<f32>(0.0);
+    // the cloth of a rigged face (object.wgsl `cloth_delta`)
+    if ((flags.x & (FLAG_SKINNED | FLAG_PORTAL_CLIP)) == FLAG_SKINNED) {
+        let cloth = record_vecf(record, RECORD_PORTAL_CLIP);
+        if (cloth.w >= 3.0) {
+            let first = u32(cloth.y) * 4096u + u32(cloth.z);
+            if (v >= first && v - first < u32(cloth.w)) {
+                delta = palette_vector(u32(cloth.x) + v - first).xyz;
+            }
+            return delta;
+        }
+    }
     if ((flags.x & FLAG_LIP_SYNC) == 0u) {
         return delta;
     }

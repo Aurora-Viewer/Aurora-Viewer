@@ -1077,6 +1077,8 @@ impl Scene {
                 }
             }
         }
+        // the cloth of the rigged attachments, from the skeletons as posed
+        self.update_cloth(world, now, &mut moved);
         renderer.set_palette_updates(&self.palettes, &posed, &self.palette_fresh, PALETTE_JOINTS, moved);
         renderer.set_rt_avatar_palettes(
             self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32),

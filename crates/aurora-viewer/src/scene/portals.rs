@@ -198,6 +198,7 @@ impl super::Scene {
                 for face in &gpu.faces {
                     renderer.records.set_portal_clip(face.record, None);
                 }
+                self.cloth.portal_left(*index);
             }
         }
         self.portals.clipped = next;
