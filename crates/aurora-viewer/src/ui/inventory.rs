@@ -982,7 +982,7 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
 /// Finder state follows the selected panel, including the temporary filters
 /// restored by Find links / Find similar (LLPanelMainInventory::onFilterSelected,
 /// indra/newview/llpanelmaininventory.cpp).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TabFilters {
     filters_initialized: bool,
     filters: view::Filters,
@@ -2335,16 +2335,26 @@ impl InventoryUi {
             return;
         }
         let mut next = std::mem::take(&mut self.tab_filters[tab.min(4)]);
-        std::mem::swap(&mut self.filters_initialized, &mut next.filters_initialized);
-        std::mem::swap(&mut self.filters, &mut next.filters);
-        std::mem::swap(&mut self.saved_filters, &mut next.saved_filters);
-        std::mem::swap(&mut self.advanced, &mut next.advanced);
-        std::mem::swap(&mut self.quick_text, &mut next.quick_text);
-        std::mem::swap(&mut self.active_smart, &mut next.active_smart);
-        std::mem::swap(&mut self.similar, &mut next.similar);
-        std::mem::swap(&mut self.links_filter, &mut next.links_filter);
+        self.swap_filters(&mut next);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
+        self.forget_fetch_walks();
+    }
+
+    /// The finder in use changes places with `other`.
+    fn swap_filters(&mut self, other: &mut TabFilters) {
+        std::mem::swap(&mut self.filters_initialized, &mut other.filters_initialized);
+        std::mem::swap(&mut self.filters, &mut other.filters);
+        std::mem::swap(&mut self.saved_filters, &mut other.saved_filters);
+        std::mem::swap(&mut self.advanced, &mut other.advanced);
+        std::mem::swap(&mut self.quick_text, &mut other.quick_text);
+        std::mem::swap(&mut self.active_smart, &mut other.active_smart);
+        std::mem::swap(&mut self.similar, &mut other.similar);
+        std::mem::swap(&mut self.links_filter, &mut other.links_filter);
+    }
+
+    /// Another list is about to show: what it needs is asked for again.
+    fn forget_fetch_walks(&mut self) {
         self.fetch_generation = None;
         self.fetch_walked = None;
         self.tree_walked = None;

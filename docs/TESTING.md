@@ -10448,7 +10448,10 @@ Viewer's upload window.
   above the toolbar. By hand: a click on a tab, Ctrl+Tab / Ctrl+Shift+Tab,
   Ctrl+T, Ctrl+W, a middle click on a tab or its cross; a middle click on a
   folder (a tab at the end, behind) and its menu's Open in new tab; each tab
-  keeps its own Back / Forward and selection; an item dragged onto a tab
+  keeps its own Back / Forward and selection, and its own search and
+  filters (type a word, Ctrl+T: the new tab shows its folder, the search
+  box empty; back on the first, the word and its results return); an item
+  dragged onto a tab
   goes into its folder, held there the tab shows. A tab dragged along the
   strip moves (a violet line marks where); dragged away from the strip it
   opens as a window of its own there; that window's tab dragged onto the

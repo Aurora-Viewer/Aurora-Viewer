@@ -16,9 +16,9 @@
 //!
 //! The tab shown lives in the pane's own fields (`InventoryUi::browse`,
 //! `history`, `selection`…), so the rest of the explorer never knows about
-//! tabs: switching swaps them with the stored tab's (the filter bar too, as
-//! Dolphin's tabs each keep theirs). The tabs last the
-//! session, as the history does.
+//! tabs: switching swaps them with the stored tab's (the search with its
+//! filters and the filter bar too, as Explorer's and Dolphin's tabs each keep
+//! theirs). The tabs last the session, as the history does.
 
 use super::super::shortcuts::{self, Command};
 use super::super::*;
@@ -45,6 +45,52 @@ pub(crate) struct Tab {
     /// Dolphin's tabs keeps its own.
     folder_filter: Option<String>,
     folder_filter_at: Option<Uuid>,
+    finder: Finder,
+}
+
+/// What a tab searches: a new tab starts with nothing typed and the saved
+/// filters, whatever the others search. "Separate search in each tab"
+/// (`InventoryPreferences::separate_searches`) is about the shortcuts (All,
+/// Recent, Worn…) within one of these tabs, not about them.
+#[derive(Debug, Default)]
+struct Finder {
+    search: String,
+    /// The texts its other shortcuts keep.
+    searches: [String; 5],
+    /// The filters and the advanced search of the shortcut it shows.
+    shown: TabFilters,
+    /// Those of its other shortcuts.
+    others: [TabFilters; 5],
+    /// With the filters it was read from: a tab coming back is not an edit
+    /// of the Recent filters (`remember_recent_filters`).
+    recent_remembered: Option<view::Filters>,
+}
+
+impl Finder {
+    /// The pane's finder, which is left as a new tab's.
+    fn take(st: &mut InventoryUi) -> Self {
+        let mut shown = TabFilters::default();
+        st.swap_filters(&mut shown);
+        Self {
+            search: std::mem::take(&mut st.search),
+            searches: std::mem::take(&mut st.searches),
+            shown,
+            others: std::mem::take(&mut st.tab_filters),
+            recent_remembered: st.recent_remembered.take(),
+        }
+    }
+
+    /// The pane searches with it, on its shortcut `tab`.
+    fn put(mut self, st: &mut InventoryUi, prefs: &InventoryPreferences, tab: usize) {
+        st.tab = tab;
+        st.search = self.search;
+        st.searches = self.searches;
+        st.swap_filters(&mut self.shown);
+        st.tab_filters = self.others;
+        st.recent_remembered = self.recent_remembered;
+        st.forget_fetch_walks();
+        controls::init_filters(st, prefs);
+    }
 }
 
 /// A pane's tabs. With fewer than two the pane has none (`list` empty);
@@ -76,12 +122,13 @@ fn take(st: &mut InventoryUi) -> Tab {
         anchor: st.anchor.take(),
         folder_filter: st.folder_filter.take(),
         folder_filter_at: st.folder_filter_at.take(),
+        finder: Finder::take(st),
     }
 }
 
 /// `tab` shown in the pane's fields.
 fn put(st: &mut InventoryUi, prefs: &InventoryPreferences, tab: Tab) {
-    set_tab(st, prefs, tab.place.tab);
+    tab.finder.put(st, prefs, tab.place.tab);
     if !tab.place.folder.is_nil() {
         st.browse = tab.place.folder;
     }
@@ -663,6 +710,110 @@ mod tests {
         assert_eq!(at(&st), id(1), "wraps");
         cycle(&mut st, &prefs, false);
         assert_eq!(at(&st), id(4), "wraps back");
+    }
+
+    #[test]
+    fn tabs_keep_their_own_search() {
+        // the setting is about the shortcuts: these tabs never share
+        for separate_searches in [false, true] {
+            let prefs = InventoryPreferences {
+                separate_searches,
+                ..Default::default()
+            };
+            let mut st = InventoryUi {
+                browse: id(1),
+                ..Default::default()
+            };
+            controls::init_filters(&mut st, &prefs);
+            st.search = "hat".into();
+            st.filters.types = 1 << 6;
+
+            open(&mut st, &prefs, id(2), true);
+            assert_eq!(st.search, "", "a new tab searches nothing");
+            assert_eq!(st.filters, prefs.start_filters(0));
+            assert!(!st.result_view(), "it shows its folder");
+            st.search = "boots".into();
+
+            switch(&mut st, &prefs, 0);
+            assert_eq!((st.search.as_str(), st.filters.types), ("hat", 1 << 6));
+            switch(&mut st, &prefs, 1);
+            assert_eq!(st.search, "boots");
+            assert_eq!(st.filters, prefs.start_filters(0));
+
+            // closing it shows the first one with its own
+            close(&mut st, &prefs, 1);
+            assert_eq!((st.search.as_str(), st.filters.types), ("hat", 1 << 6));
+        }
+    }
+
+    #[test]
+    fn an_advanced_search_and_found_links_stay_in_their_tab() {
+        let prefs = InventoryPreferences::default();
+        let mut st = InventoryUi {
+            browse: id(1),
+            ..Default::default()
+        };
+        controls::init_filters(&mut st, &prefs);
+        st.search = "hat".into();
+        st.enter_advanced(view::SearchField::default());
+        let rules = st.filters.smart.clone();
+        assert!(rules.is_some());
+
+        open(&mut st, &prefs, id(2), true);
+        assert!(!st.advanced && st.filters.smart.is_none());
+        st.find_links(id(20));
+
+        switch(&mut st, &prefs, 0);
+        assert!(st.advanced && st.links_filter.is_none());
+        assert_eq!(st.filters.smart, rules);
+        st.leave_advanced();
+        assert_eq!(st.search, "hat", "its quick search waited with it");
+
+        switch(&mut st, &prefs, 1);
+        assert_eq!(st.links_filter, Some(id(20)));
+        st.clear_search_field();
+        assert_eq!(st.filters, prefs.start_filters(0), "the filters it set aside");
+    }
+
+    #[test]
+    fn a_tab_on_a_shortcut_keeps_its_search_and_the_saved_recent_filters() {
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi {
+            browse: id(1),
+            ..Default::default()
+        };
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.search = "hat".into();
+        st.filters.types = 1 << 6;
+        remember_recent_filters(&mut st, &mut prefs);
+
+        open(&mut st, &prefs, id(2), true);
+        assert_eq!((st.tab, st.search.as_str()), (0, ""));
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters.types, 1 << 6, "from the saved ones");
+        st.filters.types = 1 << 5;
+        remember_recent_filters(&mut st, &mut prefs);
+
+        switch(&mut st, &prefs, 0);
+        assert_eq!((st.tab, st.search.as_str()), (RECENT_TAB, "hat"));
+        assert_eq!(st.filters.types, 1 << 6);
+        remember_recent_filters(&mut st, &mut prefs);
+        assert_eq!(prefs.filters_for(RECENT_TAB).types, 1 << 5, "the last edit stays saved");
+    }
+
+    #[test]
+    fn a_tab_made_a_window_takes_its_search_along() {
+        let prefs = InventoryPreferences::default();
+        let ctx = egui::Context::default();
+        let mut main = pane(0, 1);
+        main.search = "hat".into();
+        open(&mut main, &prefs, id(2), true);
+        main.search = "boots".into();
+        let mut spawned = Vec::new();
+        let_go(&ctx, 0, 1, None, Pos2::new(300.0, 300.0));
+        settle(&ctx, &mut [&mut main], &prefs, &mut spawned);
+        assert_eq!(main.search, "hat");
+        assert_eq!(spawned.pop().expect("a window").state.search, "boots");
     }
 
     #[test]
