@@ -659,6 +659,10 @@ impl Snapshots {
     }
 
     /// A photo is being drawn (the crash report's effects list).
+    pub(super) fn has_job(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
     }

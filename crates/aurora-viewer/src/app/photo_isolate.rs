@@ -135,7 +135,11 @@ impl App {
             } else {
                 None
             };
-        if self.director_filming() || !self.world.photo_isolation.mode.uses_list() || (!self.snapshots.vf.isolate && !self.panels.director)
+        let capturing = self.snapshots.has_job() || self.capture_360.capturing();
+        if self.director_filming()
+            || capturing
+            || !self.world.photo_isolation.mode.uses_list()
+            || (!self.snapshots.vf.isolate && !self.panels.director)
         {
             self.world.photo_isolation.list_hover = None;
         }
@@ -309,7 +313,8 @@ impl App {
                 iso.hover = None;
             }
             Isolate::ListHover(id) => {
-                iso.list_hover = if !filming && iso.open && iso.mode.uses_list() {
+                let capturing = self.snapshots.has_job() || self.capture_360.capturing();
+                iso.list_hover = if !filming && !capturing && iso.open && iso.mode.uses_list() {
                     id.filter(|id| iso.listed().contains(id))
                 } else {
                     None

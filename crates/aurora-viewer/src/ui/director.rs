@@ -309,6 +309,13 @@ pub fn window(
                     tab = Tab::ALL[index.min(Tab::ALL.len() - 1)];
                     set_tab(ui.ctx(), tab);
                 }
+                if tab != Tab::Look {
+                    let prev_id = egui::Id::unique("director_isolate_list_hover");
+                    if ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten().is_some() {
+                        ui.data_mut(|d| d.insert_temp(prev_id, None::<uuid::Uuid>));
+                        isolate.out.push(Isolate::ListHover(None));
+                    }
+                }
                 match tab {
                     Tab::Track => {
                         let keyframe = match d.selected.filter(|index| *index < d.track.len()) {
@@ -821,9 +828,9 @@ fn isolate_section(
                 hovered = Some(row.id);
             }
         }
-        let prev_id = ui.scope_id().with("director_isolate_list_hover");
+        let prev_id = egui::Id::unique("director_isolate_list_hover");
         let prev = ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten();
-        if hovered != prev {
+        if hovered != prev || (hovered.is_some() && iso.list_hover != hovered) {
             ui.data_mut(|d| d.insert_temp(prev_id, hovered));
             out.push(Isolate::ListHover(hovered));
         }

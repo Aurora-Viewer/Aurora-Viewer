@@ -189,7 +189,7 @@ impl Viewfinder {
         }
         let prev_id = ui.scope_id().with("vf_isolate_list_hover");
         let prev = ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten();
-        if hovered != prev {
+        if hovered != prev || (hovered.is_some() && f.isolation.list_hover != hovered) {
             ui.data_mut(|d| d.insert_temp(prev_id, hovered));
             out.push(Out::Isolate(Isolate::ListHover(hovered)));
         }
