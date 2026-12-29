@@ -10748,14 +10748,15 @@ impl App {
     /// surface drawn under the cursor is nearer than the face found: the
     /// search skips rigged meshes, and a rigged blended face (hair) writes no
     /// depth, so the search would reach a wall behind the hair the user
-    /// clicked.
+    /// clicked. Objects set to Ignore are met only while Build is open
+    /// (LLVOVolume::lineSegmentIntersect).
     fn transparent_focus(&self, picked: &click_pick::Picked) -> Option<(Vec3, usize)> {
         if !self.scene.transparent_picks() {
             return None;
         }
         let (point, idx) = self
             .scene
-            .selection_pick(&self.world, picked.ray, picked.depth, true, false, self.settings.draw_distance);
+            .selection_pick(&self.world, picked.ray, picked.depth, self.build.open, false, self.settings.draw_distance);
         let (point, idx) = (point?, idx?);
         if let (Some((origin, dir)), Some(visible)) = (picked.ray, picked.visible_point())
             && nearer_along(origin, dir, visible, point)
