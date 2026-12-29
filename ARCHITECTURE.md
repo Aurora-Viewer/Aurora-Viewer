@@ -4584,6 +4584,10 @@ the extra vertex storage binding keep the regular depth shaders.
 count. The main thread tracks the uploaded joint palettes and sends their
 weather state to the renderer. The first frame with water or snow on an
 avatar uses the full material shader.
+For Layers and Split, the packet marks rigged blends with only a colour
+texture after the last material edits. The folded set can shade a whole
+solid or fringe draw with those inputs fixed. Mixed draws keep the full
+shader, with the same order, coverage, culling and glow.
 `shade_once.rs` chooses, from the solid triangles in view for each pixel,
 whether the depth prepass also writes what the lighting reads of the
 surface (object.wgsl `fs_thin`), so that one full-screen pass (`fs_once`)

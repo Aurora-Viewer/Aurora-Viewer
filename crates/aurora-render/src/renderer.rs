@@ -10912,7 +10912,7 @@ impl Backend {
         );
         let mut done = batch.compile(device, schedule)?;
         let pipelines = Pipelines {
-            fold: fold.finish(pipeline_fold::foldable(&src), read),
+            fold: fold.finish(pipeline_fold::foldable(&src), read, paths),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),
@@ -18040,6 +18040,8 @@ impl Backend {
             pipeline_fold::Blend::Stochastic(p.pass_samples)
         } else if exact_mode && self.targets.depth_msaa.is_none() {
             pipeline_fold::Blend::Exact
+        } else if plain_view && method == crate::oit_stochastic::Method::Off && lists.split_materials() {
+            pipeline_fold::Blend::Split
         } else {
             pipeline_fold::Blend::Sorted
         };
@@ -22331,12 +22333,18 @@ impl Backend {
         // the first blended face the last part still draws over the others
         let rest_from = if exact.is_some() { bn } else { n_depth };
         let folded_blend = folded.map(|s| &s.blend);
-        let (colour, solid, fringe) = match folded_blend {
-            Some(pipeline_fold::Blended::Sorted { colour, solid, fringe }) => (colour, solid, fringe),
+        let (colour, solid, fringe, color_only) = match folded_blend {
+            Some(pipeline_fold::Blended::Sorted {
+                colour,
+                solid,
+                fringe,
+                color_only,
+            }) => (colour, solid, fringe, color_only.as_deref()),
             _ => (
                 &self.pipelines.blend_depth_color,
                 &self.pipelines.blend_depth_solid,
                 &self.pipelines.blend_depth_fringe,
+                None,
             ),
         };
         // The early static pass and the rigged colour pass have the same
@@ -22362,6 +22370,36 @@ impl Backend {
                     draw(pass, &self.pipelines.glow_water, (b0 + last as u64 * stride, 1));
                 }
             });
+        };
+        let split_object = |pass: &mut wgpu::RenderPass, from: u32, end: u32| {
+            let Some([plain_solid, plain_fringe]) = color_only else {
+                blended(pass, solid, from, end, Coverage::Half);
+                draw_covered(pass, fringe, (b0 + u64::from(from) * stride, end - from), from, fringe_test);
+                return;
+            };
+            // Choose the shader only after glow, culling and coverage have
+            // fixed each indirect call. Keep every solid draw before the
+            // first fringe, even when a material changes within an object.
+            let issue = |pass: &mut wgpu::RenderPass, full: &SidedPipelines, plain: &SidedPipelines, range, test| {
+                for (run, side) in blend_runs(&lists.blend_double_sided, range) {
+                    for part in covered_runs(run, coverage, test, &lists.blend) {
+                        let pipes = if lists.color_only_run(part.clone()) { plain } else { full };
+                        draw(
+                            pass,
+                            &pipes[usize::from(side)],
+                            (b0 + u64::from(part.start) * stride, part.end - part.start),
+                        );
+                    }
+                }
+            };
+            blend_calls(from, end, turned, glows, |first, count, glow| {
+                issue(pass, solid, plain_solid, first..first + count, Coverage::Half);
+                if glow {
+                    let last = first + count - 1;
+                    draw(pass, &self.pipelines.glow_water, (b0 + u64::from(last) * stride, 1));
+                }
+            });
+            issue(pass, fringe, plain_fringe, from..end, fringe_test);
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -22903,8 +22941,7 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, solid, from, end, Coverage::Half);
-                        draw_covered(&mut pass, fringe, (b0 + from as u64 * stride, end - from), from, fringe_test);
+                        split_object(&mut pass, from, end);
                         from = end;
                     }
                 }
@@ -22942,8 +22979,7 @@ impl Backend {
                             draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
                             blended(&mut pass, colour, from, end, Coverage::All);
                         } else {
-                            blended(&mut pass, solid, from, end, Coverage::Half);
-                            draw_covered(&mut pass, fringe, run, from, fringe_test);
+                            split_object(&mut pass, from, end);
                             // For the runs after this one: the last one's
                             // colour is complete.
                             if end < n_depth {
