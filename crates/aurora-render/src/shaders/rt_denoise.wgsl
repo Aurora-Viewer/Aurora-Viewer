@@ -105,6 +105,12 @@ const NORMAL_POWER: f32 = 64.0;
 // `variance_at`: 48), and takes the others' at its depth for what it lacks.
 const ALONE: f32 = 1.0;
 
+// Rounding the mean to half precision can push a calm tile above the
+// noise floor when its square is subtracted from the second moment.
+fn moment_luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
 fn luma(c: h3) -> h1 {
     return dot(c, h3(0.2126, 0.7152, 0.0722));
 }
@@ -219,7 +225,7 @@ fn variance_at(p: vec2<i32>) -> f32 {
         textureStore(output, p, vec4<f32>(c.rgb, 0.0));
         return 0.0;
     }
-    let mean = f32(luma(h3(c.rgb)));
+    let mean = moment_luma(c.rgb);
     var variance = max(g.w - mean * mean, 0.0);
     if (c.a < SHORT_HISTORY) {
         // SVGF's spatial estimate: the moments of the neighbours on the
@@ -242,7 +248,7 @@ fn variance_at(p: vec2<i32>) -> f32 {
                     continue;
                 }
                 let w = vec2<f32>(h2(stops.x, h1(1.0) - stops.x) * stops.y);
-                m1 += f32(luma(h3(textureLoad(input, q, 0).rgb))) * w;
+                m1 += moment_luma(textureLoad(input, q, 0).rgb) * w;
                 m2 += gq.w * w;
                 w_sum += w;
             }
