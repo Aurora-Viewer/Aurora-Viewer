@@ -1,19 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llcommon/llcriticaldamp.cpp, newview/llhudnametag.cpp,
-//   newview/llviewercamera.cpp
-//     Copyright (C) 2002-2010, Linden Research, Inc.
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llcommon/llcriticaldamp.cpp,
+//   newview/llhudnametag.cpp, newview/llviewercamera.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
-// contributors from December 2026 on (dates in the Git history). LGPL 2.1 code
-// is distributed here under GPL-3.0-or-later.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// December 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Avatar name tags that cover each other slide apart (Preferences ›
 //! Avatars › Name tags, `Settings::name_tag_declutter`), on both styles.
-//! Port of LLHUDNameTag::updateAll (indra/newview/llhudnametag.cpp,
-//! originally LGPL 2.1): ten passes over every pair of tags; two that
+//! Port of LLHUDNameTag::updateAll (Second Life viewer,
+//! indra/newview/llhudnametag.cpp, originally LGPL 2.1; Firestorm carries it
+//! unchanged): ten passes over every pair of tags; two that
 //! overlap push each other along the line between their centres, mostly up
 //! and down for a wide tag, and each tag eases toward its new place
 //! (LLSmoothInterpolation::getInterpolant, indra/llcommon/llcriticaldamp.cpp).
@@ -26,8 +26,8 @@
 //! edges are a setting; a plate pushes with its size at rest, so one that
 //! grows under the pointer or changes level pushes nobody meanwhile (it
 //! comes to the front instead, `Plates::paint`); and two tags exactly on top
-//! of each other part up and down, where Firestorm's push has no direction
-//! for them.
+//! of each other part up and down, where the Second Life viewer's push has no
+//! direction for them.
 
 use crate::settings::Settings;
 use egui::{Rect, Vec2};
@@ -54,11 +54,11 @@ pub struct Item {
     pub height: f32,
 }
 
-/// How far a tag may slide, in its own heights (Aurora's limit: Firestorm's
-/// push has none).
+/// How far a tag may slide, in its own heights (Aurora's limit: the Second
+/// Life viewer's push has none).
 pub const REACH: f32 = 2.0;
-/// Seconds to cover half the way to a new place: Firestorm's
-/// POSITION_DAMPING_TC (llhudnametag.cpp).
+/// POSITION_DAMPING_TC (llhudnametag.cpp): seconds to cover half the way to a
+/// new place.
 pub const EASE: f32 = 0.2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,7 +82,7 @@ impl Options {
 }
 
 /// Where each tag goes (offsets from where its avatar puts it); `screen`
-/// is the view. From the avatars' points each time, as Firestorm
+/// is the view. From the avatars' points each time, as the Second Life viewer
 /// starts each frame (`updateScreenPos(LLVector2::zero)`).
 pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
     let mut off: Vec<Vec2> = items.iter().map(|it| settle(it, Vec2::ZERO, screen, o)).collect();
@@ -214,8 +214,8 @@ mod tests {
         items.iter().zip(off).map(|(it, o)| it.rect.translate(*o)).collect()
     }
 
-    /// How deep two tags still cover each other: they settle touching, as
-    /// Firestorm's push stops where their buffers meet.
+    /// How deep two tags still cover each other: they settle touching, as the
+    /// Second Life viewer's push stops where their buffers meet.
     fn cover(a: Rect, b: Rect) -> f32 {
         let i = a.intersect(b);
         i.width().min(i.height()).max(0.0)
