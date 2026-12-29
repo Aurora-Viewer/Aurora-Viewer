@@ -5110,6 +5110,13 @@ To check with these scenarios:
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
+A grid whose login has an empty appearance service (OpenSim with ViewerAsset
+on another host) fetches those bakes from the simulator over UDP. There is
+no offline demo: it needs a live region. On that grid our avatar and the
+others finish loading, and the log has no `texture … fetch failed` line for
+a bake. A grid that publishes an appearance capability, and Second Life,
+still fetch bakes over HTTP.
+
 ### Details
 
 `AURORA_DEMO_BLENDER_LIVE=1` opens the local bridge and places a purple shell
@@ -9303,6 +9310,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
 | `AURORA_CHAT_NAME_COLORS=0\|1` | Preferences › Appearance › Colors › "Color the names in chat by relation" for this launch, nothing saved |
+| `AURORA_CHAT_PLAIN_TEXT=0\|1` | Preferences › Chat › "Plain text messages" of the Lines (Legacy) style for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
@@ -11039,7 +11047,9 @@ Viewer's upload window.
   private), "username (display name)" on private tabs, moderators' names
   bold and their text in italics, our own lines signed "(You)" (not the
   emote nor the transcript), the system line in brackets, transcript lines
-  at 0.4 and the window opening by itself on the offline messages. Without
+  at 0.4, the window opening by itself on the offline messages and, in
+  the Lines (Legacy) style, the plain text messages (on by default too;
+  `AURORA_CHAT_PLAIN_TEXT=0` shows the header strips). Without
   `on`, today's look: open the window from the chat bar and compare. Add
   `group` (`legacy:on:group`) or `nova` to open Aurora Builders' or Nova's
   conversation at frame 780.
@@ -12989,6 +12999,25 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   in the nearby chat), `AURORA_DEMO_CONV=aurora:im` (a friend's IM) and
   `AURORA_DEMO_CONV=aurora:local` (ours, and a blocked resident's; the
   "Nova" there is not the friend of the same name).
+- **`AURORA_CHAT_PLAIN_TEXT=0|1`**: Preferences › Chat › Conversations ›
+  "Plain text messages" (Firestorm's PlainTextChatHistory, on for a new install)
+  for the run, in any build (nothing saved). It changes the Lines (Legacy)
+  style only, in the nearby chat and every conversation (#6086). `1`, the
+  default: each message is one line of text, "[12:34] Name: text" (the
+  name in the senders' colour, a link to the profile or an object's
+  inspector, underlined under the pointer), an emote "[12:34] Name waves",
+  a system line "[12:34] text"; a long message wraps under its time, with
+  no header strip, picture nor gap between senders. With Preferences ›
+  Chat › "Show time" off, the lines start with the name. `0`: the header
+  strips (picture, name, time) over the messages, as before. A drag
+  from a message's first letter copies its text alone, one from its time or
+  its name the whole "[12:34] Name: text", as Ctrl+A then Ctrl+C does for
+  every line, either way. To compare:
+  `AURORA_DEMO_OBJECT_CHAT=legacy` (the nearby chat, residents, objects and
+  notices), `legacy:im` (the friend's conversation), and
+  `AURORA_DEMO_CONV_OPTIONS=legacy:nova` or `legacy:on:group` (greyed
+  history lines, our emote, a moderator, "(You)" and brackets with `on`),
+  each with `AURORA_CHAT_PLAIN_TEXT=0` and `1`.
 - **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the
