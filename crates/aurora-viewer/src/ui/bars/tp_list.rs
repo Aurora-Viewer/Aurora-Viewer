@@ -83,6 +83,7 @@ pub(super) fn arrow(
         ctx.data_mut(|d| d.remove::<Press>(id));
     }
     let mut action = None;
+    let p = &p.window();
     menu::dropdown_held(resp, p, open, place, |ui| action = body(ui, p, st, released_held));
     (resp.clicked() && !released_held, action)
 }

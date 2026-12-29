@@ -36,8 +36,8 @@ use super::super::{
 use super::{Env, card, display_name, paint_icon, semibold};
 use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
-use crate::ui::widgets::ActionKind;
-use crate::ui::{menu, widgets};
+use crate::ui::menu;
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use crate::world::World;
 use crate::world::profiles;
 use crate::world::worldmap::WorldMap;
@@ -1335,9 +1335,9 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                 egui::ComboBox::from_id_salt(("classified-category", window))
                     .width(ui.available_width())
                     .selected_text(current)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (id, name) in &categories {
-                            ui.selectable_value(&mut category, *id, name);
+                            widgets::choice_value(ui, &mut category, *id, name);
                         }
                     });
             });

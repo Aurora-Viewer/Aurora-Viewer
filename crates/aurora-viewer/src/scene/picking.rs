@@ -1786,7 +1786,7 @@ impl Scene {
     /// Same coordinate conventions as object.wgsl, evaluated only for a hit
     /// with a resident alpha mask. Material clones contain fixed-size fields.
     fn inventory_uv(&self, world: &World, o: &Object, hit: &pick::FaceHit, model: Mat4, ray: (Vec3, Vec3), now: Instant) -> Vec2 {
-        use aurora_render::tex_anim::{AnimClock, TexAnimParams, TexXform, clock_counter, frame_from_counter};
+        use aurora_render::tex_anim::{AnimClock, TexXform, clock_counter, frame_from_counter};
         let tf = super::plants::plant_face(o).unwrap_or_else(|| o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default());
         let mut st = hit.uv;
         if tf.planar() {
@@ -1795,21 +1795,12 @@ impl Scene {
             st = planar_st(p, n);
         }
         let material = o.visual_material(hit.face);
-        let pbr = material.is_some();
         let clock = AnimClock::new(o.tex_anim_clock.start);
-        let animated = tex_anim_record(o, hit.face, &tf, pbr, clock);
+        let animated = tex_anim_record(o, hit.face, &tf, clock);
         if let Some(anim) = animated
             && let Some(ta) = o.tex_anim
         {
-            let params = TexAnimParams {
-                mode: ta.mode,
-                size_x: ta.size_x,
-                size_y: ta.size_y,
-                start: ta.start,
-                length: ta.length,
-                rate: ta.rate,
-            }
-            .sanitized();
+            let params = crate::world::objects::tex_anim_params(&ta);
             let time = clock.now(now);
             let counter = clock_counter(
                 &params,
@@ -2297,7 +2288,7 @@ impl Scene {
     /// Whether what is behind that face stays hidden all over it: neither
     /// blended, nor cut out, nor left out, whatever the alpha of its color
     /// says of an opaque glTF material.
-    fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
+    pub(super) fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
         let mut drawn = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
         drawn.peek().is_some()
             && drawn.all(|f| {
@@ -3843,6 +3834,7 @@ pub(crate) mod tests {
             two_sided: false,
             repeats: 1.0,
             glow: false,
+            shines: false,
             pass: super::Pass::Opaque,
             glow_pool: false,
             rez_glow: false,
@@ -3878,6 +3870,7 @@ pub(crate) mod tests {
             ground: Some(16.0),
             flying: true,
             can_fly: true,
+            fly_locked: false,
             seated: false,
             suspended: false,
             locked: false,
@@ -3936,6 +3929,7 @@ pub(crate) mod tests {
             ground: Some(40.0),
             flying: false,
             can_fly: true,
+            fly_locked: false,
             seated: false,
             suspended: false,
             locked: false,

@@ -104,13 +104,14 @@ fn skin_joint_bounds(faces: &[FaceData]) -> Vec<JointBounds> {
                     if w != 0 {
                         let (lo, hi) = &mut boxes[joint as usize];
                         // Vec3 takes the second operand on ties and unordered
-                        // comparisons. SSE does too, other SIMD min/max can differ.
+                        // comparisons: what is not a number leaves the box as
+                        // it was. SSE does too, other SIMD min/max can differ.
                         if cfg!(target_feature = "sse2") {
-                            *lo = lo.min(p);
-                            *hi = hi.max(p);
+                            *lo = p.min(*lo);
+                            *hi = p.max(*hi);
                         } else {
-                            *lo = Vec4::select(lo.cmplt(p), *lo, p);
-                            *hi = Vec4::select(hi.cmpgt(p), *hi, p);
+                            *lo = Vec4::select(p.cmplt(*lo), p, *lo);
+                            *hi = Vec4::select(p.cmpgt(*hi), p, *hi);
                         }
                     }
                 }
@@ -362,7 +363,9 @@ pub enum JobResult {
         /// The image has an alpha channel (2 or 4 components), whatever its values.
         alpha_channel: bool,
         pick_mask: Option<super::textures::PickMask>,
-        sculpt: Option<Arc<SculptMap>>,
+        /// The pixels that a shape takes, and whether they are those of the
+        /// whole file (`textures::handed`).
+        sculpt: Option<(Arc<SculptMap>, bool)>,
     },
     /// What a worker made of a texture of `epoch` (`Entry::epoch`): its
     /// `Texture` or its `TextureFailed`.
@@ -409,6 +412,8 @@ pub enum JobResult {
     /// A mesh's disk cache file, parsed (None: not there, or damaged).
     MeshCache {
         id: Uuid,
+        /// `MeshStreamer::grid` when it was asked for.
+        grid: u32,
         arrival: Option<Box<super::meshes::MeshArrival>>,
     },
     /// Bytes of a mesh downloaded, parsed.
@@ -418,6 +423,8 @@ pub enum JobResult {
     },
     Material {
         id: Uuid,
+        /// `MaterialStreamer::grid` when it was asked for.
+        grid: u32,
         material: Option<aurora_assets::PbrMaterial>,
     },
     /// Work whose result was delivered through another channel.
@@ -2518,7 +2525,7 @@ mod tests {
     }
 
     #[test]
-    fn joint_boxes_keep_vertex_order_on_ties_and_nan() {
+    fn joint_boxes_keep_vertex_order_on_ties_and_leave_nan_out() {
         let positions = [
             [-0.0, 0.0, f32::NAN],
             [0.0, -0.0, f32::INFINITY],
@@ -2538,12 +2545,13 @@ mod tests {
                 ]),
             };
             let bounds = skin_joint_bounds(&[Some(face)]);
-            let p = Vec3::from_array(positions[0]);
+            let none = (Vec3::INFINITY, Vec3::NEG_INFINITY);
             let (lo, hi) = positions[..n]
                 .iter()
                 .copied()
                 .map(Vec3::from_array)
-                .fold((p, p), |(lo, hi), p| (lo.min(p), hi.max(p)));
+                .fold(none, |(lo, hi), p| (p.min(lo), p.max(hi)));
+            assert!(!lo.is_nan() && !hi.is_nan());
             let bits = |v: Vec3| v.to_array().map(f32::to_bits);
             assert_eq!(bounds.len(), 1);
             assert_eq!(bounds[0].joint, 255);
@@ -3579,7 +3587,7 @@ mod tests {
                 alpha: AlphaKind::Opaque,
                 alpha_channel: false,
                 pick_mask: None,
-                sculpt: Some(sculpt),
+                sculpt: Some((sculpt, true)),
             }
         });
         started.recv_timeout(wait).expect("job started");

@@ -92,9 +92,16 @@ enum Sel {
 /// A confirmation in progress (notifications.xml).
 enum Confirm {
     /// TeleportFromLandmark.
-    Landmark { asset: Uuid, name: String },
+    Landmark {
+        asset: Uuid,
+        name: String,
+        /// Asked by Command Search, which lists no place under `@showloc`.
+        from_search: bool,
+    },
     /// TeleportToHistoryEntry.
     History { global: DVec3, title: String },
+    /// Teleport home, asked by Command Search.
+    Home,
     /// ConfirmClearTeleportHistory.
     Clear,
 }
@@ -105,6 +112,8 @@ pub enum PlacesAction {
     Teleport(DVec3),
     /// A confirmed landmark (teleport_via_landmark).
     TeleportLandmark(Uuid),
+    /// A confirmed Teleport home (Command Search).
+    TeleportHome,
     ShowOnMap(DVec3),
     /// Show a profile (LLPanelPlaces::onOpen with its key).
     OpenProfile(Source),
@@ -157,6 +166,12 @@ pub struct Row {
 
 /// The Favorites or Landmarks folder of our inventory, the one the rail lists
 /// (`model::folders`) when an account has two.
+///
+/// Delegates to [`Inventory::system_folder`]: prefer the folder under My
+/// Inventory, lowest id on a tie. An OpenSim or hypergrid inventory can also
+/// hold a Favorites folder under My Suitcase; a hash-order `.find` could pick
+/// that one and send a starred landmark there while the Favorites bar lists
+/// My Inventory's.
 pub(crate) fn system_folder(inv: &Inventory, kind: i32) -> Option<Uuid> {
     inv.system_folder(kind)
 }
@@ -448,7 +463,36 @@ impl PlacesUi {
 
     /// TeleportFromLandmark from elsewhere (a standalone landmark window).
     pub fn confirm_landmark(&mut self, asset: Uuid, name: String) {
-        self.confirm = Some(Confirm::Landmark { asset, name });
+        self.confirm = Some(Confirm::Landmark {
+            asset,
+            name,
+            from_search: false,
+        });
+    }
+
+    /// `confirm_landmark` for a place found by Command Search.
+    pub fn confirm_search_landmark(&mut self, asset: Uuid, name: String) {
+        self.confirm = Some(Confirm::Landmark {
+            asset,
+            name,
+            from_search: true,
+        });
+    }
+
+    /// Teleport home asked by Command Search, under the same setting as a
+    /// landmark.
+    pub fn confirm_search_home(&mut self) {
+        self.confirm = Some(Confirm::Home);
+    }
+
+    /// `@showloc` that comes while the palette's question stands takes the
+    /// question back: its text names the place.
+    fn withdraw_search_question(&mut self, location_hidden: bool) {
+        if location_hidden && matches!(self.confirm, Some(Confirm::Landmark { from_search: true, .. })) {
+            self.confirm = None;
+            // a box ticked for this question is not the next one's answer
+            self.dont_ask = false;
+        }
     }
 
     /// `confirm_teleports`: `Settings::confirm_teleports`, off once the box
@@ -472,6 +516,7 @@ impl PlacesUi {
         if std::mem::replace(&mut self.history_moved, c.world.tp_storage.moved) != c.world.tp_storage.moved {
             self.history_reordered();
         }
+        self.withdraw_search_question(c.world.rlva.has("showloc"));
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
             self.legacy_new_folder = None;
@@ -616,6 +661,10 @@ impl PlacesUi {
                 name = name.to_string()
             )),
             Confirm::History { title, .. } => Some(aurora_i18n::tr!("ui-places-teleport-to", title = title.to_string())),
+            Confirm::Home => Some(aurora_i18n::tr!(
+                "ui-places-teleport-to",
+                title = aurora_i18n::tr!("common-home").to_string()
+            )),
             Confirm::Clear => None,
         };
         let answer = match teleport {
@@ -663,6 +712,7 @@ impl PlacesUi {
                 actions.push(match c {
                     Confirm::Landmark { asset, .. } => PlacesAction::TeleportLandmark(asset),
                     Confirm::History { global, .. } => PlacesAction::Teleport(global),
+                    Confirm::Home => PlacesAction::TeleportHome,
                     Confirm::Clear => PlacesAction::ClearHistory,
                 });
             }
@@ -931,6 +981,7 @@ impl PlacesUi {
                         self.confirm = Some(Confirm::Landmark {
                             asset: it.asset_id,
                             name: it.name.clone(),
+                            from_search: false,
                         });
                     }
                     super::menu::context_menu(&r.response, p, |ui| {
@@ -1224,6 +1275,7 @@ impl PlacesUi {
             self.confirm = Some(Confirm::Landmark {
                 asset: it.asset_id,
                 name: it.name.clone(),
+                from_search: false,
             });
         }
         // LLLandmarksPanel::isActionEnabled ("show_on_map"): not under @showworldmap
@@ -1605,6 +1657,7 @@ impl PlacesUi {
                     (Some(it), _) => Some(Confirm::Landmark {
                         asset: it.asset_id,
                         name: it.name.clone(),
+                        from_search: false,
                     }),
                     (_, Some(h)) => Some(Confirm::History {
                         global: h.global,
@@ -1692,7 +1745,11 @@ impl PlacesUi {
                 {
                     match a {
                         place_details::PlaceAction::TeleportLandmark { asset, name } => {
-                            self.confirm = Some(Confirm::Landmark { asset, name });
+                            self.confirm = Some(Confirm::Landmark {
+                                asset,
+                                name,
+                                from_search: false,
+                            });
                         }
                         place_details::PlaceAction::Teleport(g) => actions.push(PlacesAction::Teleport(g)),
                         _ => {}
@@ -1927,6 +1984,21 @@ mod tests {
 
     /// A profile opened from outside while the Legacy tabs are shown is
     /// theirs: switching to Aurora's look later does not open on it.
+    #[test]
+    fn a_restriction_takes_back_only_the_palettes_question() {
+        let asset = Uuid::from_u128(5);
+        let mut ui = PlacesUi::default();
+        ui.confirm_search_landmark(asset, "Plage".into());
+        ui.dont_ask = true;
+        ui.withdraw_search_question(false);
+        assert!(ui.confirm.is_some() && ui.dont_ask);
+        ui.withdraw_search_question(true);
+        assert!(ui.confirm.is_none() && !ui.dont_ask);
+        ui.confirm_landmark(asset, "Plage".into());
+        ui.withdraw_search_question(true);
+        assert!(ui.confirm.is_some(), "other entries, as before");
+    }
+
     #[test]
     fn the_legacy_tabs_clear_an_opened_profile() {
         let ctx = egui::Context::default();
@@ -3166,5 +3238,39 @@ mod tests {
             Some(format!("http://maps.secondlife.com/secondlife/{}", aurora_i18n::tr!("rlva-hidden-region")).as_str())
         );
         assert!(far.is_some_and(|s| s.contains("/Far%20Away/")));
+    }
+
+    /// My Inventory and My Suitcase both hold a Favorites folder: pick the
+    /// one under My Inventory even when the Suitcase folder has a smaller id.
+    #[test]
+    fn my_inventory_favorites_wins_over_suitcase_favorites() {
+        let id = Uuid::from_u128;
+        let make = |n: u128, parent: u128, kind: i32, name: &str| crate::world::inventory::Folder {
+            info: folder(n, parent, name, kind),
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        };
+        // Suitcase Favorites id 5 is smaller than My Inventory's 50.
+        for suitcase_favorites in [5u128, 500] {
+            let mut inv = Inventory {
+                root: id(1),
+                ..Default::default()
+            };
+            inv.folders.insert(id(1), make(1, 0, 8, "My Inventory"));
+            inv.folders.insert(id(50), make(50, 1, FOLDER_FAVORITES, "Favorites"));
+            inv.folders.insert(id(60), make(60, 1, 100, "My Suitcase"));
+            inv.folders
+                .insert(id(suitcase_favorites), make(suitcase_favorites, 60, FOLDER_FAVORITES, "Favorites"));
+            inv.folders.get_mut(&id(1)).expect("root").children = vec![id(50), id(60)];
+            inv.folders.get_mut(&id(60)).expect("suitcase").children = vec![id(suitcase_favorites)];
+            inv.generation = 1;
+            assert_eq!(
+                system_folder(&inv, FOLDER_FAVORITES),
+                Some(id(50)),
+                "suitcase favorites id {suitcase_favorites}"
+            );
+        }
     }
 }

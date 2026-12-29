@@ -606,14 +606,13 @@ impl ApplicationHandler for Recovery {
                 Some(title) => format!("{} — {title}", aurora_i18n::tr!("crash-title")),
                 None => aurora_i18n::tr!("crash-title").to_owned(),
             };
-            let window = Arc::new(
-                event_loop.create_window(
-                    crate::cli::with_desktop_id(Window::default_attributes())
-                        .with_title(title)
-                        .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
-                        .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
-                )?,
-            );
+            let window = Arc::new(crate::window_show::create(
+                event_loop,
+                crate::cli::with_desktop_id(Window::default_attributes())
+                    .with_title(title)
+                    .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
+            )?);
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let input = egui_winit::State::new(

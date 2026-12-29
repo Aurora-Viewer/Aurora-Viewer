@@ -386,6 +386,127 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    fn product_function() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "weighted_products"
+        } else {
+            "weighted_products_sparse"
+        }
+    }
+
+    #[test]
+    fn both_poses_use_the_platform_joint_products() {
+        let shader = crate::object_shader_source(wgpu::Features::empty());
+        let call = format!("return {}(", product_function());
+        for pose in ["skin_matrix", "prev_skin_matrix"] {
+            let code = crate::blend_tests::shader_function(&shader, pose, &[]);
+            assert!(code.contains(&call), "{pose} must use {call}");
+        }
+    }
+
+    // The Mac runs Metal in the merge queue. Neither the Windows runner
+    // (WARP) nor the headless Linux runner guarantees a Vulkan adapter.
+    #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires a Vulkan device, run with --include-ignored")]
+    fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = crate::BACKENDS;
+        compare_joint_products(&wgpu::Instance::new(desc));
+    }
+
+    // Keep an automatic check on the Windows runner, independently of
+    // the comparison above which requires the viewer's own backend.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn weighted_joint_products_match_the_reference_on_the_default_windows_adapter() {
+        let _gpu = crate::test_gpu::lock();
+        compare_joint_products(&wgpu::Instance::default());
+    }
+
+    fn compare_joint_products(instance: &wgpu::Instance) {
+        use crate::blend_tests::{evaluate_on_adapter, shader_function};
+        let adapter =
+            pollster::block_on(instance.request_adapter(&Default::default())).expect("the joint matrix comparison requires a wgpu adapter");
+        eprintln!("joint matrix comparison on {:?}", adapter.get_info().backend);
+        // Keep the previous summation and normalisation as a GPU reference.
+        let original = r"fn original(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // Preserve the sum's order even with holes in the weights.
+    let a = avatar_data.products[base + j.x] * w.x;
+    let b = avatar_data.products[base + j.y] * w.y;
+    if (w.z == 0.0 && w.w == 0.0) {
+        if (w.y > 0.0) { return (a + b) * (1.0 / ws); }
+        return a * (1.0 / ws);
+    }
+    let c = avatar_data.products[base + j.z] * w.z;
+    let d = avatar_data.products[base + j.w] * w.w;
+    var product = a;
+    if (w.y > 0.0) { product += b; }
+    if (w.z > 0.0) { product += c; }
+    if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}";
+        let object = crate::object_shader_source(wgpu::Features::empty());
+        let function = product_function();
+        let current = shader_function(&object, function, &[]);
+        let source = format!(
+            "{original}
+{current}
+struct Data {{products: array<mat4x4<f32>, 5>}}
+var<private> avatar_data: Data;
+fn compare(v: vec4<f32>, edge: f32) -> f32 {{
+    for (var k = 1u; k <= 4u; k++) {{
+        let a = f32(k) * 0.125 - 0.32;
+        avatar_data.products[k] = mat4x4<f32>(
+            vec4<f32>(a, edge, -0.5, 0.0),
+            vec4<f32>(select(edge, -edge, k > 2u && edge > 0.0), a, 0.25, 0.0),
+            vec4<f32>(-a, 0.9, a, select(0.0, -edge, edge > 0.0)),
+            vec4<f32>(a * 100.0, -3.1, 0.1, 1.0));
+    }}
+    let j = vec4<u32>(2u, 3u, 1u, 0u);
+    let sum = max(v.x + v.y + v.z + v.w, 1e-4);
+    let reference = original(1u, j, v, sum);
+    let candidate = {function}(1u, j, v, sum);
+    var result = 1.0;
+    for (var k = 0u; k < 4u; k++) {{
+        let bits = bitcast<vec4<u32>>(candidate[k]);
+        // Matching infinities or NaNs must not pass the comparison.
+        let exponent = vec4<u32>(0x7f800000u);
+        if (any((bits & exponent) == exponent)) {{ return -1.0; }}
+        if (any(bits != bitcast<vec4<u32>>(reference[k]))) {{ result = 0.0; }}
+    }}
+    return result;
+}}
+fn rule(v: vec4<f32>) -> f32 {{
+    // skin_binds.rs caps both factors at 2^60. A product entry
+    // can reach 4 * (2^60)^2 = 2^122, with either sign.
+    let largest = bitcast<f32>(0x7c800000u);
+    return min(compare(v, 0.0), compare(v, largest));
+}}"
+        );
+        let mut cases = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0 / 65535.0, 0.0, 0.0], [0.0; 4]];
+        for n in 0..=u16::MAX {
+            let a = f32::from(n) / 65535.0;
+            let b = f32::from(u16::MAX - n) / 65535.0;
+            cases.push([a, b, 0.0, 0.0]);
+            cases.push([0.0, a, 0.0, b]);
+            cases.push([a, 0.0, b, 0.0]);
+            cases.push([0.5 * a, 0.5 * b, 0.25, 0.25]);
+        }
+        // All 4,096 combinations include zero, sparse and unnormalised
+        // weights. 6/65535 and 7/65535 straddle the denominator floor.
+        let steps = [0_u16, 1, 6, 7, 32767, 32768, 65534, 65535];
+        for pattern in 0..steps.len().pow(4) {
+            cases.push(std::array::from_fn(|i| f32::from(steps[(pattern >> (3 * i)) & 7]) / 65535.0));
+        }
+        let results = evaluate_on_adapter(&adapter, &source, &cases, None);
+        assert_eq!(results.len(), cases.len());
+        for (case, passed) in cases.iter().zip(results) {
+            assert_ne!(passed, -1.0, "non-finite joint matrix for weights {case:?}");
+            assert_eq!(passed, 1.0, "joint matrix differs from the reference for weights {case:?}");
+        }
+    }
+
     // Run in a separate process. Only fallible allocations of at least
     // 1 MiB are refused. No real memory exhaustion is needed.
     #[test]

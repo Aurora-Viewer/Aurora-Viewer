@@ -848,6 +848,66 @@ fn a_refused_page_makes_the_textures_give_room() {
     assert_eq!(card.share.room.target, card.target);
 }
 
+/// A page that the driver refuses is asked again each second, for each size that waits: three of them during five seconds, on a card read four
+/// times a second.
+#[test]
+fn the_tries_of_one_shortage_are_one_refusal() {
+    let mut draw = Draw(37);
+    let looks: Vec<Look> = (0..1500).map(|_| draw.look()).collect();
+    let all: u64 = looks.iter().map(|look| look.chain(look.wish)).sum();
+    let mut card = Card::new(all, looks);
+    card.passes(20);
+    let short = |card: &mut Card, lasts: Duration| {
+        let (began, tries) = (card.now, card.refused);
+        let mut last = began;
+        for quarter in 0..=20 {
+            card.now = began + secs(0.25) * quarter;
+            // (each size has its own second)
+            let asked = (0..3).map(|size| u64::from((quarter + 3 - size) / 4)).sum::<u64>();
+            if card.refused < tries + asked {
+                (card.refused, last) = (tries + asked, card.now);
+            }
+            card.read();
+        }
+        assert_eq!(card.refused, tries + 15);
+        let refusal = card.share.refusal.unwrap();
+        assert_eq!((refusal.lasts, refusal.until), (lasts, last + lasts));
+        card.now = refusal.until - secs(0.25);
+        card.read();
+        assert!(card.share.refuses(card.now));
+        card.now = refusal.until;
+        card.read();
+        assert!(!card.share.refuses(card.now));
+        assert_eq!(card.share.room.target, card.target);
+    };
+    short(&mut card, REFUSED);
+    // short again soon after, it waits longer, once for all the tries of that one
+    card.now += secs(5.0);
+    short(&mut card, REFUSED * 2);
+    // and long after, as the first time
+    card.now += secs(20.0);
+    short(&mut card, REFUSED);
+}
+
+/// The room is given back in some time: the tries refused meanwhile ask for no more of it. Those refused once it was do.
+#[test]
+fn a_shortage_asks_for_more_room_once_it_was_given_some() {
+    let start = Instant::now();
+    let at = |n: f32| start + secs(n);
+    let first = Refusal::after(None, at(0.0), 1000 * MB);
+    assert_eq!(first.most, 900 * MB);
+    let on_its_way = Refusal::after(Some(first), at(1.0), 950 * MB);
+    assert_eq!(on_its_way.most, 900 * MB);
+    let given = Refusal::after(Some(on_its_way), at(2.0), 900 * MB);
+    assert_eq!(given.most, 810 * MB);
+    // the driver had more to give since: that is what tells how much there is
+    let grown = Refusal::after(Some(given), at(3.0), 1200 * MB);
+    assert_eq!(grown.most, 1080 * MB);
+    // another shortage counts from what the pages hold then
+    let next = Refusal::after(Some(grown), at(14.0), 1100 * MB);
+    assert_eq!((next.most, next.lasts), (990 * MB, REFUSED * 2));
+}
+
 /// From a place too large for the card to one that it has room for, with a
 /// logout between the two.
 #[test]
@@ -1046,6 +1106,23 @@ fn pictures_on_their_way_are_counted() {
     );
     // (two of 512 pixels, but for the 128 that one has)
     assert_eq!(share.coming, 2 * 349_552 - 21_872);
+}
+
+#[test]
+fn no_cut_from_the_target_that_the_pages_wanted_pass_on() {
+    let mut draw = Draw(23);
+    for _ in 0..50 {
+        let looks: Vec<Look> = (0..200).map(|_| draw.look()).collect();
+        let settle = |target| {
+            let mut card = Card::new(target, looks.clone());
+            card.read();
+            card.share.settle(card.now, &card.looks);
+            card.share
+        };
+        let least = settle(u64::MAX).wants() as f64 / GOAL;
+        assert_eq!(settle((least * 1.0001) as u64).cut(), NONE);
+        assert!(settle((least * 0.9999) as u64).cut() > NONE);
+    }
 }
 
 #[test]

@@ -237,6 +237,7 @@ pub const DETAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub fn boost(s: &mut Settings) -> Held {
     let values = Values::read(s);
     let shadows = s.shadows;
+    crate::settings::autotune::Hold::rest(s);
     boosted(values).write(s);
     Held {
         values,
@@ -625,6 +626,9 @@ mod tests {
         assert_eq!(supersample((1600, 900)), 2);
         assert_eq!(supersample((5120, 2880)), 1);
         assert_eq!(supersample((7680, 4320)), 1);
+        // a typed size goes further, not what is drawn for a smaller one
+        assert_eq!(supersample((3842, 2160)), 1);
+        assert_eq!(supersample((15_360, 8_640)), 1);
     }
 
     const MB: u64 = 1 << 20;
