@@ -213,3 +213,137 @@ fn rule(v: vec4<f32>) -> f32 {
         (1, 3)
     );
 }
+
+/// At a hit of ray tracing, a light below zero takes its light as it is and
+/// draws no ray: the others keep the rays, and so the shadows, that they have
+/// without it.
+#[test]
+fn a_light_below_zero_draws_no_ray_at_a_hit_gpu() {
+    let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
+    let plan = include_str!("shaders/rt_hit_plan.wgsl").replace("\r\n", "\n");
+    let mut source = String::from(
+        "struct HitLight { light: vec4<f32> };
+struct Surface { normal: vec3<f32>, record: u32 };
+const RECORD_FLAGS: u32 = 0u;
+const LAMP_RAYS: u32 = 4u;
+const HIT_LIGHTS: u32 = 64u;
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+var<private> beams: array<f32, 3>;
+fn hit_uses_pbr(record: u32, flags: u32) -> bool { return true; }
+fn record_vec(record: u32, i: u32) -> vec4<u32> { return vec4<u32>(0u); }
+fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight { return LampLight(vec3<f32>(beams[i]), vec3<f32>(0.0)); }
+// (w: which light the ray goes to, from 1)
+fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 1.0, f32(i) + 1.0); }
+",
+    );
+    for name in ["LampLight", "Lamps", "Direct"] {
+        source += &shader_struct(&light, name);
+    }
+    source += &format!(
+        "
+// v: the first light, 0 for no shadows, 1 for a ray drawn by chance, 2 for a
+// ray each; that chance; 0 for what the hit is lit by in all, 1 for how many
+// rays there are, 2 for how many of them go to the first light
+fn rule(v: vec4<f32>) -> f32 {{
+    beams = array<f32, 3>(v.x, 1.0, 0.5);
+    let lit = HitLight(vec4<f32>(0.0));
+    let s = Surface(vec3<f32>(0.0, 0.0, 1.0), 0u);
+    let hit = vec3<f32>(0.0);
+    let offset = 0.0;
+    let reach = 100.0;
+    let lamps = Lamps(3u, v.y > 0.5, select(v.z, -1.0, v.y > 1.5));
+{plan}
+    var light = d.lamps.x;
+    var first = 0.0;
+    for (var k = 0u; k < rays; k++) {{
+        light += brings[k].x;
+        if (to[k].w == 1.0) {{ first += 1.0; }}
+    }}
+    if (v.w < 0.5) {{ return light; }}
+    return select(first, f32(rays), v.w < 1.5);
+}}"
+    );
+    // (a quarter of what the others give, then more than all of it)
+    for first in [-0.375, -4.0] {
+        for (mode, chance, rays) in [(0.0, 0.0, 0.0), (1.0, 0.2, 1.0), (1.0, 0.9, 1.0), (2.0, 0.0, 2.0)] {
+            let cases = [0.0, 1.0, 2.0].map(|what| [first, mode, chance, what]);
+            let Some(found) = evaluate(&source, &cases) else {
+                return;
+            };
+            assert!((found[0] - (first + 1.5)).abs() < 1e-5, "{first}, {mode}, {chance}: {found:?}");
+            assert_eq!((found[1], found[2]), (rays, 0.0), "{first}, {mode}, {chance}");
+        }
+    }
+}
+
+/// Nor is a hit ever below black, under any of the three lights of a sky.
+#[test]
+fn a_hit_is_black_at_most_under_a_light_below_zero_gpu() {
+    let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
+    let shared = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let mut source = String::from(
+        "const PI: f32 = 3.14159265;
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+",
+    );
+    source += &shader_struct(&light, "HitLight");
+    source += &shader_struct(&light, "Direct");
+    let from = if light.contains("fn srgb_to_linear(") { &light } else { &shared };
+    source += &shader_function(from, "srgb_to_linear", &[]);
+    source += &shader_function(&light, "ll_linear_to_srgb", &[]);
+    source += &shader_function(&light, "hit_diffuse", &[]);
+    source += "
+// v: the sky's model, 1 for a PBR face, the lamps' light
+fn rule(v: vec4<f32>) -> f32 {
+    var lit: HitLight;
+    let up = vec3<f32>(0.0, 0.0, 1.0);
+    lit.light = vec4<f32>(up, 1.0);
+    lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
+    lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.x);
+    lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
+    let d = Direct(1.0, 1.0, vec3<f32>(v.z));
+    let c = hit_diffuse(lit, vec3<f32>(0.5, 0.4, 0.3), 0.0, v.y > 0.5, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
+    return min(c.r, min(c.g, c.b));
+}";
+    let faces: Vec<(f32, f32)> = (0..3).flat_map(|sky| [(sky as f32, 0.0), (sky as f32, 1.0)]).collect();
+    let cases: Vec<[f32; 4]> = faces
+        .iter()
+        .flat_map(|&(sky, pbr)| [0.0, -0.05, -10.0].map(|lamps| [sky, pbr, lamps, 0.0]))
+        .collect();
+    let Some(found) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (face, lit) in faces.iter().zip(found.chunks(3)) {
+        assert!(lit[0] > lit[1] && lit[1] > 0.0 && lit[2] == 0.0, "{face:?}: {lit:?}");
+    }
+}
+
+/// A light that moves takes the history of the bounced light with it, one
+/// below zero as much as its opposite.
+#[test]
+fn a_moving_light_below_zero_renews_the_bounced_light_as_its_opposite_gpu() {
+    let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "const PI: f32 = 3.14159265;
+const HIT_LIGHTS: u32 = 64u;
+struct Lit { sky_zenith: vec4<f32>, light: vec4<f32>, sun_color: vec4<f32> };
+struct Params { lamps: vec4<f32>, lit: Lit };
+struct Light { pos_radius: vec4<f32>, color_falloff: vec4<f32> };
+var<private> params: Params;
+var<private> lights: array<Light, 1>;
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn lamp_step(lt: Light, p: vec3<f32>, hit: bool) -> f32 { return 0.5; }
+",
+    ) + &shader_function(&gi, "lamps_fresh", &["LAMP_LAG"])
+        + "
+fn rule(v: vec4<f32>) -> f32 {
+    params.lamps = vec4<f32>(1.0, 0.0, 1.0, 0.0);
+    params.lit.sky_zenith = vec4<f32>(0.1);
+    lights[0] = Light(vec4<f32>(0.0, 0.0, 2.0, 10.0), vec4<f32>(vec3<f32>(v.x), 0.5));
+    return lamps_fresh(vec3<f32>(0.0), false, 0.03);
+}";
+    let Some(fresh) = evaluate(&source, &[[3.0, 0.0, 0.0, 0.0], [-3.0, 0.0, 0.0, 0.0]]) else {
+        return;
+    };
+    assert!(fresh[0] > 0.03 && fresh[0] == fresh[1], "{fresh:?}");
+}

@@ -454,6 +454,7 @@ fn bounced_share(lit: HitLight) -> f32 {
 // lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
 // face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
 // final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
+// Never below black: a light below zero may take more than there is.
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
@@ -463,9 +464,9 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
     if (model < 0.5) {
         if (pbr) {
-            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced);
+            return base * (1.0 - metallic) * max(ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced, vec3<f32>(0.0));
         }
-        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced);
+        return base * max(ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced, vec3<f32>(0.0));
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -486,7 +487,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
         let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * bounced;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
-        return col * final_scale + color * d.lamps * local_scale;
+        return max(col * final_scale + color * d.lamps * local_scale, vec3<f32>(0.0));
     }
     var light: vec3<f32>;
     if (classic) {
@@ -499,7 +500,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * ((light + bounced) * final_scale + d.lamps * local_scale);
+    return base * max((light + bounced) * final_scale + d.lamps * local_scale, vec3<f32>(0.0));
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,
