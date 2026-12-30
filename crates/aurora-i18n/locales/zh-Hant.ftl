@@ -14572,7 +14572,6 @@ inventory-favorites-show-parent-folders = 在收藏中顯示父資料夾
 inventory-favorites-show-parent-folders-help = 在原始資料夾結構中顯示收藏。預設關閉：收藏直接顯示在清單中；收藏的資料夾保留其內容。
 inventory-folder-colors = 資料夾顏色
 inventory-folder-colors-help = 在資料夾選單中新增“資料夾顏色…”，可為其圖示指定顏色。顏色只儲存在此檢視器中，其他人看不到。
-inventory-folder-color = 資料夾顏色…
 inventory-folder-color-title = 資料夾顏色
 inventory-folder-color-custom = 自訂顏色
 inventory-folder-color-restore = 恢復預設
