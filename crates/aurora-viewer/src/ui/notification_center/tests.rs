@@ -716,9 +716,9 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
                 &mut list,
                 &mut nui,
                 &mut env,
-                egui::pos2(900.0, 200.0),
+                Rect::from_min_size(egui::pos2(906.0, 200.0), egui::vec2(30.0, 30.0)),
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(900.0, 700.0)),
                 360.0,
-                -24.0,
                 &mut answers,
             );
         });
@@ -743,7 +743,8 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
         modifiers: egui::Modifiers::NONE,
     };
     let from = before.min + egui::vec2(20.0, 20.0);
-    let delta = egui::vec2(80.0, 60.0);
+    // Move inward from the right boundary of the permitted workspace.
+    let delta = egui::vec2(-80.0, 60.0);
     frame(vec![egui::Event::PointerMoved(from)]);
     frame(vec![press(from, true)]);
     frame(vec![egui::Event::PointerMoved(from + delta)]);
@@ -798,28 +799,68 @@ fn script_dialog_width_grows_for_text_and_respects_the_screen() {
     });
 }
 #[test]
-fn new_script_dialog_starts_on_the_inward_side_of_the_bell() {
-    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    // The movable area uses a right-top pivot.
-    for left in [6.0, 310.0] {
-        let bell = Rect::from_min_size(egui::pos2(left, 10.0), egui::vec2(40.0, 30.0));
-        let span = Rangef::new(6.0, 366.0);
-        let p = script_dialog_position(screen, bell, span, 46.0, false);
-        assert_eq!(p, egui::pos2(bell.right() + SCREEN_INSET + span.span(), 46.0));
-        assert!(p.x - span.span() >= bell.right() && p.x <= screen.right() - SCREEN_INSET);
+fn new_script_dialog_stays_inside_toolbar_free_room_from_every_edge() {
+    let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
+    let size = egui::vec2(360.0, 220.0);
+    let make = |center| Rect::from_center_size(center, egui::vec2(32.0, 32.0));
+    for center in [
+        egui::pos2(25.0, 45.0),
+        egui::pos2(700.0, 45.0),
+        egui::pos2(1410.0, 45.0),
+        egui::pos2(25.0, 400.0),
+        egui::pos2(1410.0, 400.0),
+        egui::pos2(25.0, 870.0),
+        egui::pos2(700.0, 870.0),
+        egui::pos2(1410.0, 870.0),
+    ] {
+        let bell = make(center);
+        let p = script_dialog_position(room, bell, size, &[]);
+        let rect = Rect::from_min_size(p - egui::vec2(size.x, 0.0), size);
+        assert!(room.contains_rect(rect), "{center:?} -> {rect:?}");
+        if center.x < room.left() {
+            assert_eq!(rect.left(), room.left());
+        }
+        if center.x > room.right() {
+            assert_eq!(rect.right(), room.right());
+        }
+        if center.y < room.top() {
+            assert_eq!(rect.top(), room.top());
+        }
+        if center.y > room.bottom() {
+            assert_eq!(rect.bottom(), room.bottom());
+        }
     }
-    let bell = Rect::from_min_size(egui::pos2(1390.0, 10.0), egui::vec2(40.0, 30.0));
-    let span = Rangef::new(1074.0, 1434.0);
-    assert_eq!(script_dialog_position(screen, bell, span, 46.0, false), egui::pos2(span.max, 46.0));
 }
 
 #[test]
-fn new_script_dialog_without_bell_uses_original_fallback_span() {
+fn new_script_dialog_chooses_nearest_free_space_without_moving_old_windows() {
+    let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
+    let size = egui::vec2(360.0, 220.0);
+    for center in [egui::pos2(25.0, 45.0), egui::pos2(1410.0, 870.0), egui::pos2(700.0, 45.0)] {
+        let bell = Rect::from_center_size(center, egui::vec2(32.0, 32.0));
+        let mut occupied = Vec::new();
+        for _ in 0..3 {
+            let p = script_dialog_position(room, bell, size, &occupied);
+            let rect = Rect::from_min_size(p - egui::vec2(size.x, 0.0), size);
+            assert!(room.contains_rect(rect), "{rect:?}");
+            assert!(
+                occupied.iter().all(|other| !rect.intersects(*other)),
+                "{rect:?} overlaps {occupied:?}"
+            );
+            occupied.push(rect);
+        }
+        // A previously moved window is an obstacle at its real position.
+        let moved = occupied[0].translate(egui::vec2(150.0, 120.0));
+        let p = script_dialog_position(room, bell, size, &[moved]);
+        let rect = Rect::from_min_size(p - egui::vec2(size.x, 0.0), size);
+        assert!(!rect.intersects(moved));
+    }
+}
+
+#[test]
+fn new_script_dialog_without_bell_uses_top_right_work_area() {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
     let bell = bell_anchor(None, screen);
-    let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
-    let span = Rangef::new(left, left + WIDTH);
-    let p = script_dialog_position(screen, bell, span, 46.0, false);
-    assert_eq!(p, egui::pos2(span.max, 46.0));
-    assert!(p.x > screen.center().x);
+    assert_eq!(script_dialog_position(room, bell, egui::vec2(360.0, 220.0), &[]), room.right_top());
 }

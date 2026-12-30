@@ -464,21 +464,8 @@ pub fn show(
     let pos = egui::pos2(x, anchor_y);
     // Keep the notification center anchored to the bell; only the actionable
     // script menus get independent windows with their native move/collapse UI.
-    let script_pos = script_dialog_position(screen, bell, span, anchor_y, above);
-    let cascade_x = if bell.center().x < screen.center().x { 24.0 } else { -24.0 };
-    show_script_dialogs(
-        ctx,
-        p,
-        icons,
-        world,
-        list,
-        nui,
-        env,
-        script_pos,
-        span.span(),
-        cascade_x,
-        &mut answers,
-    );
+    let script_room = super::layout::work_area(ctx).intersect(screen);
+    show_script_dialogs(ctx, p, icons, world, list, nui, env, bell, script_room, span.span(), &mut answers);
     let (shown, behind) = visible(&nui.center);
     let other_cards = behind > 0
         || shown.iter().any(|peek| {
@@ -627,22 +614,81 @@ fn width_grip(ui: &mut egui::Ui, panel: Rect, base: f32, nui: &mut NotifUi) {
     }
 }
 
-/// Start next to the bell, opening inward when it is on the left.
-/// Existing floaters keep their remembered position when moved.
-fn script_dialog_position(screen: Rect, bell: Rect, span: Rangef, anchor_y: f32, above: bool) -> egui::Pos2 {
-    let right = if bell.center().x < screen.center().x {
-        bell.right() + SCREEN_INSET + span.span()
-    } else {
-        span.max
-    };
-    let x = right.clamp(screen.left() + SCREEN_INSET, screen.right() - SCREEN_INSET);
-    let y = if above {
-        (anchor_y - 200.0).max(screen.top() + SCREEN_INSET)
-    } else {
-        anchor_y
-    };
-    egui::pos2(x, y)
+/// A newly opened dialog starts as near the bell as the toolbar-free work
+/// area permits. Existing dialog rectangles are obstacles, never moved.
+fn script_dialog_position(room: Rect, bell: Rect, size: Vec2, occupied: &[Rect]) -> egui::Pos2 {
+    let size = size.min(room.size()).max(Vec2::splat(1.0));
+    let min = room.min;
+    let max = (room.max - size).max(min);
+    let preferred = (bell.center() - size * 0.5).clamp(min, max);
+    let gap = 6.0;
+    let mut xs = vec![preferred.x, min.x, max.x];
+    let mut ys = vec![preferred.y, min.y, max.y];
+    for r in occupied {
+        xs.extend([r.left() - gap - size.x, r.right() + gap, r.left(), r.right() - size.x]);
+        ys.extend([r.top() - gap - size.y, r.bottom() + gap, r.top(), r.bottom() - size.y]);
+    }
+    // When the room is crowded, try a short cascade too: expose title bars
+    // rather than placing two new windows at the very same coordinates.
+    for offset in [24.0, 48.0, 72.0] {
+        xs.extend([preferred.x - offset, preferred.x + offset]);
+        ys.extend([preferred.y - offset, preferred.y + offset]);
+    }
+    let mut best = preferred;
+    let mut best_score = (f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    for y in ys {
+        for &x in &xs {
+            let at = egui::pos2(x, y).clamp(min, max);
+            let rect = Rect::from_min_size(at, size);
+            let header = Rect::from_min_size(at, egui::vec2(size.x, size.y.min(36.0)));
+            let overlap = |a: Rect, b: Rect| {
+                let r = a.intersect(b);
+                r.width().max(0.0) * r.height().max(0.0)
+            };
+            let covered_headers = occupied
+                .iter()
+                .map(|&r| {
+                    let old_header = Rect::from_min_size(r.min, egui::vec2(r.width(), r.height().min(36.0)));
+                    overlap(header, r) + overlap(rect, old_header)
+                })
+                .sum::<f32>();
+            let covered = occupied.iter().map(|&r| overlap(rect, r.expand(gap))).sum::<f32>();
+            let distance = (at - preferred).length_sq();
+            let score = (covered_headers, covered, distance);
+            if score < best_score {
+                best = at;
+                best_score = score;
+            }
+        }
+    }
+    // Area's pivot is right/top; the candidates above are left/top.
+    egui::pos2(best.x + size.x, best.y)
 }
+
+/// Estimate the first frame; on the following pass the actual measured
+/// rectangle is used once, keeping the new window nearest the bell.
+fn script_dialog_initial_height(ctx: &egui::Context, n: &Notification, width: f32) -> f32 {
+    let sample: String = n.body.chars().take(1024).collect();
+    let body = ctx
+        .fonts_mut(|f| {
+            f.layout(
+                sample,
+                egui::FontId::proportional(12.0),
+                egui::Color32::PLACEHOLDER,
+                (width - 64.0).max(1.0),
+            )
+            .size()
+            .y
+        })
+        .min(300.0);
+    let controls = match &n.data {
+        Data::Dialog { buttons, .. } => 30.0 * buttons.len().div_ceil(3) as f32 + 58.0,
+        Data::TextBox { .. } => 112.0,
+        _ => 0.0,
+    };
+    48.0 + body + controls
+}
+
 /// Ordinary script menus and text boxes get their own local, movable floater.
 /// Permission, URL, inventory and other notices keep their existing presentation.
 /// In mouselook the original compact overlay remains available.
@@ -675,9 +721,9 @@ fn show_script_dialogs(
     list: &mut Notifications,
     nui: &mut NotifUi,
     env: &mut ToastEnv<'_>,
-    pos: egui::Pos2,
+    bell: Rect,
+    room: Rect,
     width: f32,
-    cascade_x: f32,
     answers: &mut Vec<(u64, Response)>,
 ) {
     nui.center.script_floater_ids.retain(|id| list.list.iter().any(|n| n.id == *id));
@@ -685,23 +731,38 @@ fn show_script_dialogs(
         return;
     }
     let (shown, _) = visible(&nui.center);
-    let mut slot = 0;
+    let mut occupied: Vec<(u64, Rect)> = shown
+        .iter()
+        .filter(|peek| nui.center.script_floater_ids.contains(&peek.id))
+        .filter_map(|peek| {
+            let id = egui::Id::unique(format!("script_dialog_{}", peek.id));
+            ctx.memory(|m| m.area_rect(id)).map(|rect| (peek.id, rect))
+        })
+        .collect();
+    // If an ordinary notification is already visible, do not place a
+    // new script dialog on its panel. Never relocate the existing panel.
+    if let Some(panel) = nui.center.panel {
+        occupied.push((u64::MAX, panel));
+    }
     for peek in shown.iter().rev() {
         let Some(n) = list.list.iter_mut().find(|n| n.id == peek.id && floats_script_dialog(n, false)) else {
             continue;
         };
         let id = egui::Id::unique(format!("script_dialog_{}", n.id));
-        let screen = ctx.content_rect();
-        let room = if cascade_x > 0.0 {
-            screen.right() - SCREEN_INSET - (pos.x - width).max(screen.left() + SCREEN_INSET)
-        } else {
-            screen.width() - 2.0 * SCREEN_INSET
-        };
-        let local_width = script_dialog_auto_width(ctx, width, &world.notification_body(n), room);
-        let x = if cascade_x > 0.0 { pos.x + local_width - width } else { pos.x };
-        let default_pos = egui::pos2(x, pos.y) + Vec2::new(cascade_x * slot as f32, 24.0 * slot as f32);
-        slot += 1;
+        let local_width = script_dialog_auto_width(ctx, width, &world.notification_body(n), room.width());
         let fresh = nui.center.script_floater_ids.insert(n.id);
+        let pending = ctx.data_mut(|d| d.get_temp::<bool>(id.with("initial_place"))).unwrap_or(false);
+        let place = fresh || (pending && !ctx.input(|i| i.pointer.primary_down()));
+        let estimated = egui::vec2(local_width, script_dialog_initial_height(ctx, n, local_width));
+        let size = if pending && !fresh {
+            ctx.memory(|m| m.area_rect(id))
+                .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+                .map_or(estimated, |r| r.size())
+        } else {
+            estimated
+        };
+        let obstacles: Vec<Rect> = occupied.iter().filter(|(other, _)| *other != n.id).map(|(_, r)| *r).collect();
+        let default_pos = script_dialog_position(room, bell, size, &obstacles);
         let mut minimized = if fresh {
             false
         } else {
@@ -713,13 +774,14 @@ fn show_script_dialogs(
             .movable(true)
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(default_pos)
-            .constrain(true);
-        if fresh {
+            .constrain(true)
+            .constrain_to(room);
+        if place {
             area = area.current_pos(default_pos);
         }
         let shown = area.show(ctx, |ui| {
             let overlay = super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
-                ui.set_width((local_width - 12.0).max(1.0));
+                ui.set_width((local_width - PANEL_FRAME).max(1.0));
                 ui.spacing_mut().item_spacing.y = super::notifications::CARD_ROW_SPACING;
                 if cards::close_script_prompt(ui.ctx(), n, true) {
                     return Some(Response::Dismiss);
@@ -752,7 +814,10 @@ fn show_script_dialogs(
         });
         ctx.data_mut(|d| {
             d.insert_temp(id.with("minimized"), minimized);
+            d.insert_temp(id.with("initial_place"), fresh);
         });
+        occupied.retain(|(other, _)| *other != n.id);
+        occupied.push((n.id, shown.response.rect));
         if let Some(response) = shown.inner {
             answers.push((n.id, response));
         }
