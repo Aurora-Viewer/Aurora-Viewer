@@ -37,10 +37,10 @@ fn animesh_root(world: &World, index: usize, object: &crate::world::objects::Obj
     object.extra.extended_mesh_flags.unwrap_or(0) & aurora_prim::extra::EXTENDED_MESH_ANIMATED != 0
         && Scene::skeleton_owner(world, index).is_some_and(|(owner, root)| owner == object.full_id && root == index)
 }
-/// Why a subject may not be posed now, or None. No distance is asked of an
-/// animesh of yours nor of someone who accepted, as in Firestorm and Alchemy
-/// (`FSFloaterPoser::couldAnimateAvatar`, fsfloaterposer.cpp): the region is
-/// the limit.
+/// Why a subject may not be posed now, or None. The region is the limit, with
+/// no distance, as in Firestorm (`FSFloaterPoser::couldAnimateAvatar`,
+/// indra/newview/fsfloaterposer.cpp). Posing another resident, with their
+/// consent, is ours: Firestorm poses you and your animesh only.
 pub(super) fn eligibility_reason(world: &World, id: Uuid) -> Option<&'static str> {
     if id == world.agent_id {
         return id.is_nil().then_some("not-owned");
@@ -95,6 +95,14 @@ fn distance_from(world: &World, index: usize, own_at: Option<Vec3>) -> Option<f3
 /// and the poser window would show nothing for it.
 pub(super) fn has_frame(world: &World, id: Uuid) -> bool {
     id == world.agent_id || Frame::subject(world, id).is_some()
+}
+/// Whether a resident's avatar has no known place: seated on something that
+/// is not loaded.
+fn unplaced(world: &World, id: Uuid) -> bool {
+    id != world.agent_id
+        && world.objects.index_of_uuid(&id).is_some_and(|index| {
+            world.objects.get(index).is_some_and(|o| o.is_avatar()) && Scene::object_transform(world, index, Instant::now(), 0).is_none()
+        })
 }
 pub(super) fn allowed(world: &World, id: Uuid) -> bool {
     eligibility_reason(world, id).is_none()
@@ -159,7 +167,9 @@ impl Editor {
             return Default::default();
         }
         self.poser.sessions.retain(|id, _| allowed(world, *id));
-        if !allowed(world, self.poser.subject) {
+        // someone with no place has no frame either, and the window would show
+        // nothing: back to you, their pose kept for when they have one
+        if !allowed(world, self.poser.subject) || unplaced(world, self.poser.subject) {
             self.poser.subject = world.agent_id;
             self.selected = None;
             // a click beside on them must not leave you with none
@@ -560,7 +570,7 @@ impl Editor {
         Some(edited)
     }
     /// The subject button: picture, name and kind, opening the subject menu
-    /// (you and your animesh, then the nearby avatars with their consent
+    /// (you and your animesh, then the avatars with their consent
     /// action; the consent itself is the app's, through `Request`).
     pub(super) fn subject_button(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
         let name = subject_name(world, &self.poser.subject_names, self.poser.subject);
@@ -737,13 +747,16 @@ impl Editor {
                     accent: false,
                     enabled: true,
                 },
-                Status::Accepted => Consent {
-                    icon: "check",
-                    label: aurora_i18n::text("poser-accepted"),
-                    tip: aurora_i18n::text("poser-consent-ready"),
-                    accent: true,
-                    enabled: true,
-                },
+                Status::Accepted => {
+                    let ready = has_frame(world, peer);
+                    Consent {
+                        icon: "check",
+                        label: aurora_i18n::text("poser-accepted"),
+                        tip: aurora_i18n::text(if ready { "poser-consent-ready" } else { "poser-consent-loading" }),
+                        accent: true,
+                        enabled: ready,
+                    }
+                }
                 Status::Refused => Consent {
                     icon: "x",
                     label: aurora_i18n::text("poser-refused"),
@@ -840,7 +853,7 @@ fn range_color(p: &Palette, distance: f32) -> egui::Color32 {
     }
 }
 
-/// The consent button of a nearby avatar's row.
+/// The consent button of an avatar's row.
 struct Consent<'a> {
     icon: &'a str,
     label: &'a str,

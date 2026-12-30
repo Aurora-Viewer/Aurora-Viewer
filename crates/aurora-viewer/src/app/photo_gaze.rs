@@ -24,7 +24,7 @@
 //!   privacy settings and the look-at range apply as for any other target,
 //!   and the others see the same ViewerEffect: no new message.
 //! - **Others look at camera** turns, on our viewer only, the heads of the
-//!   nearby avatars whose owners accepted our posing request
+//!   avatars of the region whose owners accepted our posing request
 //!   (`world::poser_consent`, the poser's consent): nothing is sent for
 //!   them, and a refusal or a withdrawal stops it at once.
 //! - On our viewer, the avatars that look (`lookat::PhotoLook`) take the

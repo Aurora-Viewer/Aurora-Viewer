@@ -3585,6 +3585,34 @@ fn a_subject_far_away_keeps_its_pose_and_stays_in_the_menu() {
     }
 }
 #[test]
+fn a_subject_seated_on_something_not_loaded_leaves_the_window_open_on_you() {
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.request(&world, peer, Instant::now());
+    consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+    world.poser_consent = consent;
+    world.avatar_poses.insert(peer, world.avatar_poses[&world.agent_id].clone());
+    editor.pick_subject(&world, peer);
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    let standing = world.objects.get(index).unwrap().parent_id;
+    world.objects.get_mut(index).unwrap().parent_id = 4_040_404;
+    editor.pose_layers(&world);
+    assert!(subjects::allowed(&world, peer), "their permission stays");
+    assert_eq!(editor.poser.subject, world.agent_id);
+    assert!(editor.editor_frame(&world).is_some(), "the window has something to show");
+    let tip = aurora_i18n::text("poser-accepted");
+    let texts = draw_subject_menu(&mut editor, &world);
+    assert!(texts.iter().any(|t| t.source == tip), "still listed");
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, world.agent_id, "not posable without a place");
+    // they stand up: the pose is still theirs
+    world.objects.get_mut(index).unwrap().parent_id = standing;
+    assert!(editor.pose_layers(&world).contains_key(&peer));
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, peer);
+}
+#[test]
 fn the_scene_is_asked_for_the_skeletons_of_the_subjects_only_while_an_editor_is_open() {
     let (mut world, mut editor) = fixture();
     let peer = demo::poser::PEER;

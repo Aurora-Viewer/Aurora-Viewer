@@ -805,7 +805,7 @@ pub(in crate::ik_edit) fn equal_width(ui: &egui::Ui, per_row: usize, buttons: &[
 
 impl Editor {
     /// Couple mode's section: who Person B is and the switch between the
-    /// two, or the nearby residents to pick B from, each with the posing
+    /// two, or the residents to pick B from, each with the posing
     /// consent's state (they accept as for the poser).
     fn couple_ui(&mut self, ui: &mut egui::Ui, palette: &Palette, world: &World) {
         use crate::world::poser_consent::{self, Status};
@@ -825,23 +825,18 @@ impl Editor {
             // Person B moved on screen, never in their animation
             ui.label(aurora_i18n::tr!("anim-couple-move"));
             let (mut local, turn) = self.couple_place_local(world);
+            let (least, most) = self.couple_reach(world);
             let mut degrees = turn.to_degrees();
             let mut changed = false;
             egui::Grid::new("couple-move").num_columns(2).show(ui, |ui| {
-                for (key, value) in [
-                    ("anim-couple-forward", &mut local.x),
-                    ("anim-couple-left", &mut local.y),
-                    ("anim-couple-up", &mut local.z),
+                for (key, value, range) in [
+                    ("anim-couple-forward", &mut local.x, least.x..=most.x),
+                    ("anim-couple-left", &mut local.y, least.y..=most.y),
+                    ("anim-couple-up", &mut local.z, least.z..=most.z),
                 ] {
                     ui.label(aurora_i18n::text(key));
                     changed |= ui
-                        .add(
-                            egui::DragValue::new(value)
-                                .speed(0.01)
-                                .range(-20.0..=20.0)
-                                .suffix(" m")
-                                .fixed_decimals(2),
-                        )
+                        .add(egui::DragValue::new(value).speed(0.01).range(range).suffix(" m").fixed_decimals(2))
                         .changed();
                     ui.end_row();
                 }
@@ -948,8 +943,7 @@ impl Editor {
         let mut chosen = None;
         for (place, (id, distance)) in peers.into_iter().enumerate() {
             let status = world.poser_consent.status(id);
-            // the twelve nearest, and whoever accepted farther down the list
-            if place >= 12 && status != Status::Accepted {
+            if !couple::offered(place, status) {
                 continue;
             }
             let name = poser_consent::name(world, id);

@@ -125,7 +125,7 @@ impl Default for Config {
 }
 /// What the poser window asks of the app, which owns the consent state,
 /// the bridge and the simulator object-property requests: the subject menu
-/// lists the nearby avatars with their consent action, and asks for the
+/// lists the avatars with their consent action, and asks for the
 /// names of your animesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {

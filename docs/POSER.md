@@ -23,7 +23,11 @@ then the file footer. The subject button opens a menu with yourself and your
 owned animesh roots, then every nearby avatar with its consent action (see
 Consent), and whoever accepted, wherever they stand in the region. Other
 subjects must be in the same region and unmuted; no distance is asked of
-them, as in Firestorm and Alchemy.
+them, as in Firestorm (`FSFloaterPoser::couldAnimateAvatar`,
+`indra/newview/fsfloaterposer.cpp`). Posing other residents, with their
+consent, is Aurora's own. If the subject sits on something that is not
+loaded, the window goes back to you and their pose is kept; Accepted is
+greyed out for them until then.
 Several subjects can retain independent poses at once. Eligibility is
 checked every frame; losing it removes the corresponding local pose.
 An active pose follows shape and worn-mesh rest changes: joint positions and
@@ -101,7 +105,7 @@ an oval that follows the head.
 
 The subject menu (both windows) uses the People list's rows: the picture,
 the name over the account name, and the distance at the right in Near
-you's colours. A nearby avatar's square button reads Ask, Asked (a click
+you's colours. An avatar's square button reads Ask, Asked (a click
 cancels), Accepted (a click poses them), Declined or No answer.
 
 **Hiding the armature**: the eye (the full window's title bar, the compact

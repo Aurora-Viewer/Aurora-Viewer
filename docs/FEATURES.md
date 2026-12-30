@@ -318,7 +318,7 @@ simulator's physics.
   on a saved local model, to see Bento tails and wings move. Textures in
   Blender 3.x colour spaces sync, and accessories rigged to an Avastar body
   dev kit sit where an upload puts them.
-- **A poser for photos**: pose yourself, your own animesh, or nearby avatars
+- **A poser for photos**: pose yourself, your own animesh, or other avatars
   who agree to it, joint by joint: body, face, hands, other bones and
   physics, with a Left / Right / Mirror side choice, a finger grid and
   whole-pose actions. Save poses to a library, export them as BVH or import

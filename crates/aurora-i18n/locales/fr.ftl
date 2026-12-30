@@ -15178,6 +15178,7 @@ poser-consent-dialog-stopped = Pose arrêtée : je ne peux plus poser votre avat
 poser-consent-ask = Demander
 poser-consent-pending = En attente · Annuler
 poser-consent-ready = Accord reçu · Poser
+poser-consent-loading = Accord reçu. Vous pourrez poser cet avatar une fois qu’il sera chargé
 poser-consent-refused = Refusé · nouvel essai dans 10 min
 poser-consent-no-answer = Sans réponse · nouvel essai dans 10 min
 poser-physics = Physique

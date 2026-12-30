@@ -275,9 +275,10 @@ one per avatar, started together by the furniture or the script that places
 both people. The **Couple animation** section of the Clip page animates both
 in one timeline:
 
-1. Your avatar is Person A. Pick Person B among the residents nearby: **Ask**
-   sends them the same request as the Poser's, and once they accept, **Use as
-   B** starts couple mode. Only you see the pose. Alone, **Mirror yourself**
+1. Your avatar is Person A. Pick Person B among the residents nearby:
+   **Ask** sends them the same request as the Poser's. Once they have
+   accepted, wherever they stand in the region, **Use as B** starts couple
+   mode. Only you see the pose. Alone, **Mirror yourself**
    takes a copy of your own avatar as Person B, with what you wear (not your
    HUDs): only you see it, and it goes when couple mode ends. Person B starts
    from their rest pose, with your animation's range, rate and settings, and
