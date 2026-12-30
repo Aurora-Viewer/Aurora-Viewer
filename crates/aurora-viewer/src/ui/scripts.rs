@@ -2010,6 +2010,20 @@ impl Editors {
         }
     }
 
+    /// Places the caret inside the Lua demo script's touch handler,
+    /// so its breadcrumb shows the enclosing function (the lua-tabs
+    /// demo, run after the split is on screen).
+    pub fn demo_lua_caret(&mut self, ctx: &egui::Context) {
+        let Some(e) = self.documents.iter().find(|e| e.lua()) else {
+            return;
+        };
+        if let Some(at) = e.source.find("ll.Say") {
+            let caret = e.source[..at + "ll.Say".len()].chars().count();
+            let id = egui::Id::unique((format!("script_editor_{}_{}", e.target.object, e.target.item), "source_text"));
+            editing::select(ctx, id, caret..caret, true);
+        }
+    }
+
     /// Splits the active window: its first tab on the left, its second
     /// on the right (the split demo).
     pub fn demo_split(&mut self) {

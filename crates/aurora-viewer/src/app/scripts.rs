@@ -114,6 +114,24 @@ default
 }
 "#;
 
+/// `AURORA_DEMO_SCRIPTS=lua-tabs`: the torus script in SLua, with
+/// named top-level functions for the caret path to climb.
+const LUA_TABS_SOURCE: &str = r#"-- A Lua (SLua) object script, tabbed beside LSL ones
+local touches = 0
+
+local function greet(resident: string): string
+    return `Hello, {ll.Key2Name(resident)}!`
+end
+
+local function on_touch(events)
+    touches += 1
+    ll.Say(PUBLIC_CHANNEL, greet(events[1]:getKey()))
+    ll.SetText(string.format("%d touches", touches), vector(1, 1, 1), 1.0)
+end
+
+LLEvents:on("touch_start", on_touch)
+"#;
+
 const TABS_SECOND_SOURCE: &str = r#"// Object script (second object)
 default
 {
@@ -369,6 +387,9 @@ impl App {
         if matches!(self.frame_count, 400 | 402) && mode == "live-diagnostics" {
             self.script_editors.demo_live_caret(&self.egui_ctx);
         }
+        if matches!(self.frame_count, 400 | 402) && mode == "lua-tabs" {
+            self.script_editors.demo_lua_caret(&self.egui_ctx);
+        }
         if self.frame_count == 321 && mode == "completion" {
             raw.events.push(egui::Event::Text("y".into()));
         }
@@ -502,6 +523,7 @@ impl App {
                     | "tabs-overflow"
                     | "tabs-detach"
                     | "split"
+                    | "lua-tabs"
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
@@ -629,7 +651,7 @@ impl App {
                 // Open on Problems so the demo shows the local warning.
                 self.script_editors.show_problems();
             }
-            if matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split") {
+            if matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split" | "lua-tabs") {
                 // An inventory script, then a script of the plaza torus
                 // and of another object: all three take tabs in the one
                 // editor window, the last opened on show. The overflow
@@ -654,7 +676,10 @@ impl App {
                     .filter(|(_, o)| o.key.local_id != 117 && Some(o.key.region) == self.world.main_region)
                     .min_by_key(|(_, o)| o.key.local_id)
                     .map(|(i, _)| i);
-                let mut picks: Vec<(Option<usize>, &str)> = vec![(torus, TABS_OBJECT_SOURCE), (other, TABS_SECOND_SOURCE)];
+                let mut picks: Vec<(Option<usize>, &str)> = vec![
+                    (torus, if mode == "lua-tabs" { LUA_TABS_SOURCE } else { TABS_OBJECT_SOURCE }),
+                    (other, TABS_SECOND_SOURCE),
+                ];
                 if mode == "tabs-overflow" {
                     let taken: Vec<usize> = picks.iter().filter_map(|(i, _)| *i).collect();
                     let mut extra: Vec<(u32, usize)> = self
@@ -686,13 +711,27 @@ impl App {
                             .map(|it| it.item_id)
                     {
                         let target = ScriptTarget { object, item };
+                        if mode == "lua-tabs" && source == LUA_TABS_SOURCE {
+                            if let Some(it) = self
+                                .build
+                                .contents
+                                .objects
+                                .get_mut(&object)
+                                .and_then(|inv| inv.items.iter_mut().find(|i| i.item_id == item))
+                            {
+                                it.flags |= 1;
+                            }
+                            if let Some(region) = self.world.main_region.and_then(|h| self.world.regions.get_mut(&h)) {
+                                region.lua_scripts = true;
+                            }
+                        }
                         self.demo_script_sources.insert(target, source.into());
                         self.open_script(target);
                     }
                 }
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split") {
+        if self.frame_count == 320 && matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split" | "lua-tabs") {
             // The inventory tab is left with an unsaved draft (its dot).
             let inv = ScriptTarget {
                 object: Uuid::nil(),
@@ -700,8 +739,9 @@ impl App {
             };
             self.script_editors
                 .demo_edit(inv, format!("{TABS_INV_SOURCE}// unsaved draft\n"), false);
-            if mode == "split" {
-                // The first two tabs side by side in the one window.
+            if matches!(mode.as_str(), "split" | "lua-tabs") {
+                // The first two tabs side by side in the one window
+                // (the Lua tab on the right for lua-tabs).
                 self.script_editors.demo_split();
             }
             if mode == "tabs-detach"
