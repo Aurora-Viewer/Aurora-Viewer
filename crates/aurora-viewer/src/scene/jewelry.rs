@@ -507,7 +507,7 @@ pub(super) struct Motion {
 }
 
 pub(super) fn clear(palette: &mut [Matrix]) {
-    for m in &mut palette[AVATAR_JEWELRY..super::anim::PALETTE_JOINTS] {
+    for m in &mut palette[AVATAR_JEWELRY..super::anim::AVATAR_FINGER_CONTACTS] {
         m[0][3] = 0.0;
     }
 }

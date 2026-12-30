@@ -73,6 +73,7 @@ pub mod banlines;
 pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
+mod body_proxy;
 mod bokeh_lights;
 pub mod build_hologram;
 pub mod complexity;
@@ -96,6 +97,7 @@ pub mod geometry_need;
 mod grounding;
 mod growth_watch;
 mod hair_chest;
+mod hair_collar;
 mod hair_live;
 pub mod hair_physics;
 mod hand_ik;
@@ -149,6 +151,7 @@ mod shown_bakes;
 mod skin_binds;
 pub mod snow_detail;
 pub mod snow_trail;
+mod soft_surface;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
@@ -293,6 +296,38 @@ impl GeomKey {
 }
 
 impl GeomKey {
+    /// Whether two keys are of one shape, whatever their level of detail
+    /// and its variant: false for a shape that replaces another (a mesh
+    /// changed for another asset, a prim reshaped).
+    pub fn same_shape(self, other: GeomKey) -> bool {
+        use GeomKey::*;
+        match (self, other) {
+            (Prim { hash: a, .. }, Prim { hash: b, .. }) => a == b,
+            (Flexible { id: a, hash: ha, .. }, Flexible { id: b, hash: hb, .. }) => a == b && ha == hb,
+            (Sculpt { hash: a, .. } | SculptPlaceholder { hash: a, .. }, Sculpt { hash: b, .. } | SculptPlaceholder { hash: b, .. }) => {
+                a == b
+            }
+            (Mesh { id: a, .. }, Mesh { id: b, .. }) => a == b,
+            (Tree { species: a, .. }, Tree { species: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
+    /// Whether an object drawn with `shown` still waits for the shape it
+    /// wants (`Scene::survey`): nothing is drawn yet, the shape shown is
+    /// another one's (not another level of the same), or it is the sphere
+    /// shown in place of a sculpt (`same_shape` holds the two for one
+    /// shape, which they are for the level of detail's fade, not for a
+    /// picture).
+    pub fn shape_to_come(shown: Option<GeomKey>, wanted: Option<GeomKey>) -> bool {
+        match (shown, wanted) {
+            (None, _) => true,
+            (Some(GeomKey::SculptPlaceholder { .. }), Some(GeomKey::Sculpt { .. })) => true,
+            (Some(shown), Some(wanted)) => !shown.same_shape(wanted),
+            (Some(_), None) => false,
+        }
+    }
+
     /// Its level of detail (0 the coarsest), None for what has none (grass,
     /// avatar body parts).
     pub fn level(self) -> Option<u8> {
@@ -616,6 +651,9 @@ pub struct ObjGpu {
     pub radius: f32,
     /// They hold every vertex drawn (`Placement::bounded`).
     pub bounded: bool,
+    /// An avatar's own body: the first entry of its palette, plus one
+    /// (`CullObject::binds`).
+    pub body_palette: u32,
     pub tex_generation: u64,
     /// Avatars: bake slots used by worn attachments (bakes on mesh), whose
     /// system body parts are hidden.
@@ -858,7 +896,11 @@ impl ObjGpu {
             anchor,
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
-            binds: posed.map_or(0, |p| p.binds),
+            binds: if self.is_avatar {
+                self.body_palette
+            } else {
+                posed.map_or(0, |p| p.binds)
+            },
             arrive: self.arrive,
         }
     }
@@ -3411,6 +3453,7 @@ impl Scene {
     /// share when little comes; `hidden`: a screen hides the world; `screen`:
     /// the rate of the screen, if the frames wait for it.
     pub fn share_frame(&mut self, renderer: &Renderer, usual: std::time::Duration, hidden: bool, screen: Option<f32>) {
+        self.lod_hold.end_frame();
         let frame = arrival_share::Frame {
             usual,
             waiting: self.stats.sync_backlog + self.job_rx.len() + self.geom_waiting.len() + self.removals.len(),
@@ -3553,6 +3596,7 @@ impl Scene {
                 }
                 JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
                 JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryDeferred { key, build } => self.geometry_deferred(key, build),
                 JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
                 JobResult::MeshCache { id, grid, arrival } => self.meshes.on_cache(id, grid, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
@@ -6529,6 +6573,28 @@ impl Scene {
     /// rotation a script steps carries no motion). The map is drawn from
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
+    /// Whether an object `moves_for_shelter` only because it, or a prim it
+    /// is linked to, was moved by its own data a while ago
+    /// (`ShelterPose::held`), nothing of it physical or drawn moving: it
+    /// stands where the squares' print counts it (`Scene::survey`).
+    pub(super) fn moved_and_still(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
+        let mut held = false;
+        for _ in 0..sync_sets::MAX_DEPTH {
+            let Some(o) = world.objects.get(idx) else {
+                break;
+            };
+            if o.update_flags & 1 != 0 || o.has_motion() {
+                return false;
+            }
+            held |= gpu.get(idx).is_some_and(|g| g.shelter.held(now));
+            let Some(parent) = world.objects.parent_of(o) else {
+                break;
+            };
+            idx = parent;
+        }
+        held
+    }
+
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
         for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
@@ -6946,6 +7012,7 @@ impl Scene {
                 self.geom_unref(k);
             }
             g.is_avatar = true;
+            g.body_palette = palette + 1;
             g.tex_generation = appearance_gen;
             g.bom_mask = bom_mask;
             g.jelly = jelly;
@@ -7005,15 +7072,22 @@ impl Scene {
 
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
-    /// nor what they wear.
+    /// nor what they wear. None while the shape of one of its objects is
+    /// still to come, if it `wait`s for them. With it, whether the picture
+    /// lacks something not waited for any longer: an object still to sync,
+    /// one whose shape is still to come, or one drawn with the shape it had
+    /// before while the one that replaces it is made. The picture is not
+    /// kept under the objects' print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
         ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
-    ) -> Option<aurora_render::far_survey::Survey> {
+    ) -> Option<(aurora_render::far_survey::Survey, bool)> {
         use crate::far_terrain::survey::SQUARE;
+        let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
             (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
@@ -7036,6 +7110,8 @@ impl Scene {
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
+            see_through: Vec::new(),
+            cuts: aurora_render::far_survey::FIRST_CUT,
             tag,
             reply,
         };
@@ -7064,20 +7140,161 @@ impl Scene {
         if survey.range[0] > survey.range[1] {
             return None;
         }
+        // (how low and how high the ground, or the sea, may be under an
+        // object: which cuts it adds to, `cuts_reached`)
+        let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
-        for g in &self.gpu {
+        // an object of the square come but not synced yet (its first sync
+        // waits its turn, `sync_arrivals`) has no bounds below, and one
+        // whose full sync is put off may still show what it was: where the
+        // world puts them decides (the maps survey before the backlog is
+        // empty)
+        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            if wait {
+                return None;
+            }
+            // (taken without waiting any longer: the picture is not what
+            // the objects' print tells, and is taken again)
+            old_shape = true;
+        }
+        let now = self.held_at.unwrap_or_else(Instant::now);
+        for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
-            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
-            if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden;
+            if part || unseen {
                 continue;
             }
-            let solid = |p: Pass| matches!(p, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided);
-            survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
+            // (one whose shape is being replaced is waited for below where
+            // the new shape may reach, which the bounds of the one still
+            // drawn do not tell: a cut box made whole)
+            let within = |center: Vec3, radius: f32| center.z - radius <= highest && over(center, radius);
+            let drawn_here = within(g.center, g.radius);
+            if !drawn_here && !Self::next_shape_over(world, idx, g, within) {
+                continue;
+            }
+            // (an object the simulator removed, its faces still drawn while
+            // its derez lasts, `Scene::derez_blended`: the squares' print no
+            // longer counts it, so pictured it would stay on the map)
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            // (a temporary object, which the squares' print leaves out,
+            // `App::square_prints`: pictured, it would stay on the map after
+            // it is gone, its square's print unchanged; before the wait
+            // below, which it must not start)
+            if crate::far_terrain::survey::left_out(object.update_flags) {
+                continue;
+            }
+            // what moves is left out, but for what only moved a while ago (a
+            // door a script stepped): the squares' print counts it where it
+            // stands now, so a picture taken without it would be kept under
+            // that print, and lack it once it is still. Waited for like a
+            // shape still to come, then taken with it, to be pictured again
+            if g.physical {
+                if !Self::moved_and_still(world, &self.gpu, idx, now) {
+                    continue;
+                }
+                if wait {
+                    return None;
+                }
+                old_shape = true;
+            }
+            // an object of the square whose shape is not made yet: the
+            // square is tried again later, not kept without it (avatars and
+            // what they wear, left out above, hold nothing back); not for a
+            // shape that will never come (a mesh that failed to download, a
+            // sculpt map that is unavailable: the same tests as the avatars'
+            // loading, scene/loading.rs); the uploaded level shown until a
+            // generated one is made (`stand_in`) holds it back too while it
+            // is still to be built or bound, like `sync_plan`'s wait
+            // (nor with the shape it had before, while the one that replaces
+            // it is made: that picture would be kept under the new shape's
+            // print, and not taken again; another level of the same shape
+            // is the shape)
+            // (a sculpt's placeholder is not its shape either: while its map
+            // is unavailable it is all there will be, taken as it is below,
+            // but once the map has come the real shape is on its way, and
+            // binding it changes nothing in the square's print)
+            if GeomKey::shape_to_come(g.geom, g.wanted_geom) {
+                let held = g
+                    .stand_in
+                    .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
+                let coming = held
+                    || match g.wanted_geom {
+                        None => false,
+                        Some(k) if self.geom_failed(&k) => false,
+                        Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
+                        Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
+                        Some(_) => true,
+                    };
+                if coming && wait {
+                    return None;
+                }
+                old_shape |= coming;
+            }
+            // (only its next shape may reach here: nothing to draw yet)
+            if !drawn_here {
+                continue;
+            }
+            // (blended faces too, their see-through parts left out by the
+            // survey's shader: roads and decals are often blended; those
+            // parts drawn again apart, laid over what is under them: a
+            // lake's water)
+            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            survey
+                .objects
+                .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
+            survey
+                .see_through
+                .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
-        Some(survey)
+        Some((survey, old_shape))
+    }
+
+    /// Whether an object waiting for its first sync, or for a full sync put
+    /// off to a frame with time left (the shape it is drawn with may be the
+    /// one it had before: `wanted_geom` is not the new one yet), stands
+    /// `over` a place (its centre and radius in the scene); not those
+    /// `survey` leaves out (worn, physical, temporary).
+    fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        self.sets
+            .arrivals
+            .iter()
+            .chain(self.sets.backlog.iter())
+            .any(|idx| Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius)))
+    }
+
+    /// Whether the shape object `idx` waits for (`GeomKey::shape_to_come`)
+    /// may stand `over` a place, wherever the one drawn meanwhile does: its
+    /// size is known, not its bounds yet.
+    fn next_shape_over(world: &World, idx: usize, g: &ObjGpu, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        GeomKey::shape_to_come(g.geom, g.wanted_geom) && Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius))
+    }
+
+    /// Where the world puts an object the survey pictures (its centre and
+    /// radius in the scene, from its size: whatever its shape); None for one
+    /// it leaves out (worn, physical, temporary).
+    fn world_ball(world: &World, idx: usize) -> Option<(Vec3, f32)> {
+        use crate::build::edits::FLAGS_USE_PHYSICS;
+        let o = world.objects.get(idx)?;
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
+            return None;
+        }
+        let mut at = o.position;
+        if o.parent_id != 0 {
+            let par = world.objects.parent_of(o).and_then(|i| world.objects.get(i))?;
+            // (a physical root's children are left out of the survey
+            // too: not waited for)
+            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+                return None;
+            }
+            at = par.position + par.rotation * o.position;
+        }
+        let off = world.region_offset(o.key.region)?;
+        Some((off + at, o.scale.length() * 0.5))
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be
@@ -9102,24 +9319,26 @@ impl Scene {
                     }
                 }
                 if ran_physics && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref()) {
+                    // Physics moves the fitted volumes before the local body is
+                    // skinned. Hair and skin pressure use the same posed cage.
+                    if *owner == world.agent_id {
+                        let source = job.hair.body_cage.as_ref().filter(|_| job.update);
+                        job.state.pose_body(physics_rig, source, chunk);
+                    }
                     job.state.write_soft_deform(physics_rig, &rig, base, &job.params, chunk);
                     job.state
                         .write_hair_deform(physics_rig, &rig, base, &job.hair, job.skel_to_world, chunk);
-                    // Pose the actual local triangle set after joint physics.
-                    // GPU uploads stay outside the parallel pose batch.
                     if *owner == world.agent_id {
                         let h = anim::AVATAR_HAIR_PHYSICS;
                         job.hair.live_surface = None;
                         if job.update
                             && chunk[h][3][3] == aurora_render::AVATAR_HAIR_MARK
-                            && let Some(mesh) = &job.hair.live_mesh
-                            && let Some(chest) = hair_chest::ChestSurface::from_palette(
-                                chunk[h + 63],
-                                chunk[h + 64],
-                                Vec4::from_array(chunk[h + 62][3]).truncate(),
-                            )
+                            && chunk[h + 63][3][3] > 0.5
+                            && chunk[h + 62][3][3] > 0.5
+                            && let Some(cage) = job.state.posed_body()
                         {
-                            job.hair.live_surface = mesh.pose(chunk, chest);
+                            let collar = job.hair.body_map.as_ref().map_or(&[][..], |map| map.collar.as_ref());
+                            job.hair.live_surface = cage.hair_surface(chunk, collar);
                         }
                     }
                 } else {
@@ -9981,7 +10200,7 @@ impl Scene {
                             }),
                     );
                     let mut waiting_for = Vec::new();
-                    if measured.has_any() {
+                    if measured.has_any() || (owner == world.agent_id && !chest_candidates.is_empty()) {
                         let mut chest_meshes: Vec<(
                             Arc<aurora_assets::SkinInfo>,
                             Option<Arc<GpuGeom>>,
@@ -10012,7 +10231,7 @@ impl Scene {
                         let sys_params = world.visual_params(&owner).unwrap_or(&[]);
                         let system_upper = (!system_upper_hidden).then(|| (self.avatar_lib.as_ref(), sys_params));
                         let system_lower = (!system_lower_hidden).then(|| (self.avatar_lib.as_ref(), sys_params));
-                        if !chest_meshes.is_empty() || system_upper.is_some() || system_lower.is_some() {
+                        if measured.has_any() && (!chest_meshes.is_empty() || system_upper.is_some() || system_lower.is_some()) {
                             let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
                             let fit = hair_chest::fit_body_surfaces(
                                 &hrig,
@@ -10040,21 +10259,21 @@ impl Scene {
                                 let packed = map.pack_skin_binds();
                                 measured.body_map_base = Some(self.skin_binds.set_body_map(owner, &packed, &rig));
                                 measured.body_map = Some(map);
-                                if owner == world.agent_id {
-                                    measured.live_mesh = hair_live::LiveMesh::collect(
-                                        &rig,
-                                        chest_meshes.iter().filter_map(|(skin, geom, decoded, hidden)| {
-                                            if geom
-                                                .as_deref()
-                                                .is_some_and(|g| skin_binds::pelvic_accessory(&rig, skin, &g.joint_bounds))
-                                            {
-                                                return None;
-                                            }
-                                            Some((skin.as_ref(), decoded.as_deref()?, *hidden))
-                                        }),
-                                    );
-                                }
                             }
+                        }
+                        if owner == world.agent_id && !chest_meshes.is_empty() {
+                            measured.body_cage = body_proxy::BodyCage::collect(
+                                &rig,
+                                chest_meshes.iter().filter_map(|(skin, geom, decoded, hidden)| {
+                                    if geom
+                                        .as_deref()
+                                        .is_some_and(|g| skin_binds::pelvic_accessory(&rig, skin, &g.joint_bounds))
+                                    {
+                                        return None;
+                                    }
+                                    Some((skin.as_ref(), decoded.as_deref()?, *hidden))
+                                }),
+                            );
                         }
                     }
                     if any_streaming {
@@ -10374,7 +10593,11 @@ impl Scene {
             appendages.tail = Default::default();
         }
         let hair = if control || parts.hair <= 0.0 {
-            hair_physics::HairGeometry::default()
+            let mut geometry = hair_physics::HairGeometry::default();
+            if !control && enhanced && own {
+                geometry.body_cage = self.skeletons.get(&owner).and_then(|s| s.hair.body_cage.clone());
+            }
+            geometry
         } else {
             self.skeletons.get(&owner).map(|s| s.hair.clone()).unwrap_or_default()
         };
@@ -10640,8 +10863,8 @@ impl PhysicsJob {
         let mut offsets = OFFSETS.take();
         self.state.offsets(physics_rig, &self.params, &mut offsets);
         body_physics::apply(rig, &offsets, palette);
-        if let Some((chest, rots)) = self.state.pec_rotations(physics_rig, &self.params) {
-            body_physics::apply_pec_rotations(chest, &rots, palette);
+        if let Some((chest, poses)) = self.state.pec_poses(physics_rig, &self.params) {
+            body_physics::apply_pec_poses(chest, &poses, palette);
         }
         self.state.apply_appendages(physics_rig, &self.appendages, palette);
         OFFSETS.set(offsets);
@@ -10710,6 +10933,8 @@ impl PreviousHairFit {
         // The wearer has a single GPU slot. The other fit could have
         // overwritten it at the same address. Re-upload on a cache hit.
         self.hair.body_map_base = None;
+        // Keep the rest cage. Its last posed surface belongs to an older frame.
+        self.hair.live_surface = None;
         Some(self)
     }
 }
@@ -11202,6 +11427,32 @@ mod layer_rank_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shape being replaced is waited for wherever the new one may reach,
+    /// though the one still drawn does not reach there.
+    #[test]
+    fn a_shape_to_come_counts_where_it_may_reach() {
+        let (world, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let (center, radius) = Scene::world_ball(&world, front).expect("a prim of the region");
+        assert!((radius - 0.5 * 3f32.sqrt()).abs() < 1e-4, "its size, whatever its shape");
+        // drawn cut, on the far side of a line its whole box crosses
+        let line = center.x;
+        let past = |c: Vec3, r: f32| c.x + r > line;
+        let g = &mut scene.gpu[front];
+        g.center = center - Vec3::X * 0.3;
+        g.radius = 0.2;
+        assert!(!past(g.center, g.radius));
+        g.geom = Some(GeomKey::Prim { hash: 1, lod: 3 });
+        g.wanted_geom = Some(GeomKey::Prim { hash: 2, lod: 3 });
+        assert!(Scene::next_shape_over(&world, front, g, past));
+        assert!(
+            !Scene::next_shape_over(&world, front, g, |c, r| c.x + r > line + 1.0),
+            "out of its reach"
+        );
+        // another level of the same shape is that shape
+        g.wanted_geom = Some(GeomKey::Prim { hash: 1, lod: 2 });
+        assert!(!Scene::next_shape_over(&world, front, g, past));
+    }
     use aurora_net::NetEvent;
 
     /// The sun's cascades leave out a caster for its sphere alone: only what
@@ -11260,6 +11511,31 @@ mod tests {
             },
             None
         ));
+    }
+
+    #[test]
+    fn another_level_is_the_same_shape_and_another_asset_is_not() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mesh = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        assert!(mesh(a, 3, 0).same_shape(mesh(a, 1, 2)));
+        assert!(!mesh(a, 3, 0).same_shape(mesh(b, 3, 0)));
+        assert!(GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 7, lod: 3 }));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 8, lod: 0 }));
+        // (the sphere shown while a sculpt's map is missing is that sculpt)
+        assert!(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }.same_shape(GeomKey::Sculpt { hash: 7, lod: 2 }));
+        // for a picture, a shape is still to come while nothing is drawn,
+        // another shape is, or the sphere stands in for a sculpt
+        let sculpt = GeomKey::Sculpt { hash: 7, lod: 2 };
+        assert!(GeomKey::shape_to_come(None, Some(sculpt)));
+        assert!(GeomKey::shape_to_come(
+            Some(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }),
+            Some(sculpt)
+        ));
+        assert!(!GeomKey::shape_to_come(Some(GeomKey::Sculpt { hash: 7, lod: 0 }), Some(sculpt)));
+        assert!(GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(b, 3, 0))));
+        assert!(!GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(a, 1, 2))));
+        assert!(!GeomKey::shape_to_come(Some(sculpt), None));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(mesh(a, 0, 0)));
     }
 
     /// The generated levels of a mesh are given the error that is
@@ -13390,9 +13666,12 @@ mod tests {
             *m = pose.to_cols_array_2d();
         }
         world.avatar_models.insert(wearer, Mat4::IDENTITY);
+        // Neither writing nor clearing jewelry may touch the contact records.
+        scene.palettes[anim::AVATAR_FINGER_CONTACTS..].fill([[0.03125; 4]; 4]);
         let original = scene.palettes.clone();
         let active = |s: &Scene| {
-            s.palettes[anim::AVATAR_JEWELRY..anim::PALETTE_JOINTS]
+            assert_eq!(s.palettes[anim::AVATAR_FINGER_CONTACTS..], original[anim::AVATAR_FINGER_CONTACTS..]);
+            s.palettes[anim::AVATAR_JEWELRY..anim::AVATAR_FINGER_CONTACTS]
                 .iter()
                 .map(|p| p[0][3] == aurora_render::AVATAR_JEWELRY_MARK)
                 .collect::<Vec<_>>()
@@ -13466,11 +13745,15 @@ mod tests {
             lods: vec![(4, 3), (5, 2)],
             hair: hair_physics::HairGeometry {
                 body_map_base: Some(32),
+                live_surface: Some(std::sync::Arc::new(hair_live::Surface {
+                    packed: vec![hair_collar::EMPTY; hair_live::BLOCKS].into_boxed_slice(),
+                })),
                 ..Default::default()
             },
         };
         let fit = measured().restore(27, &[(4, 2), (5, 2)]).unwrap();
         assert_eq!(fit.hair.body_map_base, None);
+        assert!(fit.hair.live_surface.is_none());
         assert_eq!(fit.lods[0], (4, 3));
         assert!(measured().restore(28, &[(4, 3)]).is_none());
         assert!(measured().restore(27, &[(5, 3)]).is_none());

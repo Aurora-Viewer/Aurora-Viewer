@@ -36,11 +36,15 @@
 //!   and terrain.
 
 use super::anim::{Rig, SkeletonBase};
-use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes};
+use super::appendage_physics::{
+    AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes, smoothstep,
+};
 use super::body_physics::TissueStrength;
 use super::body_physics::{Behavior, Params, PhysicsRig, STEP};
+use super::body_proxy::{FingerContacts, Limb, PosedCage};
 use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairRig, HairSimProbes};
 use glam::{Mat4, Quat, Vec3};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Continuous-time velocity smoothing time constant (s) at 120 Hz substepping:
@@ -190,6 +194,7 @@ impl SoftIndenter {
 #[derive(Clone, Debug, Default)]
 struct SoftContacts {
     visible: Vec<SoftIndenter>,
+    fingers: FingerContacts,
     last_t: Option<f64>,
 }
 
@@ -358,6 +363,28 @@ pub struct LegChain {
     pub foot_vol: Option<usize>,
 }
 
+pub(super) const TRUNK_JOINTS: &[&str] = &[
+    "mPelvis",
+    "PELVIS",
+    "BUTT",
+    "mGroin",
+    "mSpine1",
+    "mSpine2",
+    "mTorso",
+    "BELLY",
+    "LEFT_HANDLE",
+    "RIGHT_HANDLE",
+    "LOWER_BACK",
+    "mSpine3",
+    "mSpine4",
+    "mChest",
+    "CHEST",
+    "LEFT_PEC",
+    "RIGHT_PEC",
+    "UPPER_BACK",
+];
+pub(super) const HIP_JOINTS: [&str; 4] = ["mHipLeft", "mHipRight", "L_UPPER_LEG", "R_UPPER_LEG"];
+
 impl EnhancedRig {
     pub fn new(rig: &Rig) -> Option<Self> {
         let joint = |n: &str| rig.names.get(n).copied();
@@ -462,26 +489,6 @@ impl EnhancedRig {
             _ => None,
         };
 
-        const TRUNK_JOINTS: &[&str] = &[
-            "mPelvis",
-            "PELVIS",
-            "BUTT",
-            "mGroin",
-            "mSpine1",
-            "mSpine2",
-            "mTorso",
-            "BELLY",
-            "LEFT_HANDLE",
-            "RIGHT_HANDLE",
-            "LOWER_BACK",
-            "mSpine3",
-            "mSpine4",
-            "mChest",
-            "CHEST",
-            "LEFT_PEC",
-            "RIGHT_PEC",
-            "UPPER_BACK",
-        ];
         let mut mask_words = [0u32; 16];
         for &name in TRUNK_JOINTS {
             if let Some(j) = joint(name).filter(|&j| j < 208) {
@@ -492,7 +499,7 @@ impl EnhancedRig {
 
         // The final column is outside the 208-bit trunk mask. Store the four
         // proximal-thigh joint IDs there for a smooth transition at the crease.
-        trunk_joint_mask[3] = ["mHipLeft", "mHipRight", "L_UPPER_LEG", "R_UPPER_LEG"].map(|name| joint(name).map_or(-1.0, |j| j as f32));
+        trunk_joint_mask[3] = HIP_JOINTS.map(|name| joint(name).map_or(-1.0, |j| j as f32));
         Some(Self {
             bones,
             pec_l,
@@ -1178,6 +1185,16 @@ struct FrameSample {
     hair_pose: HairPose,
 }
 
+/// Local rotation and redistribution about a chest-wall attachment.
+/// Stretch follows the fitted volume's own axes to keep the bind orthogonal.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PecPose {
+    pub joint: usize,
+    pub rotation: Quat,
+    pub stretch: Vec3,
+    pub depth: f32,
+}
+
 /// Per-avatar Enhanced 3D soft-tissue physics state.
 ///
 /// Primary mode indices (`axes`):
@@ -1200,6 +1217,12 @@ struct FrameSample {
 #[derive(Clone, Debug)]
 pub struct EnhancedPhysics {
     soft_contacts: SoftContacts,
+    // Gravity low-passed in chest space. The separate inertial modes keep
+    // the existing wearable response and do not drive the shape change.
+    chest_load: Vec3,
+    // Signed room to settle on the low side, filtered across panel seams.
+    roll_room: f32,
+    pub(super) cage: Option<Arc<PosedCage>>,
     appendages: AppendagePhysics,
     hair: HairPhysics,
     epoch: Instant,
@@ -1215,10 +1238,20 @@ pub struct EnhancedPhysics {
     alpha: f32,
 }
 
+fn settle_load(load: Vec3, before: Vec3, after: Vec3, seconds: f32) -> Vec3 {
+    let dt = seconds / 0.095;
+    let gain = -(-dt).exp_m1();
+    let ramp = if dt < 0.001 { 0.5 * dt } else { 1.0 - gain / dt };
+    load + (before - load) * gain + (after - before) * ramp
+}
+
 impl EnhancedPhysics {
     pub fn new(now: Instant) -> Self {
         Self {
             soft_contacts: SoftContacts::default(),
+            chest_load: Vec3::NEG_Z,
+            roll_room: 0.0,
+            cage: None,
             appendages: AppendagePhysics::default(),
             hair: HairPhysics::default(),
             epoch: now,
@@ -1238,6 +1271,7 @@ impl EnhancedPhysics {
     }
 
     pub fn hold(&mut self) {
+        self.cage = None;
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
         self.hair.reset();
@@ -1271,7 +1305,7 @@ impl EnhancedPhysics {
         params: &Params,
         now: Instant,
         bones: [(Vec3, Quat); 3],
-        pose: PoseContext,
+        mut pose: PoseContext,
         appendage_geom: &AppendageGeometry,
         appendage_pose: AppendagePose,
         appendage_contacts: &AppendageContacts,
@@ -1280,6 +1314,18 @@ impl EnhancedPhysics {
         hair_contacts: &HairContacts,
     ) {
         let behaviors = params.behaviors();
+        // The latest completed pose is already in local coordinates.
+        // Never carry skin from a removed, replaced or hidden body forward.
+        if self
+            .cage
+            .as_ref()
+            .is_some_and(|c| hair_geom.body_cage.as_ref().is_none_or(|b| !Arc::ptr_eq(&c.source, b)))
+        {
+            self.cage = None;
+            self.soft_contacts.fingers = FingerContacts::default();
+            self.roll_room = 0.0;
+        }
+        self.soft_contacts.fingers.refine_radii(&mut pose.finger_radii);
         let eq = equilibria(erig, &behaviors, bones);
         let active_map = [
             behaviors[0].is_some(),
@@ -1365,6 +1411,20 @@ impl EnhancedPhysics {
         }
 
         let dt_frame = (t - last.t) as f32;
+        // Exact exponential response to a linearly changing load over the
+        // frame. A reversal goes through zero without a normalisation flip.
+        let before = last.bones[0].1.inverse() * Vec3::NEG_Z;
+        let after = bones[0].1.inverse() * Vec3::NEG_Z;
+        self.chest_load = settle_load(self.chest_load, before, after, dt_frame);
+        let room = if !params.is_male()
+            && self.chest_load.y.abs() > 0.15
+            && let Some(gap) = self.cage.as_deref().and_then(PosedCage::medial_gap)
+        {
+            2.0 * smoothstep(0.0, 0.008, gap) - 1.0
+        } else {
+            0.0
+        };
+        self.roll_room += (room - self.roll_room) * (-(-dt_frame / 0.12).exp_m1());
         let inv_dt_frame = if dt_frame > 1e-5 { 1.0 / dt_frame } else { 0.0 };
         let h = f64::from(STEP);
         let filter_alpha = 1.0 - (-STEP / VELOCITY_TAU).exp();
@@ -1411,6 +1471,9 @@ impl EnhancedPhysics {
     }
 
     fn restart(&mut self, sample: FrameSample) {
+        self.cage = None;
+        self.chest_load = sample.bones[0].1.inverse() * Vec3::NEG_Z;
+        self.roll_room = 0.0;
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
         self.hair.reset();
@@ -1659,6 +1722,7 @@ impl EnhancedPhysics {
         // 3. Full-body anatomical (head, arms/hands, legs/feet, medial cleavage) +
         //    external (world objects, terrain, other avatars) viscoelastic collisions.
         let [col_l, col_r, col_belly, col_butt] = soft_tissue_collisions(
+            self.cage.as_deref(),
             pose,
             pose_t0,
             pose_t1,
@@ -2017,11 +2081,20 @@ impl EnhancedPhysics {
         }
     }
 
-    /// Subtle gravity- and bounce-driven rotations of `[LEFT_PEC, RIGHT_PEC]` in
+    pub(super) fn pose_cage(
+        &self,
+        mesh: &Arc<super::body_proxy::BodyCage>,
+        rig: &EnhancedRig,
+        palette: &[[[f32; 4]; 4]],
+    ) -> Option<Arc<PosedCage>> {
+        PosedCage::new(mesh, rig, palette, &self.last.as_ref()?.pose).map(Arc::new)
+    }
+
+    /// Gravity and bounce on fitted pecs in
     /// `mChest` local space around each breast's chest-wall root pivot, so the
     /// breast apex/point angles naturally toward gravity when bending forward,
     /// leaning, or lying on either side (`None` at standing rest or for male avatars).
-    pub fn pec_rotations(&self, erig: &EnhancedRig, params: &Params, strength: f32) -> Option<[(usize, Quat); 2]> {
+    pub(super) fn pec_poses(&self, erig: &EnhancedRig, params: &Params, strength: f32) -> Option<[PecPose; 2]> {
         const MAX_PEC_TILT_RAD: f32 = 0.29;
         if params.is_male() {
             return None;
@@ -2042,7 +2115,10 @@ impl EnhancedPhysics {
             return None;
         }
 
-        let g = (sample.bones[0].1.inverse() * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+        let g = self.chest_load.clamp_length_max(1.0);
+        if !g.is_finite() {
+            return None;
+        }
         let bind_down = erig.bind_down[0].normalize_or(Vec3::NEG_Z);
         let cos_up = g.dot(bind_down).clamp(-1.0, 1.0);
         let raw_tilt = ((1.0 - cos_up - 0.02) / 0.53).clamp(0.0, 1.0);
@@ -2065,16 +2141,38 @@ impl EnhancedPhysics {
             (dy, dz)
         };
 
+        // A reclined chest takes the load at the ribs. Remove the upright
+        // downward pull progressively as support builds. A forward lean
+        // leaves the lower pole free to hang. Use the same filtered gravity
+        // for the lean and stretch, including diagonal poses.
+        let back = (-g.x).max(0.0);
+        let front = g.x.max(0.0);
+        let supported = smoothstep(0.0, 1.0, back);
+        let hanging = smoothstep(0.0, 1.0, front);
+        // The free ends move closer early in a forward bend, then mostly
+        // lengthen. Keep the standing dead zone and full-lean limit. Use
+        // just the forward component so a side roll alone cannot pinch.
+        let inward = smoothstep(0.02, 0.32, 1.0 - cos_up) * smoothstep(0.0, 0.76, front);
         let tilt_for = |side: f32, (dyn_y, dyn_z): (f32, f32)| -> Quat {
-            let grav_y = tilt_weight * (0.95 * g.y - 0.22 * side * g.x.max(0.0) + 0.34 * side * (-g.x).max(0.0));
-            let grav_z = tilt_weight * (0.80 * g.z - 0.32 * g.x.max(0.0) - 0.10 * g.y.abs());
+            // On a roll the high side hangs farther. Most lateral travel
+            // is shared, so the pair can settle together without crossing.
+            let upper = (-side * g.y).max(0.0);
+            let lower = (side * g.y).max(0.0);
+            let roll = 1.24 - 0.21 * side * g.y
+                + 0.49 * upper * self.roll_room.max(0.0)
+                + (0.10 * lower - 0.11 * upper) * (-self.roll_room).max(0.0);
+            let spread = 0.235 * tilt_weight * supported - 0.18 * inward;
+            let grav_y = tilt_weight * roll * g.y + side * spread;
+            let grav_z = tilt_weight
+                * (0.80 * g.z * (1.0 - supported) + 0.235 * supported - 0.12 * front * (1.0 - 0.55 * hanging) - 0.08 * g.y.abs());
             let pull_y = (grav_y + 3.2 * dyn_y) * (0.30 * chest_effect);
             let pull_z = (grav_z + 3.8 * dyn_z) * (0.30 * chest_effect);
             let len = pull_y.hypot(pull_z);
             if !len.is_finite() || len < 1e-4 {
                 return Quat::IDENTITY;
             }
-            let angle = MAX_PEC_TILT_RAD * (len / MAX_PEC_TILT_RAD).tanh();
+            let limit = MAX_PEC_TILT_RAD + 0.11 * tilt_weight;
+            let angle = limit * (len / limit).tanh();
             let (sin_a, cos_a) = angle.sin_cos();
             let target = Vec3::new(cos_a, (pull_y / len) * sin_a, (pull_z / len) * sin_a).normalize_or(Vec3::X);
             Quat::from_rotation_arc(Vec3::X, target)
@@ -2082,11 +2180,31 @@ impl EnhancedPhysics {
 
         let q_l = tilt_for(1.0, dynamic_yz(0, 2, 4, -1.0));
         let q_r = tilt_for(-1.0, dynamic_yz(1, 3, 5, 1.0));
-        if q_l == Quat::IDENTITY && q_r == Quat::IDENTITY {
-            None
-        } else {
-            Some([(erig.pec_l, q_l), (erig.pec_r, q_r)])
+        let load = chest_effect * tilt_weight;
+        if load <= 1e-4 && q_l == Quat::IDENTITY && q_r == Quat::IDENTITY {
+            return None;
         }
+        // Use log strains so extension and transverse contraction cancel.
+        // The outer, strongly weighted part elongates when hanging and
+        // spreads when supported. The ribs keep their original transform.
+        let pose = |i: usize, side: f32, joint: usize, rotation: Quat| {
+            let lower = (side * g.y).max(0.0);
+            let upper = (-side * g.y).max(0.0);
+            // Compression on the lower side leaves less room for lateral
+            // expansion there than on the free side during a partial roll.
+            let axial = load * (0.172 * front - 0.230 * back - 0.046 * lower);
+            let across = -(0.58 + 0.035 * supported) * axial
+                + load * ((0.036 + 0.045 * self.roll_room) * upper - (0.074 + 0.020 * supported) * lower);
+            let x = axial.exp();
+            let y = across.exp();
+            PecPose {
+                joint,
+                rotation,
+                stretch: Vec3::new(x, y, 1.0 / (x * y)),
+                depth: 0.015 + load * (0.25 * sample.pose.radii[i]).min(0.022),
+            }
+        };
+        Some([pose(0, 1.0, erig.pec_l, q_l), pose(1, -1.0, erig.pec_r, q_r)])
     }
 
     /// Interpolated physical skin-space displacements `[pec_l, pec_r, belly, butt]`
@@ -2348,10 +2466,13 @@ impl EnhancedPhysics {
             }
         }
 
-        // 2. Self-limb capsules: individual Bento fingers, slim palms, tapered forearms/arms,
+        // The visible hand has one small, independent patch per fitted finger.
+        // Keep the two-segment fallback on older rigs and uncaged avatars.
+        let fitted = self.cage.as_deref().filter(|_| palette.len() >= super::anim::PALETTE_JOINTS);
+        // 2. Self-limb capsules: slim palms, tapered forearms/arms,
         //    cranium + jaw/chin + nose/forehead, and tapered knees/calves/heels/toes.
         let mut test_self_capsule = |key: u8, target: usize, seg_a: Vec3, seg_b: Vec3, r_seg: f32, clear_cap: f32| {
-            if !region_on[target] {
+            if !region_on[target] || ((20..40).contains(&key) && fitted.is_some_and(|c| c.has_digit(usize::from(key - 20) / 2))) {
                 return;
             }
             let c_t = rest_centers[target];
@@ -2368,9 +2489,28 @@ impl EnhancedPhysics {
                 return;
             }
             let dist = c_t.distance(closest);
+            // Even a fully supported limb cannot reach farther than the
+            // clearance cap plus the widest soft contact band.
+            if dist >= clear_cap + 0.026 {
+                return;
+            }
             let dir_bone = parent_pose[target].1.inverse() * (closest - c_t);
             let r_skin = directional_skin_radius(target, dir_bone, skin_depths, pose.radii);
+            // Same key ranges as the arm and leg chains below.
+            let limb = match key {
+                1..=8 => Some(Limb::Arm((key as usize - 1) / 4)),
+                10..=17 => Some(Limb::Leg((key as usize - 10) / 4)),
+                _ => None,
+            };
+            let r_seg = match (self.cage.as_deref(), limb) {
+                (Some(c), Some(l)) => c.limb_radius(l, &pose, closest, c_t - closest, r_seg),
+                _ => r_seg,
+            };
             let band = (0.65 * r_seg + 0.008).clamp(0.012, 0.026);
+            let r_skin = self
+                .cage
+                .as_deref()
+                .map_or(r_skin, |c| c.radius(target, dir_bone, r_skin, pose.radii[target], r_seg));
             let surf_reach = (r_skin + r_seg).min(clear_cap);
             let outer_skin = surf_reach + band;
             if dist < outer_skin {
@@ -2528,9 +2668,15 @@ impl EnhancedPhysics {
             }
         }
 
+        let dt = self
+            .soft_contacts
+            .last_t
+            .map_or(STEP, |last| (sample.t - last).clamp(0., 0.05) as f32);
+        self.soft_contacts.fingers.update(fitted, pose.radii, region_on, dt);
+        let counts = self.soft_contacts.fingers.pack(palette, soft_target);
         self.soft_contacts.update(&mut indenters, sample.t);
         let indenters = &self.soft_contacts.visible;
-        if indenters.is_empty() && !stride_active {
+        if indenters.is_empty() && !stride_active && counts == [0.; 2] {
             return;
         }
         let count = indenters.len();
@@ -2569,8 +2715,8 @@ impl EnhancedPhysics {
         let center = rest_centers[3] + pelvis_rot * Vec3::new(0.0, 0.0, -0.025);
         palette[base_idx + 4 + MAX_SOFT_INDENTERS] = [
             side.extend(r_zone_butt).to_array(),
-            up.extend(0.0).to_array(),
-            center.extend(0.0).to_array(),
+            up.extend(counts[0]).to_array(),
+            center.extend(counts[1]).to_array(),
             [cheek_motion[0][0], cheek_motion[0][1], cheek_motion[1][0], cheek_motion[1][1]],
         ];
         for (k, ind) in indenters.iter().take(count).enumerate() {
@@ -2724,6 +2870,7 @@ fn step_axis(ax: &mut AxisState, b: Behavior, side_factor: f32, q_gain: f32, dri
 /// in each target's parent-bone local space (`[mChest, mChest, mTorso, mPelvis]`).
 #[allow(clippy::too_many_arguments)]
 fn soft_tissue_collisions(
+    cage: Option<&PosedCage>,
     pose: &PoseContext,
     pose_t0: &PoseContext,
     pose_t1: &PoseContext,
@@ -2815,8 +2962,9 @@ fn soft_tissue_collisions(
                         sb,
                         va,
                         vb,
-                        pose.skin_depths,
-                        pose.radii,
+                        pose,
+                        cage,
+                        None,
                         r_seg,
                         f32::INFINITY,
                         fb,
@@ -2833,8 +2981,9 @@ fn soft_tissue_collisions(
                     sb,
                     va,
                     vb,
-                    pose.skin_depths,
-                    pose.radii,
+                    pose,
+                    cage,
+                    None,
                     pose.head_radius,
                     f32::INFINITY,
                     fb,
@@ -2889,8 +3038,9 @@ fn soft_tissue_collisions(
                     arm_b[1].0,
                     arm_b[0].1,
                     arm_b[1].1,
-                    pose.skin_depths,
-                    pose.radii,
+                    pose,
+                    cage,
+                    Some(Limb::Arm(side)),
                     r_upper,
                     cap_clear,
                     fb,
@@ -2908,8 +3058,9 @@ fn soft_tissue_collisions(
                     sb,
                     va,
                     vb,
-                    pose.skin_depths,
-                    pose.radii,
+                    pose,
+                    cage,
+                    Some(Limb::Arm(side)),
                     r_seg,
                     cap_clear,
                     fb,
@@ -2928,8 +3079,9 @@ fn soft_tissue_collisions(
                         mid_knuckle.0,
                         arm_b[2].1,
                         mid_knuckle.1,
-                        pose.skin_depths,
-                        pose.radii,
+                        pose,
+                        cage,
+                        Some(Limb::Arm(side)),
                         r_palm,
                         cap_clear,
                         fb,
@@ -2950,25 +3102,15 @@ fn soft_tissue_collisions(
                             m_pt.0,
                             k_pt.1,
                             m_pt.1,
-                            pose.skin_depths,
-                            pose.radii,
+                            pose,
+                            cage,
+                            None,
                             rf * 1.08,
                             cap_clear,
                             fb,
                         );
                         let p2 = capsule_contact_accel(
-                            target,
-                            p[target],
-                            du[target],
-                            m_pt.0,
-                            t_pt.0,
-                            m_pt.1,
-                            t_pt.1,
-                            pose.skin_depths,
-                            pose.radii,
-                            rf,
-                            cap_clear,
-                            fb,
+                            target, p[target], du[target], m_pt.0, t_pt.0, m_pt.1, t_pt.1, pose, cage, None, rf, cap_clear, fb,
                         );
                         let pf = if p2.length_squared() >= p1.length_squared() { p2 } else { p1 };
                         let len = pf.length();
@@ -2991,8 +3133,9 @@ fn soft_tissue_collisions(
                     arm_b[3].0,
                     arm_b[2].1,
                     arm_b[3].1,
-                    pose.skin_depths,
-                    pose.radii,
+                    pose,
+                    cage,
+                    Some(Limb::Arm(side)),
                     pose.hand_radii[side],
                     cap_clear,
                     fb,
@@ -3073,8 +3216,9 @@ fn soft_tissue_collisions(
                     sb,
                     va,
                     vb,
-                    pose.skin_depths,
-                    pose.radii,
+                    pose,
+                    cage,
+                    Some(Limb::Leg(side)),
                     r_seg,
                     f32::INFINITY,
                     Vec3::Z,
@@ -3104,8 +3248,9 @@ fn soft_tissue_collisions(
                 sb,
                 va,
                 vb,
-                pose.skin_depths,
-                pose.radii,
+                pose,
+                cage,
+                Some(Limb::Leg(side)),
                 r_seg,
                 f32::INFINITY,
                 Vec3::Z,
@@ -3132,8 +3277,9 @@ fn soft_tissue_collisions(
                 sb,
                 va,
                 vb,
-                pose.skin_depths,
-                pose.radii,
+                pose,
+                cage,
+                Some(Limb::Leg(side)),
                 r_seg,
                 f32::INFINITY,
                 Vec3::Z,
@@ -3241,8 +3387,9 @@ fn capsule_contact_accel(
     seg_b: Vec3,
     vel_a: Vec3,
     vel_b: Vec3,
-    skin_depths: [f32; 4],
-    radii: [f32; 4],
+    pose: &PoseContext,
+    cage: Option<&PosedCage>,
+    limb: Option<Limb>,
     r_seg: f32,
     cap_clear: f32,
     fallback_n: Vec3,
@@ -3257,7 +3404,17 @@ fn capsule_contact_accel(
     let closest = seg_a + ab * t;
     let diff = p_tissue - closest;
     let dist = diff.length();
-    let r_skin = directional_skin_radius(target, -diff, skin_depths, radii);
+    if dist >= cap_clear {
+        return Vec3::ZERO;
+    }
+    let r_skin = directional_skin_radius(target, -diff, pose.skin_depths, pose.radii);
+    let r_seg = if let (Some(cage), Some(limb)) = (cage, limb) {
+        let (origin, rot) = pose.bone_skel[[0, 0, 1, 2][target]];
+        cage.limb_radius(limb, pose, origin + rot * closest, rot * diff, r_seg)
+    } else {
+        r_seg
+    };
+    let r_skin = cage.map_or(r_skin, |c| c.radius(target, -diff, r_skin, pose.radii[target], r_seg));
     let r_eff = (r_skin + r_seg).min(cap_clear);
     if dist >= r_eff {
         return Vec3::ZERO;
@@ -4573,6 +4730,154 @@ mod tests {
     }
 
     #[test]
+    fn sustained_load_is_frame_rate_independent_even_through_a_reversal() {
+        let duration = 0.42;
+        let from = Vec3::NEG_X;
+        let to = Vec3::X;
+        let exact = settle_load(from, from, to, duration);
+        for frames in [2, 8, 25, 60, 144, 1000] {
+            let mut load = from;
+            let mut before = from;
+            for k in 1..=frames {
+                let after = from.lerp(to, k as f32 / frames as f32);
+                let old = load;
+                load = settle_load(load, before, after, duration / frames as f32);
+                assert!(load.is_finite() && load.x >= old.x - 1e-6 && load.x <= 1.0);
+                before = after;
+            }
+            assert!(load.distance(exact) < 1e-5, "{frames} frames {load:?} != {exact:?}");
+        }
+        let mut load = Vec3::X;
+        for _ in 0..120 {
+            load = settle_load(load, Vec3::NEG_Z, Vec3::NEG_Z, 1.0 / 60.0);
+        }
+        assert!(load.distance(Vec3::NEG_Z) < 1e-5);
+        assert_eq!(settle_load(from, from, to, 0.0), from);
+    }
+
+    #[test]
+    fn fitted_shape_has_a_fixed_rib_anchor_and_unit_relative_volume() {
+        use crate::scene::body_physics::apply_pec_poses;
+        let lib = AvatarLibrary::load();
+        let erig = EnhancedRig::new(&lib.rig).unwrap();
+        let (_, palette, pose) = default_pose(&erig, &lib.rig);
+        let params = all_params(1.5);
+        let start = Instant::now();
+        let eval = |rot: Quat, room: f32| {
+            let mut physics = EnhancedPhysics::new(start);
+            physics.update(&erig, &params, start, [(Vec3::ZERO, rot); 3], pose);
+            physics.roll_room = room;
+            assert!(physics.pec_poses(&erig, &params, 0.0).is_none());
+            assert!(physics.pec_poses(&erig, &all_params(0.0), 1.0).is_none());
+            assert!(
+                physics
+                    .pec_poses(&erig, &Params::with(true, [Some(sample_behavior(1.5)); 6]), 1.0)
+                    .is_none()
+            );
+            physics.pec_poses(&erig, &params, 1.0)
+        };
+        assert!(eval(Quat::IDENTITY, 0.0).is_none());
+        let angle = std::f32::consts::FRAC_PI_2;
+        let hanging = eval(Quat::from_rotation_y(angle), 0.0).unwrap();
+        let supported = eval(Quat::from_rotation_y(-angle), 0.0).unwrap();
+        for p in hanging {
+            assert!(p.stretch.x > 1.1 && p.stretch.y < 1.0 && p.stretch.z < 1.0);
+        }
+        for p in supported {
+            assert!(p.stretch.x < 0.9 && p.stretch.y > 1.0 && p.stretch.z > 1.0);
+        }
+        for i in -12..=12 {
+            let rot = Quat::from_rotation_y(i as f32 * angle / 6.0) * Quat::from_rotation_x(0.44);
+            let poses = eval(rot, 0.2).unwrap();
+            let world = Mat4::from_rotation_translation(rot, Vec3::new(0.04, -0.17, 0.8));
+            let mut rotated: Vec<_> = palette
+                .iter()
+                .map(|m| (world * Mat4::from_cols_array_2d(m)).to_cols_array_2d())
+                .collect();
+            let before = rotated.clone();
+            apply_pec_poses(erig.bones[0], &poses, &mut rotated);
+            for p in poses {
+                let a = Mat4::from_cols_array_2d(&before[p.joint]);
+                let b = Mat4::from_cols_array_2d(&rotated[p.joint]);
+                let pivot = a.w_axis.truncate() - rot * Vec3::X * p.depth;
+                let rel = b * a.inverse();
+                assert!((rel.determinant() - 1.0).abs() < 1e-4);
+                assert!(rel.transform_point3(pivot).distance(pivot) < 1e-5);
+                assert!(p.stretch.min_element() > 0.76 && p.stretch.max_element() < 1.25);
+            }
+            for j in 0..lib.rig.len() {
+                if j != erig.pec_l && j != erig.pec_r {
+                    assert_eq!(before[j], rotated[j]);
+                }
+            }
+        }
+        let left = eval(Quat::from_rotation_x(-angle), 1.0).unwrap();
+        let right = eval(Quat::from_rotation_x(angle), 1.0).unwrap();
+        let touching = eval(Quat::from_rotation_x(-angle), -1.0).unwrap();
+        assert!((left[1].rotation * Vec3::X).y > (touching[1].rotation * Vec3::X).y);
+        assert!(left[1].stretch.y > touching[1].stretch.y);
+        for i in 0..2 {
+            assert!((left[i].rotation * Vec3::X).y > 0.0 && (right[i].rotation * Vec3::X).y < 0.0);
+            assert!(left[i].stretch.distance(right[1 - i].stretch) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn supported_chest_spreads_and_rises_continuously_through_recline_and_roll() {
+        let lib = AvatarLibrary::load();
+        let rig = EnhancedRig::new(&lib.rig).unwrap();
+        let (_, _, pose) = default_pose(&rig, &lib.rig);
+        let params = all_params(1.5);
+        let start = Instant::now();
+        let mut physics = EnhancedPhysics::new(start);
+        physics.update(&rig, &params, start, [(Vec3::ZERO, Quat::IDENTITY); 3], pose);
+        // Sweep settled loads with the same upright spring state so the
+        // gravity response can be checked independently of animation speed.
+        let mut sample = |pitch: f32, roll: f32| {
+            let rotation = Quat::from_rotation_y(pitch.to_radians()) * Quat::from_rotation_x(roll.to_radians());
+            physics.chest_load = rotation.inverse() * Vec3::NEG_Z;
+            physics
+                .pec_poses(&rig, &params, 1.)
+                .map(|poses| poses.map(|p| (p.rotation * Vec3::X, p.stretch)))
+                .unwrap_or([(Vec3::X, Vec3::ONE); 2])
+        };
+        let standing = sample(0., 0.);
+        assert_eq!(standing, [(Vec3::X, Vec3::ONE); 2]);
+        assert_eq!(sample(-5., 0.), standing);
+        for angle in [-60., -75., -90.] {
+            let [(left, stretch), (right, _)] = sample(angle, 0.);
+            assert!(
+                left.z > 0.03 && right.z > 0.03 && left.y > 0. && right.y < 0.,
+                "{angle} {left:?} {right:?}"
+            );
+            assert!(stretch.x < 0.9 && stretch.y > stretch.z && stretch.z > 1.);
+        }
+        let [(front, length), _] = sample(90., 0.);
+        assert!(front.y < 0. && front.z < 0. && length.x > 1.12);
+        assert_eq!(sample(10., 0.), standing);
+        let [(early, _), _] = sample(30., 0.);
+        let [(mid, midway), (other, _)] = sample(45., 0.);
+        assert!(mid.y < early.y && early.y < 0. && (mid.y + other.y).abs() < 1e-5);
+        assert!((0.80..=1.01).contains(&(mid.y / front.y)) && midway.x < length.x);
+        for pitch in (-90..=90).step_by(10) {
+            let mut before = sample(pitch as f32, -180.);
+            for roll in -179..=180 {
+                let current = sample(pitch as f32, roll as f32);
+                for ((prev, old), (dir, scale)) in before.into_iter().zip(current) {
+                    assert!(
+                        dir.is_normalized() && dir.distance(prev) < 0.023,
+                        "{pitch} {roll} {prev:?} -> {dir:?}"
+                    );
+                    assert!(scale.min_element() > 0.76 && scale.max_element() < 1.25);
+                    assert!(scale.distance(old) < 0.018, "{pitch} {roll} {old:?} -> {scale:?}");
+                    assert!((scale.x * scale.y * scale.z - 1.).abs() < 1e-5);
+                }
+                before = current;
+            }
+        }
+    }
+
+    #[test]
     fn breast_points_rotate_toward_gravity_when_bent_forward_or_lying_on_side() {
         let lib = AvatarLibrary::load();
         let prig = PhysicsRig::new(&lib.shape_params, &lib.rig).expect("physics rig");
@@ -4591,7 +4896,7 @@ mod tests {
             for k in 0..180 {
                 enh.update(erig, &params, start + Duration::from_millis(k * 16), bones, pose);
             }
-            enh.pec_rotations(erig, &params, 1.0)
+            enh.pec_poses(erig, &params, 1.0).map(|pair| pair.map(|p| (p.joint, p.rotation)))
         };
 
         // 1. Standing upright at rest -> zero extra apex rotation.
@@ -4851,232 +5156,8 @@ mod tests {
 
     #[test]
     fn soft_deform_mesh_grid_stays_smooth_without_polygon_crunching() {
-        fn wgsl_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
-        fn wgsl_soft_ramp(u: f32, eps: f32) -> f32 {
-            if u <= -eps {
-                0.0
-            } else if u < eps {
-                let t = u + eps;
-                (t * t) / (4.0 * eps)
-            } else {
-                u
-            }
-        }
-        fn wgsl_soft_max(a: f32, b: f32, k: f32) -> f32 {
-            let h = (k - (a - b).abs()).max(0.0) / k;
-            a.max(b) + h * h * k * 0.25
-        }
-        fn wgsl_soft_rim(s: f32) -> f32 {
-            if s <= 0.0 || s >= 4.0 {
-                0.0
-            } else {
-                s * s * (2.0 * (1.0 - s)).exp() * (1.0 - wgsl_smoothstep(2.6, 4.0, s))
-            }
-        }
-        fn wgsl_soft_dome(q: f32, inv_r: f32) -> f32 {
-            if inv_r <= 0.0 || q >= 1.0 {
-                0.0
-            } else {
-                1.0 - wgsl_smoothstep(0.15, 1.0, q)
-            }
-        }
         fn eval_wgsl_soft_offset(pal: &[[[f32; 4]; 4]], p_skel: Vec3) -> Vec3 {
-            let idx = crate::scene::anim::AVATAR_SOFT_DEFORM;
-            let m0 = pal[idx];
-            if m0[3][3] != aurora_render::AVATAR_SOFT_MARK {
-                return Vec3::ZERO;
-            }
-            let m1 = pal[idx + 1];
-            let m2 = pal[idx + 2];
-            let v3 = |r: [f32; 4]| Vec3::new(r[0], r[1], r[2]);
-
-            let w0 = wgsl_soft_dome((p_skel - v3(m0[0])).length() * m0[0][3], m0[0][3]);
-            let w1 = wgsl_soft_dome((p_skel - v3(m0[1])).length() * m0[1][3], m0[1][3]);
-            let w2 = wgsl_soft_dome((p_skel - v3(m0[2])).length() * m0[2][3], m0[2][3]);
-            let w3 = wgsl_soft_dome((p_skel - v3(m0[3])).length() * m1[3][0], m1[3][0]);
-
-            let g_chest = wgsl_smoothstep(m2[0][3], m2[0][3] + 0.080, (p_skel - v3(m1[0])).dot(v3(m2[0])));
-            let g_torso = wgsl_smoothstep(m2[1][3], m2[1][3] + 0.080, (p_skel - v3(m1[1])).dot(v3(m2[1])));
-            let g_butt = wgsl_smoothstep(m2[2][3], m2[2][3] + 0.090, (p_skel - v3(m1[2])).dot(v3(m2[2])));
-
-            let comp = [
-                w0 * g_chest * m1[3][2],
-                w1 * g_chest * m1[3][2],
-                w2 * g_torso * m1[3][2],
-                w3 * g_butt * m1[3][2],
-            ];
-            let c_peak = comp[0].max(comp[1]).max(comp[2]).max(comp[3]);
-            if c_peak <= 1e-4 {
-                return Vec3::ZERO;
-            }
-            let max_d_region = (comp[0] * m1[0][3])
-                .max(comp[1] * m1[0][3])
-                .max(comp[2] * m1[1][3])
-                .max(comp[3] * m1[2][3]);
-            let count = (m1[3][1] as usize).min(6);
-            let mut total = Vec3::ZERO;
-            let mut support = 0.0f32;
-            let mut firm_room = 0.0f32;
-            for k in 0..count {
-                let mc = pal[idx + 4 + k];
-                let masked = [
-                    (comp[0] * mc[2][0]).clamp(0.0, 1.0),
-                    (comp[1] * mc[2][1]).clamp(0.0, 1.0),
-                    (comp[2] * mc[2][2]).clamp(0.0, 1.0),
-                    (comp[3] * mc[2][3]).clamp(0.0, 1.0),
-                ];
-                let c = 1.0 - (1.0 - masked[0]) * (1.0 - masked[1]) * (1.0 - masked[2]) * (1.0 - masked[3]);
-                if c <= 1e-4 {
-                    continue;
-                }
-                let bulge_amp = mc[3][0];
-                let inv_rim = mc[3][1].min(24.0);
-                let eps = 0.018_f32;
-                let mass = (masked[0] + masked[1] + masked[2] + masked[3]).max(1e-6);
-                let slider = (masked[0] * m2[3][0] + masked[1] * m2[3][1] + masked[2] * m2[3][2] + masked[3] * m2[3][3]) / mass;
-                let surface_gain = 0.42 * slider / (0.65 + 0.45 * slider);
-                let load = mc[3][3] * slider;
-                let limit = (masked[0] * m1[0][3] + masked[1] * m1[0][3] + masked[2] * m1[1][3] + masked[3] * m1[2][3]) / mass;
-                let body_out = ((v3(m2[0]) * (masked[0] + masked[1]) + v3(m2[1]) * masked[2] + v3(m2[2]) * masked[3]) / mass
-                    + Vec3::new(1e-6, 0.0, 0.0))
-                .normalize();
-                let mut firm = mc[3][2] * slider.min(1.0);
-                let (mut raw_offset, w_k, normal, gap) = if mc[1][3] < 1.5 {
-                    let p0 = v3(mc[0]);
-                    let patch_r = mc[0][3];
-                    let n_c = v3(mc[1]);
-                    let rel = p_skel - p0;
-                    let z_n = rel.dot(n_c);
-                    let depth_w = wgsl_smoothstep(-0.26, -0.13, z_n);
-                    let tan_v = rel - n_c * z_n;
-                    let r_tan2 = tan_v.length_squared();
-                    let r_over = (r_tan2.sqrt() - patch_r).max(0.0);
-                    let patch_w = (-(r_over * r_over) / (0.068 * 0.068)).exp();
-                    if patch_w <= 1e-3 {
-                        continue;
-                    }
-                    let gap = z_n.max(0.0) / 0.072;
-                    let carried = load * (-gap * gap).exp();
-                    let direct = surface_gain * wgsl_soft_ramp(-z_n, eps.max(0.032)).min(0.055);
-                    let pressure = wgsl_soft_max(carried, direct, 0.010) * depth_w * patch_w;
-                    let pen = limit * (pressure / limit.max(1e-5)).tanh();
-                    let t_smooth = tan_v / (r_tan2 + 0.038 * 0.038).sqrt();
-                    let push_p = (n_c * 0.78 - body_out * 0.28).normalize();
-                    let spread = 0.09 * pen;
-                    let rim = if z_n > 0.0 && bulge_amp > 0.0 {
-                        let env = wgsl_soft_rim(z_n * inv_rim) * patch_w;
-                        (t_smooth * 0.55 + body_out * 0.25) * (bulge_amp * env)
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let cov = c * patch_w * wgsl_smoothstep(-0.28, -0.15, z_n) * (1.0 - wgsl_smoothstep(0.030, 0.18, z_n));
-                    let mut offset = push_p * pen + t_smooth * spread + rim;
-                    if masked[0] + masked[1] > 0.0 {
-                        offset -= n_c * offset.dot(n_c).min(0.0);
-                    }
-                    (offset, cov, n_c, z_n)
-                } else {
-                    let seg_a = v3(mc[0]);
-                    let r_col = mc[0][3];
-                    let breast_sphere = mc[1][3] == 3.0;
-                    let seg_b = if breast_sphere { seg_a } else { v3(mc[1]) };
-                    let ab = seg_b - seg_a;
-                    let ab_len2 = ab.length_squared();
-                    let t_seg = if ab_len2 > 1e-8 {
-                        ((p_skel - seg_a).dot(ab) / ab_len2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let c_pt = seg_a + ab * t_seg;
-                    let diff = p_skel - c_pt;
-                    let signed_d = diff.length() - r_col;
-                    let out_axis = if breast_sphere {
-                        let surface_out = -v3(mc[1]);
-                        surface_out
-                            .lerp(body_out, wgsl_smoothstep(0.10, 0.85, surface_out.dot(body_out)))
-                            .normalize()
-                    } else {
-                        body_out
-                    };
-                    let z_b = diff.dot(out_axis);
-                    let tan_v = diff - out_axis * z_b;
-                    let r_tan2 = tan_v.length_squared();
-
-                    let fine = 1.0 - wgsl_smoothstep(0.010, 0.032, r_col);
-                    let core_r = (0.45 * r_col + 0.024).clamp(0.026, 0.055);
-                    let t_smooth = tan_v / (r_tan2 + core_r * core_r).sqrt();
-                    let broad_dir = (-out_axis * 0.82 + t_smooth * 0.42).normalize();
-                    let fine_dir = (-out_axis + t_smooth * 0.15).normalize();
-                    let push_dir = broad_dir.lerp(fine_dir, fine).normalize();
-
-                    let broad_eps = eps.max(0.032);
-                    let depth_w_broad = wgsl_smoothstep(-0.28, -0.16, signed_d);
-                    let gap_broad = signed_d.max(0.0) / 0.072;
-                    let carried_broad = load * (-gap_broad * gap_broad).exp();
-                    let direct_broad = surface_gain * wgsl_soft_ramp(-signed_d, broad_eps).min(0.055);
-                    let press_broad = wgsl_soft_max(carried_broad, direct_broad, 0.010) * depth_w_broad;
-
-                    let dimple_sigma = (1.80 * r_col + 0.016).clamp(0.028, 0.050);
-                    let bell_r = (-r_tan2 / (dimple_sigma * dimple_sigma)).exp();
-                    let z_pen = wgsl_soft_ramp(z_b + r_col, 0.028);
-                    let z_gate_fine = wgsl_smoothstep(-r_col - 0.065, -r_col - 0.005, z_b) * (1.0 - wgsl_smoothstep(0.028, 0.095, z_b));
-                    let fine_gain = 0.36 * slider / (0.65 + 0.45 * slider);
-                    let press_fine = wgsl_soft_max(load * 0.92, fine_gain * z_pen, 0.008).min(0.022) * bell_r * z_gate_fine;
-
-                    let pressure = press_broad + (press_fine - press_broad) * fine;
-                    let fine_cap = (0.80 * r_col + 0.008).clamp(0.014, 0.035);
-                    let local_limit = limit + (limit.min(fine_cap) - limit) * fine;
-                    let pen = local_limit * (pressure / local_limit.max(1e-5)).tanh();
-
-                    let r_over_col = (r_tan2.sqrt() - r_col).max(0.0);
-                    let rim_dist = signed_d + (r_over_col - signed_d) * fine;
-                    let rim = if rim_dist > 0.0 && bulge_amp > 0.0 {
-                        let z_rim_gate = 1.0 + ((1.0 - wgsl_smoothstep(0.028, 0.085, z_b.abs())) - 1.0) * fine;
-                        let env = wgsl_soft_rim(rim_dist * inv_rim.min(18.0)) * z_rim_gate;
-                        let rim_dir = (out_axis * 0.70 + t_smooth * 0.45).normalize();
-                        rim_dir * (bulge_amp * env)
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let cov_hi = (3.2 * r_col + 0.065).clamp(0.085, 0.18);
-                    let cov_lo = 0.20 * cov_hi;
-                    let cov_d = signed_d + (r_over_col - signed_d) * fine;
-                    let cov = c * wgsl_smoothstep(-0.28, -0.16, signed_d) * (1.0 - wgsl_smoothstep(cov_lo, cov_hi, cov_d));
-                    firm *= wgsl_smoothstep(0.25 * r_col, 0.75 * r_col, diff.length());
-                    let normal = diff.normalize_or_zero();
-                    let mut offset = push_dir * pen + rim;
-                    if breast_sphere {
-                        offset -= normal * offset.dot(normal).min(0.0) * wgsl_smoothstep(0.30 * r_col, 0.75 * r_col, diff.length());
-                    }
-                    (offset, cov, normal, signed_d)
-                };
-                if firm > 0.0 {
-                    let breast = m0[usize::from(mc[2][0] <= mc[2][1])];
-                    let width = (0.42 / breast[3].max(1e-4)).clamp(0.055, 0.10);
-                    let delta = p_skel - v3(breast);
-                    let tangent = (delta - normal * delta.dot(normal)) / width;
-                    let edge = tangent * (0.5 * (1.0 - tangent.length_squared())).exp();
-                    let band = (-(gap.max(0.0) / 0.065).powi(2)).exp();
-                    let flatten = 0.70 * wgsl_soft_ramp(-gap, 0.016) + (0.34 * load).min(0.54 * limit) * band;
-                    let knee = 0.36 * limit;
-                    let lift = flatten.min(limit) + knee * ((flatten - limit).max(0.0) / knee.max(1e-5)).tanh();
-                    let spread = (0.60 * limit).min(0.18 * load + 1.15 * bulge_amp) * band;
-                    raw_offset = raw_offset.lerp(normal * lift + edge * spread, firm);
-                    firm_room = firm_room.max(0.36 * limit * firm * w_k);
-                }
-                total += raw_offset * w_k;
-                support += w_k;
-            }
-            total /= wgsl_soft_max(support, 1.0, 0.25);
-            let len = total.length();
-            if len <= 1e-6 || max_d_region <= 1e-6 {
-                Vec3::ZERO
-            } else {
-                total * ((max_d_region + firm_room) / len).min(1.0)
-            }
+            crate::scene::soft_surface::SoftSurface::read(pal).map_or(Vec3::ZERO, |s| s.offset(p_skel, glam::Vec2::ONE))
         }
 
         let lib = AvatarLibrary::load();

@@ -1,12 +1,11 @@
-//! Local wearer's hair contact. The static fit handles sides, holes, streaming
-//! and all remote avatars. Only the wearer skins a bounded triangle list and
-//! projects its front/back depths into the current chest frame each pose.
-use super::anim::Rig;
+//! Hair queries on the local wearer's collision cage. The light static
+//! fit covers remote avatars and any unavailable areas of the mesh.
 use super::appendage_physics::smoothstep;
-use super::hair_chest::{ChestSurface, SampledChestMesh, face_shown, is_body_map_trunk_joint};
-use aurora_assets::SkinInfo;
+use super::body_proxy::PosedCage;
+use super::hair_chest::ChestSurface;
+use super::hair_collar;
 use aurora_render::SkinBind;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 use std::sync::Arc;
 
 // 1 cm between rays. Each value is two 12-bit depths in an exact f32
@@ -15,122 +14,20 @@ const WIDTH: usize = 48;
 const HEIGHT: usize = 64;
 const ORIGIN: Vec2 = Vec2::new(23.5, 37.0);
 const STEP: f32 = 0.00015;
-pub(super) const BLOCKS: usize = WIDTH * HEIGHT / 16;
-const MAX_TRIANGLES: usize = 24_576;
-const MAX_VERTICES: usize = 16_384;
+const DEPTH_BLOCKS: usize = WIDTH * HEIGHT / 16;
+pub(super) const BLOCKS: usize = DEPTH_BLOCKS + hair_collar::BLOCKS;
 const MAX_RAY_TESTS: usize = 196_608;
 
-#[derive(Debug)]
-struct Vertex {
-    pos: Vec3,
-    joints: [usize; 4],
-    weights: [f32; 4],
-}
-
-#[derive(Default, Debug)]
-pub(super) struct LiveMesh {
-    binds: Vec<(usize, Mat4)>,
-    vertices: Vec<Vertex>,
-    triangles: Vec<[usize; 3]>,
-}
-
-impl LiveMesh {
-    // Resolve attachment joint aliases and the bind shape once. Meshes are
-    // immutable until the hair/outfit signature changes.
-    pub(super) fn collect<'a>(rig: &Rig, meshes: impl Iterator<Item = (&'a SkinInfo, &'a SampledChestMesh, u64)>) -> Option<Arc<Self>> {
-        let mut mesh = Self::default();
-        for (skin, sampled, hidden) in meshes {
-            let base = mesh.binds.len();
-            let mut torso = Vec::new();
-            for (name, &inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
-                let (j, bind) = rig.skin_bind(name, inverse);
-                mesh.binds.push((j, bind * skin.bind_shape));
-                torso.push(is_body_map_trunk_joint(name) || matches!(name.as_str(), "LEFT_PEC" | "RIGHT_PEC"));
-            }
-            if !torso.contains(&true) {
-                continue;
-            }
-            for (fi, face) in sampled.faces.iter().enumerate() {
-                if !face_shown(hidden, fi) {
-                    continue;
-                }
-                let face = sampled.detail.get(fi).filter(|f| !f.triangles.is_empty()).unwrap_or(face);
-                if face.triangles.is_empty() {
-                    continue;
-                }
-                let start = mesh.vertices.len();
-                let mut ids = vec![None; face.verts.len()];
-                for (id, v) in ids.iter_mut().zip(&face.verts) {
-                    let mut sum = 0.0;
-                    let mut body = 0.0;
-                    let mut joints = [base; 4];
-                    for (k, &w) in v.weights.iter().enumerate() {
-                        if w > 0.0 {
-                            let j = v.joints[k] as usize;
-                            if j >= torso.len() {
-                                sum = f32::NAN;
-                                break;
-                            }
-                            sum += w;
-                            if torso[j] {
-                                body += w;
-                            }
-                            joints[k] = base + j;
-                        }
-                    }
-                    if !sum.is_finite() || sum < 1e-5 || body < 0.60 * sum {
-                        continue;
-                    }
-                    *id = Some(mesh.vertices.len());
-                    mesh.vertices.push(Vertex {
-                        pos: Vec3::from_array(v.pos),
-                        joints,
-                        weights: v.weights.map(|w| w.max(0.0) / sum),
-                    });
-                }
-                let tri_start = mesh.triangles.len();
-                for &tri in &face.triangles {
-                    if let [Some(a), Some(b), Some(c)] = tri.map(|i| ids[i as usize]) {
-                        mesh.triangles.push([a, b, c]);
-                    }
-                }
-                // Keep or reject a complete face. A truncated strip would
-                // leave a visible moving edge through the middle of a body.
-                if mesh.triangles.len() == tri_start || mesh.triangles.len() > MAX_TRIANGLES || mesh.vertices.len() > MAX_VERTICES {
-                    mesh.vertices.truncate(start);
-                    mesh.triangles.truncate(tri_start);
-                }
-            }
-        }
-        (!mesh.triangles.is_empty()).then(|| Arc::new(mesh))
-    }
-
-    pub(super) fn pose(&self, palette: &[[[f32; 4]; 4]], chest: ChestSurface) -> Option<Arc<Surface>> {
-        let to_chest = Mat4::from_rotation_translation(chest.rotation, chest.origin).inverse();
-        if !to_chest.is_finite() {
-            return None;
-        }
-        let mut poses = Vec::with_capacity(self.binds.len());
-        for &(j, bind) in &self.binds {
-            poses.push(to_chest * Mat4::from_cols_array_2d(palette.get(j)?) * bind);
-        }
-        let points: Vec<_> = self
-            .vertices
-            .iter()
-            .map(|v| {
-                let mut point = Vec3::ZERO;
-                for (&j, &w) in v.joints.iter().zip(&v.weights) {
-                    if w > 0.0 {
-                        point += poses[j].transform_point3(v.pos) * w;
-                    }
-                }
-                (Vec2::new(point.y, point.z) * 100.0 + ORIGIN).extend(point.x)
-            })
-            .collect();
+impl PosedCage {
+    pub(super) fn hair_surface(&self, palette: &[[[f32; 4]; 4]], cached_collar: &[SkinBind]) -> Option<Arc<Surface>> {
+        let points = self.visible_points(palette);
         let mut depths = vec![[0.0f32; 2]; WIDTH * HEIGHT];
         let mut remaining = MAX_RAY_TESTS;
-        for &indices in &self.triangles {
-            let [a, b, c] = indices.map(|i| points[i]);
+        for &indices in self.source.trunk() {
+            let [a, b, c] = indices.map(|i| {
+                let p = points[i];
+                (Vec2::new(p.y, p.z) * 100.0 + ORIGIN).extend(p.x)
+            });
             if !(a.is_finite() && b.is_finite() && c.is_finite()) {
                 continue;
             }
@@ -170,7 +67,24 @@ impl LiveMesh {
                 }
             }
         }
-        Surface::from_depths(&depths).map(Arc::new)
+        // In an arched pose a ray in the chest frame can hit the hips behind
+        // the waist. The outermost hit then carries up the back during smoothing.
+        // Measure this fold relative to the chest, independent of world height.
+        let pelvis = self.pelvis;
+        let fold = smoothstep(0.14, 0.46, -pelvis.x / pelvis.length().max(0.10));
+        let mut surface = Surface::from_depths(&depths, fold)?;
+        let collar = &mut surface.packed[DEPTH_BLOCKS..];
+        let covered = self.neck.is_some_and(|neck| {
+            let scale = (neck.length() / 0.251).clamp(0.65, 1.65);
+            hair_collar::write(points.iter().copied(), self.source.trunk(), neck, scale, collar)
+        });
+        // The chest and collar can reach their individual budgets on
+        // different frames. Keep the neutral neck from this very fit if
+        // the whole section is missing. Never fill cuts in a live section.
+        if !covered && cached_collar.len() == collar.len() {
+            collar.copy_from_slice(cached_collar);
+        }
+        Some(Arc::new(surface))
     }
 }
 
@@ -244,11 +158,27 @@ impl Surface {
         (surface, fade)
     }
 
-    fn from_depths(depths: &[[f32; 2]]) -> Option<Self> {
+    fn from_depths(depths: &[[f32; 2]], fold: f32) -> Option<Self> {
         if depths.len() != WIDTH * HEIGHT || depths.iter().filter(|p| p[0] > 0.0 || p[1] > 0.0).take(48).count() < 48 {
             return None;
         }
-        let (depths, fade) = Self::support(depths);
+        let (surface, mut fade) = Self::support(depths);
+        // Fade only the unreliable rear projection into the articulated fit.
+        // Keep the nape and the entire front on their original live contacts.
+        if fold > 0.0 {
+            for (row, line) in fade.as_chunks_mut::<WIDTH>().0.iter_mut().enumerate() {
+                let height = (row as f32 - ORIGIN.y) * 0.01;
+                let lower = 1.0 - smoothstep(0.0, 0.14, height);
+                for (col, pixel) in line.iter_mut().enumerate() {
+                    let i = row * WIDTH + col;
+                    // Also reject a slope propagated far above the measured skin.
+                    // Ordinary seams and the first centimetre of support stay intact.
+                    let spill = smoothstep(0.010, 0.035, surface[i][0] - depths[i][0]);
+                    let mask = (fold * lower.max(spill) * 15.0).round() as u8;
+                    pixel[0] = pixel[0].max(mask);
+                }
+            }
+        }
         let mut packed = vec![
             SkinBind {
                 inverse_bind: [[0.0; 4]; 4],
@@ -256,7 +186,7 @@ impl Surface {
             };
             BLOCKS
         ];
-        for (i, depths) in depths.iter().enumerate() {
+        for (i, depths) in surface.iter().enumerate() {
             let [back, front] = depths.map(|d| (d / STEP).round() as u32);
             let block = &mut packed[i / 16];
             block.inverse_bind[(i / 4) % 4][i % 4] = (back | (front << 12)) as f32;
@@ -313,6 +243,10 @@ impl Surface {
         (depth, weight)
     }
 
+    pub(super) fn collar(&self) -> &[SkinBind] {
+        &self.packed[DEPTH_BLOCKS..]
+    }
+
     // Leave covered front contacts to the live front pass. At the sides,
     // holes and cut edges keep the missing portion of the cached contact.
     pub(super) fn front_coverage(&self, frame: ChestSurface, point: Vec3, lock: f32) -> f32 {
@@ -339,7 +273,16 @@ impl Surface {
 mod tests {
     use super::*;
     use crate::scene::avatar::AvatarLibrary;
-    use aurora_assets::MeshFace;
+    use crate::scene::body_proxy::BodyCage;
+    use crate::scene::hair_chest::SampledChestMesh;
+    use aurora_assets::{MeshFace, SkinInfo};
+    use glam::Mat4;
+
+    impl BodyCage {
+        fn pose(self: &Arc<Self>, palette: &[[[f32; 4]; 4]], chest: ChestSurface) -> Option<Arc<Surface>> {
+            self.skin(palette, chest.origin, chest.rotation)?.hair_surface(palette, &[])
+        }
+    }
 
     #[test]
     fn live_hair_bridges_steps_in_both_directions_without_shaving_off_the_surface() {
@@ -350,7 +293,7 @@ mod tests {
         for y in 0..HEIGHT {
             grid[y * WIDTH + 6][1] = 0.0;
         }
-        let surface = Surface::from_depths(&grid).unwrap();
+        let surface = Surface::from_depths(&grid, 0.0).unwrap();
         for side in [false, true] {
             let sample = |i: usize| {
                 let uv = (Vec2::new((i % WIDTH) as f32, (i / WIDTH) as f32) - ORIGIN) * 0.01;
@@ -379,7 +322,7 @@ mod tests {
         for row in grid.as_chunks_mut::<WIDTH>().0 {
             row[12][1] = 0.0;
         }
-        let surface = Surface::from_depths(&grid).unwrap();
+        let surface = Surface::from_depths(&grid, 0.0).unwrap();
         let frame = ChestSurface {
             origin: Vec3::new(0.02, 0.01, 1.3),
             rotation: glam::Quat::from_rotation_y(0.42),
@@ -470,7 +413,7 @@ mod tests {
         let mut palette = vec![Mat4::IDENTITY.to_cols_array_2d(); rig.len()];
         palette[rig.names["LEFT_PEC"]] = Mat4::from_translation(Vec3::X * 0.04).to_cols_array_2d();
         let pose = |mesh: &SampledChestMesh, hidden| {
-            LiveMesh::collect(rig, [(&skin, mesh, hidden)].into_iter())
+            BodyCage::collect(rig, [(&skin, mesh, hidden)].into_iter())
                 .unwrap()
                 .pose(&palette, frame)
                 .unwrap()
@@ -488,6 +431,55 @@ mod tests {
     }
 
     #[test]
+    fn hair_live_folded_hips_do_not_lift_the_upper_back() {
+        let library = AvatarLibrary::load();
+        let rig = &library.rig;
+        let skin = SkinInfo {
+            joint_names: vec!["mChest".into(), "LEFT_PEC".into()],
+            inverse_bind: vec![Mat4::IDENTITY; 2],
+            bind_shape: Mat4::IDENTITY,
+            ..Default::default()
+        };
+        // The chest and raised hip both cover the lower rays. The highest hit
+        // used to spread 14 cm of extra clearance into the middle of the back.
+        let mut hip = wall(-0.30);
+        for p in &mut hip.positions {
+            p[2] = p[2].min(-0.16);
+        }
+        let mesh = SampledChestMesh::decoded(&[wall(-0.050), wall(0.115), hip], true);
+        let body = BodyCage::collect(rig, [(&skin, &mesh, 0)].into_iter()).unwrap();
+        let chest = ChestSurface {
+            origin: Vec3::new(0.2, -0.3, 1.25),
+            rotation: glam::Quat::from_rotation_y(0.89),
+            radii: [Vec3::ONE; 3],
+            center: [Vec3::ZERO; 3],
+        };
+        let root = Mat4::from_rotation_translation(chest.rotation, chest.origin);
+        let sample = |rear: f32| {
+            let mut pal = vec![root.to_cols_array_2d(); rig.len()];
+            pal[rig.pelvis] = (root * Mat4::from_translation(Vec3::new(-rear, 0.0, -0.19))).to_cols_array_2d();
+            body.pose(&pal, chest).unwrap()
+        };
+        let straight = sample(0.0);
+        let bent = sample(0.12);
+        let p = Vec3::new(-0.052, 0.0, 0.0);
+        let contact = |surface: &Surface| surface.refine(chest, root.transform_point3(p), false, 1.0, 0.002, Vec3::ZERO);
+        assert!(contact(&straight).length() > 0.10);
+        assert!(contact(&bent).length() < 0.001);
+        assert_eq!(bent.sample(p, true), straight.sample(p, true));
+        let nape = Vec3::Z * 0.16;
+        assert!(bent.sample(nape, false).1 > 0.95);
+        assert_eq!(bent.sample(nape, false), straight.sample(nape, false));
+        let mut last = 1.0;
+        for mm in 0..=120 {
+            let confidence = sample(mm as f32 * 0.001).sample(p, false).1;
+            assert!(confidence <= last && last - confidence < 0.105);
+            last = confidence;
+        }
+        assert_eq!(last, 0.0);
+    }
+
+    #[test]
     fn hair_live_pose_tracks_blended_triangles_skips_hidden_faces_and_preserves_history() {
         let library = AvatarLibrary::load();
         let rig = &library.rig;
@@ -501,8 +493,8 @@ mod tests {
         let cached = SampledChestMesh::decoded(&faces, false);
         assert!(cached.detail.is_empty());
         let mesh = SampledChestMesh::decoded(&faces, true);
-        assert!(LiveMesh::collect(rig, [(&skin, &mesh, 7)].into_iter()).is_none());
-        let body = LiveMesh::collect(rig, [(&skin, &mesh, 4)].into_iter()).unwrap();
+        assert!(BodyCage::collect(rig, [(&skin, &mesh, 7)].into_iter()).is_none());
+        let body = BodyCage::collect(rig, [(&skin, &mesh, 4)].into_iter()).unwrap();
         let chest = ChestSurface {
             origin: Vec3::new(0.2, -0.3, 1.25),
             rotation: glam::Quat::from_rotation_z(0.8),
@@ -512,6 +504,17 @@ mod tests {
         let root = Mat4::from_rotation_translation(chest.rotation, chest.origin);
         let mut palette = vec![root.to_cols_array_2d(); rig.len()];
         let rest = body.pose(&palette, chest).unwrap();
+
+        // A trunk without a usable live neck keeps the collar supplied
+        // by the current fit. Dropping that fit removes it immediately.
+        let mut cached = vec![hair_collar::EMPTY; hair_collar::BLOCKS];
+        cached[7].inverse_bind[0][0] = 54321.0;
+        let pose = body.skin(&palette, chest.origin, chest.rotation).unwrap();
+        assert!(pose.neck.is_none());
+        let fitted = pose.hair_surface(&palette, &cached).unwrap();
+        assert_eq!(fitted.collar()[7].inverse_bind[0][0], 54321.0);
+        assert_eq!(pose.hair_surface(&palette, &[]).unwrap().collar()[7].inverse_bind[0][0], 0.0);
+        assert_eq!(fitted.packed[0].inverse_bind, rest.packed[0].inverse_bind);
         palette[rig.names["LEFT_PEC"]] = (root * Mat4::from_translation(Vec3::X * 0.04)).to_cols_array_2d();
         let moved = body.pose(&palette, chest).unwrap();
         let p = Vec3::new(0.09, 0.027, -0.043);
@@ -555,7 +558,7 @@ mod tests {
         let mut face = wall(0.10);
         face.indices = face.indices.repeat(128);
         let mesh = SampledChestMesh::decoded(&[face], true);
-        let body = LiveMesh::collect(rig, [(&skin, &mesh, 0)].into_iter()).unwrap();
+        let body = BodyCage::collect(rig, [(&skin, &mesh, 0)].into_iter()).unwrap();
         let chest = ChestSurface {
             origin: Vec3::ZERO,
             rotation: glam::Quat::IDENTITY,

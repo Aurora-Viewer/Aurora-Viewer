@@ -518,7 +518,7 @@ impl WebView {
                 (Err(e), _) => Some(Err(std::io::Error::new(e.kind(), e.to_string()))),
                 (Ok(settings), Some(paths)) => Some(MediaPlugin::launch(
                     paths,
-                    aurora_media::MediaHost::BROWSER,
+                    aurora_media::MediaHost::Browser,
                     px.0,
                     px.1,
                     settings.as_ref().unwrap_or(browser),
@@ -1821,7 +1821,7 @@ mod tests {
         // the smallest page of the windows, and a large one
         for size in [Vec2::new(260.0, 200.0), Vec2::new(900.0, 700.0)] {
             let refused = Failure {
-                why: aurora_i18n::tr!("media-page-no-protection").to_string(),
+                why: aurora_i18n::tr!("media-video-no-protection").to_string(),
                 guide: Some(crate::links::LINUX_WEB_PAGES),
             };
             assert_eq!(

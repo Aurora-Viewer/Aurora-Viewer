@@ -290,6 +290,15 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// The wet memory alone, for the culling (gpu_cull.rs).
+    pub(crate) fn wet_binding(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.buffer,
+            offset: 0,
+            size: wgpu::BufferSize::new(WET_BYTES),
+        })
+    }
+
     pub(crate) fn vertex_binding(&self) -> wgpu::BindingResource<'_> {
         // The shader needs the wet memory and one element of the runtime
         // array. One matrix yields zero joints, forcing product_start to

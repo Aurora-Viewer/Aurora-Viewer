@@ -8,6 +8,7 @@ use super::animesh::JointBounds;
 use super::appendage_physics::smoothstep;
 use super::avatar::AvatarLibrary;
 use super::hair_physics::HairRig;
+use super::{hair_collar, hair_live};
 use aurora_assets::{MeshFace, SkinInfo};
 use aurora_render::SkinBind;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 /// Height slices along the spine polyline (`pelvis_bot -> torso -> chest -> neck -> head`).
 pub(super) const BODY_MAP_SLICES: usize = 32;
+pub(super) const BODY_MAP_BLOCKS: usize = BODY_MAP_SLICES + hair_collar::BLOCKS;
 /// Angular bins around each slice (`theta in [-PI, PI)`, 11.25° spacing).
 pub(super) const BODY_MAP_ANGLES: usize = 32;
 /// Quantization step (m) for 12-bit packed polar radii (`0..=4095` -> `0..0.614 m`, 0.15 mm step).
@@ -269,10 +271,11 @@ impl LiveSpine {
 
 /// Compact 32x32 spine-aligned cylindrical surface map of the worn body mesh
 /// (pelvis/butt -> waist/lower back -> ribcage/upper back -> collarbones/shoulders -> neck).
-/// Packs into 32 `SkinBind` entries (2.5 KB) uploaded once per outfit change and evaluated
+/// A radial map plus the diagonal collar (10 KiB) uploaded once per outfit change and evaluated
 /// identically on GPU (`object.wgsl` + `rt_common.wgsl`) and CPU (`hair_physics.rs`).
 #[derive(Clone, Debug)]
 pub(super) struct BodySurfaceMap {
+    pub collar: Box<[SkinBind]>,
     pub radii: [[f32; BODY_MAP_ANGLES]; BODY_MAP_SLICES],
     pub centers: [[f32; 2]; BODY_MAP_SLICES],
     pub slice_max_r: [f32; BODY_MAP_SLICES],
@@ -364,8 +367,13 @@ impl BodySurfaceMap {
     /// Pack all 32 height slices into 32 `SkinBind` entries (1 entry per height slice):
     /// - `inverse_bind`: 16 exact 24-bit integer floats packing 32 x 12-bit radii (`0.15 mm` step).
     /// - `joint`: `[cx.to_bits(), cy.to_bits(), slice_max_r.to_bits(), packed axial radii]`.
-    pub(super) fn pack_skin_binds(&self) -> [SkinBind; BODY_MAP_SLICES] {
+    ///
+    /// The diagonal neck/shoulder data follows the last radial slice.
+    pub(super) fn pack_skin_binds(&self) -> [SkinBind; BODY_MAP_BLOCKS] {
         std::array::from_fn(|iz| {
+            if iz >= BODY_MAP_SLICES {
+                return self.collar.get(iz - BODY_MAP_SLICES).copied().unwrap_or(hair_collar::EMPTY);
+            }
             let mut mat = [[0.0f32; 4]; 4];
             for w in 0..16usize {
                 let q0 = (self.radii[iz][2 * w] / BODY_MAP_R_STEP)
@@ -392,6 +400,22 @@ impl BodySurfaceMap {
                 ],
             }
         })
+    }
+
+    /// A local posed patch or a neutral patch carried by the same joints
+    /// for remote wearers. The diagonal lookup is identical on both paths.
+    pub(super) fn collar_contact(&self, spine: &LiveSpine, live: Option<&hair_live::Surface>, point: Vec3, margin: f32) -> (Vec3, f32) {
+        let data = live.map_or(&*self.collar, hair_live::Surface::collar);
+        if data.is_empty() {
+            return (Vec3::ZERO, 0.0);
+        }
+        let (x, y) = (spine.fwd[2], spine.left[2]);
+        let z = x.cross(y);
+        let p = point - spine.pts[3];
+        let local = Vec3::new(x.dot(p), y.dot(p), z.dot(p));
+        let scale = (spine.pts[2].distance(spine.pts[3]) / 0.251).clamp(0.65, 1.65);
+        let (v, w) = hair_collar::contact(data, local, scale, margin);
+        (x * v.x + y * v.y + z * v.z, w)
     }
 
     fn sample_profile(&self, slices: [usize; 4], height_w: Vec4, height_slope: Vec4, theta: f32) -> (f32, f32, f32) {
@@ -644,65 +668,111 @@ impl SampledChestMesh {
         Self { faces, detail: vec![] }
     }
 
-    // Only the wearer retains extra connectivity for dense faces. The
-    // ordinary fit (including its sampling distribution) stays unchanged.
+    // The local cage keeps original joint influences and connectivity.
+    // Its reduction runs once on the decode worker. Keep the lightweight
+    // remote sampling distribution and static body fit independent.
     pub(super) fn decoded(faces: &[MeshFace], local: bool) -> Self {
-        // Only the first 64 face slots can be identified as skin. Any
-        // additional layer must stay out of both cached and live contacts.
         let faces = &faces[..faces.len().min(u64::BITS as usize)];
         let mut mesh = Self::from_faces(faces);
         if local {
             let mut budget = 16_384usize;
             mesh.detail = faces
                 .iter()
-                .zip(&mesh.faces)
-                .map(|(face, coarse)| {
-                    let n = face.positions.len();
-                    let count = face.indices.len() / 3;
-                    if n == 0
-                        || n > 65536
-                        || budget == 0
-                        || count <= coarse.triangles.len()
-                        || !face.indices.len().is_multiple_of(3)
-                        || face.joints.len() != n
-                        || face.weights.len() != n
-                        || face.indices.iter().any(|&v| v as usize >= n)
-                        || face.positions.iter().any(|&p| !Vec3::from_array(p).is_finite())
-                    {
-                        return SampledChestFace::default();
-                    }
-                    let limit = budget.min(10_240);
-                    let indices: Vec<u32> = face.indices.iter().map(|&v| u32::from(v)).collect();
-                    let indices = if count > limit {
-                        meshopt::simplify_decoder(&indices, &face.positions, 3 * limit, 0.004, meshopt::SimplifyOptions::None, None)
-                    } else {
-                        indices
-                    };
-                    if indices.len() / 3 > limit || indices.len() / 3 <= coarse.triangles.len() {
-                        return SampledChestFace::default();
-                    }
-                    let mut out = SampledChestFace::default();
-                    let mut ids = vec![u16::MAX; n];
-                    for tri in indices.as_chunks::<3>().0 {
-                        out.triangles.push(tri.map(|v| {
-                            let i = v as usize;
-                            if ids[i] == u16::MAX {
-                                ids[i] = out.verts.len() as u16;
-                                out.verts.push(SampledChestVert {
-                                    pos: face.positions[i],
-                                    joints: face.joints[i],
-                                    weights: face.weights[i],
-                                });
-                            }
-                            ids[i]
-                        }));
-                    }
-                    budget -= out.triangles.len();
-                    out
+                .map(|face| {
+                    let compact = SampledChestFace::cage(face, budget.min(8192));
+                    budget -= compact.triangles.len();
+                    compact
                 })
                 .collect();
         }
         mesh
+    }
+}
+
+impl SampledChestFace {
+    fn cage(face: &MeshFace, limit: usize) -> Self {
+        let n = face.positions.len();
+        let count = face.indices.len() / 3;
+        if !(3..=65_536).contains(&n)
+            || count == 0
+            || limit == 0
+            || !face.indices.len().is_multiple_of(3)
+            || face.joints.len() != n
+            || face.weights.len() != n
+            || face.indices.iter().any(|&v| v as usize >= n)
+            || face.positions.iter().any(|&p| !Vec3::from_array(p).is_finite())
+            || face.weights.iter().flatten().any(|&w| !(0.0..=1.001).contains(&w))
+        {
+            return Self::default();
+        }
+        // Give panel boundaries priority. Coincident cuts must keep meeting
+        // when the neck turns. Attribute channels are indexed by joint, not
+        // by influence slot (two vertices can list the same joints in a
+        // different order). The final weights are copied, never averaged.
+        let target = (count / 5).clamp(64, 2200).min(limit);
+        let mut indices: Vec<u32> = face.indices.iter().map(|&v| u32::from(v)).collect();
+        if count > target {
+            const CHANNELS: usize = 12;
+            let mut totals = [0.0f32; 256];
+            for (&js, &ws) in face.joints.iter().zip(&face.weights) {
+                for (j, w) in js.into_iter().zip(ws) {
+                    totals[j as usize] += w;
+                }
+            }
+            let mut order: Vec<_> = (0..256).filter(|&j| totals[j] > 0.0).collect();
+            order.sort_unstable_by(|&a, &b| totals[b].total_cmp(&totals[a]));
+            let mut channel = [usize::MAX; 256];
+            for (i, &j) in order.iter().take(CHANNELS).enumerate() {
+                channel[j] = i;
+            }
+            let mut attributes = vec![[0.0; CHANNELS]; n];
+            for ((&js, &ws), attr) in face.joints.iter().zip(&face.weights).zip(&mut attributes) {
+                for (j, w) in js.into_iter().zip(ws) {
+                    if let Some(a) = attr.get_mut(channel[j as usize]) {
+                        *a += w;
+                    }
+                }
+            }
+            indices = meshopt::simplify_with_attributes_and_locks_decoder(
+                &indices,
+                &face.positions,
+                attributes.as_flattened(),
+                &[0.045; CHANNELS],
+                size_of::<[f32; CHANNELS]>(),
+                &vec![false; n],
+                target * 3,
+                // Keep small folds and the neck even when the target
+                // triangle count would allow a much coarser panel.
+                0.0025,
+                meshopt::SimplifyOptions::LockBorder,
+                None,
+            );
+        }
+        if indices.len() / 3 > limit || indices.is_empty() {
+            return Self::default();
+        }
+        // Nearby triangles share a broad-phase box when the cage is posed.
+        // Sort on the decode worker, never while advancing the simulation.
+        if indices.len() > 3 * 16 {
+            indices = meshopt::spatial_sort_triangles_decoder(&indices, &face.positions);
+        }
+        let mut out = Self::default();
+        let mut ids = vec![u16::MAX; n];
+        for tri in indices.as_chunks::<3>().0 {
+            out.triangles.push(tri.map(|v| {
+                let i = v as usize;
+                if ids[i] == u16::MAX {
+                    ids[i] = out.verts.len() as u16;
+                    out.verts.push(SampledChestVert {
+                        pos: face.positions[i],
+                        joints: face.joints[i],
+                        weights: face.weights[i],
+                    });
+                }
+                ids[i]
+            }));
+        }
+        out
     }
 }
 
@@ -904,14 +974,10 @@ fn is_head_jaw_joint(name: &str) -> bool {
     matches!(name, "mHead" | "HEAD" | "mFaceJaw")
 }
 
-/// Whether a rigged mesh uses any body, chest, neck, pelvis, or arm joint relevant
-/// to fitting the exact body collision surface or measured limb capsules.
+/// Trunk or limb influences used by the fitted surface and the local cage.
 #[inline]
 pub(super) fn is_body_collision_joint(name: &str) -> bool {
-    matches!(name, "LEFT_PEC" | "RIGHT_PEC")
-        || is_body_map_trunk_joint(name)
-        || is_upper_arm_joint(name).is_some()
-        || is_forearm_joint(name).is_some()
+    matches!(name, "LEFT_PEC" | "RIGHT_PEC") || is_body_map_trunk_joint(name) || super::body_proxy::limb(name).is_some()
 }
 
 #[inline]
@@ -1243,7 +1309,23 @@ fn bake_body_surface_map(
         max_r = max_r.max(smax + cx[iz].abs());
     }
 
+    // Retain just the packed diagonal section for the inexpensive
+    // cached path. No per-frame mesh work for other avatars.
+    let collar = if triangles.is_empty() {
+        Box::default()
+    } else {
+        let mut packed = vec![hair_collar::EMPTY; hair_collar::BLOCKS];
+        let (x, y) = (neutral_spine.fwd[2], neutral_spine.left[2]);
+        let z = x.cross(y);
+        let points = trunk_samples.iter().map(|sample| {
+            let p = sample.p_skel - neutral_spine.pts[3];
+            Vec3::new(x.dot(p), y.dot(p), z.dot(p))
+        });
+        hair_collar::write(points, triangles, Vec3::ZERO, bs, &mut packed);
+        packed.into_boxed_slice()
+    };
     Some(Arc::new(BodySurfaceMap {
+        collar,
         radii: final_radii,
         centers: std::array::from_fn(|iz| [cx[iz], 0.0]),
         slice_max_r,
@@ -2191,6 +2273,7 @@ impl ChestSurface {
         self.contact_push(point, side, weight, BodyContact::CARD)
     }
 
+    #[cfg(test)]
     pub fn from_palette(centers: [[f32; 4]; 4], radii: [[f32; 4]; 4], forward: Vec3) -> Option<Self> {
         use glam::{Mat3, Vec4};
 
@@ -2322,6 +2405,58 @@ mod tests {
     }
 
     #[test]
+    fn local_cage_reduces_a_rigged_panel_and_keeps_original_seams_and_influences() {
+        // Rotating the influence slots must not introduce an artificial seam.
+        const N: usize = 64;
+        let mut face = MeshFace {
+            positions: vec![],
+            normals: vec![],
+            uvs: vec![],
+            joints: vec![],
+            weights: vec![],
+            indices: ring_indices(N as u16, N as u16),
+            normalized_scale: None,
+        };
+        let mut original = std::collections::HashMap::new();
+        for z in 0..N {
+            let t = z as f32 / (N - 1) as f32;
+            for i in 0..N {
+                let p = (0.1 * Vec2::from_angle(i as f32 * TAU / N as f32)).extend(0.28 * t).to_array();
+                let (j, w) = if (i + z) % 2 == 0 {
+                    ([0, 1, 0, 0], [1.0 - t, t, 0.0, 0.0])
+                } else {
+                    ([1, 0, 0, 0], [t, 1.0 - t, 0.0, 0.0])
+                };
+                original.insert(p.map(f32::to_bits), (j, w, z));
+                face.positions.push(p);
+                face.joints.push(j);
+                face.weights.push(w);
+            }
+        }
+        assert!(SampledChestMesh::decoded(std::slice::from_ref(&face), false).detail.is_empty());
+        let local = SampledChestMesh::decoded(std::slice::from_ref(&face), true);
+        let reduced = &local.detail[0];
+        assert!(!reduced.triangles.is_empty() && reduced.triangles.len() < face.indices.len() / 6);
+        assert!(reduced.triangles.iter().flatten().all(|&i| (i as usize) < reduced.verts.len()));
+        let mut borders = [0; 2];
+        for v in &reduced.verts {
+            let (j, w, z) = original.remove(&v.pos.map(f32::to_bits)).unwrap();
+            assert_eq!(v.joints, j);
+            assert_eq!(v.weights, w);
+            if z == 0 {
+                borders[0] += 1;
+            }
+            if z == N - 1 {
+                borders[1] += 1;
+            }
+        }
+        assert_eq!(borders, [N, N]);
+        assert!(SampledChestFace::cage(&face, 4).triangles.is_empty());
+        face.indices[1] = u16::MAX;
+        assert!(SampledChestFace::cage(&face, 8192).triangles.is_empty());
+    }
+
+    #[test]
     fn hair_body_map_dense_faces_keep_bounded_connectivity_and_reject_bad_indices() {
         let positions: Vec<_> = (0..80)
             .flat_map(|row| (0..96).map(move |i| (Vec2::from_angle(i as f32 * TAU / 96.0) * 0.1).extend(row as f32 * 0.01).to_array()))
@@ -2358,6 +2493,7 @@ mod tests {
             })
         });
         let map = BodySurfaceMap {
+            collar: Box::default(),
             radii,
             centers: [[0.0; 2]; BODY_MAP_SLICES],
             slice_max_r: [0.15; BODY_MAP_SLICES],

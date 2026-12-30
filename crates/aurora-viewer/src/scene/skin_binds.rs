@@ -301,11 +301,11 @@ impl SkinBinds {
         }
     }
 
-    /// Upload or update in-place the 32-slice packed body collision surface map
+    /// Upload or update the packed radial and diagonal body collision maps
     /// for `owner`, returning its base index in `skin_binds`.
-    pub(super) fn set_body_map(&mut self, owner: Uuid, binds: &[SkinBind; super::hair_chest::BODY_MAP_SLICES], rig: &Rig) -> u32 {
+    pub(super) fn set_body_map(&mut self, owner: Uuid, binds: &[SkinBind; super::hair_chest::BODY_MAP_BLOCKS], rig: &Rig) -> u32 {
         self.system(rig);
-        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let len = super::hair_chest::BODY_MAP_BLOCKS as u32;
         let base = if let Some(&existing) = self.body_maps.get(&owner) {
             existing
         } else {
@@ -314,7 +314,7 @@ impl SkinBinds {
             b
         };
         let start = base as usize;
-        let end = start + super::hair_chest::BODY_MAP_SLICES;
+        let end = start + super::hair_chest::BODY_MAP_BLOCKS;
         self.list[start..end].copy_from_slice(binds);
         self.mark(start..end);
         base
@@ -341,7 +341,7 @@ impl SkinBinds {
 
     /// Release any per-avatar body surface map ranges for avatars no longer present.
     pub(super) fn retain_body_maps(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {
-        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let len = super::hair_chest::BODY_MAP_BLOCKS as u32;
         let free = &mut self.free;
         self.body_maps.retain(|owner, &mut base| {
             if keep(owner) {
@@ -993,11 +993,11 @@ mod tests {
         let packed_a = [SkinBind {
             inverse_bind: [[1.0; 4]; 4],
             joint: [1, 2, 3, 0],
-        }; super::super::hair_chest::BODY_MAP_SLICES];
+        }; super::super::hair_chest::BODY_MAP_BLOCKS];
         let packed_b = [SkinBind {
             inverse_bind: [[2.0; 4]; 4],
             joint: [4, 5, 6, 0],
-        }; super::super::hair_chest::BODY_MAP_SLICES];
+        }; super::super::hair_chest::BODY_MAP_BLOCKS];
 
         let base1 = b.set_body_map(av1, &packed_a, &rig);
         assert_eq!(b.body_map_base(&av1), Some(base1));
@@ -1010,7 +1010,7 @@ mod tests {
         assert_eq!(b.list()[base1 as usize].joint, [4, 5, 6, 0]);
         assert_eq!(
             sent(&mut b),
-            [(base1 as usize, base1 as usize + super::super::hair_chest::BODY_MAP_SLICES)]
+            [(base1 as usize, base1 as usize + super::super::hair_chest::BODY_MAP_BLOCKS)]
         );
 
         // Removing av1 frees its 32-entry range so av2 reuses the exact same slot.

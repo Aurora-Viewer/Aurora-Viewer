@@ -70,14 +70,15 @@ impl Mode {
 /// closely as the forward pass.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Limits {
-    /// More than one sample, or the G-buffer beside the picture.
-    pub other_targets: bool,
+    /// More than one sample.
+    pub multisampled: bool,
     /// The sun's shadows without the prepass's normals, which the faces'
     /// planes go with (`set_shadow_surface`).
     pub shadows_alone: bool,
-    /// The prepass cuts the faces at a portal, or holds deep snow.
-    pub other_prepass: bool,
-    /// The rain on the avatars and their snow (`eval_material`).
+    /// The prepass cuts the faces at a portal.
+    pub portal: bool,
+    /// Water or snow on some avatar (`eval_material`), its faces not drawn
+    /// apart from the others (gpu_cull.rs `BIN_WEATHER`).
     pub wet_avatars: bool,
     /// Terrain drawn through a mask.
     pub terrain_mask: bool,
@@ -97,9 +98,9 @@ pub(crate) struct Limits {
 
 impl Limits {
     pub(crate) fn fits(self) -> bool {
-        let refused = self.other_targets
+        let refused = self.multisampled
             || self.shadows_alone
-            || self.other_prepass
+            || self.portal
             || self.wet_avatars
             || self.terrain_mask
             || self.mip_bias
@@ -260,9 +261,9 @@ mod tests {
         };
         assert!(plain.fits());
         let refusals: [fn(&mut Limits); 9] = [
-            |l| l.other_targets = true,
+            |l| l.multisampled = true,
             |l| l.shadows_alone = true,
-            |l| l.other_prepass = true,
+            |l| l.portal = true,
             |l| l.wet_avatars = true,
             |l| l.terrain_mask = true,
             |l| l.mip_bias = true,
@@ -283,6 +284,25 @@ mod tests {
         let object = include_str!("shaders/object.wgsl");
         assert!(object.contains(&format!("const ONCE_RECORD: u32 = {:#x}u;", RECORDS - 1)));
         assert!(object.contains(&format!("const ONCE_FRONT: u32 = {RECORDS:#x}u;")));
+    }
+
+    /// The G-buffer the traced reflections read is the forward pass's: the
+    /// roughness of a grainy map, and the depth a polished face is seen from.
+    #[test]
+    fn the_lit_pixels_keep_what_the_reflections_read() {
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let body = |name: &str| crate::blend_tests::shader_function(&object, name, &[]);
+        for name in ["eval_material_base", "once_material"] {
+            assert!(
+                body(name).contains("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n,"),
+                "{name}"
+            );
+        }
+        assert!(body("eye_clip").contains("f32(rank) * LAYER_DEPTH_STEP"));
+        let shade = body("once_shade");
+        assert!(shade.contains("(1.0 + rank * LAYER_DEPTH_STEP)"));
+        assert!(shade.contains("vec4<f32>(in.clip.xy, depth, bitcast<f32>(b.w))"));
+        assert!(body("fs_once_g").contains("o.gbuf = gbuffer(s);"));
     }
 
     /// The normal the prepass stores for a pixel, read back by the lighting
@@ -326,7 +346,7 @@ mod tests {
     fn the_targets_are_made_only_where_the_pass_can_light() {
         let fits = Limits::default();
         let msaa = Limits {
-            other_targets: true,
+            multisampled: true,
             ..fits
         };
         let photo = Limits { still: true, ..fits };

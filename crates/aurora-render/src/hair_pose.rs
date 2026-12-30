@@ -345,6 +345,28 @@ mod tests {
     }
 
     #[test]
+    fn raster_and_ray_tracing_unpack_the_same_neck_and_shoulder_contacts() {
+        fn contact(shader: &str) -> String {
+            shader
+                .split_once("fn hair_collar_read")
+                .unwrap()
+                .1
+                .split_once("fn hair_live_push")
+                .unwrap()
+                .0
+                .replace("rt_soft_ramp(", "soft_ramp(")
+                .replace("\r\n", "\n")
+        }
+        let raster = include_str!("shaders/object.wgsl");
+        let traced = include_str!("shaders/rt_common.wgsl");
+        assert_eq!(contact(raster), contact(traced));
+        for source in [raster, traced] {
+            assert!(source.contains("select(body_map_1 + 31u, live_slot + 191u, live_slot != 0u)"));
+            assert!(source.contains("bm = mix(bm, collar.xyz * clamp(1.0 - spent, 0.0, 1.0), collar.w)"));
+        }
+    }
+
+    #[test]
     fn only_nearby_active_hair_uses_the_cache() {
         let mut rec = DrawRecord {
             flags: [flags::ANCHORED | flags::SKINNED, PALETTE_STRIDE, 0, 0],

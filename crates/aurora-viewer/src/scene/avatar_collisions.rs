@@ -620,11 +620,6 @@ impl Scene {
         };
         let ear_box = bounds_of(&ear_probes, EAR_SEARCH_R);
         let tail_box = bounds_of(&tail_probes, TAIL_SEARCH_R);
-        let union_box = match (ear_box, tail_box) {
-            (Some((a0, a1)), Some((b0, b1))) => (a0.min(b0), a1.max(b1)),
-            (Some(b), None) | (None, Some(b)) => b,
-            (None, None) => return out,
-        };
 
         #[derive(Clone, Copy)]
         struct RankedSurface {
@@ -692,8 +687,26 @@ impl Scene {
         }
 
         // 2. Solid world objects (exact same non-Phantom, unworn, non-HUD volume colliders as breasts/belly/butt).
+        // Worn animesh has its own skeleton. Use the wearer's sit state for both.
+        // Keep the original tail probes and bounds for terrain and avatar contacts.
+        out.skip_tail_objects = tail_box.is_some()
+            && !self.body_physics.tail_objects_while_sitting
+            && if wearer_id == world.agent_id {
+                world.agent.is_sitting()
+            } else {
+                world
+                    .objects
+                    .index_of_uuid(&wearer_id)
+                    .and_then(|idx| world.objects.get(idx))
+                    .is_some_and(|avatar| crate::world::radar::remote_avatar_sitting(world, avatar))
+            };
+        let tail_object_box = tail_box.filter(|_| !out.skip_tail_objects);
         let mut candidates = Vec::new();
-        self.pick.box_candidates(union_box.0, union_box.1, &mut candidates);
+        match (ear_box, tail_object_box) {
+            (Some((a0, a1)), Some((b0, b1))) => self.pick.box_candidates(a0.min(b0), a1.max(b1), &mut candidates),
+            (Some((lo, hi)), None) | (None, Some((lo, hi))) => self.pick.box_candidates(lo, hi, &mut candidates),
+            (None, None) => {}
+        }
         for idx in candidates {
             let Some((g, o)) = self.solid_physics_collider(world, idx) else {
                 continue;
@@ -714,7 +727,7 @@ impl Scene {
                     || obj_pos.clamp(b.0, b.1).distance_squared(obj_pos) <= r_pad * r_pad
             };
             let hit_ear = ear_box.is_some_and(obj_near);
-            let hit_tail = tail_box.is_some_and(obj_near);
+            let hit_tail = tail_object_box.is_some_and(obj_near);
             if !hit_ear && !hit_tail {
                 continue;
             }
@@ -1713,7 +1726,7 @@ fn primitive_surface(p: Vec3, half: Vec3, round: bool) -> (Vec3, Vec3) {
 
 /// Exact closest point on triangle `(a, b, c)` to `p` (Ericson, *Real-Time Collision Detection* §5.1.5).
 #[inline]
-fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+pub(super) fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
@@ -1765,6 +1778,73 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seated_tail_option_skips_only_objects_and_standing_restores_them() {
+        use super::super::appendage_physics::AppendagePose;
+
+        let (mut world, mut scene, idx, _) = super::super::picking::tests::scene_with_two_objects();
+        let me = world.agent_id;
+        let lib = scene.avatar_lib.clone();
+        let prig = body_physics::PhysicsRig::new(&lib.shape_params, &lib.rig).unwrap();
+        let rig = prig.enhanced().unwrap();
+        let arig = rig.appendages.as_ref().unwrap();
+        let palette: Vec<_> = lib
+            .rig
+            .world_with(&lib.rig.local_rot, Vec3::ZERO, &lib.rig.local_pos, &lib.rig.scale)
+            .into_iter()
+            .map(|m| m.to_cols_array_2d())
+            .collect();
+        let root = (Vec3::new(3.0, 0.0, 50.0), Quat::IDENTITY);
+        let skel = scene.avatar_skeleton_to_world(&world, me, root);
+        let mut geom = AppendageGeometry::default();
+        geom.tail.active_links = 1;
+        geom.tail.total_length = 0.12;
+        geom.tail.link_vecs[0] = -0.12 * Vec3::X;
+        let tail = Mat4::from_cols_array_2d(&palette[arig.tail.unwrap()[0]]);
+        let tip = tail.transform_point3(geom.tail.link_vecs[0]);
+        // Both probes see the same solid face, even when only the ear queries objects.
+        geom.ear_l.active_links = 1;
+        geom.ear_l.total_length = 0.12;
+        let ear = Mat4::from_cols_array_2d(&palette[arig.ear_l.unwrap()[0]]);
+        geom.ear_l.link_vecs[0] = ear.inverse().transform_point3(tip);
+        let obj = world.objects.get_mut(idx).unwrap();
+        obj.update_flags = 0;
+        obj.position = skel.transform_point3(tip) + 0.11 * Vec3::X;
+        obj.scale = Vec3::new(0.20, 3.0, 3.0);
+        scene.gpu[idx].center = obj.position;
+        scene.gpu[idx].radius = 2.5;
+        scene.pick.set(idx, hover::PickEntry::of(&scene.gpu[idx]));
+
+        let gather = |scene: &Scene, world: &World, owner, wearer, geom: &AppendageGeometry| {
+            scene.gather_appendage_contacts(world, owner, wearer, root, rig, &palette, geom, Default::default(), Instant::now())
+        };
+        let hits_object = |contacts: &AppendageContacts| contacts.tail_surfaces.iter().any(|s| s.active && s.normal.x.abs() > 0.9);
+        let floor =
+            |contacts: &AppendageContacts| AppendagePose::from_palette(arig, &geom, skel, &palette, Some(1.0), contacts).floor_z_world;
+        world.agent.seated = true;
+        let normal = gather(&scene, &world, me, me, &geom);
+        assert!(hits_object(&normal));
+        assert!(floor(&normal).unwrap() > 1.0);
+        scene.body_physics.tail_objects_while_sitting = false;
+        let seated = gather(&scene, &world, me, me, &geom);
+        assert!(!hits_object(&seated));
+        assert!(seated.ear_surfaces.iter().any(|s| s.active));
+        assert!(seated.tail_capsules.iter().any(|c| c.active));
+        assert_eq!(floor(&seated), Some(1.0), "terrain only, even with raised feet");
+
+        let mut tail_only = geom;
+        tail_only.ear_l = Default::default();
+        let attachment = Uuid::new_v4();
+        assert!(!hits_object(&gather(&scene, &world, attachment, me, &tail_only)));
+        world.agent.seated = false;
+        assert!(hits_object(&gather(&scene, &world, attachment, me, &tail_only)));
+        world.agent.ground_sit = true;
+        assert!(!hits_object(&gather(&scene, &world, me, me, &tail_only)));
+        world.agent.ground_sit = false;
+        assert!(hits_object(&gather(&scene, &world, me, me, &tail_only)));
+        assert!(!scene.body_physics.tail_objects_while_sitting);
+    }
 
     #[test]
     fn oblique_world_contacts_repel_on_both_sides_of_the_surface() {

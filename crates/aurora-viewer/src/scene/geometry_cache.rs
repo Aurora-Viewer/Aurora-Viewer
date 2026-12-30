@@ -96,6 +96,24 @@ impl IdleGeometry {
         }
     }
 
+    /// Count requests that can already draw the original. On a cache
+    /// hit an object may have only a distant version to draw on zoom.
+    pub(super) fn resident_demand(&self, key: GeomKey, geoms: &FastMap<GeomKey, super::GeomEntry>) -> usize {
+        let GeomKey::Mesh { id, lod, .. } = key else { return 0 };
+        let state = |lod, alt| geoms.get(&GeomKey::Mesh { id, lod, alt }).map(|g| &g.state);
+        if !matches!(state(lod, 0), Some(super::GeomState::Ready(_))) {
+            return 0;
+        }
+        if lod < 3
+            && (!matches!(state(lod, 1), Some(super::GeomState::Pending))
+                || !matches!(state(3, 0), Some(super::GeomState::Ready(_)))
+                || (1..=3).any(|a| matches!(state(3, a), Some(super::GeomState::Pending))))
+        {
+            return 0;
+        }
+        self.wanted.get(&key).copied().unwrap_or(0)
+    }
+
     pub(super) fn wanted(&self, key: &GeomKey) -> bool {
         self.wanted.contains_key(key)
     }

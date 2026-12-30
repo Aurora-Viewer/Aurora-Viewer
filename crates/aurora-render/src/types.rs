@@ -287,8 +287,11 @@ pub const AVATAR_PELVIC_MATRICES: u32 = 15;
 pub const AVATAR_JEWELRY: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
 pub const AVATAR_JEWELRY_MATRICES: u32 = 5;
 pub const AVATAR_JEWELRY_MARK: f32 = -5.0;
+/// Two hand bounds, each followed by five three-column finger contacts.
+pub const AVATAR_FINGER_CONTACTS: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
+pub const AVATAR_FINGER_MATRICES: u32 = 8;
 /// Palette entries per skeleton.
-pub const PALETTE_STRIDE: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
+pub const PALETTE_STRIDE: u32 = AVATAR_FINGER_CONTACTS + AVATAR_FINGER_MATRICES;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -892,6 +895,10 @@ pub struct DrawLists {
     pub blend_glow: Vec<bool>,
     /// Per `blend` entry: select the unculled twin only for double-sided faces.
     pub blend_double_sided: Vec<bool>,
+    /// Per `blend` entry: the avatar it belongs to is marked with water or
+    /// snow. Filled as the frame is handed over, with the marks its palettes
+    /// went out with; empty where nobody is.
+    pub blend_weather: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
     pub shadow_casters: Vec<ShadowCaster>,
@@ -1116,6 +1123,7 @@ impl DrawLists {
         self.blend_under_water.clone_from(&src.blend_under_water);
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
+        self.blend_weather.clone_from(&src.blend_weather);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
@@ -1224,6 +1232,7 @@ impl DrawLists {
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
+        self.blend_weather.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
         self.lens_lights.clear();
@@ -1340,6 +1349,14 @@ pub struct PointLight {
     /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
     /// which stay where they are.
     pub source_id: u32,
+}
+
+impl PointLight {
+    /// Whether it takes light away instead of giving it: its colour is below
+    /// zero, a studio light's that darkens.
+    pub fn takes_light(&self) -> bool {
+        self.color.min_element() < 0.0
+    }
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
@@ -3080,6 +3097,12 @@ pub struct FrameParams {
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,
+    /// A square of the land around to draw from above with this frame
+    /// (far_survey.rs), for the far terrain or the maps.
+    pub survey: Option<std::sync::Arc<crate::far_survey::Survey>>,
+    /// Whether squares are surveyed at all: the surveyor stays, its pictures
+    /// still on their way are delivered. Off, it is dropped.
+    pub surveying: bool,
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -3515,8 +3538,9 @@ pub struct RenderStats {
     pub blend_early_discard: bool,
     /// The frame lit each pixel of its solid faces once (shade_once.rs).
     pub shade_once: bool,
-    /// Triangles of the solid faces in view and not hidden (a frame or two
-    /// late), which that choice follows.
+    /// Triangles of the solid faces in view and not hidden, without those
+    /// drawn apart for the water or snow on them (a frame or two late), which
+    /// that choice follows.
     pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
@@ -4193,6 +4217,7 @@ mod tests {
         scene.blend_under_double_sided.push(true);
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
+        scene.blend_weather.extend([false, true, true]);
         scene.blend_depth = 1;
         scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
@@ -4267,6 +4292,7 @@ mod tests {
         assert_eq!(packet.blend_under_double_sided, [true]);
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
+        assert_eq!(packet.blend_weather, [false, true, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
@@ -4504,6 +4530,10 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        for source in [wgsl, include_str!("shaders/rt_common.wgsl")] {
+            assert!(source.contains(&format!("const AVATAR_FINGER_CONTACTS: u32 = {AVATAR_FINGER_CONTACTS}u;")));
+            assert!(source.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        }
         let jewelry = include_str!("shaders/jewelry.wgsl");
         assert!(jewelry.contains(&format!("const AVATAR_JEWELRY: u32 = {AVATAR_JEWELRY}u;")));
         assert!(jewelry.contains(&format!("const JEWELRY_MARK: f32 = {AVATAR_JEWELRY_MARK:.1};")));
