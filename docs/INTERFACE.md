@@ -145,6 +145,12 @@ the current SLURL for copying or entering a destination, independently of the
 integrated navigation field. **Ctrl+L** opens integrated navigation; this shortcut is configurable. Location
 privacy restrictions still apply.
 
+In the integrated navigation field, enter at least three characters of a
+place name. On the main grid, the first relevance-ranked Places result
+appears above matching inventory landmarks; choose a result or enter a
+region or explicit SLURL. The separate SLurl address bar and other location
+pickers retain their existing landmark and teleport-history suggestions.
+
 Buttons, menu order, presentation and lock are shared by all accounts in the same
 local profile. Lock prevents moving or removing commands and changing individual
 button overrides. The catalogue restores

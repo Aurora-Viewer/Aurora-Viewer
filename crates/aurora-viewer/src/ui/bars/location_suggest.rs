@@ -237,8 +237,9 @@ impl Picker {
         self.refresh_with_places(landmarks, history, text, enabled, &[], false);
     }
 
-    /// The first relevance-ranked result precedes the
-    /// matching inventory landmarks follow in their existing dictionary order.
+    /// Aurora's online suggestion precedes matching inventory landmarks in
+    /// their existing Legacy dictionary order. Other pickers retain their
+    /// existing landmark and teleport-history suggestions.
     pub fn refresh_with_places(
         &mut self,
         landmarks: &std::sync::Arc<[Named]>,

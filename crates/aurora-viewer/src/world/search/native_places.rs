@@ -143,6 +143,7 @@ pub fn quick_query(text: &str) -> Option<&str> {
         || text.contains(['/', '\\', '@', '\r', '\n'])
         || text.contains("://")
         || Uuid::parse_str(text).is_ok()
+        || (text.contains(['(', ',']) && crate::slurl::parse(text).is_some_and(|location| location.region != text))
     {
         return None;
     }
@@ -303,7 +304,8 @@ impl Search {
         }
     }
 
-    /// One cancellable, debounced Places request on the existing authenticated
+    /// Aurora's own location-bar integration: one cancellable, debounced Places
+    /// request on the existing authenticated
     /// search client. Never changes the separate Search window or its settings.
     pub fn poll_quick_places(
         &mut self,
@@ -577,6 +579,9 @@ mod tests {
         assert_eq!(quick_query(" cult "), Some("cult"));
         assert!(quick_query("cu").is_none());
         assert!(quick_query("https://maps.secondlife.com/Example/1/2/3").is_none());
+        assert!(quick_query("Example (128, 128, 25)").is_none());
+        assert!(quick_query("Example, 128, 128, 25").is_none());
+        assert_eq!(quick_query("Store, Gallery"), Some("Store, Gallery"));
         quick.retarget(Some(("cult".into(), Maturity::General)), now);
         assert!(!quick.due(now + Duration::from_millis(299)));
         assert!(quick.due(now + Duration::from_millis(300)));

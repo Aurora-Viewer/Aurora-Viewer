@@ -199,6 +199,9 @@ fn smooth<const N: usize>(avg: &mut [f32; N], now: &[f32; N], k: f32) {
 pub struct PerfData {
     pub frame_ms: VecDeque<f32>,
     pub fps: f32,
+    /// The rate the frames are held to (`bars::fps_target`), for the colour
+    /// of the frame rate; None when nothing holds them.
+    pub fps_target: Option<f32>,
     /// Frame times, refreshed with `fps`.
     pub frames: FrameStats,
     last_fps_update: Instant,
@@ -245,6 +248,7 @@ impl Default for PerfData {
         PerfData {
             frame_ms: VecDeque::with_capacity(HISTORY),
             fps: 0.0,
+            fps_target: None,
             frames: FrameStats::default(),
             last_fps_update: Instant::now(),
             frames_since: 0,
@@ -615,16 +619,6 @@ pub fn show(
     actions
 }
 
-fn fps_color(p: &Palette, fps: f32) -> Color32 {
-    if fps >= 55.0 {
-        p.teal
-    } else if fps >= 28.0 {
-        p.amber
-    } else {
-        p.danger
-    }
-}
-
 /// Frame rate on the left, average / min / max frame time on the right.
 /// While frame generation shows frames, the card reads like the top bar:
 /// the frames shown and their time apart (60 images/s, 16.7 ms), the
@@ -633,16 +627,12 @@ fn fps_color(p: &Palette, fps: f32) -> Color32 {
 fn headline(ui: &mut egui::Ui, p: &Palette, d: &PerfData) {
     let fg = fg_rates();
     let fps = fg.map_or(d.fps, |(shown, _)| shown);
+    let color = super::bars::fps_color(p, fps, d.fps_target);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(aurora_i18n::number(fps as f64, 0))
-                .size(28.0)
-                .strong()
-                .color(fps_color(p, fps)),
-        );
+        ui.label(RichText::new(aurora_i18n::number(fps as f64, 0)).size(28.0).strong().color(color));
         if fg.is_some() {
-            fg_tag(ui, p, 15.0, fps_color(p, fps));
+            fg_tag(ui, p, 15.0, color);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;

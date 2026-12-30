@@ -642,19 +642,43 @@ const SNAP_ROWS_HEIGHT: f32 = 84.0;
 fn compact_snap(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
     use crate::build::SnapMode;
     ui.spacing_mut().item_spacing.x = 2.0;
+    let choices = [
+        (SnapMode::Grid, aurora_i18n::tr!("build-snap-grid")),
+        (SnapMode::Objects, aurora_i18n::tr!("build-snap-objects")),
+    ];
+    const SIGNS: [&str; 2] = ["-", "/"];
     let mut enabled = s.snap_mode() != SnapMode::Off;
-    if widgets::checkbox(ui, p, &mut enabled, RichText::new(title(Item::Snap)).size(common::BODY)).changed() {
+    // a title longer than the choices stands in the room they leave
+    let width = |text: &str| {
+        egui::WidgetText::from(RichText::new(text).size(common::BODY))
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+            .size()
+            .x
+            + ui.spacing().item_spacing.x
+    };
+    let beside: f32 = choices.iter().map(|(_, label)| width(label)).chain(SIGNS.map(width)).sum();
+    let room = (ui.available_width() - beside).max(0.0);
+    let own = width(title(Item::Snap));
+    let longest = choices.iter().all(|(_, label)| own > width(label));
+    let label = RichText::new(title(Item::Snap)).size(common::BODY);
+    let changed = if longest && own + ui.spacing().icon_width + ui.spacing().icon_spacing > room {
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            widgets::checkbox(ui, p, &mut enabled, label)
+        })
+        .inner
+        .on_hover_text(title(Item::Snap))
+        .changed()
+    } else {
+        widgets::checkbox(ui, p, &mut enabled, label).changed()
+    };
+    if changed {
         s.set_snap_enabled(enabled);
     }
     let preferred = s.snap_choice();
-    for (index, (mode, label)) in [
-        (SnapMode::Grid, aurora_i18n::tr!("build-snap-grid")),
-        (SnapMode::Objects, aurora_i18n::tr!("build-snap-objects")),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        ui.label(RichText::new(if index == 0 { "-" } else { "/" }).size(common::BODY).color(p.muted));
+    for (index, (mode, label)) in choices.into_iter().enumerate() {
+        ui.label(RichText::new(SIGNS[index]).size(common::BODY).color(p.muted));
         let selected = enabled && preferred == mode;
         let text = RichText::new(label).size(common::BODY);
         let text = if selected {
