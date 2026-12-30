@@ -209,10 +209,11 @@ fn every_type_has_a_folder_name_the_inventory_can_hold_whole() {
     ]
     .map(|(kind, key)| {
         let name = type_folder(kind);
-        assert!(
-            name == aurora_i18n::text(key) || name == aurora_i18n::text_in("en", key),
-            "{key}: {name:?} is a part of the word"
-        );
+        // the word of the language in use where the inventory keeps it whole
+        let word = aurora_i18n::text(key);
+        let kept = folder_name(word) == word && valid_path(&[word.to_owned()]);
+        let expected = if kept { word } else { aurora_i18n::text_in("en", key) };
+        assert_eq!(name, expected, "{key}");
         name
     });
     assert!(valid_path(&names), "{names:?}");
