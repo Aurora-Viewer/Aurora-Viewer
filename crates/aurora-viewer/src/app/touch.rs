@@ -41,6 +41,8 @@ pub(super) struct State {
     tap_release: Option<Instant>,
     /// The orbit the dragging finger started (the mouse mode is its own).
     orbiting: bool,
+    /// The avatar runs because of the stick (sent as SetAlwaysRun).
+    pub running: bool,
     /// A finger has touched the window in this session.
     pub seen: bool,
     /// The touch buttons of the last interface pass, in interface points:
@@ -98,6 +100,7 @@ impl Default for State {
             mouse_clicked: None,
             tap_release: None,
             orbiting: false,
+            running: false,
             seen: false,
             buttons: Vec::new(),
             shown: false,
@@ -571,6 +574,13 @@ impl App {
             self.touch_drop();
             return;
         }
+        // the build tools or the avatar studio opened under the thumb
+        if !self.touch_stick_allowed()
+            && let Some(stick) = self.touch.stick.take()
+        {
+            self.touch.forget(stick.id);
+            self.touch.dropped.push(stick.id);
+        }
         let now = self.touch_now();
         let gesture = self.touch.world.tick(now);
         self.touch_gesture(gesture);
@@ -582,8 +592,18 @@ impl App {
         }
     }
 
-    /// Every gesture is dropped: the window lost the focus, the world left
-    /// or the touch controls were turned off. The fingers still down are
+    /// The stick's run, told to the simulator when it starts and when it
+    /// ends, like a joystick's (`poll_joystick`): @temprun keeps it a walk.
+    pub(super) fn touch_run(&mut self) {
+        let running = self.touch_runs() && self.in_world() && !self.world.rlva.has("temprun");
+        if running != self.touch.running {
+            self.touch.running = running;
+            self.send(NetCommand::SetAlwaysRun(self.walk_run()));
+        }
+    }
+
+    /// Every gesture is dropped: the window lost the focus, the world left,
+    /// the exit prompt opened or the touch controls were turned off. The fingers still down are
     /// nobody's until they lift.
     pub(super) fn touch_drop(&mut self) {
         for (id, owner) in std::mem::take(&mut self.touch.owners) {
@@ -758,6 +778,9 @@ pub(super) mod demo {
                 };
                 match step {
                     Step::Press(..) => {}
+                    Step::Build(true) => self.build.open_build(crate::build::Tool::Create),
+                    Step::Build(false) => self.build.close(&mut self.world, &mut self.settings.build),
+                    Step::Exit => self.request_exit(),
                     Step::Down(id, x, y) => {
                         self.touch.demo.fingers.retain(|f| f.0 != id);
                         self.touch.demo.fingers.push((id, x, y));

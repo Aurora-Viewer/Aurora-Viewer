@@ -6910,9 +6910,7 @@ impl App {
         let still_held = self.down.iter().any(|k| self.run_group(k) == Some(group)) || (group == 0 && self.mouse_walks());
         if !still_held {
             self.temp_run = None;
-            if !self.always_run && !self.joystick.running {
-                self.send(NetCommand::SetAlwaysRun(false));
-            }
+            self.send(NetCommand::SetAlwaysRun(self.walk_run()));
         }
     }
 
@@ -9014,8 +9012,12 @@ impl App {
         self.drop_clicks();
         self.on_left_release();
         self.release_object_hold();
-        if self.temp_run.take().is_some() && !self.always_run {
-            self.send(NetCommand::SetAlwaysRun(false));
+        // (the stick and the held buttons too: their fingers do nothing more
+        // until they lift, the prompt cancelled or not)
+        self.touch_drop();
+        let ran = std::mem::take(&mut self.touch.running);
+        if self.temp_run.take().is_some() || ran {
+            self.send(NetCommand::SetAlwaysRun(self.walk_run()));
         }
         self.set_mouselook_grab(false);
         self.egui_ctx.request_repaint();
@@ -13315,6 +13317,7 @@ impl App {
         // the long press and a tap's release, while the renderer is still
         // here for the picks they make (app/touch.rs)
         self.touch_frame();
+        self.touch_run();
         // a click whose depth is back already (the render thread finished
         // the last frame while this thread waited for its next one)
         self.resolve_clicks();

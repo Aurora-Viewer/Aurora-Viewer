@@ -1634,7 +1634,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
 | `AURORA_TOUCH=1\|0` | The touch controls on or off for this launch, whatever the Preferences say (see Details) |
-| `AURORA_DEMO_TOUCH=<scenario>` | Scripted fingers on the touch layer: `orbit`, `pinch`, `spread-out`, `pan`, `tap`, `double-tap`, `hold`, `reset`, `stick`, `stick-hold`, `fly`, `mouselook`, `tour` (see Details) |
+| `AURORA_DEMO_TOUCH=<scenario>` | Scripted fingers on the touch layer: `orbit`, `pinch`, `spread-out`, `pan`, `tap`, `double-tap`, `hold`, `reset`, `stick`, `stick-hold`, `stick-cut`, `fly`, `mouselook`, `tour` (see Details) |
 | `AURORA_DEVICE=tablet\|phone\|desktop` | The device the viewer takes itself to run on: the interface's scale and the touch controls from the start (see Details) |
 | `AURORA_SAFE_AREA="top,right,bottom,left"` | Insets of the window the interface stays clear of, in points, as a tablet's status bar and home bar |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
@@ -1704,6 +1704,10 @@ when unfocused") is ignored during a screenshot.
     Copy and Paste, on an inventory row its menu;
   - `stick` pushes the movement stick forward, to its rim (a run), then
     sideways; `stick-hold` leaves the thumb on it, for a capture;
+    `stick-cut` runs, then the build tools and the exit prompt open under
+    the thumb: each ends the walk and the run (`stick fwd false` in the
+    log at frames 670 and 770); a run that starts or ends is logged as
+    `demo: SetAlwaysRun(true)` or `(false)`;
   - `fly` presses the Fly button, holds Up, and presses Fly again
     (`flying true`, then `false`); `mouselook` presses the eye button and
     drags a finger (the yaw follows);
