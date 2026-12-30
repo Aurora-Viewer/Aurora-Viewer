@@ -18,6 +18,10 @@
 //!   and lifts at 840
 //! - `stick-hold`: the thumb pushes forward at 600 and stays: for a capture
 //!   of the stick
+//! - `stick-cut`: the thumb runs from 600, the build tools open under it at
+//!   640 and close at 660, the thumb lifts at 680; it runs again from 700,
+//!   the exit prompt opens at 740, the thumb lifts at 780: no walk is left
+//!   at 670, before it lifts, nor at 770
 //! - `fly`: the Fly button at 600, the Up button held from 620 to 700, the
 //!   Fly button again at 760
 //! - `mouselook`: the Mouselook button at 600, a look drag from 640 to 700,
@@ -35,6 +39,10 @@ pub enum Step {
     Up(Id),
     /// A finger lands on a touch button, wherever it is drawn.
     Press(Id, Button),
+    /// The build tools open, or close, as by another input.
+    Build(bool),
+    /// The exit prompt opens, as by another input.
+    Exit,
     Log,
 }
 
@@ -164,6 +172,23 @@ pub fn steps(spec: &str, frame: u64, size: (f32, f32), thumb: (f32, f32), travel
             640 => out.push(Step::Log),
             _ => {}
         },
+        "stick-cut" => {
+            for start in [600, 700] {
+                match frame.checked_sub(start) {
+                    Some(0) => out.push(Step::Down(7, thumb.0, thumb.1)),
+                    Some(n @ 1..=15) => out.push(Step::Move(7, thumb.0, thumb.1 - ramp(n, 0, 15, 0.0, 1.0) * travel)),
+                    Some(30 | 70) => out.push(Step::Log),
+                    Some(80) => out.push(Step::Up(7)),
+                    _ => {}
+                }
+            }
+            match frame {
+                640 => out.push(Step::Build(true)),
+                660 => out.push(Step::Build(false)),
+                740 => out.push(Step::Exit),
+                _ => {}
+            }
+        }
         "fly" => match frame {
             600 | 760 => out.push(Step::Press(1, Button::Fly)),
             603 | 763 => out.push(Step::Up(1)),
@@ -218,6 +243,7 @@ mod tests {
             "hold",
             "reset",
             "stick",
+            "stick-cut",
             "fly",
             "mouselook",
             "tour",
@@ -234,7 +260,7 @@ mod tests {
                         assert!(down.contains(&id), "{spec}: finger {id} lifts without landing at {frame}");
                         down.retain(|d| *d != id);
                     }
-                    Step::Log => {}
+                    Step::Build(_) | Step::Exit | Step::Log => {}
                 }
             }
             assert!(down.is_empty(), "{spec}: fingers left down: {down:?}");
