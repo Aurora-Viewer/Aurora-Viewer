@@ -26,6 +26,7 @@ use crate::settings::Settings;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
+use std::collections::HashMap;
 
 /// The control a row of Preferences draws (`Cx::row_with`): true when it
 /// changed a setting.
@@ -320,13 +321,16 @@ pub(super) fn words(query: &str) -> Vec<String> {
 /// hightlightAndHide, llsearchableui.cpp): 区画 finds 常に表示する区画.
 pub(super) fn found(text: &str, words: &[String]) -> bool {
     let folded = fold(text);
-    words.iter().all(|w| {
-        if anywhere(w) {
-            folded.contains(w.as_str())
-        } else {
-            tokens(&folded).any(|t| t.starts_with(w.as_str()))
-        }
-    })
+    words.iter().all(|w| word_found(&folded, w))
+}
+
+/// [`found`] for one word, in a text already folded.
+fn word_found(folded: &str, word: &str) -> bool {
+    if anywhere(word) {
+        folded.contains(word)
+    } else {
+        tokens(folded).any(|t| t.starts_with(word))
+    }
 }
 
 /// Scripts for which a search term may start inside a word.
@@ -366,6 +370,11 @@ fn found_in(label: &str, words: &[String]) -> Option<(usize, usize)> {
 pub(super) struct Counts {
     pub modified: Vec<(Page, usize)>,
     pub hits: Vec<(Page, usize)>,
+    /// The rows found only with a word one letter off: they become the
+    /// hits when nothing is found as typed (`typos`).
+    pub near: Vec<(Page, usize)>,
+    /// The hits are the rows found with a word one letter off.
+    pub typos: bool,
 }
 
 impl Counts {
@@ -385,12 +394,138 @@ impl Counts {
         self.modified.iter().map(|(_, n)| n).sum()
     }
 
-    /// `page`'s counts taken again (`counted`: that page's alone).
+    /// `page`'s counts taken again (`counted`: that page's alone). The rows
+    /// found as typed and those a letter off are told apart again first,
+    /// then typos are forgiven for the whole.
     pub fn replace(&mut self, page: Page, counted: Counts) {
+        if self.typos {
+            self.near = std::mem::take(&mut self.hits);
+        }
         self.modified.retain(|(p, _)| *p != page);
         self.hits.retain(|(p, _)| *p != page);
+        self.near.retain(|(p, _)| *p != page);
         self.modified.extend(counted.modified);
         self.hits.extend(counted.hits);
+        self.near.extend(counted.near);
+        self.forgive_typos();
+    }
+
+    /// Nothing found as typed: the rows a word one letter off finds are
+    /// the hits, and the search shows them.
+    pub fn forgive_typos(&mut self) {
+        self.typos = self.hits.is_empty() && !self.near.is_empty();
+        if self.typos {
+            self.hits = std::mem::take(&mut self.near);
+        }
+    }
+}
+
+/// How the search finds a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    No,
+    /// Every word as typed.
+    Exact,
+    /// A word only one letter off.
+    Typo,
+}
+
+/// The other names the catalogues give the row labelled `label`
+/// (`prefs-keywords-<the label's key>`), lower case: "view distance" finds
+/// Draw distance. None for a label not taken from the catalogue as it is.
+fn label_keywords(label: &str) -> Vec<String> {
+    aurora_i18n::key_of(label).map_or_else(Vec::new, |key| crate::ui::search_words::keywords("prefs-keywords", key))
+}
+
+/// What the search says of one row.
+struct Answer {
+    hit: Hit,
+    /// The other name it was found by, when its label does not show why
+    /// ("Draw distance" found by "view distance").
+    name: Option<String>,
+}
+
+impl Answer {
+    /// The search finds a row by its name, its help, its choices
+    /// (`keywords`) and the other names the catalogues give it
+    /// ([`label_keywords`]); not by its page or group, which would list a
+    /// whole page for one word. A word one letter off finds it by the name,
+    /// the choices and the other names only, as the help's many words would
+    /// find a near one for most typos.
+    fn new(words: &[String], label: &str, hint: &str, keywords: &str) -> Self {
+        use crate::ui::search_words::near;
+        let names = label_keywords(label);
+        let short = fold(&format!("{label} {keywords} {}", names.join(", ")));
+        let help = fold(hint);
+        let typed = |w: &String| word_found(&short, w) || word_found(&help, w);
+        let hit = if words.iter().all(typed) {
+            Hit::Exact
+        } else if words.iter().all(|w| typed(w) || near(w, &short)) {
+            Hit::Typo
+        } else {
+            Hit::No
+        };
+        let name = if hit == Hit::No || found(label, words) {
+            None
+        } else {
+            names.into_iter().find(|name| {
+                let folded = fold(name);
+                words
+                    .iter()
+                    .any(|w| word_found(&folded, w) || (hit == Hit::Typo && near(w, &folded)))
+            })
+        };
+        Answer { hit, name }
+    }
+}
+
+/// The answers of the search under way, worked out once a row and read on
+/// every frame after (the count of a new search goes over them all).
+#[derive(Default)]
+pub(super) struct Answers {
+    words: Vec<String>,
+    /// The catalogue and the money they were worked out with
+    /// (`aurora_i18n::changes`).
+    changes: u64,
+    /// By what the answer depends on (`Answers::of`).
+    rows: HashMap<egui::Id, Answer>,
+    /// The answers worked out so far (the tests check none is twice).
+    #[cfg(test)]
+    pub worked: usize,
+}
+
+impl Answers {
+    /// More than Preferences has rows: a text that changes all the time
+    /// (a count, a name) does not pile up.
+    const MOST: usize = 10_000;
+
+    /// Ready for a search: another one, another catalogue (the user's file
+    /// may have the bundled one's language) or another money starts over.
+    fn search(&mut self, words: &[String]) {
+        let changes = aurora_i18n::changes();
+        if self.words != words || self.changes != changes {
+            self.words = words.to_vec();
+            self.changes = changes;
+            self.rows.clear();
+        }
+    }
+
+    /// The answer for a row, kept under its texts: a row whose choices or
+    /// help change (a shortcut set, a device plugged in) is another one. The
+    /// label's key too: two messages may read the same and have other names
+    /// of their own.
+    fn of(&mut self, label: &str, hint: &str, keywords: &str) -> &Answer {
+        let id = egui::Id::unique((aurora_i18n::key_of(label), label, hint, keywords));
+        if self.rows.len() >= Self::MOST && !self.rows.contains_key(&id) {
+            self.rows.clear();
+        }
+        self.rows.entry(id).or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.worked += 1;
+            }
+            Answer::new(&self.words, label, hint, keywords)
+        })
     }
 }
 
@@ -461,6 +596,9 @@ pub(super) struct Cx<'a> {
     mode: Mode,
     number_width: f32,
     words: Vec<String>,
+    /// The search shows the rows found with a word one letter off: none
+    /// was found as typed (`Counts::forgive_typos`).
+    typos: bool,
     page: Page,
     tab: usize,
     group: String,
@@ -500,8 +638,9 @@ pub(super) struct Cx<'a> {
     current_link: String,
     link_buf: String,
     pub collected: Vec<(Page, &'static str)>,
-    /// `Mode::Collect`: each setting a row edits, with its label and hint.
-    pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each setting a row edits, with its label, its hint
+    /// and the label's other names (`prefs-keywords-<key>`).
+    pub described: Vec<(&'static str, String, String, Vec<String>)>,
     /// `Mode::Collect`: each row's link ids, with its label and whether the
     /// row links to that one destination only.
     pub linked: Vec<(String, String, bool)>,
@@ -509,6 +648,10 @@ pub(super) struct Cx<'a> {
     /// can take (`linked`'s, empty: none), for the test that every row has
     /// one.
     pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
+    /// `Mode::Collect`: the catalogue key of each row's label, with its
+    /// page (the keys `prefs-keywords-<key>` may name).
+    #[cfg(test)]
+    pub label_keys: Vec<(Page, &'static str)>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -554,6 +697,13 @@ impl<'a> Cx<'a> {
         } else {
             0.0
         };
+        // the counts' typo verdict holds for the search they were taken for
+        // only: on the frame the query changes, the rows match as typed
+        let typos = mode == Mode::Search && st.counts.typos && st.counted.as_ref().is_some_and(|(_, counted)| counted == query);
+        let words = words(query);
+        if !words.is_empty() {
+            st.answers.search(&words);
+        }
         Cx {
             ui,
             p,
@@ -563,7 +713,8 @@ impl<'a> Cx<'a> {
             d,
             mode,
             number_width,
-            words: words(query),
+            words,
+            typos,
             page: Page::Aurora,
             tab: 0,
             group: String::new(),
@@ -588,6 +739,8 @@ impl<'a> Cx<'a> {
             described: Vec::new(),
             linked: Vec::new(),
             link_rows: Vec::new(),
+            #[cfg(test)]
+            label_keys: Vec::new(),
             changed: false,
         }
     }
@@ -935,10 +1088,18 @@ impl<'a> Cx<'a> {
                 return false;
             }
             Mode::Collect => {
+                #[cfg(test)]
+                if let Some(key) = aurora_i18n::key_of(label) {
+                    self.label_keys.push((self.page, key));
+                }
                 let mut paths = Vec::new();
                 t.paths(&mut paths);
-                self.described
-                    .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let keywords = label_keywords(label);
+                self.described.extend(
+                    paths
+                        .iter()
+                        .map(|path| (*path, label.to_owned(), hint.to_owned(), keywords.clone())),
+                );
                 let first = self.linked.len();
                 if self.current_link.is_empty() {
                     let sole = paths.len() == 1;
@@ -977,8 +1138,10 @@ impl<'a> Cx<'a> {
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
                 }
-                if !self.words.is_empty() && !self.unsupported && self.matches(label, hint, &next.keywords) {
-                    Counts::add(&mut self.counts.hits, self.page);
+                match self.hit(label, hint, &next.keywords) {
+                    Hit::Exact => Counts::add(&mut self.counts.hits, self.page),
+                    Hit::Typo => Counts::add(&mut self.counts.near, self.page),
+                    Hit::No => {}
                 }
                 // a row asked by its label behind a closed cog: open it
                 if let Some(parent) = &self.parent
@@ -991,7 +1154,11 @@ impl<'a> Cx<'a> {
                 }
                 return false;
             }
-            Mode::Search if self.unsupported || !self.matches(label, hint, &next.keywords) => return false,
+            Mode::Search => {
+                if !self.shown_by_search(label, hint, &next.keywords) {
+                    return false;
+                }
+            }
             Mode::Modified if !modified => return false,
             _ => {}
         }
@@ -1198,10 +1365,22 @@ impl<'a> Cx<'a> {
         egui::Id::unique(("preferences-row", self.page, self.group.as_str(), parent, label))
     }
 
-    /// The search finds a row by its name, its help and its choices; not
-    /// by its page or group, which would list a whole page for one word.
-    fn matches(&self, label: &str, hint: &str, keywords: &str) -> bool {
-        !self.words.is_empty() && found(&format!("{label} {hint} {keywords}"), &self.words)
+    /// How the search finds a row ([`Answer::new`]). Counting also tells the
+    /// rows a word one letter off finds.
+    fn hit(&mut self, label: &str, hint: &str, keywords: &str) -> Hit {
+        if self.words.is_empty() || self.unsupported {
+            return Hit::No;
+        }
+        match self.st.answers.of(label, hint, keywords).hit {
+            Hit::Typo if self.mode != Mode::Count && !self.typos => Hit::No,
+            hit => hit,
+        }
+    }
+
+    /// The search draws the row: found as typed, or one letter off when
+    /// nothing was found as typed.
+    fn shown_by_search(&mut self, label: &str, hint: &str, keywords: &str) -> bool {
+        self.hit(label, hint, keywords) != Hit::No
     }
 
     fn columns(&self) -> usize {
@@ -1426,6 +1605,16 @@ impl<'a> Cx<'a> {
                 job.append(&label[b..], 0.0, text(p.ink));
             }
             None => job.append(label, 0.0, text(p.ink)),
+        }
+        // found by another name: which one, lit as a found word is
+        if self.mode == Mode::Search
+            && let Some(name) = &self.st.answers.of(label, hint, &next.keywords).name
+        {
+            job.append("  ", 0.0, text(p.muted));
+            let mut lit = egui::TextFormat::simple(egui::FontId::proportional(11.5), p.muted);
+            lit.background = p.teal.gamma_multiply(0.18);
+            // whole on its line: a break inside reads as two notes
+            job.append(&name.replace(' ', "\u{a0}"), 0.0, lit);
         }
         job.wrap.max_width = label_w.max(1.0);
         let galley = ctx.fonts_mut(|f| f.layout_job(job));

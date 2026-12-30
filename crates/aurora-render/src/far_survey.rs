@@ -287,7 +287,13 @@ impl Surveyor {
         let colors = picture(device, "far survey colours", COLOR, LAYERS, U::COPY_SRC);
         let heights = picture(device, "far survey heights", HEIGHT, LAYERS, U::COPY_SRC | U::TEXTURE_BINDING);
         let veils = picture(device, "far survey see-through", COLOR, CUTS.len() as u32, U::COPY_SRC);
-        let depth = picture(device, "far survey depth", crate::renderer::DEPTH_FORMAT, 1, U::empty());
+        let depth = picture(
+            device,
+            "far survey depth",
+            crate::renderer::DEPTH_FORMAT,
+            1,
+            U::TRANSIENT_ATTACHMENT,
+        );
         let ground = layer(&heights, 0);
         let group = |k: u64, layout: &wgpu::BindGroupLayout, own: Option<&wgpu::TextureView>| {
             let cut = wgpu::BindGroupEntry {

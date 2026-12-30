@@ -2077,7 +2077,8 @@ struct WetLobes {
 // lights with their traced share, the projectors through their texture and
 // shadow), in the units of frame.sun_color. One walk of the lights for the
 // three lobes. Before, only the sun lit the wet look: at night by a lamp,
-// none of it showed.
+// none of it showed. A light below zero takes nothing from them (common.wgsl
+// `lamp_glint`), as in `legacy_local_spec`.
 fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetLobes) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -2090,13 +2091,13 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
         let radius = lt.pos_radius.w;
         if (dist < radius) {
             let l = to_l / max(dist, 1e-4);
-            sum += lt.color_falloff.rgb * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
+            sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, w.sheen_n, frag);
         if (at.atten > 0.0) {
-            sum += at.color * at.atten * avatar_wet_lobes(w, v, at.l);
+            sum += max(at.color, vec3<f32>(0.0)) * at.atten * avatar_wet_lobes(w, v, at.l);
         }
     }
     return sum;
@@ -3051,6 +3052,7 @@ fn add_light_glare(sc: vec3<f32>) {
 // colors are those over pi.
 // A projector's highlight takes the color of its texture, and a face with
 // an environment intensity `env` shows the projector's image (spotLightF).
+// Neither is ever below zero: a light that takes light away leaves them.
 fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var col = vec3<f32>(0.0);
     if (spec.a <= 0.0 && env <= 0.0) {
@@ -3089,7 +3091,7 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             let place = projector_image_at(i, world_pos, reflect(-v, n));
             if (place.z > 0.0) {
                 let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-                col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+                col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
@@ -3120,7 +3122,7 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
         let place = projector_image_at(i, world_pos, reflect(-v, n));
         if (place.z > 0.0) {
             let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-            *col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+            *col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
         }
     }
 }
@@ -3133,6 +3135,7 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
 // walks stay for what else calls them, and for the Mac, which takes them here
 // too (lib.rs `one_lamp_walk`).
 fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    lamps_taken = vec3<f32>(0.0);
     var local = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -3149,7 +3152,7 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
             // (behind the face: no colour, and ll_spec gives no highlight)
             if (nl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                local += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                local += lamp_given(lt.color_falloff.rgb / 3.25 * nl * atten * base);
                 if (spec.a > 0.0) {
                     add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten);
                 }
@@ -3158,9 +3161,10 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, n, frag);
-        local += ll_diffuse_light(at, n, base);
+        local += lamp_given(ll_diffuse_light(at, n, base));
         add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
     }
+    lamps_taken *= ll_local_scale();
     return local * ll_local_scale() + col * ll_local_scale();
 }
 
@@ -3456,6 +3460,16 @@ fn shade(in: VsOut, front: bool) -> Shaded {
     return shade_material(in, eval_material(in, front));
 }
 
+// What a face shows under a classic sky: its light `lit` (`legacy_light`, a PBR
+// face's `ll_classic_pbr`), its emissive and the local lights. One below zero
+// leaves its glow: the emissive, and the share `unlit` of its colour `base` that
+// its emissive mask shows whatever the light, but for what mirrors the
+// environment over it.
+fn face_shown(lit: vec3<f32>, local: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3<f32> {
+    let glow = emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
+    return darkened((lit + emissive) * ll_final_scale() + local, glow * ll_final_scale());
+}
+
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
@@ -3626,7 +3640,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
-        col = (col + m.emissive) * ll_final_scale() + local;
+        col = face_shown(col, local, m.emissive, m.color.rgb, m.unlit, m.legacy_env);
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)

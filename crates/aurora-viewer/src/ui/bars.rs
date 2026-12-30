@@ -50,6 +50,7 @@ pub mod dock;
 pub mod favorites;
 mod graphics;
 pub mod islands;
+pub(crate) use islands::fps_color;
 pub(crate) mod location_popup;
 mod location_suggest;
 pub(crate) mod place;
@@ -3012,13 +3013,7 @@ pub fn top_bars(
                         }
                     }
                     let shown_fps = islands::shown_fps(st);
-                    let fps_col = if shown_fps >= 50.0 {
-                        p.teal
-                    } else if shown_fps >= 25.0 {
-                        p.amber
-                    } else {
-                        p.danger
-                    };
+                    let fps_col = fps_color(p, shown_fps, st.fps_target);
                     // frame generation's tag follows the frames shown
                     if st.fg_rates.is_some() {
                         super::perf::fg_tag(ui, p, 12.0, fps_col);
@@ -4385,6 +4380,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "command_search" {
+            toolbar.command_search_active
         } else if b.command == "defaultchatbar" {
             toolbar.chat_bar_active
         } else if b.command == "name_tags" {
