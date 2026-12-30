@@ -283,6 +283,9 @@ simulator's physics.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
+- **Studio lights of your own**: bulbs, spots and softboxes placed around your
+  subject, seen by you alone. A spot can project a picture, and a brightness
+  below 0 takes light away, to deepen a shadow or calm what is too bright.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
 - **Camera presets**: save a whole shot by name and bring it back in one

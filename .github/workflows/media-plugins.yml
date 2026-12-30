@@ -4,17 +4,14 @@ name: Media plugins
 # a pinned commit of the Legacy Viewer sources (the Linden Lab binaries, LGPL
 # 2.1) and the prebuilt packages that commit names in its autobuild.xml, the
 # ones the Legacy Viewer ships:
-# - Windows: media_plugin_cef.exe and media_plugin_cef.dll (web, video and
-#   audio through CEF / Dullahan) and SLPlugin.exe. The packs up to 4 had
-#   LibVLC too: the viewers that use them keep them;
-# - Linux: SLPlugin, libmedia_plugin_cef.so, libmedia_plugin_gstreamer.so.
-#   That commit builds no LibVLC plugin for Linux and there is no Linux VLC
-#   package: video goes through the system's GStreamer, as in the Legacy
-#   Viewer.
+# - Windows: media_plugin_cef.exe, media_plugin_cef.dll and SLPlugin.exe;
+# - Linux: SLPlugin and libmedia_plugin_cef.so;
 # - macOS (universal, arm64 and x86_64, as the Legacy Viewer builds it):
-#   SLPlugin.app with media_plugin_cef.dylib, media_plugin_libvlc.dylib, CEF's
-#   framework, the Dullahan helpers and LibVLC in its Contents/Frameworks,
-#   signed ad hoc.
+#   SLPlugin.app with media_plugin_cef.dylib, CEF's framework and the Dullahan
+#   helpers in its Contents/Frameworks, signed ad hoc.
+# The web, video and sound all go through CEF / Dullahan. The packs up to 4 on
+# Windows and up to 5 elsewhere had a video plugin too (LibVLC, or the system's
+# GStreamer on Linux): the viewers that use them keep them.
 # On Windows and Linux, Dullahan is built from its source with the patches of
 # packaging/media-plugins (web pages run in Chromium's sandbox).
 # Run by hand: the packs only change with these pins. With "publish", both
@@ -36,7 +33,7 @@ permissions:
   contents: write
 
 env:
-  PACK_VERSION: '5'
+  PACK_VERSION: '6'
   FIRESTORM_SHA: c33bfee253160cceefdb7c98d864fbb736e8ed9a
   BUILD_VARIABLES_SHA: c17312d38377c003977cf5b6dcc83c6042eba194
   AUTOBUILD_VSVER: '170'
@@ -169,9 +166,9 @@ jobs:
         run: |
           ./scripts/media-plugins-dullahan.sh fetch dullahan-work
           ./scripts/media-plugins-dullahan.sh build dullahan-work fs/build-linux-x86_64/packages
-      - name: Build the launcher and the two plugins
+      - name: Build the launcher and the plugin
         working-directory: fs
-        run: cmake --build build-linux-x86_64 --parallel "$(nproc)" --target SLPlugin media_plugin_cef media_plugin_gstreamer10
+        run: cmake --build build-linux-x86_64 --parallel "$(nproc)" --target SLPlugin media_plugin_cef
       # zip (Info-ZIP) keeps the Unix permissions the viewer restores on
       # extraction: SLPlugin and dullahan_host stay executable
       - name: Package
@@ -234,9 +231,9 @@ jobs:
       - name: Configure
         working-directory: fs
         run: autobuild configure -c ReleaseFS_open -A 64
-      - name: Build the launcher and the two plugins
+      - name: Build the launcher and the plugin
         working-directory: fs
-        run: cmake --build build-darwin-universal --config Release --parallel "$(sysctl -n hw.ncpu)" --target SLPlugin media_plugin_cef media_plugin_libvlc
+        run: cmake --build build-darwin-universal --config Release --parallel "$(sysctl -n hw.ncpu)" --target SLPlugin media_plugin_cef
       # zip (Info-ZIP) keeps the permissions the viewer restores on extraction
       - name: Package
         shell: pwsh
@@ -280,11 +277,9 @@ jobs:
           $notes = @(
               "Media plugins of Aurora Viewer, pack $env:PACK_VERSION (Windows x64, Linux x64 and macOS universal). The viewer downloads the archive of its system by itself when media need it; it checks its size and SHA-256 and installs it in the user's data folder."
               ''
-              "- Windows: media_plugin_cef.exe (CEF's bootstrap.exe, renamed), media_plugin_cef.dll and SLPlugin.exe; Linux: SLPlugin, libmedia_plugin_cef.so and libmedia_plugin_gstreamer.so; macOS: SLPlugin.app with media_plugin_cef.dylib and media_plugin_libvlc.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1), on Windows with packaging/media-plugins/firestorm-windows.patch; that source is attached ($source)."
+              "- Windows: media_plugin_cef.exe (CEF's bootstrap.exe, renamed), media_plugin_cef.dll and SLPlugin.exe; Linux: SLPlugin and libmedia_plugin_cef.so; macOS: SLPlugin.app with media_plugin_cef.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1), on Windows with packaging/media-plugins/firestorm-windows.patch; that source is attached ($source)."
               "- CEF / Dullahan $($manifest.packages.dullahan): Linden Lab's prebuilt packages (BSD-3-Clause for CEF, see LICENSES in the archives)."
-              "- VLC $($manifest.packages.'vlc-bin') (macOS): Linden Lab's prebuilt package (LGPL 2.1+ for libvlc, see LICENSES/vlc.txt); source at https://download.videolan.org/pub/videolan/vlc/"
-              '- Video on Windows plays in CEF.'
-              '- Video on Linux plays through the GStreamer 1.0 of the system (gst-plugins-base, -good, -bad, -ugly and gst-libav for the usual codecs), as in the Legacy Viewer.'
+              '- Video and sound play in CEF on every system.'
               '- Dullahan on Windows and Linux is built from its source at that version (MIT) with the patches of packaging/media-plugins.'
               ''
               'This is not a viewer release: the viewer is in the releases tagged vX.Y.Z.'

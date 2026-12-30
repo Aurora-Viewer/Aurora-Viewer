@@ -2985,6 +2985,167 @@ mod tests {
         }
     }
 
+    /// A resize right after an edit changes the repeats of the material just
+    /// sent: its new id is on the face before it is loaded, or the face still
+    /// shows the first of two edits.
+    #[test]
+    fn a_resize_starts_from_the_last_edit() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for (edits, loaded) in [(1, false), (1, true), (2, false), (2, true)] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                let mut tags = Vec::new();
+                for n in 1..=edits {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(4.0 + n as f32)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                material_changed(world, prims[0], first);
+                if loaded {
+                    env.scene.legacy_mats.insert(first, repeated(5.0));
+                }
+                let mut resized = repeated(4.0 + edits as f32);
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                resized.normal_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                resized.specular_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                assert_eq!(materials_sent(tool), [Some(resized)], "{edits} edits, loaded: {loaded}");
+                assert!(tool.status.is_empty(), "{edits} edits, loaded: {loaded}: {}", tool.status);
+            });
+        }
+    }
+
+    /// Two quick edits, and the region answers the first one before the
+    /// second: the face shows the first one's material for a moment. The next
+    /// edit starts from the second.
+    #[test]
+    fn a_third_edit_starts_from_the_second_while_the_region_stores_the_first() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for answered in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                if answered {
+                    tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                }
+                material_changed(world, prims[0], first);
+                env.scene.legacy_mats.insert(first, repeated(5.0));
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let third = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(third)], "answered: {answered}");
+            });
+        }
+    }
+
+    /// The same with another picture as the third change.
+    #[test]
+    fn a_picture_starts_from_the_second_edit_while_the_region_stores_the_first() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let edit = |repeats| LegacyMaterial {
+                    diffuse_alpha_mode: NONE,
+                    ..repeated(repeats)
+                };
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(edit(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                material_changed(world, prims[0], first);
+                env.scene.legacy_mats.insert(first, edit(5.0));
+                choose(tool, world, env, prims[0], dropped);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..edit(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(followed)], "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// The answers to two quick edits arrive in the other order: the first
+    /// one's material is still our own, and the second keeps counting.
+    #[test]
+    fn the_second_edit_counts_when_its_answer_arrives_first() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for loaded in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[1], stored_as(world, prims[0], Uuid::from_u128(762)));
+                material_changed(world, prims[0], first);
+                if loaded {
+                    env.scene.legacy_mats.insert(first, repeated(5.0));
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "loaded: {loaded}");
+            });
+        }
+    }
+
+    /// The region's answers name both materials sent; a third one on the face
+    /// is somebody else's, and counts.
+    #[test]
+    fn a_material_changed_elsewhere_after_two_edits_is_waited_for() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for removed in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let sent = [Some(repeated(5.0)), (!removed).then(|| repeated(6.0))];
+                for (n, material) in sent.into_iter().enumerate() {
+                    tool.legacy_put(world, vec![(prims[0], 0, material)]);
+                    let id = if n == 1 && removed {
+                        Uuid::nil()
+                    } else {
+                        Uuid::from_u128(761 + n as u128)
+                    };
+                    let tag = material_requests(tool)[0];
+                    tool.on_cap_reply(world, tag, stored_as(world, prims[0], id));
+                }
+                material_changed(world, prims[0], ELSEWHERE);
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                assert_eq!(materials_sent(tool), [], "removed: {removed}");
+                env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(7.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "removed: {removed}");
+            });
+        }
+    }
+
     /// The user's own edit does not block the next one: the material the
     /// region gives the face for it counts as known before it is loaded.
     #[test]

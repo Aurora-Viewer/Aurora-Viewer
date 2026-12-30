@@ -1027,6 +1027,9 @@ pub struct Imports {
     map_before: Option<(Option<Uuid>, Option<LocalImage>)>,
     pub pending_remote: HashSet<Uuid>,
     pub demo_started: bool,
+    /// The price of every upload in a test of the window (`demo_prices`).
+    #[cfg(test)]
+    pub(crate) test_price: Option<i32>,
     pub demo_mode: String,
     /// `AURORA_DEMO_IMPORTS=drop`: set once the background job has written
     /// the files the demo drops (demo.rs), so the drop never takes a file
@@ -1074,7 +1077,6 @@ pub struct Imports {
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
     pub load_preferences: Preferences,
-    cost_overrides: HashMap<(Kind, bool), i32>,
     pub spent: i32,
     /// The rows the last Upload took, less those cancelled since
     /// (`upload_progress`).
@@ -1163,6 +1165,8 @@ impl Default for Imports {
             map_before: None,
             pending_remote: HashSet::new(),
             demo_started: false,
+            #[cfg(test)]
+            test_price: None,
             demo_mode: String::new(),
             demo_drop_ready: Default::default(),
             demo_drop_from: None,
@@ -1186,7 +1190,6 @@ impl Default for Imports {
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
             load_preferences: Default::default(),
-            cost_overrides: HashMap::new(),
             spent: 0,
             batch: 0,
             discarded_quotes: Vec::new(),
@@ -1504,6 +1507,8 @@ impl Imports {
     pub fn demo_prices(&self) -> Prices {
         let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
         let (price, large) = if free { (0, 0) } else { (10, 40) };
+        #[cfg(test)]
+        let (price, large) = self.test_price.map_or((price, large), |cost| (cost, cost));
         Prices {
             texture: Some(price),
             large_texture: Some(large),
@@ -1550,15 +1555,14 @@ impl Imports {
             };
             total = total.checked_add(count.checked_mul(match source {
                 Source::Mesh(draft) => draft.quote.as_ref()?.cost,
-                _ => self.price(prices, source.kind(), source.dimensions(options))?,
+                _ => prices.cost(source.kind(), source.dimensions(options))?,
             })?)?;
             if let Source::Material { images: textures, .. } = source {
                 for (slot, image) in map_images(textures) {
                     let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
-                        total = total.checked_add(self.price(
-                            prices,
+                        total = total.checked_add(prices.cost(
                             Kind::Texture,
                             import_texture::dimensions(image.pixels.width, image.pixels.height, options),
                         )?)?;
@@ -1660,9 +1664,8 @@ impl Imports {
                             },
                             options,
                             sound_options: Default::default(),
-                            cost: self
-                                .price(
-                                    prices,
+                            cost: prices
+                                .cost(
                                     Kind::Texture,
                                     import_texture::dimensions(image.pixels.width, image.pixels.height, options),
                                 )
@@ -1702,7 +1705,7 @@ impl Imports {
                     sound_options,
                     cost: match source {
                         Source::Mesh(draft) => draft.quote.as_ref().map(|q| q.cost).unwrap_or(0),
-                        _ => self.price(prices, source.kind(), source.dimensions(options)).unwrap_or(0),
+                        _ => prices.cost(source.kind(), source.dimensions(options)).unwrap_or(0),
                     },
                     permissions: permission_prefs.permissions_for(source.kind()),
                 });
@@ -1826,13 +1829,6 @@ impl Imports {
                 Some(item)
             }
             Err(error) => {
-                if let Error::PriceChanged(Some(cost)) = error {
-                    let dimensions = step.source.dimensions(step.options);
-                    self.cost_overrides
-                        .insert((step.kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024), cost);
-                }
-                // A price change stops the batch: the user confirms the new price.
-                let price_changed = matches!(error, Error::PriceChanged(_));
                 let unsure = matches!(error, Error::Unknown | Error::Uncertain(_) | Error::Verification);
                 let reason = ui::error(error);
                 if unsure {
@@ -1841,7 +1837,7 @@ impl Imports {
                         entry.unsure = Some(reason.clone());
                     }
                 }
-                self.step_failed(&step, reason, price_changed);
+                self.step_failed(&step, reason);
                 None
             }
         }
@@ -1865,23 +1861,17 @@ impl Imports {
         };
         let mut cost = count.checked_mul(match source {
             Source::Mesh(draft) => draft.quote.as_ref()?.cost,
-            _ => self.price(prices, source.kind(), source.dimensions(options))?,
+            _ => prices.cost(source.kind(), source.dimensions(options))?,
         })?;
         if let Source::Material { images, .. } = source {
             for image in images.iter().flatten().filter(|i| i.asset.is_none()) {
                 if !self.uploaded.contains_key(&image.upload_key(options)) {
                     let size = import_texture::dimensions(image.pixels.width, image.pixels.height, options);
-                    cost = cost.checked_add(self.price(prices, Kind::Texture, size)?)?;
+                    cost = cost.checked_add(prices.cost(Kind::Texture, size)?)?;
                 }
             }
         }
         Some(cost)
-    }
-    fn price(&self, prices: &Prices, kind: Kind, dimensions: (u32, u32)) -> Option<i32> {
-        self.cost_overrides
-            .get(&(kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024))
-            .copied()
-            .or_else(|| prices.cost(kind, dimensions))
     }
     fn fail(&mut self, entry: Option<Uuid>, reason: String) {
         if let Some(entry) = entry.and_then(|id| self.entries.iter_mut().find(|e| e.id == id)) {
@@ -1893,10 +1883,10 @@ impl Imports {
     /// A step that could not be encoded or uploaded. do_bulk_upload
     /// (llviewermenufile.cpp) saves each material on its own, so a free
     /// material or free map that fails only fails the materials that need it;
-    /// a paid step, or one that `stops_batch`, stops the batch.
-    fn step_failed(&mut self, step: &Step, reason: String, stops_batch: bool) {
+    /// a paid step stops the batch.
+    fn step_failed(&mut self, step: &Step, reason: String) {
         let material_map = step.kind == Kind::Texture && step.entry.is_none();
-        let continues = !stops_batch && step.cost == 0 && (step.kind == Kind::Material || material_map);
+        let continues = step.cost == 0 && (step.kind == Kind::Material || material_map);
         if material_map || continues {
             self.fail_material_batch_step(step, reason.clone());
         }
@@ -1929,7 +1919,7 @@ impl Imports {
             Err(error) => {
                 let (_, step) = self.current.take()?;
                 log::warn!("import: {} could not be encoded: {error}", step.name);
-                self.step_failed(&step, error, false);
+                self.step_failed(&step, error);
                 None
             }
         }
