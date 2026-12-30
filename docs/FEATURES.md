@@ -499,6 +499,10 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
+- **Touch screens**: fingers drive the camera and the avatar
+  (tap, hold for the menu, drag to look around, pinch to zoom), with a
+  movement stick and buttons over the world (Preferences › Controls › Touch
+  screen).
 - **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
@@ -603,6 +607,8 @@ simulator's physics.
   plugins, and a macOS application for
   Apple Silicon, drawn through Metal, with web pages and video in the world
   ([install guide](MACOS.md)).
+- **iPad and iPhone (prototype)**: an app to build and sideload yourself,
+  with no published build ([guide](IPAD.md)).
 
 ## Under the hood
 

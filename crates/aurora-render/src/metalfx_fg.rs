@@ -73,13 +73,13 @@ pub(crate) const WARM_UP: u32 = 3;
 /// (`fs_depth_motion`, dlss_motion.wgsl): a reverse-Z depth `near / z` less
 /// this, over one less this, is the depth of a projection that ends at the
 /// far plane. 0, the depth as it is, without two planes in order.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn near_over_far(near: f32, far: f32) -> f32 {
     if near > 0.0 && far > near { near / far } else { 0.0 }
 }
 
 /// The vertical field of view MetalFX takes, in degrees.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn fov_degrees(fov_y: f32) -> f32 {
     fov_y.to_degrees()
 }
@@ -87,7 +87,7 @@ fn fov_degrees(fov_y: f32) -> f32 {
 /// The time between the two frames MetalFX takes, in seconds: the frame's
 /// own, held within what a drawn frame lasts (a first frame, a frame after
 /// a pause or a clock that went back have none: a sixtieth).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn delta_seconds(delta: f32) -> f32 {
     if delta.is_finite() && delta > 0.0 {
         delta.clamp(1.0 / 1000.0, 1.0)
@@ -98,7 +98,7 @@ fn delta_seconds(delta: f32) -> f32 {
 
 /// The 8-bit formats of the window's image MetalFX is made for (the scene
 /// without its sRGB suffix, frame_gen.rs): `MTLPixelFormat`'s value.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn metal_format(format: wgpu::TextureFormat) -> Option<usize> {
     // MTLPixelFormatRGBA8Unorm, MTLPixelFormatBGRA8Unorm
     match format {
@@ -109,7 +109,7 @@ fn metal_format(format: wgpu::TextureFormat) -> Option<usize> {
 }
 
 /// The frame's values.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 pub(crate) struct Frame<'a> {
     /// This frame's scene before the interface, and the frame before's, at
     /// the display size.
@@ -137,7 +137,7 @@ pub(crate) struct Frame<'a> {
 
 pub(crate) use imp::{Interpolation, Maker};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod imp {
     use super::Frame;
     use objc2::rc::Retained;
@@ -719,16 +719,16 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 mod imp {
     use super::Frame;
 
     pub(crate) fn support_on(_: &wgpu::Device) -> crate::MetalFxSupport {
-        crate::MetalFxSupport::NotMacOs
+        crate::MetalFxSupport::NotApple
     }
 
     pub(crate) fn support() -> crate::MetalFxSupport {
-        crate::MetalFxSupport::NotMacOs
+        crate::MetalFxSupport::NotApple
     }
 
     /// No MetalFX outside macOS: never made.
@@ -825,7 +825,7 @@ mod tests {
     /// and scale, of the warm-up, and of the whole path to MetalFX; skipped
     /// where MetalFX has no frame interpolation (before macOS 26, or not an
     /// Apple GPU).
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_square_that_moves_is_drawn_half_way_gpu() {
         a_square_moves(256);
@@ -834,7 +834,7 @@ mod tests {
     /// The same with the world drawn at half the window's size, as under an
     /// upscaler: the depth and the motion are the world's, the scenes the
     /// window's.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_square_that_moves_is_drawn_half_way_in_a_denser_window_gpu() {
         a_square_moves(128);
@@ -842,7 +842,7 @@ mod tests {
 
     /// A device MetalFX interpolates frames on; None, said, where there is
     /// none.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn metalfx_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: crate::BACKENDS,
@@ -862,7 +862,7 @@ mod tests {
 
     /// The interpolator for a window of `side` pixels each way, once the
     /// worker has made it; None when it is not there after ten seconds.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn made(maker: &mut Maker, device: &wgpu::Device, side: u32) -> Option<imp::Interpolator> {
         let started = std::time::Instant::now();
         loop {
@@ -879,7 +879,7 @@ mod tests {
     /// Sizes the viewer refused give no interpolator, though the one made
     /// for them is kept: given again at the next frame, the interpolation
     /// was set up, refused and warned of at every frame.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn refused_sizes_give_no_interpolator_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -900,7 +900,7 @@ mod tests {
     /// A refusal lasts while its sizes are the ones asked: once others were,
     /// coming back to them asks MetalFX again, since what refused them (the
     /// video memory, a thread that did not start) can be gone.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refusal_ends_once_other_sizes_are_asked_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -929,7 +929,7 @@ mod tests {
     /// are asked and nothing new is: once MetalFX is asked again, for other
     /// sizes or for the same after frame generation was off, that request
     /// has not failed, and the note said it had while it was being made.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_failure_is_shown_until_metalfx_is_asked_again_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -964,7 +964,7 @@ mod tests {
     /// A refusal that comes for sizes left while they were being made is
     /// not kept, were they come back to in the meantime: they are asked
     /// again, as after any other sizes.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refusal_for_sizes_left_meanwhile_is_not_kept_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -987,7 +987,7 @@ mod tests {
     /// A refusal shows in Preferences once its maker takes it, not when the
     /// worker ends: the worker of a renderer gone (a GPU lost) would mark
     /// the device that replaced it.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refusal_shows_once_its_maker_takes_it_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -1007,7 +1007,7 @@ mod tests {
     /// Frame generation off, a refusal ends: on again, its sizes are asked
     /// again. The video memory that refused them, for which frame
     /// generation goes off a while, can be free by then.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refusal_ends_once_frame_generation_was_off_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -1025,7 +1025,7 @@ mod tests {
 
     /// A refusal that comes from before frame generation went off is not
     /// kept either: on again, the sizes are asked afresh.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refusal_from_before_it_went_off_is_not_kept_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -1047,7 +1047,7 @@ mod tests {
     /// A pass the device refuses gives no interpolator: drawn in the
     /// frame's encoder, it had the whole frame rejected, a black window,
     /// where frame generation alone is to be left out.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_refused_inputs_pass_gives_no_interpolator_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -1077,7 +1077,7 @@ mod tests {
 
     /// The square of the tests above, its depth and motion `render` pixels
     /// wide and high under scenes of 256.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn a_square_moves(render: u32) {
         let _gpu = crate::test_gpu::lock();
         let Some((device, queue)) = metalfx_device() else {

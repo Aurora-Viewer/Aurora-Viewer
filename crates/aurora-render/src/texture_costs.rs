@@ -222,7 +222,7 @@ mod tests {
     /// The card of this PC, asked: what it says is what its pages take.
     /// `cargo test --workspace the_driver_gives_a_page -- --ignored`.
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[ignore]
     fn the_driver_gives_a_page_what_it_told() {
         let _lock = crate::test_gpu::lock();

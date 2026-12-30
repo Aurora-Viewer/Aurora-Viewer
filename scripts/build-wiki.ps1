@@ -35,6 +35,7 @@ $pages = @(
     @{ Section = 'Start here'; Page = 'First-steps'; Title = 'First steps'; Source = 'docs/FIRST_STEPS.md' }
     @{ Section = 'Start here'; Page = 'Installing-on-Linux'; Title = 'Installing on Linux'; Source = 'docs/LINUX.md' }
     @{ Section = 'Start here'; Page = 'Installing-on-macOS'; Title = 'Installing on macOS'; Source = 'docs/MACOS.md' }
+    @{ Section = 'Start here'; Page = 'iPad-prototype'; Title = 'iPad and iPhone prototype'; Source = 'docs/IPAD.md' }
     @{ Section = 'Start here'; Page = 'Updates'; Title = 'Updates'; Source = 'docs/UPDATES.md' }
     @{ Section = 'Use Aurora'; Page = 'Features'; Title = 'All the features'; Source = 'docs/FEATURES.md' }
     @{ Section = 'Use Aurora'; Page = 'Interface'; Title = 'Interface and toolbars'; Source = 'docs/INTERFACE.md' }

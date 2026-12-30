@@ -178,7 +178,7 @@ impl ShaderPaths {
     /// The paths a renderer's first pipelines are compiled with, where its
     /// settings draw with `settings`.
     pub(crate) fn at_start(settings: Self) -> Self {
-        Self::for_start(settings, cfg!(target_os = "macos"), hold_from_env().unwrap_or(HOLD))
+        Self::for_start(settings, cfg!(target_vendor = "apple"), hold_from_env().unwrap_or(HOLD))
     }
 
     /// [`Self::at_start`] apart from the system and the environment:

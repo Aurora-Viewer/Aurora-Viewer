@@ -195,7 +195,7 @@ pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
 }
 /// The system's own rename that refuses to replace a file: an error of another
 /// kind than `AlreadyExists` where the system or the volume has none.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::from);
@@ -205,7 +205,7 @@ fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
     // SAFETY: as above.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
     if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }

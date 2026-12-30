@@ -59,7 +59,7 @@ mod softbox_shadow_tests;
 mod softbox_share_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
-#[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
+#[cfg_attr(target_vendor = "apple", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
 mod dlss;
@@ -105,12 +105,12 @@ pub fn metalfx_support() -> MetalFxSupport {
 }
 /// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
 /// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
-/// only on macOS. Preferences asks it too, so that its page names what draws.
+/// only on macOS and iPadOS. Preferences asks it too, so that its page names what draws.
 pub fn metalfx_wanted(setting: bool) -> bool {
     metalfx::wanted(setting)
 }
-/// MetalFX can read FSR's reactive mask on this Mac (macOS 14.4 and
-/// later): Preferences greys its experimental switch otherwise.
+/// MetalFX can read FSR's reactive mask on this system (macOS 14.4 and
+/// iPadOS 17.4 and later): Preferences greys its experimental switch otherwise.
 pub fn metalfx_reactive_supported() -> bool {
     metalfx::reactive_supported()
 }
@@ -122,8 +122,12 @@ pub fn metalfx_reactive_wanted(setting: bool) -> bool {
 }
 /// Whether MetalFX interpolates frames now: Preferences reads it each
 /// frame, since MetalFX can refuse an interpolator after the device opened
-/// (`MetalFxSupport::Failed`).
+/// (`MetalFxSupport::Failed`). Not offered on iPadOS, where nothing was
+/// tried yet (`metalfx_fg::wanted`).
 pub fn metalfx_fg_support() -> MetalFxSupport {
+    if cfg!(target_os = "ios") {
+        return MetalFxSupport::NotApple;
+    }
     metalfx_fg::support()
 }
 /// MetalFX generates frames: the setting (`RenderSettings::metalfx_fg`),
@@ -160,7 +164,7 @@ mod frame_gen;
 mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
-#[cfg_attr(target_os = "macos", path = "geometry_memory_none.rs")]
+#[cfg_attr(target_vendor = "apple", path = "geometry_memory_none.rs")]
 mod geometry_memory;
 pub mod gi;
 pub mod gift_light;
@@ -477,7 +481,7 @@ pub use egui_wgpu;
 pub use wgpu;
 
 /// Native graphics API for this platform.
-pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
+pub const BACKENDS: wgpu::Backends = if cfg!(target_vendor = "apple") {
     wgpu::Backends::METAL
 } else {
     wgpu::Backends::VULKAN
@@ -650,7 +654,7 @@ fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
-    if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
+    if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_vendor = "apple")) {
         source = two_lamp_walks(&source).into();
     }
     if features.contains(blend_exact::EARLY_TEST) {

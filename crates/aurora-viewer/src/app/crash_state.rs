@@ -598,7 +598,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // FSR's sharpening replaces the one below; its frame generation needs
     // TAA or FSR (`aa5`, `aa7`), is hidden under DLSS and on macOS
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
-    let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
+    let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_vendor = "apple");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
     // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
     word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
@@ -804,7 +804,7 @@ impl App {
         live: Live,
     ) -> crate::crash::State {
         let video = renderer.video_memory.read(&renderer.device);
-        let size = window.inner_size();
+        let size = window.view_size();
         let mut state = crate::crash::State {
             screen: match self.screen {
                 Screen::Login => "login",

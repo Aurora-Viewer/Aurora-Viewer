@@ -89,7 +89,9 @@ pub(crate) fn set_wanted(on: bool) {
 /// `AURORA_FG_PRESENT_QUEUE=0`, nor on macOS. Turned on later, frame
 /// generation presents on wgpu's queue until the next start.
 pub(crate) fn present_queue() -> bool {
-    cfg!(not(target_os = "macos")) && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents()) && queue_allowed()
+    cfg!(not(target_vendor = "apple"))
+        && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents())
+        && queue_allowed()
 }
 
 /// The presents may have a queue of their own: not with
@@ -102,7 +104,7 @@ fn queue_allowed() -> bool {
 /// the display showed each (`generated`, seconds; 0 for a frame it never
 /// showed): real to generated and generated to real, in ms, and the frames
 /// never shown.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn screen_gaps(mut shown: Vec<(bool, f64)>) -> (Vec<f32>, Vec<f32>, usize) {
     let before = shown.len();
     shown.retain(|(_, at)| *at > 0.0);
@@ -129,7 +131,7 @@ pub(crate) fn opened() -> bool {
 /// family, the second for the presents; `None` where it is not asked or
 /// not possible (not Vulkan, a family with one queue), the caller then
 /// opening it as usual.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub(crate) fn open_with_present_queue(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor,
@@ -183,7 +185,7 @@ pub(crate) fn open_with_present_queue(
     Some(device)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn open_with_present_queue(
     _adapter: &wgpu::Adapter,
     _descriptor: &wgpu::DeviceDescriptor,
@@ -401,7 +403,7 @@ impl Presenter {
         };
         let reals_copy = std::array::from_fn(|i| copy(&reals[i].1));
         let composed_copy = std::array::from_fn(|i| copy(&composed[i].1));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         // (the copies need swapchain images that can be copied to: the
         // renderer asks for them where the surface offers it)
         let raw = (OPENED.load(std::sync::atomic::Ordering::Relaxed) && config.usage.contains(wgpu::TextureUsages::COPY_DST))
@@ -417,7 +419,7 @@ impl Presenter {
             })
             .flatten();
         // (Metal: a second queue of the device, asked now)
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let raw = queue_allowed()
             .then(|| {
                 raw::RawPresent::new(
@@ -662,7 +664,7 @@ impl Drop for Presenter {
         // thread, joins it below. (Elsewhere they are still shown, as
         // before: the wait for a swapchain image is short there,
         // `acquire_timeout`.)
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             self.ending.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.jobs = None;
@@ -711,7 +713,7 @@ fn late_by(delay: f32, lead: f32) -> f32 {
 /// that call came after the end Metal gives for the copy (`gpu_end`, the
 /// same clock; 0 when it gives none), so that a handler called late does
 /// not start the next copies earlier.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", test)), allow(dead_code))]
 fn copy_delay(elapsed_ms: f32, now: f64, gpu_end: f64) -> f32 {
     if gpu_end <= 0.0 || gpu_end > now {
         return elapsed_ms;
@@ -1183,18 +1185,18 @@ impl Pacer {
             let timed = job.generated && !fifo && (stats || job.frame.is_multiple_of(16));
             // (Metal says itself when a copy ended, asked before it is
             // committed: its time is taken once it has come, below)
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             if timed {
                 raw.time_next(lead);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(target_vendor = "apple"))]
             let started = Instant::now();
             let copy = raw.show(false, job.slot, &self.lost);
             if copy.is_some() {
                 self.note(false);
                 self.real_presented(job.sent);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(target_vendor = "apple"))]
             if let (true, Some(copy)) = (timed, copy) {
                 let Some(raw) = self.raw.as_mut() else { break };
                 let through = raw.wait(&copy);
@@ -1206,7 +1208,7 @@ impl Pacer {
             }
             // (nothing waited for: the times of the copies that ended since
             // the last frame, a copy that never ends teaching nothing)
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             for (delay, lead) in self.raw.as_mut().map(|raw| raw.take_times()).unwrap_or_default() {
                 self.late_ms = late_learnt(self.late_ms, delay, true);
                 if stats {
@@ -1231,7 +1233,7 @@ impl Pacer {
         // ended: the second queue's objects go once it is idle, waited for
         // on a thread of its own where a copy is still queued
         // (`RawPresent::retire`), not here: the render thread joins this one
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         if let Some(raw) = self.raw.take() {
             raw.retire(self.in_flight.iter().rev().find_map(|&(_, copy)| copy));
         }
@@ -1330,21 +1332,21 @@ impl Pacer {
         let frames = s.real.max(1) as f32;
         let waited = std::mem::take(&mut *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(raw) = self.raw.as_mut() {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(target_vendor = "apple"))]
             log::info!(
                 "frame gen present (second queue): a frame, swapchain image {:.2} ms, copy wait {:.2} ms",
                 std::mem::take(&mut raw.acquire_ms) / frames,
                 std::mem::take(&mut raw.copy_wait_ms) / frames
             );
             // (no copy is waited for on Metal)
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             log::info!(
                 "frame gen present (second queue): a frame, swapchain image {:.2} ms",
                 std::mem::take(&mut raw.acquire_ms) / frames
             );
             // (Metal tells when the display showed each frame: the gaps
             // above are between the presents asked)
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             {
                 let (real_to_gen, gen_to_real, dropped) = screen_gaps(raw.take_shown());
                 let (rg, rg_sd) = mean_sd(&real_to_gen);
@@ -1374,7 +1376,7 @@ impl Pacer {
 /// The copies and presents on the second queue, raw Vulkan through
 /// wgpu-hal's handles: wgpu's swapchain images, the frames' images wgpu
 /// left in TRANSFER_SRC_OPTIMAL.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 mod raw {
     use ash::vk;
     use std::sync::Arc;
@@ -2145,7 +2147,7 @@ mod raw {
 /// wgpu-hal's handles: the layer's own drawables, which wgpu takes none of
 /// while the pacing thread presents, and the frames' images, read once
 /// wgpu's queue is through them.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod raw {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::ProtocolObject;
@@ -2699,7 +2701,7 @@ mod tests {
     /// The second queue's copy shader, written in Metal's own language,
     /// compiles and makes its pipeline for the window's formats (an Apple
     /// GPU: nothing else builds it).
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn the_second_queues_copy_pipeline_is_made_gpu() {
         use objc2_metal::MTLPixelFormat;
@@ -2731,7 +2733,7 @@ mod tests {
     /// pacing thread ends then, and the window presents its own frames. It
     /// was retired like the others, and a queue that kept failing left the
     /// last image shown on the window.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_copy_that_failed_is_through_and_says_so() {
         use objc2_metal::MTLCommandBufferStatus as S;
@@ -2747,7 +2749,7 @@ mod tests {
     /// it for up to a second behind a stalled GPU). A copy the GPU never
     /// ends (a command buffer never committed) gives no time and holds
     /// nobody.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_copys_end_is_timed_without_waiting_for_it_gpu() {
         use objc2_metal::{MTLCommandBuffer as _, MTLCommandQueue as _, MTLDevice as _};

@@ -5673,6 +5673,9 @@ pub struct LinesPlace {
     limit: f32,
     /// How high lines going up may go.
     ceiling: f32,
+    /// Nothing of them further left than this; None, 8 px from the
+    /// screen's left edge.
+    least: Option<f32>,
 }
 
 impl LinesPlace {
@@ -5681,6 +5684,8 @@ impl LinesPlace {
     /// Less room than this is no room for a line: a direction asked for
     /// that has less gives way to the other.
     const ROOM: f32 = 64.0;
+    /// Never narrower than this, whatever the screen: a word a row at least.
+    const NARROWEST: f32 = 120.0;
 
     /// At the bottom left, over `bottom` (the top of the bottom bar): where
     /// they stand when no bar draws the chat block.
@@ -5692,6 +5697,7 @@ impl LinesPlace {
             down: false,
             limit: bottom - Self::GAP,
             ceiling: f32::NEG_INFINITY,
+            least: None,
         }
     }
 
@@ -5745,13 +5751,30 @@ impl LinesPlace {
             down: down_wanted,
             limit,
             ceiling,
+            least: None,
         }
+    }
+
+    /// The same place, with nothing of the lines left of `x`: beside the
+    /// touch stick on a short screen, which they would lie over
+    /// (`ui::touch::chat_lines_left`).
+    pub fn right_of(mut self, x: f32) -> Self {
+        self.least = Some(x);
+        self
+    }
+
+    /// How wide the lines may be: `width`, less where the screen has not
+    /// that much room (a phone, beside the touch stick), so that they wrap
+    /// instead of leaving it.
+    fn width(&self, screen: egui::Rect, width: f32) -> f32 {
+        let least = self.least.unwrap_or(screen.left() + 8.0);
+        width.min(screen.right() - 8.0 - least).max(Self::NARROWEST)
     }
 
     /// The left of a column `width` wide for the lines, kept on the
     /// screen, and whether they are aligned on its right.
     fn column(&self, screen: egui::Rect, width: f32) -> (f32, bool) {
-        let least = screen.left() + 8.0;
+        let least = self.least.unwrap_or(screen.left() + 8.0);
         let most = (screen.right() - 8.0 - width).max(least);
         match (self.left, self.right) {
             (Some(left), _) if left <= most => (left.max(least), false),
@@ -5889,6 +5912,7 @@ pub fn toasts(
         return;
     }
     let now = std::time::SystemTime::now();
+    let width = place.width(ctx.content_rect(), 560.0);
     let size = super::fonts::chat_size(ctx, if pills { 12.0 } else { 13.0 });
     let family = pills.then(|| super::fonts::semibold(ctx));
     let recent = console::recent(world, now, seconds, max_lines, residents, |line| {
@@ -5901,7 +5925,7 @@ pub fn toasts(
                 p,
                 world,
                 want_names,
-                540.0,
+                width - 20.0,
                 size,
                 times,
                 family.as_ref().map_or(JobLook::Line, JobLook::Pill),
@@ -5913,7 +5937,7 @@ pub fn toasts(
     }
     let mut links: Vec<(egui::Rect, Link, Color32)> = Vec::new();
     let mut names: Vec<(egui::Rect, &crate::world::ChatLine)> = Vec::new();
-    let shift = lines_area(ctx, place, 560.0, |ui, right| {
+    let shift = lines_area(ctx, place, width, |ui, right| {
         // the islands' pills: the mockup's 12 px text, 9 × 4 margins and
         // 4 px between two lines
         let (size, margin, gap) = if pills {
@@ -5956,7 +5980,7 @@ pub fn toasts(
                         p,
                         world,
                         want_names,
-                        540.0,
+                        width - 20.0,
                         size,
                         times,
                         family.as_ref().map_or(JobLook::Line, JobLook::Pill),

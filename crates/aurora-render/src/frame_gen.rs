@@ -105,7 +105,7 @@ pub(crate) fn presents() -> bool {
 /// turned on later; or it kept MetalFX's frames coming with MetalFX's own
 /// switch off.
 pub(crate) fn amd_wanted(setting: bool) -> bool {
-    setting && cfg!(not(target_os = "macos"))
+    setting && cfg!(not(target_vendor = "apple"))
 }
 
 fn frame_range() -> Option<(u64, u64)> {
@@ -765,10 +765,10 @@ impl FrameGen {
             // to look at one, there being no test mode of its own)
             return Some(Self::metalfx(files()));
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         // SAFETY: only whether the device is Vulkan is read.
         let vulkan = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let vulkan = false;
         if !vulkan {
             log::info!("frame generation: Vulkan only, not used");
@@ -1907,13 +1907,13 @@ mod tests {
     #[test]
     fn amds_frame_generation_is_never_asked_for_on_a_mac() {
         assert!(!amd_wanted(false));
-        assert_eq!(amd_wanted(true), cfg!(not(target_os = "macos")));
+        assert_eq!(amd_wanted(true), cfg!(not(target_vendor = "apple")));
     }
 
     /// MetalFX's frame generation on a device that has it, every picture
     /// wanted (read back, written nowhere, whatever folder the environment
     /// names); None, said, where MetalFX has none.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn metalfx_gen() -> Option<(wgpu::Device, wgpu::Queue, FrameGen)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: crate::BACKENDS,
@@ -1934,7 +1934,7 @@ mod tests {
 
     /// The colour of the scenes [`still_frame`] draws, and its bytes in the
     /// window's format (BGRA).
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     const SCENE: (wgpu::Color, [u8; 4]) = (
         wgpu::Color {
             r: 0.2,
@@ -1947,13 +1947,13 @@ mod tests {
 
     /// One frame of a still camera over a scene of [`SCENE`]'s colour, the
     /// window `side` pixels each way.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn still_frame(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32) {
         frame_of(fg, device, queue, index, side, SCENE.0);
     }
 
     /// One frame of a still camera over a scene of one colour.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn frame_of(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32, colour: wgpu::Color) {
         let commands = frame_encoded(fg, device, queue, index, side, colour);
         let commands: Vec<_> = std::iter::once(commands).chain(fg.take_commands(index)).collect();
@@ -1961,7 +1961,7 @@ mod tests {
     }
 
     /// The frame's own commands, encoded and not submitted.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn frame_encoded(
         fg: &mut FrameGen,
         device: &wgpu::Device,
@@ -2032,7 +2032,7 @@ mod tests {
     }
 
     /// Still frames until one generates: its number.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn until_made(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, next: &mut u64, side: u32) -> u64 {
         let started = std::time::Instant::now();
         loop {
@@ -2054,7 +2054,7 @@ mod tests {
     /// result as it was, not the frame; and a result made again in the next
     /// frame (the window resized, frame generation turned off and on) takes
     /// nothing from its picture and gives none in its name.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_generated_frames_picture_is_read_before_its_result_is_made_again_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -2130,7 +2130,7 @@ mod tests {
     /// drops the frame's commands and takes none of these) leaves no
     /// picture to read: its copies never ran, and the next frame's submit
     /// would map buffers nothing was written to.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_frame_never_submitted_leaves_no_picture_to_read_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -2158,7 +2158,7 @@ mod tests {
     /// dropped frame's are not handed to it (MetalFX's would run a frame
     /// late, over inputs that were never drawn), and its pictures are not
     /// read.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_frame_never_submitted_hands_nothing_to_a_frame_that_encoded_none_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -2181,7 +2181,7 @@ mod tests {
     /// The frame after one the renderer dropped starts again: the dropped
     /// frame's copy of the scene never ran, and MetalFX would be given that
     /// texture, an older frame's, as the frame before.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn the_frame_after_one_never_submitted_starts_again_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -2210,7 +2210,7 @@ mod tests {
     /// textures, for which it goes off a while (`memory_settled`), can be
     /// free by then. Kept, the refusal left the window without generated
     /// frames until it was resized.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn refused_sizes_generate_again_once_it_was_off_gpu() {
         let _gpu = crate::test_gpu::lock();

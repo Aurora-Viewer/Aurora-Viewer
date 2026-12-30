@@ -849,6 +849,7 @@ mod tests {
                 peak_working_set: 3072 << 20,
                 private: 2560 << 20,
                 page_faults: 5000,
+                ..ProcessMemory::default()
             }),
             mesh_files: Some(crate::scene::meshes::HeldBytes {
                 meshes: 4000,

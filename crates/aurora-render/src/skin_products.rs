@@ -396,7 +396,7 @@ mod tests {
     use super::*;
 
     fn product_function() -> &'static str {
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             "weighted_products"
         } else {
             "weighted_products_sparse"
@@ -416,7 +416,7 @@ mod tests {
     // The Mac runs Metal in the merge queue. Neither the Windows runner
     // (WARP) nor the headless Linux runner guarantees a Vulkan adapter.
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires a Vulkan device, run with --include-ignored")]
+    #[cfg_attr(not(target_vendor = "apple"), ignore = "requires a Vulkan device, run with --include-ignored")]
     fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
         let _gpu = crate::test_gpu::lock();
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();

@@ -103,6 +103,8 @@ pub(super) fn process_memory() -> Option<ProcessMemory> {
             info.internal + info.compressed
         },
         page_faults: super::rusage_faults(),
+        // (the footprint of its own is iPadOS's: sys_probe.rs `apple`)
+        ..ProcessMemory::default()
     })
 }
 

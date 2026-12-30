@@ -13,16 +13,16 @@ mod model;
 pub use after_loss::{Remember, after_earlier_loss, after_missed_loss, set_room_check};
 pub(crate) use model::pass;
 pub use model::{LaterLoss, Report};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 mod recorder;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[path = "none.rs"]
 mod recorder;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use recorder::vulkan;
 pub(crate) use recorder::{FrameMarkers, Recorder};
 pub use recorder::{LossNote, first_loss, later_loss, set_loss_sink, set_sink};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub(crate) mod vulkan;
 
 use std::cell::Cell;
@@ -98,7 +98,7 @@ mod tests {
 
     /// The words match ash's for the two results, and nothing else is
     /// taken.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn the_refusal_panic_is_wgpu_hals_for_the_two_results() {
         use super::is_refusal_panic;

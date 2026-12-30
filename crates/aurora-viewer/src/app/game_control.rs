@@ -30,7 +30,7 @@
 //! gamepads and would move the avatar twice (LL keeps 3D mice and gamepads
 //! apart for the same reason, LLViewerJoystick::is3DConnexionDevice).
 
-use super::App;
+use super::{App, ViewSize};
 use crate::agent::MoveInput;
 use crate::game_control::{
     Mode, actions,
@@ -124,7 +124,7 @@ impl App {
             self.world.agent.is_sitting(),
         );
         let cursor = (mode == Mode::Cursor)
-            .then(|| self.gfx.as_ref().map(|g| g.window.inner_size()))
+            .then(|| self.gfx.as_ref().map(|g| g.window.view_size()))
             .flatten()
             .map(|size| {
                 let (w, h) = (size.width as i32, size.height as i32);
@@ -441,7 +441,7 @@ impl App {
             return;
         }
         let Some(g) = &self.gfx else { return };
-        let size = g.window.inner_size();
+        let size = g.window.view_size();
         // round(DX · 1200 · dt); +DY is up on the stick, down on the screen
         let dx = (a.mouse_dx * CURSOR_SPEED * dt).round();
         let dy = (a.mouse_dy * CURSOR_SPEED * dt).round();
@@ -524,7 +524,7 @@ impl App {
         if running != self.game_control.running {
             self.game_control.running = running;
             if !self.always_run && self.temp_run.is_none() && !self.joystick.running {
-                self.send(NetCommand::SetAlwaysRun(running));
+                self.send(NetCommand::SetAlwaysRun(self.walk_run()));
             }
         }
     }

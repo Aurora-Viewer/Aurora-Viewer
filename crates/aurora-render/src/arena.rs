@@ -10,7 +10,7 @@ use in_place::{INDEX_BLOCK, InPlace, VERTEX_BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-#[cfg_attr(target_os = "macos", allow(dead_code, reason = "Metal gives a buffer all its memory at once"))]
+#[cfg_attr(target_vendor = "apple", allow(dead_code, reason = "Metal gives a buffer all its memory at once"))]
 pub(crate) mod in_place;
 
 /// Best-fit range allocator with coalescing (units are elements): the
@@ -798,6 +798,10 @@ impl GeometryArena {
         mut make: impl FnMut(&'static str, u64) -> Result<wgpu::Buffer, String>,
     ) -> Result<(), String> {
         let old = self.vertices.capacity();
+        // both buffers together, before either is made (gpu_alloc.rs)
+        if let Some(e) = crate::gpu_alloc::past_app_limit(new_cap as u64 * (VERTEX_SIZE + SKIN_SIZE)) {
+            return Err(e);
+        }
         let bytes = u64::from(new_cap) * VERTEX_SIZE;
         let vertices = if self.vertex_buffer.size() < bytes {
             Some(make("vertex arena", bytes)?)
@@ -1796,7 +1800,7 @@ mod tests {
     /// arena goes while a squeeze is on its way.
     /// `cargo test --workspace arena_in_place_round_trip -- --ignored`.
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[ignore]
     fn arena_in_place_round_trip_on_the_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -1880,7 +1884,7 @@ mod tests {
     /// others come: the arena goes from one set of its buffers to the other
     /// again and again. What stays is the same to the byte, in little more
     /// memory than it takes.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     fn squeezed(meshes: &mut Meshes<'_>, arena: &mut GeometryArena) {
         arena.set_pressure(2);
         let full = arena.bytes();

@@ -432,7 +432,7 @@ pub(super) fn shortcut(
     let pressed = ui.input_mut(|input| {
         let mut pressed = false;
         input.events.retain(|event| {
-            if matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() && deletes(*key, cfg!(target_os = "macos")))
+            if matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() && deletes(*key, crate::keybinds::MAC_KEYS))
             {
                 pressed = true;
                 false

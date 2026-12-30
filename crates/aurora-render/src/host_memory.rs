@@ -22,11 +22,11 @@
 //! used where the backend is not Vulkan, nor when the driver refuses the
 //! memory: upload.rs then keeps to the chunks that wgpu maps.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 use std::ptr::NonNull;
 
 /// The buffer, its memory, and where the CPU sees it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 struct Mapped {
     device: ash::Device,
     buffer: ash::vk::Buffer,
@@ -36,13 +36,13 @@ struct Mapped {
 
 // SAFETY: `base` is where the memory is mapped, until the drop below; what is
 // written there is the business of `HostMemory::region`. The rest are handles.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 unsafe impl Send for Mapped {}
 // SAFETY: as above.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 unsafe impl Sync for Mapped {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 impl Drop for Mapped {
     fn drop(&mut self) {
         // SAFETY: the last holder is either wgpu, which has let go of the
@@ -62,9 +62,9 @@ pub(crate) struct HostMemory {
     /// Shared with wgpu, which gives its part back when it destroys the
     /// buffer: at a device loss it does so at once, while a job may still be
     /// writing. (First: freed while the device below is still there.)
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     mapped: std::sync::Arc<Mapped>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     mapped: std::convert::Infallible,
     buffer: wgpu::Buffer,
     bytes: u64,
@@ -74,7 +74,7 @@ pub(crate) struct HostMemory {
 impl HostMemory {
     /// `bytes` of memory, whole megabytes. None where the backend is not
     /// Vulkan, or when the driver refuses.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     pub fn new(device: &wgpu::Device, bytes: u64) -> Option<Self> {
         let mapped = std::sync::Arc::new(make(device, bytes)?);
         let theirs = mapped.clone();
@@ -103,7 +103,7 @@ impl HostMemory {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn new(_: &wgpu::Device, _: u64) -> Option<Self> {
         None
     }
@@ -124,14 +124,14 @@ impl HostMemory {
     /// no copy of the GPU.
     pub unsafe fn region(&self, offset: u64, size: u64) -> wgpu::WriteOnly<'_, [u8]> {
         assert!(offset <= self.bytes && size <= self.bytes - offset);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         // SAFETY: within the mapped memory (above), which lives as long as
         // `self`; alone there, says the caller.
         unsafe {
             let start = self.mapped.base.add(offset as usize);
             wgpu::WriteOnly::new(NonNull::slice_from_raw_parts(start, size as usize))
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         match self.mapped {}
     }
 }
@@ -139,7 +139,7 @@ impl HostMemory {
 /// The memory of the PC that the driver gives to the GPU, in bytes: half of
 /// all there is with NVIDIA's driver on Windows, most of it with others. None
 /// where the backend is not Vulkan.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub(crate) fn available(device: &wgpu::Device) -> Option<u64> {
     // SAFETY: only borrowed for the two queries below.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
@@ -154,12 +154,12 @@ pub(crate) fn available(device: &wgpu::Device) -> Option<u64> {
     memory.memory_heaps_as_slice().get(heap as usize).map(|heap| heap.size)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn available(_: &wgpu::Device) -> Option<u64> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn make(device: &wgpu::Device, bytes: u64) -> Option<Mapped> {
     use ash::vk;
     if bytes == 0 {
@@ -227,7 +227,7 @@ fn make(device: &wgpu::Device, bytes: u64) -> Option<Mapped> {
 /// The type of memory for it among those `bits` allows: seen by the CPU
 /// without a flush, in the PC's own memory rather than the card's, and
 /// cached, so that a job may write it in any order.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn memory_type(memory: &ash::vk::PhysicalDeviceMemoryProperties, bits: u32) -> Option<u32> {
     use ash::vk::MemoryPropertyFlags as F;
     let needed = F::HOST_VISIBLE | F::HOST_COHERENT;
@@ -243,7 +243,7 @@ fn memory_type(memory: &ash::vk::PhysicalDeviceMemoryProperties, bits: u32) -> O
         .map(|i| i as u32)
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, not(target_vendor = "apple")))]
 mod tests {
     use super::*;
     use ash::vk::MemoryPropertyFlags as F;

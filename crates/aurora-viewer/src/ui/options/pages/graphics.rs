@@ -442,13 +442,14 @@ fn dlss_blocked(cx: &Cx) -> Option<Option<String>> {
     })
 }
 
-/// Why Apple MetalFX (aurora-render's metalfx.rs) does not draw on this Mac:
-/// `None` when it draws or can be chosen.
+/// Why Apple MetalFX (aurora-render's metalfx.rs) does not draw on this Mac
+/// or iPad: `None` when it draws or can be chosen.
 fn metalfx_blocked(cx: &Cx) -> Option<String> {
     use aurora_i18n::tr;
     use aurora_render::MetalFxSupport as Support;
     match cx.st.metalfx {
-        Support::Ready | Support::NotMacOs => None,
+        Support::Ready | Support::NotApple => None,
+        Support::NoDevice if cfg!(target_os = "ios") => Some(tr!("ui-options-metalfx-no-device-ipad").to_string()),
         Support::NoDevice => Some(tr!("ui-options-metalfx-no-device").to_string()),
         Support::Failed => Some(tr!("ui-options-metalfx-failed").to_string()),
     }
@@ -534,7 +535,7 @@ fn anti_aliasing(cx: &mut Cx) {
         (6, "SMAA"),
         (7, "FSR 3.1"),
     ];
-    if cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs {
+    if cx.st.metalfx != aurora_render::MetalFxSupport::NotApple {
         anti_aliasing_metalfx(cx, label, hint, &base);
         return;
     }
@@ -1963,7 +1964,7 @@ fn image(cx: &mut Cx) {
         // draws, and FSR's runs, as the renderer has it: `taa.dlss` none).
         // It follows the motion vectors of TAA and FSR, on Vulkan (not
         // macOS)
-        cx.conditional(!dlss_draws && cfg!(not(target_os = "macos")), |cx| {
+        cx.conditional(!dlss_draws && cfg!(not(target_vendor = "apple")), |cx| {
             let usable = matches!(cx.s.antialiasing, 5 | 7);
             cx.also_greyed(!usable);
             cx.experimental()
@@ -1976,7 +1977,7 @@ fn image(cx: &mut Cx) {
         // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
         // addition, experimental, off by default: with MetalFX chosen on a
         // Mac, greyed before macOS 14.4, which has no reactive mask
-        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotApple
             && cx.s.antialiasing == 7
             && aurora_render::metalfx_wanted(cx.s.metalfx);
         cx.conditional(metalfx_chosen, |cx| {
@@ -1996,7 +1997,7 @@ fn image(cx: &mut Cx) {
     // Aurora addition, experimental, off by default: on a Mac, with any
     // anti-aliasing; greyed where MetalFX has none (before macOS 26, or
     // on a GPU it does not interpolate on)
-    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
+    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotApple {
         cx.group(tr!("ui-options-frame-generation"), |cx| {
             let p = cx.p;
             // (`AURORA_METALFX_FG` for a test overrides the setting: the

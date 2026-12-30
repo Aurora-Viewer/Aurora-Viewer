@@ -203,7 +203,7 @@ pub fn gesture_mask(key: u8, levels_before: u8, repeat: bool, ctrl: bool, shift:
 pub fn shortcut_prefix(mask: u32) -> String {
     match mask {
         1 => {
-            if cfg!(target_os = "macos") {
+            if crate::keybinds::MAC_KEYS {
                 "⌘".into()
             } else {
                 "Ctrl+".into()
@@ -218,7 +218,7 @@ pub fn shortcut_prefix(mask: u32) -> String {
 pub fn modifier_name(mask: u32) -> String {
     match mask {
         1 => {
-            if cfg!(target_os = "macos") {
+            if crate::keybinds::MAC_KEYS {
                 "⌘".into()
             } else {
                 "Ctrl".into()

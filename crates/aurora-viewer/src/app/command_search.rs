@@ -2,7 +2,6 @@ use super::{App, Screen};
 use crate::keybinds::{Input, Mods};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey};
-use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 /// Whether a key pressed in the open palette dismisses it: Escape, but not
 /// the Escape that cancels an input method's composition (winit reports it
@@ -117,7 +116,7 @@ impl App {
                 self.egui_ctx.request_repaint();
             } else {
                 self.down.remove(&input);
-                if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
+                if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &crate::keybinds::key_without_modifiers(event)) {
                     self.gesture_state.manager.release(Some(key));
                 }
                 if pressed && dismisses(code, &event.logical_key) {
@@ -202,7 +201,7 @@ impl App {
         }
         let mask = u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 };
         mods.alt
-            || !crate::gestures::keys::from_key(code, &event.key_without_modifiers())
+            || !crate::gestures::keys::from_key(code, &crate::keybinds::key_without_modifiers(event))
                 .is_some_and(|key| self.gesture_state.manager.uses_key(key, mask))
     }
 }

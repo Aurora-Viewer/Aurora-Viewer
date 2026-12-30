@@ -25,7 +25,7 @@ use std::time::Duration;
 const SHOW_WAITS: Duration = Duration::from_millis(250);
 /// The longest that an order waits for the displays, which may wait for the
 /// screen.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(target_vendor = "apple")))]
 const ORDER_WAITS: Duration = Duration::from_millis(250);
 
 struct Apart {
@@ -57,7 +57,7 @@ impl Apart {
         apart
     }
 
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(any(test, not(target_vendor = "apple")))]
     fn ordering(&self) -> Option<parking_lot::RwLockWriteGuard<'_, ()>> {
         self.lock.try_write_for(ORDER_WAITS)
     }
@@ -69,7 +69,7 @@ pub(crate) fn showing() -> Option<RwLockReadGuard<'static, ()>> {
 }
 
 /// Held around an order about the memory of a buffer, until its end.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub(crate) fn ordering() -> Option<parking_lot::RwLockWriteGuard<'static, ()>> {
     APART.ordering()
 }
