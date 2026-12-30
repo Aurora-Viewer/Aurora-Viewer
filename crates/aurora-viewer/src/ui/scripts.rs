@@ -1195,16 +1195,23 @@ impl Editors {
             }
             return;
         }
-        // Over another window's body (its bar missed): append
-        // there. Over the source window's own body the tab was
-        // torn out of its bar, so it detaches below instead.
+        // Over another window's body (its bar missed): the tab joins
+        // the pane it lands on in a split window (appended to that
+        // pane's list), or the left pane when the window is whole.
+        // Over the source window's own body the tab was torn out of
+        // its bar, so it detaches below instead.
         if let Some(wi) = self.windows.iter().rposition(|w| {
             ctx.memory(|m| m.area_rect(egui::Id::unique(&w.id)))
                 .is_some_and(|r| r.contains(pointer))
         }) && wi != d.from_window
         {
-            let at = self.windows[wi].tabs.len();
-            self.move_tab_to_window(d.target, wi, at);
+            let right = self.windows[wi].split.is_some() && self.pane_drop_side(wi, pointer) == Some(true);
+            let at = if right {
+                self.windows[wi].split.as_ref().expect("checked above").tabs.len()
+            } else {
+                self.windows[wi].tabs.len()
+            };
+            self.move_tab_to_pane(d.target, wi, right, at);
             return;
         }
         self.detach_tab(ctx, d.target, Some(pointer - Vec2::new(d.grab_dx, d.grab_dy)));
@@ -1454,6 +1461,18 @@ impl Editors {
     /// a tab drop: `Some(true)` the right pane, `Some(false)` the left.
     fn pane_drop_side(&self, wi: usize, pointer: egui::Pos2) -> Option<bool> {
         let (left, right) = self.pane_rects(wi);
+        if self.windows[wi].split.is_some() {
+            // Split wide draws both panes; narrow draws only the
+            // active one (the other's source rect is cleared), so
+            // whichever rect is present is the pane landed on.
+            if right.is_some_and(|r| r.contains(pointer)) {
+                return Some(true);
+            }
+            if left.is_some_and(|r| r.contains(pointer)) {
+                return Some(false);
+            }
+            return None;
+        }
         if let (Some(left), Some(right)) = (left, right) {
             if right.contains(pointer) {
                 return Some(true);
@@ -6721,6 +6740,55 @@ print(\"bye\")"
             gamma,
             "Gamma took the right pane"
         );
+    }
+
+    #[test]
+    fn dropping_a_tab_on_another_split_windows_right_pane_joins_that_pane() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(241);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(242),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(243),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        editors.detach_tab(&ctx, gamma, None);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 2, "Gamma starts in its own single window");
+        // Stand the windows apart so the drop point is the split
+        // window's alone, then redraw so the rects follow.
+        let split_id = editors.windows[0].id.clone();
+        let single_id = editors.windows[1].id.clone();
+        super::super::widgets::place_floater(&ctx, &split_id, egui::pos2(80.0, 80.0), Vec2::new(660.0, 520.0));
+        super::super::widgets::place_floater(&ctx, &single_id, egui::pos2(820.0, 80.0), Vec2::new(660.0, 520.0));
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Carry Gamma onto the split window's right pane source.
+        let drop = doc(&editors, beta).tools.source_rect.expect("Beta's pane").center();
+        drag_tab_to(&ctx, &mut editors, &mut settings, gamma, drop);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 1, "Gamma's single window went away");
+        assert_eq!(editors.windows[0].tabs, [alpha], "Gamma did not join the left pane");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").tabs,
+            [beta, gamma],
+            "Gamma joined the right pane it was dropped on"
+        );
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").right,
+            gamma,
+            "Gamma is shown on the right"
+        );
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
     }
 
     #[test]
