@@ -128,8 +128,12 @@ const EDGE_BLEND: u32 = 0x10000u;
 // `tex_lod.y` stays a uniform in the folded pipelines (pipeline_fold.rs): the
 // objects' pass of AURORA_DEMO_EDGE_FADE took 0.101 ms with the fade off and
 // 0.106 ms with it on (RTX 3090, 2026-12-08).
+fn edge_fades_on() -> bool {
+    return (u32(frame.tex_lod.y) & 1u) != 0u;
+}
+
 fn edge_gone(record: u32) -> f32 {
-    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 0.0; }
+    if (!edge_fades_on() || record >= arrayLength(&edge_fades)) { return 0.0; }
     return f32(edge_fades[record].y & EDGE_GONE) / f32(EDGE_GONE);
 }
 
@@ -150,7 +154,7 @@ fn edge_out(record: u32, pixel: vec2<f32>) -> bool {
 
 // What is left of a blended face's alpha.
 fn edge_alpha(record: u32) -> f32 {
-    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 1.0; }
+    if (!edge_fades_on() || record >= arrayLength(&edge_fades)) { return 1.0; }
     let edge = edge_fades[record].y;
     return select(1.0, 1.0 - f32(edge & EDGE_GONE) / f32(EDGE_GONE), (edge & EDGE_BLEND) != 0u);
 }
@@ -2678,14 +2682,21 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
 }
 
 fn eval_material(in: VsOut, front: bool) -> Material {
-    // Both effects return the base material when no uploaded palette
-    // carries either mark. snow_glint starts at zero for each fragment.
-    if (FOLD_AVATAR_DRY) {
+    // Each effect returns the material it is given where no palette carries
+    // its mark: a scene with one alone is not drawn with the other's code.
+    // snow_glint starts at zero for each fragment.
+    if (FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW) {
         return eval_material_base(in, front);
+    }
+    if (FOLD_AVATAR_NO_SNOW) {
+        return avatar_wet_on(eval_material_base(in, front), in);
     }
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
+    if (FOLD_AVATAR_NO_WATER) {
+        return avatar_snow_on(eval_material_base(in, front), in, front, d);
+    }
     return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
 }
 
@@ -6419,6 +6430,18 @@ const ONCE_HAND_LEFT: u32 = 2u;
 // tangent, its frame derived by the pixel
 const ONCE_HAND_PIXEL: u32 = 3u;
 const ONCE_COMPOSITION: u32 = 0x1000000u;
+// from the vertices too: a face with water or snow on an avatar, which the
+// pass does not light. It writes its depth and no record: the forward pass
+// draws it over (renderer.rs, the bins of BIN_WEATHER).
+const ONCE_WEATHER: u32 = 0x2000000u;
+const ONCE_NONE: u32 = 0xffffffffu;
+// cull.wgsl's
+const MASK_WEATHER: u32 = 0x80000000u;
+
+fn once_weather(record: u32) -> u32 {
+    if ((u32(frame.tex_lod.y) & 2u) == 0u || record >= arrayLength(&edge_fades)) { return 0u; }
+    return select(0u, ONCE_WEATHER, (edge_fades[record].x & MASK_WEATHER) != 0u);
+}
 
 struct ThinVs {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -6492,6 +6515,15 @@ fn vs_thin(in: VsIn) -> ThinVs {
     return thin_vertex(in, records[in.instance]).out;
 }
 
+// The same where the vertices may read what the culling said of each face
+// (renderer.rs `weather_vertices`).
+@vertex
+fn vs_thin_weather(in: VsIn) -> ThinVs {
+    var out = thin_vertex(in, records[in.instance]).out;
+    out.word |= once_weather(in.instance);
+    return out;
+}
+
 // The same beside the mesh normals and the motion (`vs_depth_normal`).
 struct ThinNormalVs {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -6505,14 +6537,25 @@ struct ThinNormalVs {
     @location(5) @interpolate(flat) word: u32,
 };
 
-@vertex
-fn vs_thin_n(in: VsIn) -> ThinNormalVs {
+fn thin_normal_vertex(in: VsIn) -> ThinNormalVs {
     let rec = records[in.instance];
     let placed = thin_vertex(in, rec);
     let t = placed.out;
     let motion = motion_clips(rec, in, placed.rest, placed.ep);
     let word = t.word | select(0u, ONCE_COMPOSITION, normal_composition(rec) != 0.0);
     return ThinNormalVs(t.clip, t.normal, t.tangent, t.st, motion[0].xy, motion[1].xyw, word);
+}
+
+@vertex
+fn vs_thin_n(in: VsIn) -> ThinNormalVs {
+    return thin_normal_vertex(in);
+}
+
+@vertex
+fn vs_thin_n_weather(in: VsIn) -> ThinNormalVs {
+    var out = thin_normal_vertex(in);
+    out.word |= once_weather(in.instance);
+    return out;
 }
 
 // The diffuse coordinates of a face from `face_st`'s, animated (vs_main).
@@ -6654,6 +6697,7 @@ fn thin_out(clip: vec4<f32>, normal: vec3<f32>, tangent: vec3<f32>, st: vec2<f32
     if (hand != 0u) {
         packed_t = once_axis_bits(t) | (u32(clamp(length(t), 0.0, 1.0) * 255.0 + 0.5) << 24u);
     }
+    if ((vertex_word & ONCE_WEATHER) != 0u) { word = ONCE_NONE; }
     o.b = vec4<u32>(word, once_normal_bits(n), packed_t, bitcast<u32>(clip.w));
     return o;
 }

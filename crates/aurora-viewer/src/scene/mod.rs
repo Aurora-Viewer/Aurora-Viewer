@@ -609,6 +609,9 @@ pub struct ObjGpu {
     pub radius: f32,
     /// They hold every vertex drawn (`Placement::bounded`).
     pub bounded: bool,
+    /// An avatar's own body: the first entry of its palette, plus one
+    /// (`CullObject::binds`).
+    pub body_palette: u32,
     pub tex_generation: u64,
     /// Avatars: bake slots used by worn attachments (bakes on mesh), whose
     /// system body parts are hidden.
@@ -834,7 +837,11 @@ impl ObjGpu {
             anchor,
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
-            binds: posed.map_or(0, |p| p.binds),
+            binds: if self.is_avatar {
+                self.body_palette
+            } else {
+                posed.map_or(0, |p| p.binds)
+            },
             arrive: self.arrive,
         }
     }
@@ -6771,6 +6778,7 @@ impl Scene {
                 self.geom_unref(k);
             }
             g.is_avatar = true;
+            g.body_palette = palette + 1;
             g.tex_generation = appearance_gen;
             g.bom_mask = bom_mask;
             g.jelly = jelly;
