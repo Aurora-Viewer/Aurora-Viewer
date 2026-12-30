@@ -15724,7 +15724,7 @@ impl App {
             max_lights: self.settings.local_light_count as usize,
             photo: self.snapshots.capturing.is_some(),
         });
-        let (lights, spot_shadows, lights_merged) = match &light_view {
+        let (lights, spot_shadows, mut lights_merged) = match &light_view {
             Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
             _ => (
                 Vec::new(),
@@ -15736,7 +15736,7 @@ impl App {
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             (lights, spot_shadows)
         } else {
-            self.with_moment_light(lights, spot_shadows)
+            self.with_moment_light(lights, spot_shadows, &mut lights_merged)
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {

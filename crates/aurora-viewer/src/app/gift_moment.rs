@@ -46,6 +46,21 @@ fn way_to(eye: Vec3, at: Vec3) -> Vec3 {
     (eye - at).with_z(0.0).normalize_or(Vec3::X)
 }
 
+/// `light` at the end of the frame's lights. A full list gives up its last
+/// one, the least of them (a list that fits the uniform stays in it), and
+/// what is kept by its place goes with it: its shadow, and its part of a
+/// merged lamp, which the new light in that place would take for its own.
+fn add_light(lights: &mut Vec<PointLight>, shadows: &mut [Option<SpotShadow>], merged: &mut Vec<(u32, f32)>, light: PointLight) {
+    use crate::scene::lights::{LIST, MAX_LIGHTS};
+    let room = if lights.len() > MAX_LIGHTS { LIST } else { MAX_LIGHTS };
+    lights.truncate(room - 1);
+    for shadow in shadows {
+        *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
+    }
+    merged.retain(|&(at, _)| (at as usize) < lights.len());
+    lights.push(light);
+}
+
 impl App {
     /// The gifts waiting for an answer, drawn in the middle of the view
     /// unless something else has it (`allowed` false, or another moment's
@@ -175,11 +190,13 @@ impl App {
     /// sees us, so that it edges our avatar without washing it out, and at
     /// the resident a spark leaves or reaches. None while local lights are
     /// off, the moment's option is, or "Only studio lights" is on: it would
-    /// tint the photo.
+    /// tint the photo. `merged`: the frame's merged lamps
+    /// (`FrameParams::lights_merged`), without those that had to go.
     pub(super) fn with_moment_light(
         &self,
         mut lights: Vec<PointLight>,
         mut shadows: [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS],
+        merged: &mut Vec<(u32, f32)>,
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let plain = self.demo && crate::demo::gift::mode().as_deref() == Some("plain-light");
         if self.settings.local_light_count == 0 || self.placed_only() {
@@ -207,19 +224,7 @@ impl App {
                 Some(_) => (toward * -1.2, 1.0, LIGHT * 0.4),
                 None => (toward * -1.2, 1.4, LIGHT),
             };
-            // the frame's list is full: its last light, the least of them, goes
-            // (a list that fits the uniform stays in it)
-            let long = lights.len() > crate::scene::lights::MAX_LIGHTS;
-            let room = if long {
-                crate::scene::lights::LIST
-            } else {
-                crate::scene::lights::MAX_LIGHTS
-            };
-            lights.truncate(room - 1);
-            for shadow in &mut shadows {
-                *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
-            }
-            lights.push(PointLight {
+            let light = PointLight {
                 position: at + toward + Vec3::Z * height,
                 radius: LIGHT_RADIUS,
                 color: Vec3::from_array(light.colour) * light.strength * strength,
@@ -227,7 +232,8 @@ impl App {
                 projector: None,
                 source_radius: 0.0,
                 source_id: 0,
-            });
+            };
+            add_light(&mut lights, &mut shadows, merged, light);
         }
         (lights, shadows)
     }
@@ -434,5 +440,44 @@ mod tests {
         // never another's
         assert!(!sight.ask(other, at(151), || false));
         assert!(sight.ask(one, at(152), || true));
+    }
+
+    #[test]
+    fn a_moments_light_takes_nothing_of_the_lamp_it_replaces() {
+        use crate::scene::lights::{LIST, MAX_LIGHTS};
+        let lamp = |x: usize| PointLight {
+            position: Vec3::X * x as f32,
+            radius: 5.0,
+            color: Vec3::ONE,
+            falloff: 1.0,
+            projector: None,
+            source_radius: 0.0,
+            source_id: 0,
+        };
+        let shadow = |light: usize| {
+            Some(SpotShadow {
+                light: light as u32,
+                fade: 1.0,
+            })
+        };
+        for full in [MAX_LIGHTS, LIST] {
+            let last = full - 1;
+            let mut lights: Vec<_> = (0..full).map(lamp).collect();
+            let mut shadows = [shadow(2), shadow(last)];
+            let mut merged = vec![(3, 0.5), (last as u32 - 1, 0.25), (last as u32, 0.1)];
+            // (several in one frame)
+            for gift in [9000, 9001] {
+                add_light(&mut lights, &mut shadows, &mut merged, lamp(gift));
+                assert_eq!(lights.len(), full);
+                assert_eq!(lights[last].position.x, gift as f32);
+                assert_eq!(merged, [(3, 0.5), (last as u32 - 1, 0.25)], "{full} lights");
+                assert!(shadows[0].is_some() && shadows[1].is_none());
+            }
+        }
+        // room left: nothing goes
+        let (mut lights, mut merged) = (vec![lamp(0), lamp(1)], vec![(1, 0.5)]);
+        let mut shadows = [shadow(1)];
+        add_light(&mut lights, &mut shadows, &mut merged, lamp(9000));
+        assert_eq!((lights.len(), merged.len(), shadows[0].is_some()), (3, 1, true));
     }
 }
