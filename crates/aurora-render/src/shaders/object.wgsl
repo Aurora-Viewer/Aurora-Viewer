@@ -6162,7 +6162,8 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // lit by the environment: ambient plus a share of the sun
-        let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
+        // (Light balance's ambient gain: `ground_color`'s w)
+        let light = (frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4) * frame.ground_color.w
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }

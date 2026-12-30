@@ -960,4 +960,4 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
-lighting-ambient-gain-help = Brightens or darkens the ambient light on surfaces, on top of the sky's Ambient colour. Water, spray and debris keep the sky's. At 1 the sky is as it is.
+lighting-ambient-gain-help = Brightens or darkens the ambient light on surfaces, on top of the sky's Ambient colour. Water, puddles, ice, wet ground, blowing sand, spray and debris keep the sky's. At 1 the sky is as it is.

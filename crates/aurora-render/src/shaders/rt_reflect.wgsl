@@ -510,15 +510,20 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
         let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);
-        let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
-        return Sent(diffuse + blurred + glow_lit, fresnel * sharp);
+        // Light balance's reflection gain on what the hit mirrors itself
+        let gain = params.lit.clouds.z;
+        let blurred = fresnel * (1.0 - sharp) * gain * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
+        return Sent(diffuse + blurred + glow_lit, fresnel * sharp * gain);
     }
     var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
     var mirror = vec3<f32>(0.0);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, lit);
-        mirror = m.xyz * (1.0 - snow);
-        lit *= mix(m.w, 1.0, snow);
+        // (the reflection gain; below 1 it lessens the share taken from
+        // the face too, as ssr.wgsl's does)
+        let gain = params.lit.clouds.z;
+        mirror = m.xyz * (1.0 - snow) * gain;
+        lit *= mix(mix(1.0, m.w, min(gain, 1.0)), 1.0, snow);
     }
     return Sent(lit + glow_lit, mirror);
 }
