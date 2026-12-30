@@ -1,5 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
 //   llcommon/llassettype.cpp, llcommon/llassettype.h,
 //   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
 //   llinventory/llpermissionsflags.h, llprimitive/llprimitive.cpp,

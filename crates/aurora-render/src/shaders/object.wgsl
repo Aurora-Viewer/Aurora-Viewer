@@ -128,8 +128,12 @@ const EDGE_BLEND: u32 = 0x10000u;
 // `tex_lod.y` stays a uniform in the folded pipelines (pipeline_fold.rs): the
 // objects' pass of AURORA_DEMO_EDGE_FADE took 0.101 ms with the fade off and
 // 0.106 ms with it on (RTX 3090, 2026-12-08).
+fn edge_fades_on() -> bool {
+    return (u32(frame.tex_lod.y) & 1u) != 0u;
+}
+
 fn edge_gone(record: u32) -> f32 {
-    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 0.0; }
+    if (!edge_fades_on() || record >= arrayLength(&edge_fades)) { return 0.0; }
     return f32(edge_fades[record].y & EDGE_GONE) / f32(EDGE_GONE);
 }
 
@@ -150,7 +154,7 @@ fn edge_out(record: u32, pixel: vec2<f32>) -> bool {
 
 // What is left of a blended face's alpha.
 fn edge_alpha(record: u32) -> f32 {
-    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 1.0; }
+    if (!edge_fades_on() || record >= arrayLength(&edge_fades)) { return 1.0; }
     let edge = edge_fades[record].y;
     return select(1.0, 1.0 - f32(edge & EDGE_GONE) / f32(EDGE_GONE), (edge & EDGE_BLEND) != 0u);
 }
@@ -2543,7 +2547,8 @@ struct WetLobes {
 // lights with their traced share, the projectors through their texture and
 // shadow), in the units of frame.sun_color. One walk of the lights for the
 // three lobes. Before, only the sun lit the wet look: at night by a lamp,
-// none of it showed.
+// none of it showed. A light below zero takes nothing from them (common.wgsl
+// `lamp_glint`), as in `legacy_local_spec`.
 fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetLobes) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -2556,13 +2561,13 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
         let radius = lt.pos_radius.w;
         if (dist < radius) {
             let l = to_l / max(dist, 1e-4);
-            sum += lt.color_falloff.rgb * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
+            sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, w.sheen_n, frag);
         if (at.atten > 0.0) {
-            sum += at.color * at.atten * avatar_wet_lobes(w, v, at.l);
+            sum += max(at.color, vec3<f32>(0.0)) * at.atten * avatar_wet_lobes(w, v, at.l);
         }
     }
     return sum;
@@ -3148,15 +3153,35 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
 }
 
 fn eval_material(in: VsOut, front: bool) -> Material {
-    // Both effects return the base material when no uploaded palette
-    // carries either mark. snow_glint starts at zero for each fragment.
-    if (FOLD_AVATAR_DRY) {
+    // Each effect returns the material it is given where no palette carries
+    // its mark: a scene with one alone is not drawn with the other's code.
+    // snow_glint starts at zero for each fragment.
+    if (FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW) {
         return eval_material_base(in, front);
+    }
+    if (FOLD_AVATAR_NO_SNOW) {
+        return avatar_wet_on(eval_material_base(in, front), in);
     }
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
+    if (FOLD_AVATAR_NO_WATER) {
+        return avatar_snow_on(eval_material_base(in, front), in, front, d);
+    }
     return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
+}
+
+// The roughness a face's traced reflection is chosen by, widened by the grain
+// of its normal map (`eval_material_base` says why). `across`, `down`: the
+// map's coordinates from a pixel to the next.
+fn grain_roughness(rec: DrawRecord, roughness: f32, uv: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
+    let map_size = tex_size(rec.tex.y);
+    let texels = max(length(across * map_size), length(down * map_size));
+    let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+    let still = uv + across * frame_jitter().x + down * frame_jitter().y;
+    let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+    let grain = toksvig_variance(length(wide)) * share;
+    return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
@@ -3273,15 +3298,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // same branch.)
     m.own_roughness = m.roughness;
     if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
-        let map_size = tex_size(rec.tex.y);
-        let across = dpdx(in.uv_n);
-        let down = dpdy(in.uv_n);
-        let texels = max(length(across * map_size), length(down * map_size));
-        let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
-        let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
-        let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
-        let grain = toksvig_variance(length(wide)) * share;
-        m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
+        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
@@ -3505,6 +3522,7 @@ fn add_light_glare(sc: vec3<f32>) {
 // colors are those over pi.
 // A projector's highlight takes the color of its texture, and a face with
 // an environment intensity `env` shows the projector's image (spotLightF).
+// Neither is ever below zero: a light that takes light away leaves them.
 fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var col = vec3<f32>(0.0);
     if (spec.a <= 0.0 && env <= 0.0) {
@@ -3543,7 +3561,7 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             let place = projector_image_at(i, world_pos, reflect(-v, n));
             if (place.z > 0.0) {
                 let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-                col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+                col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
@@ -3574,7 +3592,7 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
         let place = projector_image_at(i, world_pos, reflect(-v, n));
         if (place.z > 0.0) {
             let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-            *col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+            *col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
         }
     }
 }
@@ -3587,6 +3605,7 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
 // walks stay for what else calls them, and for the Mac, which takes them here
 // too (lib.rs `one_lamp_walk`).
 fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    lamps_taken = vec3<f32>(0.0);
     var local = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -3603,7 +3622,7 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
             // (behind the face: no colour, and ll_spec gives no highlight)
             if (nl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                local += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                local += lamp_given(lt.color_falloff.rgb / 3.25 * nl * atten * base);
                 if (spec.a > 0.0) {
                     add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten);
                 }
@@ -3612,9 +3631,10 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, n, frag);
-        local += ll_diffuse_light(at, n, base);
+        local += lamp_given(ll_diffuse_light(at, n, base));
         add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
     }
+    lamps_taken *= ll_local_scale();
     return local * ll_local_scale() + col * ll_local_scale();
 }
 
@@ -3910,6 +3930,16 @@ fn shade(in: VsOut, front: bool) -> Shaded {
     return shade_material(in, eval_material(in, front));
 }
 
+// What a face shows under a classic sky: its light `lit` (`legacy_light`, a PBR
+// face's `ll_classic_pbr`), its emissive and the local lights. One below zero
+// leaves its glow: the emissive, and the share `unlit` of its colour `base` that
+// its emissive mask shows whatever the light, but for what mirrors the
+// environment over it.
+fn face_shown(lit: vec3<f32>, local: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3<f32> {
+    let glow = emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
+    return darkened((lit + emissive) * ll_final_scale() + local, glow * ll_final_scale());
+}
+
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
@@ -4080,7 +4110,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
-        col = (col + m.emissive) * ll_final_scale() + local;
+        col = face_shown(col, local, m.emissive, m.color.rgb, m.unlit, m.legacy_env);
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)
@@ -6889,6 +6919,18 @@ const ONCE_HAND_LEFT: u32 = 2u;
 // tangent, its frame derived by the pixel
 const ONCE_HAND_PIXEL: u32 = 3u;
 const ONCE_COMPOSITION: u32 = 0x1000000u;
+// from the vertices too: a face with water or snow on an avatar, which the
+// pass does not light. It writes its depth and no record: the forward pass
+// draws it over (renderer.rs, the bins of BIN_WEATHER).
+const ONCE_WEATHER: u32 = 0x2000000u;
+const ONCE_NONE: u32 = 0xffffffffu;
+// cull.wgsl's
+const MASK_WEATHER: u32 = 0x80000000u;
+
+fn once_weather(record: u32) -> u32 {
+    if ((u32(frame.tex_lod.y) & 2u) == 0u || record >= arrayLength(&edge_fades)) { return 0u; }
+    return select(0u, ONCE_WEATHER, (edge_fades[record].x & MASK_WEATHER) != 0u);
+}
 
 struct ThinVs {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -6959,6 +7001,15 @@ fn vs_thin(in: VsIn) -> ThinVs {
     return thin_vertex(in, records[in.instance]).out;
 }
 
+// The same where the vertices may read what the culling said of each face
+// (renderer.rs `weather_vertices`).
+@vertex
+fn vs_thin_weather(in: VsIn) -> ThinVs {
+    var out = thin_vertex(in, records[in.instance]).out;
+    out.word |= once_weather(in.instance);
+    return out;
+}
+
 // The same beside the mesh normals and the motion (`vs_depth_normal`).
 struct ThinNormalVs {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -6972,14 +7023,25 @@ struct ThinNormalVs {
     @location(5) @interpolate(flat) word: u32,
 };
 
-@vertex
-fn vs_thin_n(in: VsIn) -> ThinNormalVs {
+fn thin_normal_vertex(in: VsIn) -> ThinNormalVs {
     let rec = records[in.instance];
     let placed = thin_vertex(in, rec);
     let t = placed.out;
     let motion = motion_clips(rec, in, placed.rest, placed.ep);
     let word = t.word | select(0u, ONCE_COMPOSITION, normal_composition(rec) != 0.0);
     return ThinNormalVs(t.clip, t.normal, t.tangent, t.st, motion[0].xy, motion[1].xyw, word);
+}
+
+@vertex
+fn vs_thin_n(in: VsIn) -> ThinNormalVs {
+    return thin_normal_vertex(in);
+}
+
+@vertex
+fn vs_thin_n_weather(in: VsIn) -> ThinNormalVs {
+    var out = thin_normal_vertex(in);
+    out.word |= once_weather(in.instance);
+    return out;
 }
 
 // The diffuse coordinates of a face from `face_st`'s, animated (vs_main).
@@ -7121,6 +7183,7 @@ fn thin_out(clip: vec4<f32>, normal: vec3<f32>, tangent: vec3<f32>, st: vec2<f32
     if (hand != 0u) {
         packed_t = once_axis_bits(t) | (u32(clamp(length(t), 0.0, 1.0) * 255.0 + 0.5) << 24u);
     }
+    if ((vertex_word & ONCE_WEATHER) != 0u) { word = ONCE_NONE; }
     o.b = vec4<u32>(word, once_normal_bits(n), packed_t, bitcast<u32>(clip.w));
     return o;
 }
@@ -7199,6 +7262,8 @@ fn fs_thin_none(in: DepthOut) -> ThinOut {
 @group(3) @binding(40) var thin_a: texture_2d<u32>;
 @group(3) @binding(41) var thin_b: texture_2d<u32>;
 @group(3) @binding(42) var thin_c: texture_2d<u32>;
+// Deep snow's mark (env.wgsl `snow_mask`), one black texel without it.
+@group(3) @binding(43) var once_snow: texture_2d<f32>;
 // The pass read `ThinNormalOut`'s, with the faces' planes.
 override ONCE_PLANES: bool = false;
 
@@ -7370,6 +7435,9 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     }
     let n_var = turn + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
+    if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, nx, ny);
+    }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
@@ -7387,12 +7455,13 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     return m;
 }
 
-@fragment
-fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
+fn once_shade(in: OnceVs) -> Shaded {
     let px = vec2<i32>(in.clip.xy);
     let a = textureLoad(thin_a, px, 0);
     let b = textureLoad(thin_b, px, 0);
-    if (b.x == 0xffffffffu) { discard; }
+    // (what deep snow buries is not lit: its colour comes over it)
+    let snow = textureLoad(once_snow, min(px, vec2<i32>(textureDimensions(once_snow)) - 1), 0).r;
+    if (b.x == ONCE_NONE || snow > 0.5) { discard; }
     let record = b.x & ONCE_RECORD;
     let rec = records[record];
     let front = (b.x & ONCE_FRONT) != 0u;
@@ -7402,10 +7471,16 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(in.clip.x * frame.screen.z * 2.0 - 1.0, 1.0 - in.clip.y * frame.screen.w * 2.0);
     let c = vec3<f32>(ndc * w, w) - in.t;
     var ep = vec3<f32>(dot(in.x, c), dot(in.y, c), dot(in.z, c));
+    // (the depth the prepass wrote there, with its layer's lead (`eye_clip`):
+    // `seen_as_traced` finds the point again from it, as the traced
+    // reflections do)
+    let m4 = frame.eye_view_proj;
+    let rank = f32((rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX);
+    let depth = (m4[0].z * ep.x + m4[1].z * ep.y + m4[2].z * ep.z + m4[3].z) * bitcast<f32>(b.w) * (1.0 + rank * LAYER_DEPTH_STEP);
     // (back from the curved planet the clip position is on: `curve_eye`)
     let d = ep.xy + (frame.eye.xy - frame.curvature.xy);
     ep.z += dot(d, d) * frame.curvature.z;
-    vo.clip = vec4<f32>(in.clip.xy, 0.0, bitcast<f32>(b.w));
+    vo.clip = vec4<f32>(in.clip.xy, depth, bitcast<f32>(b.w));
     vo.world_pos = ep + frame.eye.xyz;
     vo.view_depth = distance(ep, frame.camera_pos.xyz - frame.eye.xyz);
     var plane = 0u;
@@ -7444,6 +7519,21 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     // (the frame's mip bias, as `sample_tex` takes it)
     let bias = exp2(frame_tex_lod_x());
     let m = once_material(vo, rec, b.x, front, unpack2x16float(a.z) * bias, unpack2x16float(a.w) * bias);
-    let s = shade_material(vo, m);
-    return vec4<f32>(s.color.rgb, 1.0);
+    return shade_material(vo, m);
+}
+
+@fragment
+fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
+    return vec4<f32>(once_shade(in).color.rgb, 1.0);
+}
+
+// The same with the G-buffer, as `fs_opaque_g`.
+@fragment
+fn fs_once_g(in: OnceVs) -> GOut {
+    let s = once_shade(in);
+    var o: GOut;
+    o.color = vec4<f32>(s.color.rgb, 1.0);
+    o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
+    return o;
 }

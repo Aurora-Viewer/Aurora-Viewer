@@ -158,6 +158,7 @@ fn lighting() -> String {
         "const SHADOW_PATH: bool = true;
 var<private> legacy_nan: bool = false;
 var<private> legacy_glare: f32 = 0.0;
+var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> wet_lobes: WetLobes;
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light { return frame.lights[i]; }
@@ -187,6 +188,8 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
         "v_smith",
         "f_schlick",
         "projector_ambiance",
+        "lamp_glint",
+        "lamp_given",
         "pbr_local_light",
         "ll_diffuse_light",
         "ll_pbr_light",

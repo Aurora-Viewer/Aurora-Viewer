@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Media plugin host for Aurora Viewer: drives SLPlugin media plugins (CEF web, LibVLC video) like LLPluginProcessParent / LLPluginClassMedia."
+description = "Media plugin host for Aurora Viewer: drives the SLPlugin media plugin (CEF: web, video and sound) like LLPluginProcessParent / LLPluginClassMedia."
 
 [dependencies]
 aurora-child = { version = "0.1.0", path = "../aurora-child" }

@@ -343,6 +343,12 @@ pub enum JobResult {
         key: GeomKey,
         build: u64,
     },
+    /// An optional follow-up did not start. Release its reservation
+    /// and queue it again only if the geometry is still pending.
+    GeometryDeferred {
+        key: GeomKey,
+        build: u64,
+    },
     /// A lighter version of a mesh's high level was tried from the disk
     /// cache alone while the scene loads, and none is kept there
     /// (`meshes::MeshEntry::tries_kept`): nothing was made.
@@ -1212,10 +1218,15 @@ impl Jobs {
         )
     }
 
-    /// Send the metadata before continuing the same job. A geometry failure
+    /// Deliver an intermediate result. A closed receiver ends the entire sequence.
+    pub(super) fn publish_mesh(&self, part: JobResult) -> bool {
+        self.tx.send(part).is_ok()
+    }
+
+    /// Deliver the first result before continuing the same job. A geometry failure
     /// after this point must retire its own build, never send a second part.
     pub(super) fn continue_mesh(&self, part: JobResult, key: GeomKey, build: u64, finish: impl FnOnce() -> JobResult) -> JobResult {
-        if self.tx.send(part).is_err() {
+        if !self.publish_mesh(part) {
             return JobResult::Done;
         }
         caught(finish).unwrap_or(JobResult::GeometryFailed { key, build })
@@ -2103,20 +2114,48 @@ pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
     crate::deep_profile::mesh_ordered(start, p22, indices.len() / 3);
 }
 
-/// Keep the welded order for seam encoding. Native sorting can also
-/// tell the cache which triangle it emitted, including duplicate triples.
-pub(super) fn order_mesh_for_cache(indices: &[u16], count: usize) -> (Vec<u16>, Option<Vec<u32>>) {
-    if mesh_order() == MeshOrder::Adaptive {
-        let start = crate::deep_profile::timer();
-        let ordered = aurora_assets::mesh::try_triangle_order_with_sources(indices, count);
-        crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
-        // (a face it refuses keeps its order: an identity, with no source)
-        let (sorted, sources) = ordered.unwrap_or_else(|| (indices.to_vec(), Vec::new()));
-        return (sorted, Some(sources));
+/// How the tangent cache can reproduce the order of the drawn triangles.
+pub(super) enum CacheOrder {
+    Same,
+    Sources(Vec<u32>),
+    /// The legacy sorter gives no source numbers. Keep the welded indices
+    /// for the seams and repeat the sort when reading.
+    SortOnRead(Vec<u16>),
+}
+
+/// Exchanging duplicate triples can leave the bytes unchanged. Triangle
+/// `drawn[i]` came from position `sources[i]`. Compare it with the triangle
+/// now in that position to detect a change without keeping a second copy.
+fn same_triangle_order(drawn: &[u16], sources: &[u32]) -> bool {
+    let triangles = drawn.as_chunks::<3>().0;
+    sources
+        .iter()
+        .enumerate()
+        .all(|(i, &from)| i == from as usize || triangles[i] == triangles[from as usize])
+}
+
+pub(super) fn order_mesh_for_cache(indices: &mut [u16], count: usize) -> CacheOrder {
+    match mesh_order() {
+        MeshOrder::Asset => CacheOrder::Same,
+        MeshOrder::Adaptive => {
+            let start = crate::deep_profile::timer();
+            let ordered = aurora_assets::mesh::adaptive_triangle_order_with_sources(indices, count);
+            crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
+            match ordered {
+                Some(ids) if !same_triangle_order(indices, &ids) => CacheOrder::Sources(ids),
+                _ => CacheOrder::Same,
+            }
+        }
+        MeshOrder::Baseline => {
+            let original = indices.to_vec();
+            order_mesh(indices, count);
+            if indices[..] == original[..] {
+                CacheOrder::Same
+            } else {
+                CacheOrder::SortOnRead(original)
+            }
+        }
     }
-    let mut sorted = indices.to_vec();
-    order_mesh(&mut sorted, count);
-    (sorted, None)
 }
 
 #[cfg(test)]
@@ -2162,15 +2201,36 @@ fn mesh_pool_closing() -> bool {
     MESH_POOL.with_borrow(|p| p.as_ref().is_some_and(|p| p.closing.load(Ordering::Relaxed)))
 }
 
+pub(super) fn idle_mesh_workers() -> usize {
+    let Some(jobs) = MESH_POOL.with_borrow(|p| {
+        p.as_ref()
+            .filter(|p| !p.closing.load(Ordering::Relaxed))
+            .map(|p| p.in_flight.load(Ordering::Relaxed))
+    }) else {
+        return 0;
+    };
+    rayon::current_num_threads().saturating_sub(jobs.max(1))
+}
+
+/// Count jobs without a result (e.g. picking) too. A lone reduction can
+/// borrow even the second worker of a small pool. Otherwise divide the
+/// slack, leaving some room for arrivals. Helpers check between batches.
+pub(super) fn idle_lighten_workers() -> usize {
+    BESIDE.with_borrow(|slot| {
+        let Some(pool) = slot.as_ref().filter(|p| !p.closing.load(Ordering::Relaxed)) else {
+            return 0;
+        };
+        let demand = pool.load.jobs().max(pool.in_flight.load(Ordering::Relaxed)).max(1);
+        let free = pool.load.workers.saturating_sub(demand);
+        if demand == 1 { free } else { free.saturating_sub(1) / demand }
+    })
+}
+
 fn mesh_helpers(faces: &[aurora_assets::MeshFace]) -> usize {
     if faces.len() < 2 {
         return 0;
     }
-    let Some(jobs) = MESH_POOL.with_borrow(|p| p.as_ref().map(|p| p.in_flight.load(Ordering::Relaxed))) else {
-        return 0;
-    };
-    let idle = rayon::current_num_threads().saturating_sub(jobs.max(1));
-    mesh_helper_limit(faces, idle)
+    mesh_helper_limit(faces, idle_mesh_workers())
 }
 
 /// Bound the extra MikkTSpace scratch space per mesh, even when the
@@ -2277,6 +2337,16 @@ pub(super) fn mesh_job_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exchanges_of_identical_triangles_can_leave_draw_order_unchanged() {
+        let drawn = [0, 1, 2, 1, 2, 0, 0, 1, 2];
+        assert!(same_triangle_order(&drawn, &[]));
+        assert!(same_triangle_order(&drawn, &[0, 1, 2]));
+        assert!(same_triangle_order(&drawn, &[2, 1, 0]));
+        assert!(!same_triangle_order(&drawn, &[1, 0, 2]));
+        assert!(!same_triangle_order(&drawn, &[2, 0, 1]));
+    }
 
     /// The priority of the thread that calls this.
     #[cfg(windows)]
@@ -2622,6 +2692,28 @@ mod tests {
         assert_eq!(mesh_helper_limit(&large, 2), 1);
         large.push(face(1, 0));
         assert_eq!(mesh_helper_limit(&large, 2), 0);
+    }
+
+    #[test]
+    fn lighten_helpers_share_idle_capacity_and_yield_to_other_jobs() {
+        assert_eq!(idle_lighten_workers(), 0);
+        for (threads, shared) in [(4, 0), (6, 0), (10, 2)] {
+            let (jobs, _rx) = Jobs::with_parallelism(threads);
+            let owner = Busy::new(&jobs.busy);
+            let free = jobs.workers() - 1;
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            let other = Busy::new(&jobs.busy);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            assert_eq!(jobs.pool.install(idle_mesh_workers), free);
+            drop(other);
+            jobs.in_flight.store(2, Ordering::Relaxed);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            jobs.in_flight.store(0, Ordering::Relaxed);
+            drop(owner);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            assert!(jobs.finish_for_exit(std::time::Duration::from_secs(5)));
+            assert_eq!(jobs.pool.install(idle_lighten_workers), 0);
+        }
     }
 
     #[test]
