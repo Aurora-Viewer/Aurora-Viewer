@@ -12,8 +12,10 @@ In the code, always use the resolved `Palette` (`p.violet`, `p.ink`…),
 from Preferences › Appearance › Skin › Interface colours
 (`interface_colors.rs`): they pick the accent (`violet`), the windows'
 background (`panel`) and the text (`ink`), and the other accent, surface
-and text roles follow from those three. So never pick a role for its
-violet: a teal or pink accent, or a light background, must still read.
+and text roles follow from those three; they pick `teal` too, one colour
+for all its uses, from which nothing follows. So never pick a role for its
+violet or its teal: a teal or pink accent, a red `teal`, or a light
+background, must still read.
 On a chosen background the states and `teal` move in lightness to read
 4.5:1, their hue kept; a configured chat colour goes through
 `ui::colors::text` for the same reason.
@@ -83,11 +85,15 @@ dragging a handle switch to `violet_light`, like any selection.
   shaded scene blur to keep its text readable. With no world behind, as on
   the login screen, use `widgets::overlay_frame`. Never write a background,
   border or radius by hand. The bars
-  keep the `bar` colour as their tint (`widgets::finish_bar_glass`); the
+  keep the `bar` colour as their tint (`widgets::finish_bar_glass`), and the
+  top bar's goes a little towards `success` in god mode (`Palette::top_bar`);
+  the
   minimap keeps the Legacy Viewer's opacity with the border and the shadow of the
   windows. Menus, submenus, right-click menus and drop-down lists get this
   glass from a single place (`menu::glaze`, at the end of the frame, in the
-  world): a new menu has nothing to do to get it.
+  world): a new menu has nothing to do to get it. Only a menu over an opaque
+  part of a window (the import preview's stage) calls `menu::over_window` in
+  its rows, so that its glass blurs the window and not the world behind it.
   Gradients are reserved for brand elements (login background, auroras,
   fill of the progress bar).
 - **Preferences › Aurora.** The page of what Aurora does differently from
@@ -329,21 +335,34 @@ payment card of the Pay window (`ui/pay/terminal.rs`) is the white
 silhouette under a dark tint, tone on tone, and a band of light crosses it
 as the card moves to the reader. It is not a precedent.
 
-## README buttons
+## README pictures, badges and buttons
 
-The buttons of the README header and its "Soon" pill are small SVG files in
-[`docs/readme/`](readme/), drawn like the viewer's own: flat face, radius of
-4, a Tabler icon and Inter SemiBold.
+The README is one short page of pictures and links. Its files are in
+[`docs/readme/`](readme/), drawn like the viewer's own: flat faces, Tabler
+icons and Inter.
 
 | File | Use |
 |---|---|
-| `button-download.svg` | main action (violet face, `on_accent` text): latest release |
-| `button-discord.svg` / `button-website.svg` | flat buttons (`raised` face, `ink` text): the Discord and website links of the login screen (`links.rs`) |
-| `pill-soon.svg` | marks a planned feature in a list (teal face, navy text), 18 px high |
+| `hero.webp` | the banner, shown 838 px wide (GitHub's column): the website's home picture, the logo and its title |
+| `badge-platforms.svg` | Windows, Linux and macOS, icons only, 20 px high like the badges beside it. Tux is not a Tabler icon, which has none (NOTICE.md) |
+| `button-download.svg` | main action (violet face, `on_accent` text): the download page |
+| `button-download-dlss.svg` / `button-website.svg` / `button-wiki.svg` / `button-discord.svg` | flat buttons (`raised` face, `ink` text), 40 px high, radius of 4 |
+| `card-*.webp` | the four picture cards, shown 414 px wide, two on a line: a capture, a title and a line of text |
+| `link-*-light.svg` / `link-*-dark.svg` | the six link tiles, shown 274 px wide, three on a line, for GitHub's light and dark themes |
+| `pill-experimental.svg` | marks an experimental feature in a list, 18 px high |
 
-The text is live text, not outlines. Its `textLength` is the width of the
-label in Inter SemiBold at the file's font size, so that the layout holds
-with the fallback fonts of a machine without Inter. For another button, copy
+The badges for the versions, the licence and the CI come from shields.io, in
+its flat square style: they follow the latest stable and beta releases by
+themselves.
+
+The captures name nobody and no place of the grid (AGENTS.md section 1), and
+their text is part of the picture: a changed title needs a new picture, and a
+new `alt` text beside it.
+
+The text of the SVG files is live text, not outlines. Its `textLength` is the
+width of the label in Inter at the file's font size, and `lengthAdjust` scales
+the letters to it, so that the layout holds with the fallback fonts of a
+machine without Inter. For another button, copy
 a file, change the icon paths, the label and that width, then the width of
 the `svg` and of its `rect` (18 + 20 + 9 + text + 18).
 
@@ -435,8 +454,9 @@ The icons of the parcel permissions (right end of the location field) are
 coloured green / red; a bar drawn by the code strikes through those that
 are forbidden. The icon in front of the web links of the chat and of the
 profiles is `circle-check-filled` in `success` (trusted site),
-`alert-triangle-filled` in `amber` (external link) or `circle-x-filled` in
-`danger` (dangerous link), also in their warnings.
+`alert-triangle-filled` in `amber` (external link, or a link whose text
+names another site) or `circle-x-filled` in `danger` (dangerous link), also
+in their warnings.
 
 ## Cursors
 

@@ -363,6 +363,7 @@ fn place_options(resp: &egui::Response, p: &Palette, st: &StatusInfo, action: &m
 }
 
 fn options_body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut Option<BarAction>) {
+    let p = &p.window();
     let look = st.islands;
     if menu::check(
         ui,
@@ -481,7 +482,7 @@ fn place(
     // a name longer than the room ends with "…"; a web address keeps the
     // chat links' colour and underline, and its visible part (the "…"
     // included) opens the whole address, shown whole or cut
-    let link_color = crate::ui::colors::text(crate::ui::colors::get().chat_urls);
+    let link_color = p.written_on_bar(crate::ui::colors::text(crate::ui::colors::get().chat_urls));
     let font = parcel_font(ui.ctx());
     let mut links: Vec<(Rect, &str)> = Vec::new();
     let mut parcel_w = 0.0;
@@ -588,6 +589,7 @@ fn place(
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
+    let p = &p.window();
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)

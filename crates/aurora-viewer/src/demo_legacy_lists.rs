@@ -102,6 +102,7 @@ mod tests {
             first: "Demo".into(),
             last: "Resident".into(),
             grid: "demo".into(),
+            labels: Vec::new(),
         };
         seed(&root, "Demo Resident", Mode::Window, Some(Uuid::from_u128(7))).unwrap();
         let found = find(std::slice::from_ref(&root), &account);

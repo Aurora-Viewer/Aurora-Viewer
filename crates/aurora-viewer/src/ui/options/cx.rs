@@ -27,6 +27,10 @@ use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
 
+/// The control a row of Preferences draws (`Cx::row_with`): true when it
+/// changed a setting.
+type RowBody<'b> = dyn FnMut(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool + 'b;
+
 /// What the rows do in this pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
@@ -213,27 +217,89 @@ macro_rules! fields {
 pub(super) use {field, fields};
 
 /// Folds a text for the search: lower case, without accents (é → e, œ → oe),
-/// as people type a setting's name.
-pub(super) fn fold(text: &str) -> String {
+/// as people type a setting's name. The menus' search folds the same way
+/// (`ui::menu`).
+pub(crate) fn fold(text: &str) -> String {
+    // most names, and thousands of them in Command Search
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    fold_letters(text)
+}
+
+fn fold_letters(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
+        // full-width Latin, as an East Asian input method types it
+        let c = match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).map_or(c, |c| c.to_ascii_lowercase()),
+            _ => c,
+        };
         match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
-            'ç' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
-            'ñ' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => out.push('c'),
+            'ď' | 'đ' => out.push('d'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => out.push('e'),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => out.push('g'),
+            'ĥ' | 'ħ' => out.push('h'),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => out.push('i'),
+            'ĵ' => out.push('j'),
+            'ķ' => out.push('k'),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => out.push('l'),
+            'ñ' | 'ń' | 'ņ' | 'ň' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => out.push('o'),
+            'ŕ' | 'ŗ' | 'ř' => out.push('r'),
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => out.push('s'),
+            'ţ' | 'ť' | 'ŧ' | 'ț' => out.push('t'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => out.push('u'),
+            'ŵ' => out.push('w'),
+            'ý' | 'ÿ' | 'ŷ' => out.push('y'),
+            'ź' | 'ż' | 'ž' => out.push('z'),
             'œ' => out.push_str("oe"),
             'æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             '’' => out.push('\''),
-            _ => out.push(c),
+            // the final sigma is the same letter
+            'ς' => out.push('σ'),
+            // direction and zero-width marks, which nobody sees or types
+            '\u{200b}'..='\u{200f}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => {}
+            // the same letter typed or stored decomposed (é as e and U+0301);
+            // after a Latin letter only, so that other scripts keep theirs
+            '\u{300}'..='\u{36f}' if out.ends_with(|c: char| c.is_ascii_lowercase()) => {}
+            _ => match out.chars().next_back().and_then(|last| composed(last, c)) {
+                Some(one) => {
+                    out.pop();
+                    out.push(one);
+                }
+                None => out.push(c),
+            },
         }
     }
     out
+}
+
+/// The one character two stand for, in the scripts whose letters come both
+/// ways (names saved on a Mac are often decomposed): Hangul, the voiced
+/// kana and the Cyrillic letters with a mark.
+fn composed(last: char, next: char) -> Option<char> {
+    let (l, n) = (u32::from(last), u32::from(next));
+    let one = match (last, next) {
+        ('и', '\u{306}') => return Some('й'),
+        ('у', '\u{306}') => return Some('ў'),
+        ('е', '\u{308}') => return Some('ё'),
+        ('і', '\u{308}') => return Some('ї'),
+        ('う', '\u{3099}') => return Some('ゔ'),
+        ('ウ', '\u{3099}') => return Some('ヴ'),
+        (_, '\u{3099}') if "かきくけこさしすせそたちつてとはひふへほカキクケコサシスセソタチツテトハヒフヘホ".contains(last) => {
+            l + 1
+        }
+        (_, '\u{309a}') if "はひふへほハヒフヘホ".contains(last) => l + 2,
+        // leading consonant and vowel, then the trailing consonant
+        ('\u{1100}'..='\u{1112}', '\u{1161}'..='\u{1175}') => 0xac00 + ((l - 0x1100) * 21 + (n - 0x1161)) * 28,
+        ('\u{ac00}'..='\u{d7a3}', '\u{11a8}'..='\u{11c2}') if (l - 0xac00) % 28 == 0 => l + (n - 0x11a7),
+        _ => return None,
+    };
+    char::from_u32(one)
 }
 
 /// The words of a text, folded: its runs of letters and digits ("Ctrl+M"
@@ -360,6 +426,8 @@ const GAP: f32 = 24.0;
 const TWO_COLUMNS: f32 = 660.0;
 /// The gutter of the modified dot, left of the label.
 const GUTTER: f32 = 18.0;
+/// Room between a row's control and the row's right edge.
+const EDGE: f32 = 10.0;
 /// Indent of the rows under a cog.
 const SUB_INDENT: f32 = 18.0;
 /// Width of a row's cog.
@@ -680,6 +748,17 @@ impl<'a> Cx<'a> {
     /// bar and no space after it, for a window whose collapsing sections
     /// name their rows (Phototools).
     pub fn group(&mut self, title: &str, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.group_dyn(title, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `group` for every group: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn group_dyn(&mut self, title: &str, body: &mut dyn FnMut(&mut Self)) {
         if self.pick.is_some() {
             // a borrowed row joins the group it is shown in
             let before = std::mem::replace(&mut self.group, title.to_owned());
@@ -716,6 +795,15 @@ impl<'a> Cx<'a> {
             return;
         }
         self.end_block();
+        self.row_note(text);
+    }
+
+    /// A line of text under the row just drawn, inside the block of an open
+    /// cog where there is one (shown on the page only).
+    pub fn row_note(&mut self, text: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {
@@ -816,6 +904,15 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
     ) -> bool {
+        let mut body = Some(body);
+        self.row_dyn(label, hint, t, &mut |ui, s, st, r| {
+            body.take().is_some_and(|body| body(ui, s, st, r))
+        })
+    }
+
+    /// `row_with` for every row of Preferences: one copy, not one per
+    /// control (`widgets::dyn_body`).
+    fn row_dyn(&mut self, label: &str, hint: &str, t: &dyn Track, body: &mut RowBody<'_>) -> bool {
         let next = std::mem::take(&mut self.next);
         std::mem::swap(&mut self.next_link, &mut self.current_link);
         self.next_link.clear();
@@ -924,6 +1021,17 @@ impl<'a> Cx<'a> {
     /// while its cog is open; the search, the modified view and the resets
     /// always go through them. Under an `unfolded` row they always show.
     pub fn subs(&mut self, off: bool, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.subs_dyn(off, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `subs` for every cog: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn subs_dyn(&mut self, off: bool, body: &mut dyn FnMut(&mut Self)) {
         let Some((id, label, unfolded)) = self.last.take() else {
             body(self);
             return;
@@ -1100,6 +1208,11 @@ impl<'a> Cx<'a> {
         if self.grid.width >= TWO_COLUMNS { 2 } else { 1 }
     }
 
+    /// The width a control under its label has in a wide row.
+    pub fn control_room(&self) -> f32 {
+        self.ui.available_width() - self.grid.indent - GUTTER - EDGE
+    }
+
     /// The rect of the next cell: one column, or the whole width.
     fn cell(&mut self, wide: bool) -> Rect {
         if (wide || self.columns() == 1) && self.grid.open && self.grid.col > 0 {
@@ -1259,7 +1372,7 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         modified: bool,
         next: &Next,
-        body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
+        body: &mut RowBody<'_>,
     ) -> bool {
         let p = self.p;
         let search = matches!(self.mode, Mode::Search | Mode::Modified);
@@ -1283,7 +1396,7 @@ impl<'a> Cx<'a> {
             .map(|(_, size)| *size)
             .unwrap_or(vec2((cell.width() * 0.45).min(240.0), 24.0));
         let left = cell.left() + GUTTER;
-        let right = cell.right() - 10.0;
+        let right = cell.right() - EDGE;
         let cog_w = if cog.is_some() { COG_W + 8.0 } else { 0.0 };
         let go_w = if search { 26.0 } else { 0.0 };
         let mark_w = if next.experimental { 19.0 } else { 0.0 };
@@ -1542,6 +1655,26 @@ mod tests {
     fn the_search_ignores_case_and_accents() {
         assert_eq!(fold("Qualité des Ombres"), "qualite des ombres");
         assert_eq!(fold("Œuvre"), "oeuvre");
+        // other Latin letters, precomposed and decomposed alike
+        for (one, other) in [
+            ("świata", "swiata"),
+            ("Wyłącz", "wylacz"),
+            ("IŞIK", "ışık"),
+            ("č", "c\u{30c}"),
+            ("ş", "s\u{327}"),
+            // other scripts, decomposed as a Mac saves names
+            ("が", "か\u{3099}"),
+            ("パ", "ハ\u{309a}"),
+            ("한", "\u{1112}\u{1161}\u{11ab}"),
+            ("й", "и\u{306}"),
+            ("ＡＢＣ　１", "abc\u{3000}1"),
+            ("ΚΟΣΜΟΣ", "κοσμος"),
+            ("a\u{200f}b", "ab"),
+        ] {
+            assert_eq!(fold(one), fold(other), "{one} / {other}");
+        }
+        assert_ne!(fold("й"), fold("и"));
+        assert_ne!(fold("が"), fold("か"));
         assert_eq!(words("  Ombré  ÉCUME "), vec!["ombre".to_owned(), "ecume".to_owned()]);
         assert!(found("Qualité des ombres", &words("OMBRE")));
     }
@@ -1587,6 +1720,14 @@ mod tests {
         assert_eq!(&label[a..b], "Écume");
         assert_eq!(found_in("Bulles", &w), None);
         assert_eq!(found_in("Nombre", &words("ombre")), None);
+    }
+
+    /// A plain name takes the short way to what the long one makes of it.
+    #[test]
+    fn a_plain_name_folds_as_any_other() {
+        let all: String = (0..128u8).map(char::from).collect();
+        assert_eq!(fold(&all), fold_letters(&all));
+        assert_eq!(fold("Écume 2 RIVAGES"), "ecume 2 rivages");
     }
 
     /// An untitled group draws no title bar and leaves no space after it; a

@@ -422,6 +422,14 @@ pub const FORM_SLIDER_W: f32 = 120.0;
 /// and its value box at the active text size, the controls go under the
 /// label: the Director's form, shared by the tool windows built like it.
 pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    form_row_dyn(ui, p, label, &mut super::dyn_body(add, &mut out));
+    out.expect("form_row_dyn draws the controls on every path")
+}
+
+/// `form_row` for every row: one copy, not one per control
+/// (`widgets::dyn_body`).
+fn form_row_dyn(ui: &mut egui::Ui, p: &Palette, label: &str, add: &mut dyn FnMut(&mut egui::Ui)) {
     let font = super::control_font(ui, 12.5);
     let label_width = ui
         .painter()
@@ -442,15 +450,13 @@ pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce
     if label_width + ui.spacing().item_spacing.x + field_width > ui.available_width() {
         ui.vertical(|ui| {
             ui.add(label);
-            ui.horizontal_wrapped(add).inner
-        })
-        .inner
+            ui.horizontal_wrapped(add);
+        });
     } else {
         ui.horizontal_top(|ui| {
             ui.add_sized(Vec2::new(label_width, 0.0), label);
-            add(ui)
-        })
-        .inner
+            add(ui);
+        });
     }
 }
 
@@ -497,21 +503,44 @@ pub fn collapsing_forced<R>(
     open: Option<bool>,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Collapsing<R> {
-    // One unit with the body under the header, like the stock header: a
-    // section can sit in a grid, and its id is the one egui gave it there.
-    ui.vertical(|ui| section(ui, p, egui::IdSalt::new(id_salt), title.into(), default_open, open, body))
-        .inner
+    let mut out = None;
+    let header = section_dyn(
+        ui,
+        p,
+        egui::IdSalt::new(id_salt),
+        title.into(),
+        default_open,
+        open,
+        &mut super::dyn_body(body, &mut out),
+    );
+    Collapsing { header, body: out }
 }
 
-fn section<R>(
+/// `collapsing_forced` for every section: one copy, not one per body
+/// (`widgets::dyn_body`). Its header row.
+fn section_dyn(
     ui: &mut egui::Ui,
     p: &Palette,
     id_salt: egui::IdSalt,
     title: egui::WidgetText,
     default_open: bool,
     open: Option<bool>,
-    body: impl FnOnce(&mut egui::Ui) -> R,
-) -> Collapsing<R> {
+    body: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Response {
+    // One unit with the body under the header, like the stock header: a
+    // section can sit in a grid, and its id is the one egui gave it there.
+    ui.vertical(|ui| section(ui, p, id_salt, title, default_open, open, body)).inner
+}
+
+fn section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: egui::IdSalt,
+    title: egui::WidgetText,
+    default_open: bool,
+    open: Option<bool>,
+    body: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Response {
     const CARET: f32 = 12.0;
     let id = ui.make_persistent_id(id_salt);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
@@ -566,8 +595,8 @@ fn section<R>(
         let text = super::row_text_origin(ui.painter(), &galley, rect.left() + indent, rect.center().y);
         ui.painter().galley(text, galley, p.ink);
     }
-    let body = state.show_body_indented(&header, ui, body).map(|r| r.inner);
-    Collapsing { header, body }
+    state.show_body_indented(&header, ui, body);
+    header
 }
 
 pub fn stat(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
@@ -684,6 +713,8 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "environment_selector" | "personal_lighting" => "sun-filled",
         "perf" | "performance" => "gauge-filled",
         "photo" | "photo_classic" => "camera-filled",
+        // the button of the Avatar Studio's bar
+        "studio_lights" => "bulb-filled",
         "controls" | "camera_controls" | "camera_controls_small" => "video-filled",
         "director" => "movie",
         "second_camera" => "device-cctv-filled",
@@ -854,16 +885,24 @@ pub(crate) fn overlay<R>(
     margin: egui::Margin,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    let mut out = None;
+    let response = overlay_dyn(ui, p, margin, &mut super::dyn_body(body, &mut out));
+    egui::InnerResponse::new(out.expect("overlay_dyn draws its body"), response)
+}
+
+/// `overlay` for every panel: one copy, not one per body
+/// (`widgets::dyn_body`). The panel's response.
+fn overlay_dyn(ui: &mut egui::Ui, p: &Palette, margin: egui::Margin, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::Response {
     let mut glass_slot = None;
     let response = overlay_frame(ui.ctx(), p).inner_margin(margin).show(ui, |ui| {
         glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
-        body(ui)
+        body(ui);
     });
     if let Some((painter, slot)) = glass_slot {
         let radius = f32::from(ui.ctx().global_style().visuals.window_corner_radius.nw);
         finish_glass(&painter, slot, response.response.rect, p, radius);
     }
-    response
+    response.response
 }
 
 /// What a modal's glass shows under its tint, besides the world: the glass
@@ -915,17 +954,18 @@ impl ModalGround {
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
-/// The egui modal, the login glass, and whether it can be dragged.
-pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool);
+/// The egui modal, the login glass, whether it can be dragged, and whether it
+/// opens by itself.
+pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool, bool);
 
 impl Modal {
     pub fn new(id: egui::Id) -> Self {
-        Self(egui::Modal::new(id), None, false)
+        Self(egui::Modal::new(id), None, false, false)
     }
     /// For a modal that blurs what is behind it (`aurora_render::blurred_backdrop`)
     /// instead of dimming it.
     pub fn transparent_backdrop(self) -> Self {
-        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2)
+        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2, self.3)
     }
 
     /// Login glass includes the sky and account cards, drawn below the modal.
@@ -944,7 +984,14 @@ impl Modal {
     /// over its whole frame, so its area cannot be `movable`: the drag moves
     /// the anchor's offset instead.
     pub fn movable(self) -> Self {
-        Self(self.0, self.1, true)
+        Self(self.0, self.1, true, self.3)
+    }
+
+    /// A dialog that opens by itself, perhaps while the user types: it takes
+    /// no answer from the keyboard for its first half second (`modal_keys`).
+    pub fn unasked(mut self) -> Self {
+        self.3 = true;
+        self
     }
 
     /// A denser tint for editors with many fields, keeping the skin's glass.
@@ -962,6 +1009,21 @@ impl Modal {
     /// and those over a blurred viewer: quit, update, media pack) stay in
     /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let mut out = None;
+        let shown = self.show_dyn(ctx, &mut super::dyn_body(body, &mut out));
+        egui::ModalResponse {
+            response: shown.response,
+            backdrop_response: shown.backdrop_response,
+            // (egui's `Modal::show` draws its content at every pass)
+            inner: out.expect("a modal draws its body"),
+            is_top_modal: shown.is_top_modal,
+            any_popup_open: shown.any_popup_open,
+        }
+    }
+
+    /// `show` for every dialog: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn show_dyn(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
         let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
         let window = if of_viewer {
             None
@@ -972,14 +1034,14 @@ impl Modal {
             return self.show_here(ctx, body);
         };
         let viewport = crate::outside::overlay(ctx, window);
-        let mut once = Some((self, body));
+        let mut once = Some(self);
         let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
-            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+            once.take().map(|modal| modal.show_here(ui.ctx(), &mut *body))
         });
         shown.expect("an immediate viewport runs its pass once")
     }
 
-    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+    fn show_here(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
         let layer = self.0.area.layer();
         let (offset_id, rect_id) = (layer.id.with("modal_offset"), layer.id.with("modal_rect"));
         let mut modal = self.0;
@@ -999,7 +1061,7 @@ impl Modal {
             frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), (f32::from(p.panel_alpha) * tint) as u8);
         }
         let mut glass_slot = None;
-        let keys = super::modal_keys::begin(ctx, layer);
+        let keys = super::modal_keys::begin(ctx, layer, self.3);
         let response = modal.frame(frame).show(ctx, |ui| {
             // made before the contents: their own widgets keep their drags
             if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {
@@ -1028,7 +1090,7 @@ impl Modal {
                 }
             }
             glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
-            body(ui)
+            body(ui);
         });
         super::modal_keys::end(ctx, keys);
         if movable {

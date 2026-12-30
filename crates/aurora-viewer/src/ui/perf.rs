@@ -199,6 +199,9 @@ fn smooth<const N: usize>(avg: &mut [f32; N], now: &[f32; N], k: f32) {
 pub struct PerfData {
     pub frame_ms: VecDeque<f32>,
     pub fps: f32,
+    /// The rate the frames are held to (`bars::fps_target`), for the colour
+    /// of the frame rate; None when nothing holds them.
+    pub fps_target: Option<f32>,
     /// Frame times, refreshed with `fps`.
     pub frames: FrameStats,
     last_fps_update: Instant,
@@ -245,6 +248,7 @@ impl Default for PerfData {
         PerfData {
             frame_ms: VecDeque::with_capacity(HISTORY),
             fps: 0.0,
+            fps_target: None,
             frames: FrameStats::default(),
             last_fps_update: Instant::now(),
             frames_since: 0,
@@ -438,8 +442,10 @@ pub(crate) fn forget_monitor_rect(ctx: &egui::Context) {
 /// click): the full view 8 px under the island, its right edge on the
 /// island's, for as long as it stays open (moved, it stays where it was
 /// put); the compact view keeps its own size and place. An open window
-/// stays where it is.
+/// stays where it is. The island is in the points the caller lays out in
+/// (the bars', at their scale), the window on the screen.
 pub fn place_under(ctx: &egui::Context, island: Rect) {
+    let island = crate::ui::bar_scale::to_screen(ctx, island);
     if !ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(place_id(), island));
     }
@@ -613,16 +619,6 @@ pub fn show(
     actions
 }
 
-fn fps_color(p: &Palette, fps: f32) -> Color32 {
-    if fps >= 55.0 {
-        p.teal
-    } else if fps >= 28.0 {
-        p.amber
-    } else {
-        p.danger
-    }
-}
-
 /// Frame rate on the left, average / min / max frame time on the right.
 /// While frame generation shows frames, the card reads like the top bar:
 /// the frames shown and their time apart (60 images/s, 16.7 ms), the
@@ -631,16 +627,12 @@ fn fps_color(p: &Palette, fps: f32) -> Color32 {
 fn headline(ui: &mut egui::Ui, p: &Palette, d: &PerfData) {
     let fg = fg_rates();
     let fps = fg.map_or(d.fps, |(shown, _)| shown);
+    let color = super::bars::fps_color(p, fps, d.fps_target);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(aurora_i18n::number(fps as f64, 0))
-                .size(28.0)
-                .strong()
-                .color(fps_color(p, fps)),
-        );
+        ui.label(RichText::new(aurora_i18n::number(fps as f64, 0)).size(28.0).strong().color(color));
         if fg.is_some() {
-            fg_tag(ui, p, 15.0, fps_color(p, fps));
+            fg_tag(ui, p, 15.0, color);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -920,6 +912,24 @@ impl PerfData {
 mod tests {
     use super::*;
 
+    /// Performance opens under the system island where the bars' scale shows
+    /// it.
+    #[test]
+    fn the_island_performance_opens_under_is_placed_on_the_screen() {
+        use crate::ui::bar_scale;
+        let island = Rect::from_min_size(egui::pos2(900.0, 8.0), egui::vec2(300.0, 40.0));
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            let ctx = egui::Context::default();
+            bar_scale::set_ratio(&ctx, ratio);
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                bar_scale::scope(ui.ctx(), || place_under(ui.ctx(), island));
+                bar_scale::end_frame(ui.ctx());
+            }));
+            let placed = ctx.data(|d| d.get_temp::<Rect>(place_id())).expect("asked");
+            assert_eq!(placed, bar_scale::scaled(island, ratio), "at {ratio}");
+        }
+    }
+
     /// A GPU that times the frame but not its elements (Apple GPUs) still
     /// has its GPU time shown; with the elements, the total is their sum.
     #[test]
@@ -976,6 +986,7 @@ mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

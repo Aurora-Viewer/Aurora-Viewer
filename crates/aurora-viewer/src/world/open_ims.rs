@@ -466,7 +466,7 @@ mod tests {
             binary_bucket: Vec::new(),
             timestamp: 0,
         };
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(w.social.ims[0].lines.is_empty());
         assert!(
             w.groups.take_commands().is_empty(),
@@ -480,7 +480,7 @@ mod tests {
         assert!(w.groups.restoring.is_empty());
         assert!(w.reopen_ims.is_empty());
         assert!(w.groups.take_commands().is_empty());
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(!w.social.has_session(&group));
     }
 
@@ -524,19 +524,33 @@ mod tests {
         w.send_session_im(group, "Hello");
         assert!(w.reopen_ims.is_empty());
         assert!(!w.groups.restoring.contains(&group));
+        // the text waits for the start reply (FSFloaterIM::mQueuedMsgsForInit)
+        let out = w.groups.take_commands();
+        assert!(matches!(
+            out[..],
+            [NetCommand::SendImDialog {
+                dialog: dialog::SESSION_GROUP_START,
+                ..
+            }]
+        ));
+        w.on_group_event(NetEvent::SessionStarted {
+            temp_session: group,
+            session: group,
+            success: true,
+            error: String::new(),
+            agents: Vec::new(),
+        });
         let out = w.groups.take_commands();
         assert!(matches!(
             out[..],
             [
-                NetCommand::SendImDialog {
-                    dialog: dialog::SESSION_GROUP_START,
-                    ..
-                },
+                NetCommand::ChatSession { .. },
                 NetCommand::SendImDialog {
                     dialog: dialog::SESSION_SEND,
+                    ref message,
                     ..
                 }
-            ]
+            ] if message == "Hello"
         ));
 
         let mut w = world();

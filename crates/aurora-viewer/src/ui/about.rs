@@ -198,7 +198,7 @@ impl AboutUi {
     fn info(&mut self, ui: &mut egui::Ui, p: &Palette, sections: &[Section]) {
         let now = Instant::now();
         let (mut body, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("about_info")
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
@@ -370,7 +370,7 @@ fn value_row(ui: &mut egui::Ui, p: &Palette, key: &str, value: &str, copied: boo
 /// The Licences tab: Aurora's own licence and its links, then NOTICE.md, a
 /// card per heading.
 fn licences(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_licences")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -441,7 +441,9 @@ fn library_licences(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
     // the card's padding on each side and the scroll bar
     let text_w = ui.available_width() - 24.0 - ui.spacing().scroll.allocated_width();
     let lines = libraries::lines((text_w / char_w.max(1.0)) as usize);
-    let scroll = egui::ScrollArea::vertical().id_salt("about_libraries").auto_shrink([false, false]);
+    let scroll = crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("about_libraries")
+        .auto_shrink([false, false]);
     scroll.show_viewport(ui, |ui, viewport| {
         let mut card = sheet::card_begin(ui);
         let c = &mut card.child;

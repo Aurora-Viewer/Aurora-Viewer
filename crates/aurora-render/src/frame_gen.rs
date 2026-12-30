@@ -1066,14 +1066,60 @@ impl FrameGen {
 
     /// At the end of frame `frame`, drawn into `present_target`: the
     /// generated frame, if one was made, and the real one to the pacing
-    /// thread.
-    pub(crate) fn present(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: u64) {
+    /// thread. `labelled`: the generated frame with the world labels moved
+    /// onto it and the window's image after those labels (fg_labels.rs), in
+    /// the place of the generated frame and the scene before the interface.
+    pub(crate) fn present(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: u64,
+        labelled: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+    ) {
         let generated = self.generated.take();
+        let wanted = self.wanted(frame);
         let Some(pr) = self.presenter.as_mut() else {
             return;
         };
-        let picture = generated.and_then(|slot| self.frames.as_ref().map(|s| (&s.result.1, &s.scene[slot].1)));
-        pr.present(device, queue, frame, picture);
+        let picture = generated.and_then(|slot| self.frames.as_ref().map(|s| labelled.unwrap_or((&s.result.1, &s.scene[slot].1))));
+        let shown_generated = picture.is_some();
+        let handed = pr.present(device, queue, frame, picture);
+        // the test modes' files: the frames as shown, the images moving
+        // the labels
+        if handed && wanted {
+            let (real, composed) = pr.shown_images(frame);
+            let (real, composed) = (real.clone(), composed.clone());
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame gen readback"),
+            });
+            let first = self.readbacks.len();
+            self.read_back(device, &mut encoder, format!("shown_{frame}"), &real);
+            if shown_generated {
+                self.read_back(device, &mut encoder, format!("shown_live_{frame}"), &composed);
+            }
+            if let Some((moved, after_labels)) = labelled.filter(|_| shown_generated) {
+                self.read_back(device, &mut encoder, format!("moved_{frame}"), moved.texture());
+                self.read_back(device, &mut encoder, format!("labelled_{frame}"), after_labels.texture());
+            }
+            // (submitted here, after the frame's own commands)
+            for r in &mut self.readbacks[first..] {
+                r.taken = true;
+            }
+            queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// The frame generated with this frame, before its `present`: the
+    /// window's values as they are, at its size. None when none was made or
+    /// none will be shown.
+    pub(crate) fn generated_picture(&self) -> Option<&wgpu::TextureView> {
+        self.generated.filter(|_| self.presenter.is_some())?;
+        self.frames.as_ref().map(|f| &f.result.1)
+    }
+
+    /// Whether its frames are being shown (a pacing thread runs).
+    pub(crate) fn presenting(&self) -> bool {
+        self.presenter.is_some()
     }
 
     fn wanted(&self, frame: u64) -> bool {

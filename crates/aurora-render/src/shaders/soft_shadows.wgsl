@@ -6,8 +6,9 @@
 // away. The shading reads the result with one load (`soft_shadow` in
 // common.wgsl) where its surface is the one the pixel was made for.
 //
-// The cascade choice, the normal offset and the receiver bias are those of
-// `cascade_shadow` and `shadow_factor` (common.wgsl). The tile addressing
+// The cascade choice is that of `shadow_factor` (common.wgsl), the narrow
+// filter that of `cascade_shadow`, read against the plane of the receiver by
+// the same code (shadow_plane.wgsl, joined to this file). The tile addressing
 // follows the atlas of any shape (`tile_scale`, projector_shadows.rs).
 //
 // Entry points: `soft` (reads the depth and the atlas, writes the mask),
@@ -42,13 +43,12 @@ struct Params {
 // FILTER_FLOOR): half the width of the filter of before.
 const FILTER_FLOOR: f32 = 0.015;
 // Where the penumbra is narrower than the filter of before (3 cm across,
-// `SHADOW_PENUMBRA` in common.wgsl, taps kept between half a texel and two
-// texels apart), the shadow is that filter: its taps are the same for every
+// `SHADOW_PENUMBRA` in shadow_plane.wgsl, taps kept between half a texel and
+// two texels apart), the shadow is that filter: its taps are the same for every
 // pixel, so a narrow penumbra shows no grain and no pattern that crawls with
 // the camera, and shadow edges are never narrower than it. The rotated taps
 // take over by `LEGACY_FADE` times the half width the filter of before
 // spans in the cascade (`legacy_half`), where their blur hides the noise.
-const SHADOW_PENUMBRA: f32 = 0.03;
 const LEGACY_FADE: f32 = 3.0;
 // How many times the gap of the casters at the point itself a gathered
 // blocker may be from the receiver and still count (`cascade_soft`).
@@ -98,27 +98,73 @@ fn seen_at(px: vec2<i32>, depth: f32) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
-// The normal of the face at a pixel, from the depth: along each axis the
-// neighbour whose depth is nearer the pixel's, so that an edge does not bend
-// it (the depths are compared, only the two chosen neighbours unprojected).
-fn normal_at(px: vec2<i32>, depth: f32, pos: vec3<f32>) -> vec3<f32> {
-    let l = depth_at(px - vec2<i32>(1, 0));
-    let r = depth_at(px + vec2<i32>(1, 0));
-    let u = depth_at(px - vec2<i32>(0, 1));
-    let d = depth_at(px + vec2<i32>(0, 1));
-    let sx = select(1, -1, abs(l - depth) < abs(r - depth));
-    let sy = select(1, -1, abs(u - depth) < abs(d - depth));
-    let dx = (seen_at(px + vec2<i32>(sx, 0), select(r, l, sx < 0)) - pos) * f32(sx);
-    let dy = (seen_at(px + vec2<i32>(0, sy), select(d, u, sy < 0)) - pos) * f32(sy);
-    let c = cross(dx, dy);
+// The side of a pixel its surface goes on to along `axis`: -1 or 1, and the
+// depths one and two pixels away on it. Over a flat face the depth is linear
+// on the screen, so it is the side whose three depths are nearest a line: an
+// edge or a crease beside the pixel does not bend its normal.
+fn side_at(px: vec2<i32>, axis: vec2<i32>, depth: f32) -> vec3<f32> {
+    let before = vec2<f32>(depth_at(px - axis), depth_at(px - 2 * axis));
+    let after = vec2<f32>(depth_at(px + axis), depth_at(px + 2 * axis));
+    // (past the target's edge there is nothing to go by)
+    let first = any(px - 2 * axis < vec2<i32>(0));
+    let last = any(px + 2 * axis >= vec2<i32>(p.size.xy));
+    let bent_before = select(abs(before.y - 2.0 * before.x + depth), 1e30, first);
+    let bent_after = select(abs(after.y - 2.0 * after.x + depth), 1e30, last);
+    return select(vec3<f32>(1.0, after), vec3<f32>(-1.0, before), bent_before < bent_after);
+}
+
+// The normal of the face at a pixel, from the depth, and how flat the surface
+// is around it (1 flat, 0 round), as `set_shadow_surface` (common.wgsl) has it
+// from the vertices.
+struct Face {
+    n: vec3<f32>,
+    flat_: f32,
+}
+
+// How far from a pixel, in metres, the surface is held to its plane to tell a
+// wall from a body: further than the triangles of a body are wide.
+const FLAT_REACH: f32 = 0.1;
+
+// How much the surface leaves the plane of `n` through `pos` along `axis`, as
+// a curvature (1/m): on the side that leaves it less, since a wall ends. A
+// surface that ends on both sides (a limb, a pole, a thin board) is read as
+// round, with the wide margin. What is seen past its edge may be far away:
+// the length is then that to the plane under the pixel, not to what is seen,
+// which would make anything far behind look flat.
+fn bend_at(px: vec2<i32>, axis: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    var least = 1e30;
+    for (var i = -1; i <= 1; i += 2) {
+        let at = px + axis * i;
+        if (any(at < vec2<i32>(0)) || any(at >= vec2<i32>(p.size.xy))) {
+            continue;
+        }
+        let there = depth_at(at);
+        // (the sky)
+        if (there <= 0.0) {
+            continue;
+        }
+        let seen = seen_at(at, there);
+        let d = seen - pos;
+        let toward = dot(seen, n);
+        let under = seen * (dot(pos, n) / select(toward, 1e-12, abs(toward) < 1e-12)) - pos;
+        least = min(least, 2.0 * abs(dot(d, n)) / max(min(dot(d, d), dot(under, under)), 1e-12));
+    }
+    return least;
+}
+
+fn face_at(px: vec2<i32>, depth: f32, pos: vec3<f32>, view_depth: f32) -> Face {
+    let x = side_at(px, vec2<i32>(1, 0), depth);
+    let y = side_at(px, vec2<i32>(0, 1), depth);
     let to_camera = -pos;
+    let dx = (seen_at(px + vec2<i32>(i32(x.x), 0), x.y) - pos) * x.x;
+    let dy = (seen_at(px + vec2<i32>(0, i32(y.x)), y.y) - pos) * y.x;
+    let c = cross(dx, dy);
     // (a degenerate step, on the ring of the target's edge or a flat
     // depth, leaves the view direction)
-    var n = select(normalize(to_camera), c * inverseSqrt(max(dot(c, c), 1e-30)), dot(c, c) > 1e-20);
-    if (dot(n, to_camera) < 0.0) {
-        n = -n;
-    }
-    return n;
+    let n = select(normalize(to_camera), c * inverseSqrt(max(dot(c, c), 1e-30)), dot(c, c) > 1e-20);
+    let reach = i32(clamp(FLAT_REACH / max(p.pixel.x * view_depth, 1e-6), 2.0, 96.0));
+    let bend = max(bend_at(px, vec2<i32>(reach, 0), pos, n), bend_at(px, vec2<i32>(0, reach), pos, n));
+    return Face(select(n, -n, dot(n, to_camera) < 0.0), plane_flatness(bend));
 }
 
 // Uv of a point in a cascade's tile (y down) and its depth along the light.
@@ -139,38 +185,20 @@ fn blocks_at(at: vec2<f32>, level: u32) -> vec4<f32> {
         textureLoad(mm_in, b + vec2<i32>(1, 1), level).x);
 }
 
-// Taps per axis for a filter spanning `span` (tile coordinates): `shadow_taps`
-// of common.wgsl.
-fn legacy_taps(span: f32, texel: f32) -> u32 {
-    return clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);
-}
-
-// The filter of `cascade_shadow` (common.wgsl), taps and spacing as they
-// are there, on the same receiver bias; `radius`: the cascade's half extent
-// in metres, `texel` its texel in tile coordinates.
-fn legacy_filter(uv: vec2<f32>, depth: f32, radius: f32, texel: f32, tile: vec2<f32>, tile_scale: vec2<f32>) -> f32 {
-    let half_uv = SHADOW_PENUMBRA * 0.5 / radius;
-    let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);
-    let span = 3.0 * spacing;
-    let taps = legacy_taps(span, texel);
-    let step = span / f32(taps - 1u);
-    let center = 0.5 * f32(taps - 1u);
-    var sum = 0.0;
-    for (var y = 0u; y < taps; y++) {
-        for (var x = 0u; x < taps; x++) {
-            let o = (vec2<f32>(f32(x), f32(y)) - center) * step;
-            let t = clamp(uv + o, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
-            sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, depth);
-        }
-    }
-    return sum / f32(taps * taps);
+// The filter of `cascade_shadow` (common.wgsl) at a point of the receiver's
+// plane; `at`: the point's uv in the tile and its depth, `radius`: the
+// cascade's half extent in metres, `texel` its texel in tile coordinates.
+fn plane_filter(cascade: u32, at: vec3<f32>, radius: f32, texel: f32, plane: ShadowPlane) -> f32 {
+    let span = shadow_span(radius, texel);
+    return shadow_plane_light(shadow_map, point_sampler, cascade, at.xy, at.z, span, shadow_taps(span, texel), plane);
 }
 
 // Shadow of one cascade (1 lit, 0 shadowed), the radius of its filter in
 // metres and the share of the filter of before in it (1: all of it); the
 // light is -1 outside its tile, so that the other cascade of a blend can
 // take over (`cascade_shadow`).
-fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> vec3<f32> {
+fn cascade_soft(pos: vec3<f32>, face: Face, cascade: u32, frag: vec2<u32>) -> vec3<f32> {
+    let n = face.n;
     let m = p.cascade_vp[cascade];
     let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
     let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
@@ -189,8 +217,17 @@ fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> 
     let texel = 2.0 / dims.x;
     let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
     let tile_scale = vec2<f32>(0.5, dims.x / (2.0 * dims.y));
-    // two texels of the cascade, along the light (cascade_shadow)
-    let bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
+    // what the filter of before reads (`plane_filter`): the receiver's plane
+    // from the point itself where it is flat. The search for casters and the
+    // wide filter read too far from the point for that: they keep the normal
+    // offset and a bias of two texels along the light and as much again per
+    // texel of slope, which the casters no longer have of their own.
+    // (the texel in metres)
+    let texel_m = 2.0 * radius * texel;
+    let plane = shadow_plane(n, face.flat_, n, 2.0, row_x, row_y, row_z, texel_m);
+    let own_point = light_space(pos + n * (0.02 + 0.04 * f32(cascade)) * (1.0 - face.flat_), cascade);
+    let loose = shadow_plane(n, 0.0, n, 2.0, row_x, row_y, row_z, texel_m);
+    let bias = loose.near * loose.unit;
     // How the depth of the receiver's plane changes across the tile, so that
     // a slanted face does not shadow itself over the wide search and filter.
     // Faded out on grazing faces, whose plane is not well known.
@@ -204,9 +241,8 @@ fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> 
     let own = texel * (abs(gradient.x) + abs(gradient.y)) * min(1.0, abs(facing) / 0.05);
     gradient *= smoothstep(0.10, 0.20, abs(facing));
 
-    // the texel in metres, and the half width the filter of before spans
-    // there (its taps keep between half a texel and two texels apart)
-    let texel_m = 2.0 * radius * texel;
+    // the half width the filter of before spans there (its taps keep between
+    // half a texel and two texels apart)
     let legacy_half = clamp(SHADOW_PENUMBRA * 0.5, 0.75 * texel_m, 3.0 * texel_m);
     let angle = ign(frag, 0u) * 6.2831853;
     let rot = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
@@ -275,19 +311,13 @@ fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> 
             weight += dot(near, vec4<f32>(1.0));
             blockers += dot(hit, vec4<f32>(1.0));
         }
-        // no caster within the search: lit, unless one stands within the
-        // reach of the filter of before (3 texels at most), which the
-        // rotated gathers can miss: the blocks of 4 texels around the point
-        // tell, and then the filter of before takes the edge as it is
+        // no caster within the search: the filter of before has the last
+        // word, since the rotated gathers can miss a thin one beside the
+        // point, and see none that stands nearer the receiver than their bias
+        // (a wall under its ledge, a window's frame). The least depth of a
+        // block does not tell it from a slanted receiver: only its texels do.
         if (blockers == 0.0) {
-            let block0 = 4.0 * texel;
-            let local = clamp(uv, vec2<f32>(block0), vec2<f32>(1.0 - block0));
-            let d = blocks_at((local + tile) * tile_scale * dims, 0u);
-            let expected = q.z + dot(gradient, local - uv) - bias - 0.5 * block0 * (abs(gradient.x) + abs(gradient.y));
-            if (any(d < vec4<f32>(expected))) {
-                return vec3<f32>(legacy_filter(uv, q.z - bias, radius, texel, tile, tile_scale), FILTER_FLOOR, 1.0);
-            }
-            return vec3<f32>(1.0, FILTER_FLOOR, 1.0);
+            return vec3<f32>(plane_filter(cascade, own_point, radius, texel, plane), FILTER_FLOOR, 1.0);
         }
         {
             // the light's half width seen from the receiver, at the blockers'
@@ -302,7 +332,7 @@ fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> 
     }
     var light = 0.0;
     if (before > 0.0) {
-        light = before * legacy_filter(uv, q.z - bias, radius, texel, tile, tile_scale);
+        light = before * plane_filter(cascade, own_point, radius, texel, plane);
     }
     if (before < 1.0) {
         let half_uv = footprint / (2.0 * radius);
@@ -325,7 +355,7 @@ fn cascade_soft(pos: vec3<f32>, n: vec3<f32>, cascade: u32, frag: vec2<u32>) -> 
 // else dithered into it (one evaluation a pixel, the blur averages the
 // dither), and the fade at the far end of the last cascade. With the radius
 // of the filter.
-fn soft_factor(pos: vec3<f32>, n: vec3<f32>, view_depth: f32, frag: vec2<u32>) -> vec2<f32> {
+fn soft_factor(pos: vec3<f32>, face: Face, view_depth: f32, frag: vec2<u32>) -> vec2<f32> {
     let splits = p.splits;
     if (view_depth > splits.z) {
         return vec2<f32>(1.0, 0.0);
@@ -344,15 +374,15 @@ fn soft_factor(pos: vec3<f32>, n: vec3<f32>, view_depth: f32, frag: vec2<u32>) -
             pick = cascade + 1u;
         }
     }
-    var s = cascade_soft(pos, n, pick, frag);
+    var s = cascade_soft(pos, face, pick, frag);
     let other = select(cascade + 1u, cascade, pick != cascade);
     // in the band, a point outside one tile takes the other (cascade_shadow)
     if (s.x < 0.0 && t > 0.0) {
-        s = cascade_soft(pos, n, other, frag);
+        s = cascade_soft(pos, face, other, frag);
     } else if (t > 0.0 && s.z >= 1.0) {
         // both cascades with the filter of before: mixed by the band, as
         // in `shadow_factor`
-        let o = cascade_soft(pos, n, other, frag);
+        let o = cascade_soft(pos, face, other, frag);
         if (o.x >= 0.0 && o.z >= 1.0) {
             let near = select(o.x, s.x, pick == cascade);
             let far = select(s.x, o.x, pick == cascade);
@@ -407,8 +437,8 @@ fn soft(@builtin(global_invocation_id) id: vec3<u32>) {
         store(id.xy, 1.0, view_depth, 0.0);
         return;
     }
-    let n = normal_at(px, depth, pos);
-    let f = soft_factor(pos, n, view_depth, id.xy + p.size.zw);
+    let face = face_at(px, depth, pos, view_depth);
+    let f = soft_factor(pos, face, view_depth, id.xy + p.size.zw);
     store(id.xy, f.x, view_depth, f.y);
 }
 

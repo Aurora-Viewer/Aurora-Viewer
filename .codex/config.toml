@@ -1,0 +1,4 @@
+# Codex reads only the first 32 KiB of AGENTS.md by default and cuts the rest.
+# AGENTS.md is about 100 KB (more with Windows line endings): raise the limit
+# so that Codex reads it whole. Codex reads this file once the folder is trusted.
+project_doc_max_bytes = 262144

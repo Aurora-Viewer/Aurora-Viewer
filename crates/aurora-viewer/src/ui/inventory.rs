@@ -100,7 +100,7 @@ mod embedded;
 mod find;
 mod folder_colors;
 pub(crate) mod groups;
-pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
+pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame, inherit as folder_colors_inherit};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
 mod key_order;
@@ -886,6 +886,25 @@ fn floater_id(id: Uuid) -> String {
     format!("inventory_{id}")
 }
 
+/// One of the additional windows of `st` is in a window of its own outside
+/// the viewer's: the photo mode leaves it live (app/photo_inventory.rs).
+pub(crate) fn window_outside(ctx: &egui::Context, st: &InventoryUi) -> bool {
+    st.windows
+        .iter()
+        .any(|w| w.open && !w.hosted() && crate::outside::native(ctx, egui::Id::unique(floater_id(w.id).as_str())))
+}
+
+/// Closes the windows whose last tab the user dragged to another one
+/// (`aurora::tabs::settle`): the additional one opens inside the next time.
+fn close_emptied(ctx: &egui::Context, windows: &mut [InventoryWindow]) {
+    for w in windows {
+        if std::mem::take(&mut w.state.tabs_emptied) {
+            w.open = false;
+            super::widgets::closed_by_user(ctx, &floater_id(w.id));
+        }
+    }
+}
+
 /// A key the focused inventory list handles itself (its bindings,
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
@@ -963,7 +982,7 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
 /// Finder state follows the selected panel, including the temporary filters
 /// restored by Find links / Find similar (LLPanelMainInventory::onFilterSelected,
 /// indra/newview/llpanelmaininventory.cpp).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TabFilters {
     filters_initialized: bool,
     filters: view::Filters,
@@ -1029,12 +1048,16 @@ pub struct InventoryUi {
     pub active_smart: Option<u64>,
     /// Find similar: the chip that undoes it restores `saved_filters`.
     similar: bool,
+    /// The advanced search bar's rule being typed, or name being given.
+    smart_draft: aurora::SmartDraft,
     /// The Recent tab's filters last written to the preferences
     /// (`remember_recent_filters`): only this window's own edits write.
     recent_remembered: Option<view::Filters>,
     view: view::ViewCache,
     plain: rows::PlainTree,
     result_tree: view::TreeState,
+    /// The list the selection was last kept to (`keyboard::keep_shown`).
+    list_drawn: Option<keyboard::DrawnList>,
     result_width: f32,
     creator_generation: Option<u64>,
     creators: HashSet<Uuid>,
@@ -1109,6 +1132,9 @@ pub struct InventoryUi {
     list_inner: Option<(ListKey, f32)>,
     /// Where each tab's list was left, for its return.
     tab_scroll: [f32; 5],
+    /// The explorer's tab just shown (`aurora::tabs`) gives the first list
+    /// it draws the place it was left at.
+    tab_place: Option<f32>,
     roots_seen: HashSet<Uuid>,
     /// Received Items folders already shown once (closed on their arrival).
     received_shown: HashSet<Uuid>,
@@ -1173,6 +1199,9 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// The pending change moves entries into the folder it creates (Create
+    /// folder from selection): the tree opens it (`finish_created`).
+    created_open: bool,
     /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
     /// copied or linked by a drop is not selected once it exists, where a
     /// paste's is (`expect_created`). Selecting it took the explorer into
@@ -1189,6 +1218,8 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    /// The folder color sub-menu of the right-click menu.
+    folder_color_menu: folder_colors::Submenu,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,
@@ -1261,9 +1292,12 @@ pub struct InventoryUi {
     /// Its last tab went to another window: the window closes.
     tabs_emptied: bool,
     /// In the split view (the dual-panel layout), the folder the other
-    /// pane's explorer shows: each pane is an explorer at any width, and
-    /// the menus offer Copy / Move to it.
+    /// pane's explorer shows: the menus offer Copy / Move to it.
     other_pane: Option<Uuid>,
+    /// A pane of the split view, whatever the other one lists: it is an
+    /// explorer at any width, and its search stays in the folder it shows
+    /// (`search_root`).
+    split: bool,
     /// The breadcrumb while a path is typed in it (`aurora::breadcrumb`).
     path_edit: Option<aurora::PathEdit>,
     counts: aurora::Counts,
@@ -2002,6 +2036,7 @@ impl InventoryUi {
         self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
+        self.created_open = self.created_selection.is_some_and(|folder| moves_into(change, folder));
     }
 
     /// The change `expect_created` saw was accepted (`created`: the
@@ -2022,6 +2057,13 @@ impl InventoryUi {
             return;
         }
         self.show_created(inv, id);
+        // the moved entries stay in sight while the folder is named (#6829):
+        // Firestorm opens it too (move_items_to_folder,
+        // indra/newview/llinventoryfunctions.cpp). The tree's folders only,
+        // the explorer's list never opens one in place
+        if self.created_open {
+            self.plain.set_open(id, true);
+        }
         if self.created_rename {
             self.begin_rename(inv, id);
         }
@@ -2160,6 +2202,11 @@ impl InventoryUi {
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
         self.reveal = Some(id);
         self.reveal_path.clear();
+        self.open_path(inv, id);
+    }
+
+    /// The folders above `id` open with the next list drawn.
+    fn open_path(&mut self, inv: &Inventory, id: Uuid) {
         let mut parent = rules::parent(inv, id);
         while let Some(id) = parent {
             if !self.reveal_path.insert(id) {
@@ -2188,10 +2235,14 @@ impl InventoryUi {
 
     pub fn selected_ids(&self, id: Uuid) -> Vec<Uuid> {
         let mut ids: Vec<_> = if self.selection.contains(&id) {
-            self.selection.iter().copied().collect()
+            keyboard::shown_selection(self)
         } else {
             vec![id]
         };
+        // (the row clicked is shown)
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
         ids.sort();
         ids
     }
@@ -2314,16 +2365,26 @@ impl InventoryUi {
             return;
         }
         let mut next = std::mem::take(&mut self.tab_filters[tab.min(4)]);
-        std::mem::swap(&mut self.filters_initialized, &mut next.filters_initialized);
-        std::mem::swap(&mut self.filters, &mut next.filters);
-        std::mem::swap(&mut self.saved_filters, &mut next.saved_filters);
-        std::mem::swap(&mut self.advanced, &mut next.advanced);
-        std::mem::swap(&mut self.quick_text, &mut next.quick_text);
-        std::mem::swap(&mut self.active_smart, &mut next.active_smart);
-        std::mem::swap(&mut self.similar, &mut next.similar);
-        std::mem::swap(&mut self.links_filter, &mut next.links_filter);
+        self.swap_filters(&mut next);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
+        self.forget_fetch_walks();
+    }
+
+    /// The finder in use changes places with `other`.
+    fn swap_filters(&mut self, other: &mut TabFilters) {
+        std::mem::swap(&mut self.filters_initialized, &mut other.filters_initialized);
+        std::mem::swap(&mut self.filters, &mut other.filters);
+        std::mem::swap(&mut self.saved_filters, &mut other.saved_filters);
+        std::mem::swap(&mut self.advanced, &mut other.advanced);
+        std::mem::swap(&mut self.quick_text, &mut other.quick_text);
+        std::mem::swap(&mut self.active_smart, &mut other.active_smart);
+        std::mem::swap(&mut self.similar, &mut other.similar);
+        std::mem::swap(&mut self.links_filter, &mut other.links_filter);
+    }
+
+    /// Another list is about to show: what it needs is asked for again.
+    fn forget_fetch_walks(&mut self) {
         self.fetch_generation = None;
         self.fetch_walked = None;
         self.tree_walked = None;
@@ -2969,8 +3030,7 @@ fn folder_window_contents(
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory-folder"));
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
-    let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
+    let filtered = !st.search.trim().is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -2980,7 +3040,7 @@ fn folder_window_contents(
         st.view.search(
             inv,
             root,
-            &q,
+            &st.search,
             prefs,
             &st.filters,
             0,
@@ -3046,6 +3106,14 @@ fn created_folder(change: &Mutation) -> Option<Uuid> {
     change.operations.iter().find_map(|op| match op {
         aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
         _ => None,
+    })
+}
+
+/// Whether `change` moves an entry into `folder`.
+fn moves_into(change: &Mutation, folder: Uuid) -> bool {
+    change.operations.iter().any(|op| {
+        matches!(op, aurora_net::inventory::operations::Operation::Patch { body, .. }
+            if body.has("parent_id") && body["parent_id"].as_uuid() == folder)
     })
 }
 
@@ -3674,6 +3742,21 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
     }
 }
 
+/// Where a typed search looks: under `root`, or, in a pane of the split
+/// view's explorer, under the folder the pane shows. A word found only
+/// elsewhere then lists nothing, and the pane stays where it is, as each
+/// pane of a dual-panel file manager. What is not a typed word (Recent,
+/// Worn, an item's links) keeps the whole inventory.
+fn search_root(inv: &Inventory, st: &InventoryUi, root: Uuid) -> Uuid {
+    let explorer = st.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact);
+    let typed = !st.search.trim().is_empty() && st.links_filter.is_none();
+    if !st.split || !explorer || !typed || st.tab != 0 || !inv.folders.contains_key(&st.browse) {
+        return root;
+    }
+
+    st.browse
+}
+
 /// The root of the tab shown and whether its list is the result tree (a
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
@@ -3690,6 +3773,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
         inv.root
     };
     let filtered = st.result_view();
+    let root = search_root(inv, st, root);
     if root.is_nil() {
         st.fetch_all = false;
         st.view.results.clear();
@@ -3748,6 +3832,7 @@ fn list(
     hold_list_scroll(st, inv.generation, key, user, ui.input(|i| i.time));
     clipboard::list_focus(ui, st, list_h);
     if root.is_nil() {
+        keyboard::nothing_shown(ui, st);
         return list_scroll(ui, list_h).show(ui, |ui| {
             let text = if st.tab == RECEIVED_TAB {
                 aurora_i18n::tr!("ui-inventory-no-received-purchases")
@@ -3801,7 +3886,9 @@ fn list(
                     }
                 }
             } else {
-                if let Some(search) = st.recent_search.take() {
+                let searched = st.recent_search.take();
+                let ended = searched.is_some();
+                if let Some(search) = searched {
                     st.result_tree.restore_closed(search.saved, RECENT_TAB);
                 }
                 let open_matches = st.filters.always_folders && st.filters.smart.is_none();
@@ -3812,6 +3899,13 @@ fn list(
                     .collect();
                 if !open_matches && !fresh.is_empty() {
                     st.result_tree.collapse_folders(fresh, RECENT_TAB);
+                }
+                if ended {
+                    // LLOpenFoldersWithSelection: every row selected in the
+                    // search stays in sight, and so selected
+                    for id in &st.selection {
+                        st.result_tree.reveal(inv, *id, RECENT_TAB);
+                    }
                 }
             }
         }
@@ -3981,6 +4075,12 @@ fn user_on_list(ui: &egui::Ui, rect: egui::Rect) -> bool {
 fn hold_list_scroll(st: &mut InventoryUi, generation: u64, key: ListKey, user: bool, now: f64) {
     st.scroll_restore = None;
     let last = st.last_list.replace((generation, key));
+    // another of the explorer's tabs: the list last drawn was not its own
+    if let Some(place) = st.tab_place.take() {
+        st.scroll_restore = Some(place);
+        st.scroll_hold = None;
+        return;
+    }
     let shown = st.list_shown;
     if let Some((_, old)) = last
         && old.tab != key.tab
@@ -4388,7 +4488,9 @@ pub fn show(
         .as_deref()
         .filter(|dual| !classic && shows_folder(dual))
         .map(|dual| dual.browse);
+    st.split = dual.is_some() && !classic;
     if let Some(dual) = dual.as_deref_mut() {
+        dual.split = !classic;
         dual.other_pane = (!classic && shows_folder(st)).then_some(st.browse);
         if !classic {
             clipboard::split_tab(ctx, st, dual);
@@ -4570,7 +4672,7 @@ pub fn show(
     } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
-    st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
+    st.hover.show(p, inv, prefs, images, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
@@ -4609,7 +4711,7 @@ pub fn show(
     }
     if let Some(dual) = dual.as_deref_mut() {
         dual.hover
-            .show(p, &world.inventory, prefs, hover_images, &mut dual.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut dual.wanted_hover_images);
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
         controls::dialogs(ctx, p, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
@@ -4819,7 +4921,7 @@ pub fn show(
         }
         w.state
             .hover
-            .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
         if !w.hosted() {
@@ -4890,11 +4992,7 @@ pub fn show(
             .chain(windows.iter_mut().filter(|w| w.open).map(|w| &mut *w.state))
             .collect();
         aurora::tabs::settle(ctx, &mut panes, prefs, &mut spawned);
-        for w in &mut windows {
-            if std::mem::take(&mut w.state.tabs_emptied) {
-                w.open = false;
-            }
-        }
+        close_emptied(ctx, &mut windows);
     }
     // Documents and confirmations outlive the inventory window which opened
     // them, just like the main inventory's auxiliary floaters.
@@ -4920,6 +5018,12 @@ pub fn show(
     context_notecards::show(ctx, p, &mut world.inventory, st, prefs, &mut actions);
     picker_menu::lend(ctx, st, prefs, appearance_busy);
     actions
+}
+
+/// The picture of something given to us: its own, or the one its folder
+/// borrows from what it holds, as the gallery shows them.
+pub fn given_picture(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    thumbnail::shown(inv, id).or_else(|| thumbnail::folder_preview(inv, id, 1).first().copied())
 }
 
 #[cfg(test)]
@@ -5316,6 +5420,15 @@ mod tests {
         assert_eq!(st.selection, HashSet::from([other]));
         assert_eq!(st.reveal, Some(other), "the selection given back is revealed");
         assert!(st.reveal_path.contains(&sub) && !st.reveal_path.contains(&folder));
+        // the row last chosen left the results of a longer search: the
+        // others selected are still revealed
+        let mut st = InventoryUi {
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        controls::after_search(&folder_inv, &mut st, true);
+        assert_eq!((st.selected, st.reveal), (None, Some(other)));
+        assert!(st.reveal_path.contains(&sub));
         // with nothing selected before: the plain list's place from before
         // the search, and no reveal
         let st = cleared(None);
@@ -5646,7 +5759,18 @@ mod tests {
             let mut st = InventoryUi::default();
             set_tab(&mut st, &prefs, RECENT_TAB);
             st.search = search.into();
+            // a row of the list, which every case's search keeps
             let before = Uuid::from_u128(7_000_009);
+            inv.add_items(vec![aurora_net::inventory::InvItem {
+                id: before,
+                parent: root,
+                name: "Red hat".into(),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: view::now(),
+                ..Default::default()
+            }]);
             st.selected = Some(before);
             st.selection = HashSet::from([before]);
             let palette = crate::theme::Theme::default().palette();
@@ -5846,6 +5970,103 @@ mod tests {
         assert_eq!(st.reveal, None, "the reveal done");
     }
 
+    /// Emptying a search on Recent Items folds the folders again but those
+    /// above the rows selected, all of them: none leaves the selection for
+    /// being out of sight.
+    #[test]
+    fn every_row_selected_in_a_recent_search_stays_in_sight_after_it() {
+        let ctx = egui::Context::default();
+        let mut inv = view_inventory(false);
+        let root = inv.root;
+        let agent = Uuid::from_u128(2);
+        let ids = [7_100_001u128, 7_100_002, 7_100_003];
+        inv.created_folders(
+            ids.iter()
+                .map(|id| aurora_net::inventory::InvFolder {
+                    id: Uuid::from_u128(*id),
+                    parent: root,
+                    name: format!("Folder {id}"),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        let hat = |id: u128| Uuid::from_u128(id + 100);
+        inv.add_items(
+            ids.iter()
+                .map(|id| aurora_net::inventory::InvItem {
+                    id: hat(*id),
+                    parent: Uuid::from_u128(*id),
+                    name: format!("Hat {id}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: agent,
+                    created_at: view::now(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        inv.generation += 1;
+        let facts = Facts {
+            agent,
+            ..Default::default()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+            st.take_visible();
+            let (search, filters) = (st.search.clone(), st.filters.clone());
+            st.view
+                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+            headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(
+                        ui,
+                        &palette,
+                        &icons,
+                        inv,
+                        st,
+                        &mut prefs,
+                        &facts,
+                        &mut vec![],
+                        360.0,
+                        root,
+                        true,
+                        true,
+                    );
+                },
+            ));
+        };
+        for _ in 0..2 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(!st.visible.contains(&hat(ids[0])), "folded at first");
+        st.search = "hat".into();
+        for _ in 0..2 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(ids.iter().all(|id| st.visible.contains(&hat(*id))));
+        let chosen = HashSet::from([hat(ids[0]), hat(ids[1])]);
+        st.selected = Some(hat(ids[0]));
+        st.selection = chosen.clone();
+        frame(&mut inv, &mut st);
+        st.search.clear();
+        controls::after_search(&inv, &mut st, true);
+        for _ in 0..3 {
+            frame(&mut inv, &mut st);
+        }
+        assert_eq!(st.selection, chosen);
+        assert!(chosen.iter().all(|id| st.visible.contains(id)));
+        assert!(!st.visible.contains(&hat(ids[2])), "the others are folded again");
+    }
+
     /// #5646 in the Legacy style, its rows 20 points high, with a name wide
     /// enough for a horizontal scroll bar: "Copy to inventory"'s folder,
     /// listed last, is revealed fully in sight above that bar (the list's end
@@ -5892,7 +6113,8 @@ mod tests {
         inv.created_folders(vec![InvFolder {
             id: folder,
             parent: root,
-            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            // a full-width Z comes after the names of every script
+            name: format!("Ｚ Copied object {}", "W".repeat(100)),
             type_default: -1,
             ..Default::default()
         }]);
@@ -7815,6 +8037,9 @@ mod tests {
             assert_eq!(st.selected, Some(id));
             assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
             assert!(st.new_folders.is_empty(), "used once");
+            // the folder made from the selection opens, so that what moved
+            // into it stays listed; an empty New Folder stays closed (#6829)
+            assert_eq!(st.plain.is_open(id), group, "group: {group}");
         }
     }
 
@@ -8364,6 +8589,90 @@ mod tests {
         assert_eq!(dual_tab, 2, "the right pane responds to its tab click");
         assert_eq!(primary_tab, 2, "clicking the right pane leaves the left tab unchanged");
         let _ = painted(&texts, &recent);
+    }
+
+    /// At the dual panel's default width each pane is under the explorer's
+    /// medium width. A pane listing results leaves the other one an explorer:
+    /// as the narrow tree, it would search the whole inventory.
+    #[test]
+    fn both_split_panes_search_the_folder_they_show() {
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let (folder, note) = (Uuid::from_u128(8001), Uuid::from_u128(8103));
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::default();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory = tests::view_inventory(false);
+        assert_ne!(world.inventory.items[&note].parent, folder, "the note is outside the folder");
+        let word = world.inventory.items[&note].name.to_string();
+        // the same name in the folder: what the search has to list
+        let twin = aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(8199),
+            parent: folder,
+            ..world.inventory.items[&note].clone()
+        };
+        let found = twin.id;
+        assert!(!world.inventory.items.contains_key(&found));
+        world.inventory.add_items(vec![twin]);
+        let mut left = InventoryUi {
+            browse: folder,
+            ..Default::default()
+        };
+        let mut right = InventoryUi {
+            browse: folder,
+            ..InventoryUi::dual_pane()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let images = std::collections::HashMap::new();
+        let scripts = Default::default();
+
+        for (step, left_word, right_word) in [
+            ("nothing typed", "", ""),
+            ("typed on the left", word.as_str(), ""),
+            ("typed on both sides", word.as_str(), word.as_str()),
+        ] {
+            left.search = left_word.to_owned();
+            right.search = right_word.to_owned();
+            for _ in 0..6 {
+                frames.run(Vec::new(), |ui| {
+                    let _ = show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &mut world,
+                        &mut left,
+                        Some(&mut right),
+                        &mut prefs,
+                        &mut true,
+                        false,
+                        &images,
+                        &Default::default(),
+                        &Default::default(),
+                        &scripts,
+                        false,
+                    );
+                });
+            }
+
+            for (side, pane) in [("left", &left), ("right", &right)] {
+                assert!(
+                    pane.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact),
+                    "{step}: the {side} pane stays an explorer"
+                );
+                assert!(
+                    !pane.view.results.contains(&note),
+                    "{step}: the {side} pane searches its folder only"
+                );
+                assert_eq!(
+                    pane.view.results.contains(&found),
+                    !pane.search.is_empty(),
+                    "{step}: the {side} pane lists its folder's matches"
+                );
+            }
+        }
     }
 
     /// The dual-panel button of the main window, in both styles, asks the
@@ -10216,7 +10525,14 @@ mod tests {
         };
         st.view
             .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
-        assert_eq!(st.view.results.len(), 1500);
+        // and the other demo names that hold the word, in some languages
+        let word = st.search.to_lowercase();
+        let others = inv
+            .items
+            .values()
+            .filter(|it| !(10_000..11_500).contains(&it.id.as_u128()) && it.name.to_lowercase().contains(&word))
+            .count();
+        assert_eq!(st.view.results.len(), 1500 + others);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
         for offset in [0.0, 100_000.0, 100_000.0] {
@@ -10514,6 +10830,31 @@ mod tests {
         st.search = inv.folders[&Uuid::from_u128(8002)].info.name.clone();
         folder_window_frame(&ctx, &mut inv, root, &mut st);
         assert!(st.visible.is_empty());
+    }
+
+    #[test]
+    fn folder_window_name_search_preserves_trailing_spaces() {
+        let ctx = egui::Context::default();
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let root = Uuid::from_u128(8000);
+        let mut first = inv.items[&Uuid::from_u128(8100)].clone();
+        first.name = "Teegle horse".into();
+        first.parent = root;
+        let mut second = first.clone();
+        second.id = Uuid::from_u128(8200);
+        second.name = "Teeglepet horse".into();
+        inv.add_items(vec![first, second]);
+        let mut st = InventoryUi {
+            search: "teegle ".into(),
+            ..Default::default()
+        };
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8100)));
+        assert!(!st.view.results.contains(&Uuid::from_u128(8200)));
+        st.search.pop();
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8200)));
     }
 
     #[test]
@@ -11343,5 +11684,31 @@ mod dual_size_tests {
             };
             assert!((size - want).length() < 1.0, "dual {dual}: {size:?}, want {want:?}");
         }
+    }
+
+    /// A window closed as its last tab is dragged to another one is closed by
+    /// the user: the additional one opens inside the next time.
+    #[test]
+    fn a_window_left_without_tabs_opens_inside_the_next_time() {
+        let ctx = egui::Context::default();
+        let window = |id, tabs_emptied| InventoryWindow {
+            id,
+            root: Uuid::nil(),
+            additional: id == ADDITIONAL_WINDOW,
+            state: Box::new(InventoryUi {
+                tabs_emptied,
+                ..Default::default()
+            }),
+            open: true,
+        };
+        let other = Uuid::from_u128(7);
+        let mut windows = [window(ADDITIONAL_WINDOW, true), window(other, false)];
+        let ids = [ADDITIONAL_WINDOW, other].map(|id| egui::Id::unique(floater_id(id).as_str()));
+        for id in ids {
+            crate::outside::want(&ctx, id, true);
+        }
+        close_emptied(&ctx, &mut windows);
+        assert_eq!(windows.each_ref().map(|w| w.open), [false, true]);
+        assert_eq!(ids.map(|id| crate::outside::wanted(&ctx, id)), [false, true]);
     }
 }

@@ -23,6 +23,15 @@ fn mode() -> Option<&'static str> {
     MODE.get_or_init(|| std::env::var("AURORA_DEMO_WORLD_CLICKS").ok()).as_deref()
 }
 
+/// `build-zero-off`: the build click of `build-zero` with Select invisible
+/// objects off for this launch only, without touching the saved setting
+/// (Build's control keeps showing the saved value). Select only owned,
+/// movable and copyable objects are expected off, their defaults, and Show
+/// transparency off.
+pub(super) fn build_select_invisible_off() -> bool {
+    mode() == Some("build-zero-off")
+}
+
 impl App {
     pub(super) fn world_click_demo_steps(&mut self) {
         let Some(spec) = mode().filter(|_| self.demo) else { return };
@@ -68,6 +77,10 @@ impl App {
                 self.world_click_seat(mode);
             }
             self.world_click_fixture(mode);
+            if mode.starts_with("build-") {
+                // #6696: the press of frame 700 is a build selection click
+                self.build.open_build(crate::build::Tool::Edit);
+            }
             if moving
                 && let Some(o) = self
                     .world
@@ -138,7 +151,7 @@ impl App {
                     .find(|(_, o)| (o.full_id == self.world.agent_id) != mode.contains("other"))
                     .and_then(|(idx, _)| Scene::object_transform(&self.world, idx, Instant::now(), 0))
                     .and_then(|(pos, _, _)| self.build.cam.project_px(pos + Vec3::Z * 0.4))
-            } else if mode.starts_with("photo-hud") {
+            } else if mode.starts_with("photo-hud") || mode.starts_with("hud-plain") {
                 self.scene.lists.hud_view.map(|view| view.pixel(Vec3::new(0.0, 0.18, 0.028)).into())
             } else if mode == "ground" {
                 // the plaza's floor, below the avatar
@@ -218,6 +231,20 @@ impl App {
             self.ctrl = mode.contains("-ctrl");
             self.shift = mode.contains("-shift");
             log::info!("demo world click: mode={mode}, cursor={:?}", self.cursor_pos);
+            if mode.starts_with("hud-plain") {
+                // the press must land on the HUD, not on the ground behind
+                // it, which sends the same bits (#6228)
+                if mode.ends_with("-object-view") {
+                    // turned off again at the release, below
+                    self.object_view = true;
+                }
+                let hud = self
+                    .scene
+                    .hud_click_pick(&self.world, self.cursor_pos)
+                    .and_then(|(idx, _, _)| self.world.objects.get(idx))
+                    .map(|o| o.key.local_id);
+                log::info!("demo hud-plain press: hud={hud:?}, object_view={}", self.object_view);
+            }
             self.world_click_camera_note("before", spec);
             let over_ui = self.ui_takes_pointer();
             log::info!("demo world click UI: over_ui={over_ui}");
@@ -232,7 +259,7 @@ impl App {
             }
         }
         if drag && (710..=760).contains(&self.frame_count) {
-            self.camera_mouse_delta(6.0, 0.0);
+            self.camera_mouse_delta(6.0, 0.0, false);
         }
         if self.frame_count == if drag || held { 761 } else { 701 } {
             self.mouse_input(MouseButton::Left, false, false);
@@ -240,6 +267,9 @@ impl App {
             // captured press must still choose the original gesture.
             self.ctrl = false;
             self.shift = false;
+            if mode == "hud-plain-object-view" {
+                self.object_view = false;
+            }
         }
         if self.frame_count == if drag || held { 820 } else { 740 } {
             self.alt = false;
@@ -250,6 +280,12 @@ impl App {
                 .and_then(|p| self.scene.pick_at(&self.world, p, Instant::now()))
                 .and_then(|idx| self.world.objects.get(idx))
                 .map(|o| o.key.local_id);
+            if mode.starts_with("build-") {
+                log::info!(
+                    "demo world click build: mode={mode}, selected={:?}",
+                    self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>()
+                );
+            }
             log::info!(
                 "demo world click result: mode={mode}, focus={focus:?}, target={target:?}, held={}, steer={}, keep_orbit={}",
                 self.interactions.held.is_some(),
@@ -470,6 +506,26 @@ impl App {
             return;
         }
         if mode == "ground" {
+            return;
+        }
+        if mode.starts_with("hud-plain") {
+            // the demo HUDs without their touch scripts and set to Disabled,
+            // as the vehicle HUD of the grid report, over a vehicle that
+            // took the left button (#6228): the press must reach it. The
+            // HUDs' visibility is the saved setting, left as it is: hidden
+            // HUDs show as `hud=None` at the press.
+            for mut event in crate::demo::hud::events() {
+                if let NetEvent::ObjectUpdates { objects, .. } = &mut event {
+                    for o in objects {
+                        o.update_flags &= !ui::context::flags::HANDLE_TOUCH;
+                        o.click_action = crate::interaction::code::DISABLED;
+                    }
+                }
+                self.world.apply(event);
+            }
+            use aurora_net::control::{LBUTTON_DOWN, LBUTTON_UP};
+            self.world
+                .apply(NetEvent::ScriptControlChange(vec![(true, LBUTTON_DOWN | LBUTTON_UP, true)]));
             return;
         }
         if mode.starts_with("worn-") {
