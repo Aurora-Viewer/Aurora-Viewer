@@ -669,7 +669,8 @@ const PALETTE_STRIDE: u32 = 277u;
 // texels solid to the eye, without those that are in that depth while
 // their opacity still rises (blend_screen_share), which would find
 // themselves here. Bound where the blended faces are drawn
-// (`on_occlusion_surface`); a dummy elsewhere.
+// (`on_occlusion_surface`). In the opaque pass it holds the depth used
+// for tracing when blended faces can receive the mask, otherwise zero.
 @group(0) @binding(29) var solid_depth: texture_depth_2d;
 @group(0) @binding(20) var water_interface: texture_depth_2d;
 @group(0) @binding(21) var water_air_color: texture_2d<f32>;
@@ -6051,7 +6052,14 @@ fn water_caustic_light(pos:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
     let extinction=exp(-depth*(0.13+frame.water_fog.w*0.025));
     return frame.sun_color.rgb*energy*extinction*max(dot(normal,light),0.0)*frame.sun_dir.w*smoothstep(0.03,0.3,depth);
 }
-fn water_caustics(pos:vec3<f32>,normal:vec3<f32>,frag:vec2<f32>,blended:bool)->vec3<f32> {
+// Same pixel as contact_visibility. With no blended receivers, binding 29
+// is a single zero texel and the opaque prepass owns the mask.
+fn caustic_receiver_depth(frag: vec2<f32>) -> f32 {
+    let px = min(vec2<u32>(frag), textureDimensions(solid_depth) - vec2<u32>(1u));
+    return textureLoad(solid_depth, px, 0);
+}
+
+fn water_caustics(pos:vec3<f32>,normal:vec3<f32>,frag:vec3<f32>,blended:bool)->vec3<f32> {
     let focused=water_caustic_light(pos,normal);
     // no focused light here, or a face turned away from the sun: nothing for
     // the shadow to dim, it is not looked up
@@ -6060,9 +6068,14 @@ fn water_caustics(pos:vec3<f32>,normal:vec3<f32>,frag:vec2<f32>,blended:bool)->v
     // outside the view and no cascades were drawn. A translucent layer or
     // a reflection can be at a different depth from the mask's receiver.
     if (TRACE_PATH && !blended && frame_contact().z > 0.5 && frame_params_z() > 0.5 && !in_reflection_pass()) {
-        // The material calls this before sun_shadow sets sun_glass.
-        let transmission = traced_sun_glass(frag, vec3<f32>(1.0), 1.0);
-        return focused * transmission * shadow_lift(contact_visibility(frag));
+        // A blended face in front can own both the mask and its glass.
+        // Allow for rounding between the prepass and shading in reverse Z.
+        let depth = caustic_receiver_depth(frag.xy);
+        if (depth == 0.0 || abs(depth - frag.z) <= 1e-5 * frag.z) {
+            // The material calls this before sun_shadow sets sun_glass.
+            let transmission = traced_sun_glass(frag.xy, vec3<f32>(1.0), 1.0);
+            return focused * transmission * shadow_lift(contact_visibility(frag.xy));
+        }
     }
     return focused*shadow_lift(shadow_factor(pos,normal,distance(pos,frame.camera_pos.xyz)));
 }

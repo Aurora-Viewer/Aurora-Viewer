@@ -3601,6 +3601,9 @@ struct FrameGroups {
     mask: wgpu::BindGroup,
     /// Prepass and scene pass A: no scene copy / depth reads.
     a: wgpu::BindGroup,
+    /// Scene A with the traced receivers at binding 29, including blended
+    /// texels below the solid threshold. Never bound while drawing that depth.
+    rt_receivers: Option<wgpu::BindGroup>,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
     /// `b` with `Targets::water_copy` as the scene: the water drawn over
@@ -12853,6 +12856,26 @@ impl Backend {
         // shadows read (a dummy without either, cleared to 0, the far end:
         // object.wgsl `texel_lies` then finds no surface behind a texel)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
+        let scene_a = |label: &str, depth: &wgpu::TextureView, receivers: &wgpu::TextureView| {
+            mk(
+                label,
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                depth,
+                receivers,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            )
+        };
         FrameGroups {
             mask: mk(
                 "frame mask",
@@ -12872,60 +12895,14 @@ impl Backend {
                 None,
                 &dummies.black,
             ),
-            a: mk(
-                "frame a",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            blend: mk(
-                "frame blend",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                occlusion,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            solid: mk(
-                "frame solid",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &t.depth_ss,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
+            a: scene_a("frame a", &dummies.depth, &dummies.depth),
+            rt_receivers: t
+                .ao_depth
+                .as_ref()
+                .filter(|_| t.rt.is_some())
+                .map(|(_, view)| scene_a("frame traced receivers", &dummies.depth, view)),
+            blend: scene_a("frame blend", &dummies.depth, occlusion),
+            solid: scene_a("frame solid", &t.depth_ss, &dummies.depth),
             b: mk(
                 "frame b",
                 frame_buffer,
@@ -22878,16 +22855,19 @@ impl Backend {
         // masks. Using the opaque-only prepass projects the box's shadow
         // onto a head in front of it. In the AO diagnostic modes the
         // contact pass can still have drawn its own solid depth.
+        // Pair each possible foreground depth with the scene group that
+        // exposes it to water_caustics. Without blended receivers the
+        // prepass already belongs to the opaque surface being shaded.
         let rt_blend_depth = if rt_blend_receiver {
-            self.targets.ao_depth.as_ref()
+            self.targets.ao_depth.as_ref().zip(self.groups.rt_receivers.as_ref())
         } else if contact_blend {
-            self.targets.solid_depth.as_ref()
+            self.targets.solid_depth.as_ref().map(|depth| (depth, &self.groups.blend))
         } else {
             None
         };
-        let rt_mask_depth = rt_blend_depth
-            .filter(|_| n_blend > 0)
-            .map_or(&self.targets.depth_ss, |(_, view)| view);
+        let (rt_mask_depth, scene_a) = rt_blend_depth
+            .filter(|_| self.rt_now && n_blend > 0)
+            .map_or((&self.targets.depth_ss, &self.groups.a), |((_, view), group)| (view, group));
         let layer = self
             .targets
             .rt
@@ -24075,7 +24055,7 @@ impl Backend {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            bind_mesh(&mut pass, &self.groups.a);
+            bind_mesh(&mut pass, scene_a);
             if !f.cutout && !f.hide_sky {
                 pass.set_pipeline(folded.map_or(&self.pipelines.sky, |s| &s.sky));
                 pass.draw(0..3, 0..1);
@@ -24085,14 +24065,14 @@ impl Backend {
                 {
                     clouds.draw(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     // (the composite has its own group 0)
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
                 // the weather's fog over the sky and the clouds: dst * T + L
                 if self.fog_terms.is_some()
                     && let Some(fog) = &self.fog
                 {
                     fog.draw_sky(&mut pass, scene_samples, scene_gbuf, scene_albedo);
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
@@ -24130,7 +24110,7 @@ impl Backend {
             // the faces with water or snow on them, by what knows both until
             // their own set is made: the others never wait for it
             if weather_apart {
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, scene_a);
                 let generic = [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s];
                 let pipes = folded_weather.as_ref().map_or(generic, |s| s.solid.each_ref());
                 for (b, pipe) in pipes.into_iter().enumerate() {

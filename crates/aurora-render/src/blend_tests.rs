@@ -2036,9 +2036,11 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     assert_eq!(renderer.matches("(\"LAYER_BEHIND\",").count(), 4, "no other pipeline");
     // the group of each: the prepass's depth for the solid texels, which
     // must not read the solid depth they are drawn into
+    let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
+    assert!(compact.contains(r#"solid:scene_a("framesolid",&t.depth_ss,&dummies.depth)"#));
     assert!(
-        renderer.contains("&t.depth_ss,\n                &dummies.depth,\n                contact,"),
-        "frame solid"
+        compact.contains("&dummies.black,depth,receivers,contact,"),
+        "scene A depth bindings"
     );
     assert_eq!(
         renderer.matches("bind_mesh(&mut pass, &self.groups.solid);").count(),
