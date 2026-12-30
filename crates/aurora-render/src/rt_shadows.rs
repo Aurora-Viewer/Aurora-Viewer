@@ -4452,15 +4452,10 @@ impl TraceLight<'_> {
             self.ground_color,
         ]);
         // (rt_light.wgsl `sky_reach`)
-        // the ambient gain (`ground_color`'s w, replaced below), on the sky's
-        // ambient the traced hits are lit with
-        let gain = self.ground_color[3];
-        for colour in &mut lit[2..5] {
-            for channel in &mut colour[..3] {
-                *channel *= gain;
-            }
-        }
         lit[2][3] = self.traced_ambient;
+        // (rt_light.wgsl `HitLight.sky_horizon`'s w: the ambient gain, which
+        // the frame carries in `ground_color`'s w)
+        lit[3][3] = self.ground_color[3];
         // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
         lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;

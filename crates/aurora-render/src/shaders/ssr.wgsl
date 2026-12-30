@@ -83,8 +83,10 @@ fn fs_ssr(in: SsrOut) -> @location(0) vec4<f32> {
     }
     let k = reflection_weight(p, n, v, r, roughness, g.w, hit.a);
     // premultiplied: mix the reflection over the lit color
-    // the reflection gain scales what is added, not the share taken away
-    return vec4<f32>(hit.rgb * frame.sky_horizon.w * k, k);
+    // the reflection gain scales what is added; below 1 it lessens the share
+    // taken from the face too, or the hit left a dark shape on it
+    let gain = frame.sky_horizon.w;
+    return vec4<f32>(hit.rgb * gain * k, k * min(gain, 1.0));
 }
 
 // The share of a mirror ray's reflection a surface of this roughness

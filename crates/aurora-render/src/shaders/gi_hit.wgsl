@@ -131,11 +131,13 @@ fn hit_reach(lit: HitLight, open: f32) -> f32 {
 // hits leave out what a face takes of it from them: that share is bounced
 // once.
 fn sky_sent(lit: HitLight, n: vec3<f32>) -> vec3<f32> {
+    // the ambient gain over the sky's colour and its cloud share alike
+    let gain = lit.sky_horizon.w;
     let sky = hemisphere(lit, n);
     if (lit.clouds.y <= 0.0) {
-        return sky;
+        return sky * gain;
     }
     // common.wgsl `ll_ambient_lighting`
     let a = min(abs(dot(n, lit.light.xyz)), 1.0) * 0.5;
-    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0));
+    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0)) * gain;
 }

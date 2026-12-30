@@ -40,6 +40,7 @@ struct HitLight {
     // (w: how much of its ambient a face takes from the traced global
     // illumination, `sky_reach`)
     sky_zenith: vec4<f32>,
+    // (w: the ambient gain, on a hit's ambient: rt_probes.wgsl `ambient_at`)
     sky_horizon: vec4<f32>,
     // (w: 1 while the diagnosis `AURORA_RT_AB=glowmap` takes the emissive
     // maps out of the hits' emission, rt_common.wgsl `emissive_color`)
