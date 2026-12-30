@@ -4380,6 +4380,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "command_search" {
+            toolbar.command_search_active
         } else if b.command == "defaultchatbar" {
             toolbar.chat_bar_active
         } else if b.command == "name_tags" {

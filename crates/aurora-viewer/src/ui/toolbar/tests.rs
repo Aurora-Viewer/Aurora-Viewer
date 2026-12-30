@@ -2333,6 +2333,20 @@ fn menu_toolbar_buttons_follow_the_app_state_without_the_top_bar() {
     assert!(lit(&bench, &output, "quickjump"), "Quickjump lights while on");
 }
 
+/// The Quick Find button is lit while the palette is open.
+#[test]
+fn the_quick_find_button_is_lit_while_it_is_open() {
+    let mut bench = Bench::default();
+    bench.settings.buttons = Some(vec![button("search"), button("command_search")]);
+    bench.frame(vec![]);
+    for open in [false, true, false] {
+        bench.state.command_search_active = open;
+        let output = bench.frame(vec![]);
+        assert_eq!(lit(&bench, &output, "command_search"), open);
+        assert!(!lit(&bench, &output, "search"), "its neighbour stays dark");
+    }
+}
+
 /// enable_standup_self (indra/newview/llviewermenu.cpp): the Stand up
 /// button does nothing while standing, and stands while seated.
 #[test]
@@ -2399,6 +2413,37 @@ fn saved_build_buttons_take_the_build_window_icons() {
     );
     assert_eq!(icons(&settings.left), ["wand"]);
     assert_eq!(icons(&settings.top), ["star-filled"]);
+    assert!(!settings.migrate_build_icons(), "once");
+}
+
+/// A Quick Find button saved with its former keyboard takes the bolt, on a
+/// bar and in a drawer; another icon, and another command's keyboard, stay.
+#[test]
+fn a_saved_quick_find_button_takes_the_bolt() {
+    let saved = |command: &str, icon: &str| super::super::bars::top::button(command, icon);
+    let mut settings = ToolbarSettings {
+        buttons: Some(vec![
+            saved("command_search", "keyboard-filled"),
+            saved("inventory", "keyboard-filled"),
+        ]),
+        top: vec![saved("command_search", "star-filled")],
+        ..Default::default()
+    };
+    settings.drawers.insert(
+        "d".into(),
+        drawers::Drawer {
+            buttons: vec![saved("command_search", "keyboard-filled")],
+            ..Default::default()
+        },
+    );
+    assert!(settings.migrate_build_icons());
+    let icons = |bar: &[ToolButton]| bar.iter().map(|b| b.icon.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        icons(settings.buttons.as_deref().expect("bottom bar")),
+        ["bolt-filled", "keyboard-filled"]
+    );
+    assert_eq!(icons(&settings.top), ["star-filled"]);
+    assert_eq!(icons(&settings.drawers["d"].buttons), ["bolt-filled"]);
     assert!(!settings.migrate_build_icons(), "once");
 }
 
