@@ -5463,6 +5463,11 @@ impl App {
                         }
                     }
                     Err(reason) => {
+                        // (a change of the user's own says nothing of the
+                        // forced wears on their way)
+                        if !actor.is_nil() {
+                            self.world.rlva_force_failed();
+                        }
                         self.appearance_ui.attachments.clear();
                         self.inventory_ui.message.clone_from(&reason);
                         self.appearance_ui.message = reason;
