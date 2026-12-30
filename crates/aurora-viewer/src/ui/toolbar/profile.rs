@@ -384,6 +384,7 @@ pub(crate) fn read(text: &str) -> Result<Profile, String> {
     document.toolbar.command_search_button_migrated = true;
     document.toolbar.import_bar_filled = true;
     document.toolbar.import_shortcut_given = true;
+    document.toolbar.migrate_build_icons();
     Ok(Profile {
         base: document.base,
         toolbar: document.toolbar,

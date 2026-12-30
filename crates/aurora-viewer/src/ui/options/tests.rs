@@ -2620,7 +2620,12 @@ fn a_search_for_the_disk_cache_lists_its_size_and_usage() {
         })
         .collect();
     for label in [aurora_i18n::tr!("ui-options-maximum-size"), aurora_i18n::tr!("ui-options-usage")] {
-        assert!(texts.iter().any(|t| t == label), "{label} listed by the search: {texts:?}");
+        // (a row found by one of its other names shows that name after
+        // its label)
+        assert!(
+            texts.iter().any(|t| t.starts_with(label)),
+            "{label} listed by the search: {texts:?}"
+        );
     }
 }
 
@@ -4126,4 +4131,224 @@ fn a_sound_device_found_while_its_list_is_open_comes_into_view() {
     assert_eq!(shown(&texts), 2, "the current device is in view");
     // the page behind the list has not moved
     assert!(texts.iter().any(|t| t.source == "Device 25" && t.rect.center().distance(at) < 1.0));
+}
+
+/// The catalogue key of every row's label, with its page.
+fn label_keys() -> Vec<(Page, &'static str)> {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut s = Settings::default();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    let mut out = Vec::new();
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+        for page in Page::ALL {
+            run_page(&mut cx, page, None);
+        }
+        out = std::mem::take(&mut cx.label_keys);
+    });
+    out
+}
+
+/// The search's counts for `query`, typos forgiven as the window does.
+fn search_counts(query: &str) -> Counts {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut s = Settings::default();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    let mut counts = Counts::default();
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Count, query);
+        for page in Page::ALL {
+            run_page(&mut cx, page, None);
+        }
+        counts = std::mem::take(&mut cx.counts);
+    });
+    counts.forgive_typos();
+    counts
+}
+
+/// Every `prefs-keywords-<key>` of the English catalogue names the label
+/// of a Preferences row: a key renamed, a typo or a label the row builds
+/// itself (out of `key_of`'s reach) would leave its words unused.
+#[test]
+fn preferences_search_keywords_name_preferences_rows() {
+    let rows: std::collections::HashSet<&str> = label_keys().into_iter().map(|(_, key)| key).collect();
+    let english = aurora_i18n::SOURCES
+        .iter()
+        .find(|(code, _)| *code == "en")
+        .map(|(_, source)| *source)
+        .expect("English catalogue");
+    let keys: Vec<&str> = english
+        .lines()
+        .filter_map(|line| line.strip_prefix("prefs-keywords-"))
+        .filter_map(|line| line.split(" = ").next())
+        .collect();
+    assert!(keys.len() > 100, "{}", keys.len());
+    let unknown: Vec<&&str> = keys.iter().filter(|key| !rows.contains(**key)).collect();
+    assert!(unknown.is_empty(), "keywords for no Preferences row: {unknown:?}");
+}
+
+/// Each query is in no label or hint of English: only its row's keywords
+/// can find it.
+#[test]
+fn preferences_search_finds_a_setting_by_its_other_names() {
+    for (query, page) in [
+        ("view distance", Page::Graphics),
+        ("jelly dolls", Page::Graphics),
+        ("vsync", Page::Graphics),
+        ("timestamps", Page::Chat),
+        ("voice key", Page::Sound),
+        ("colorblind", Page::Accessibility),
+    ] {
+        let counts = search_counts(query);
+        assert!(counts.hits(page) > 0, "{query}: {:?}", counts.hits);
+        assert!(!counts.typos, "{query}");
+    }
+}
+
+#[test]
+fn preferences_search_forgives_a_typo_only_when_nothing_is_found() {
+    // as typed: no row, so the rows a letter off are the hits
+    let typo = search_counts("shadwos");
+    assert!(typo.typos);
+    assert!(typo.hits(Page::Graphics) > 0, "{:?}", typo.hits);
+    // found as typed: a near word adds nothing
+    let exact = search_counts("shadows");
+    assert!(!exact.typos);
+    assert!(exact.hits(Page::Graphics) > 0);
+    // two letters off, nothing
+    let far = search_counts("shdwaos");
+    assert!(far.hits.is_empty(), "{:?}", far.hits);
+}
+
+/// The font's other names lead to the font, not to the colour of the chat
+/// mentions, whose row is labelled "Font" too.
+#[test]
+fn preferences_search_finds_the_font_by_its_other_names() {
+    let names = |label: &str| crate::ui::search_words::keywords("prefs-keywords", aurora_i18n::key_of(label).expect("a catalogue label"));
+    let font = names(aurora_i18n::tr!("ui-options-bundled-fonts"));
+    assert!(
+        font.iter().any(|n| n == "typeface") && font.iter().any(|n| n == "font family"),
+        "{font:?}"
+    );
+    assert!(names(aurora_i18n::tr!("ui-options-font")).is_empty());
+}
+
+/// A search works each row out once, when it is counted: the frames that
+/// draw it, and the counts taken again, read the answers. Another search
+/// starts over, and a row whose choices change is looked at again.
+#[test]
+fn preferences_search_works_each_row_out_once() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut pass = |st: &mut OptionsUi, mode: Mode, query: &str| {
+        let mut drawn = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, st, &mut r, mode, query);
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            drawn = cx.drawn;
+            if mode == Mode::Count {
+                let mut counts = std::mem::take(&mut cx.counts);
+                counts.forgive_typos();
+                st.counts = counts;
+                st.counted = Some((0.0, query.to_owned()));
+            }
+        });
+        drawn
+    };
+    let mut before = 0;
+    for query in ["view distance", "distnace"] {
+        pass(&mut st, Mode::Count, query);
+        let counted = st.answers.worked;
+        assert!(counted > before + 100, "{query}: another search is worked out");
+        let hits: usize = st.counts.hits.iter().map(|(_, n)| n).sum();
+        for _ in 0..3 {
+            assert_eq!(pass(&mut st, Mode::Search, query), hits, "{query}: the rows counted are drawn");
+        }
+        pass(&mut st, Mode::Count, query);
+        assert_eq!(st.answers.worked, counted, "{query}: nothing worked out again");
+        before = counted;
+    }
+
+    // the choices of a row change under the same search
+    let row = |st: &mut OptionsUi, choices: &str| {
+        let mut hits = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let (mut s, d) = (Settings::default(), Settings::default());
+            let mut r = OptionsResult::default();
+            let mut cx = Cx::new(ui, p, &mut s, &d, st, &mut r, Mode::Count, "qzxwv");
+            cx.keywords(choices)
+                .row("A row", "", &crate::ui::options::cx::field!(font), |_, _| false);
+            hits = cx.counts.hits.iter().map(|(_, n)| n).sum();
+        });
+        hits
+    };
+    assert_eq!(row(&mut st, "first"), 0);
+    assert_eq!(row(&mut st, "qzxwvk"), 1);
+    assert_eq!(row(&mut st, "first"), 0);
+}
+
+/// The user's language file may have the code of the catalogue it replaces
+/// (`en`) and change only an entry's other names: the search under way takes
+/// them at the switch. A setting named after the money keeps its other names
+/// on a grid with a money of its own.
+#[test]
+fn preferences_search_follows_the_language_file_and_the_money() {
+    // the catalogue and the money are shared by every test of a run: a
+    // process of its own
+    const ALONE: &str = "AURORA_TEST_SEARCH_CATALOGUE_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::preferences_search_follows_the_language_file_and_the_money");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run on its own failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run on its own ran this test:\n{stdout}");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    // the same window all along: it keeps its answers
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut hits = |query: &str| {
+        let mut hits = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Count, query);
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            hits = cx.counts.hits.iter().map(|(_, n)| n).sum::<usize>();
+        });
+        hits
+    };
+
+    // `en.ftl`: the language of the bundled catalogue it stands in for
+    aurora_i18n::install_user_catalog("en", "prefs-keywords-common-draw-distance = qzxwvk").expect("a readable file");
+    for file in [false, true, false] {
+        aurora_i18n::select_with("en", file, None);
+        assert_eq!(aurora_i18n::language(), "en");
+        assert_eq!(hits("qzxwvk") > 0, file, "with the language file: {file}");
+    }
+
+    let balance = hits("linden dollars");
+    assert!(balance > 0);
+    aurora_i18n::set_currency("KC");
+    assert_eq!(hits("linden dollars"), balance, "{}", aurora_i18n::tr!("ui-options-show-balance"));
+    aurora_i18n::set_currency("");
+    aurora_i18n::select("default", None);
 }
