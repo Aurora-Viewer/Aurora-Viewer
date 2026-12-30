@@ -5956,6 +5956,7 @@ fn an_update_before_the_first_key_leaves_no_digit_behind_the_typed_ones() {
                 press(&mut inspector, y[0].center());
                 key(&mut inspector, egui::Key::Tab);
                 inspector.show(vec![]);
+                inspector.tool.out.clear();
                 let idx = inspector.tool.sel_prims(&inspector.world)[0];
                 inspector.world.objects.get_mut(idx).unwrap().position.z = moved;
                 if !with_the_key {
@@ -5965,7 +5966,6 @@ fn an_update_before_the_first_key_leaves_no_digit_behind_the_typed_ones() {
                 for c in typed.chars() {
                     inspector.show(vec![text_event(&c.to_string())]);
                 }
-                inspector.tool.out.clear();
                 key(&mut inspector, egui::Key::Enter);
                 for _ in 0..3 {
                     inspector.show(vec![]);
