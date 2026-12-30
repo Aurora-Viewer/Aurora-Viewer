@@ -500,7 +500,7 @@ pub(crate) fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
     evaluate_with_texels(source, inputs, None)
 }
 
-fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Option<Vec<f32>> {
+pub(crate) fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Option<Vec<f32>> {
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;

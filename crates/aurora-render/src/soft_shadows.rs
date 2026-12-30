@@ -927,42 +927,55 @@ mod tests {
 
     #[test]
     fn opaque_caustics_use_the_traced_mask_without_reading_the_atlas_gpu() {
-        use crate::blend_tests::{evaluate, shader_function};
+        use crate::blend_tests::{evaluate_with_texels, shader_function};
 
-        // The mask passes half the sunlight, the atlas none. Count lookups
-        // too, so selecting the right result after a stale read still fails.
+        // The first column is half in shadow, the second fully lit. The
+        // atlas is dark. Count lookups so a stale read still fails.
+        let mut glass = [255; 32];
+        glass[4..8].copy_from_slice(&[0, 0, 0, 255]); // opaque blended roof
+        glass[8..12].copy_from_slice(&[0, 255, 0, 255]); // green pane
         let common = crate::common_wgsl();
         let mut source = String::from(
-            "struct Frame { camera_pos: vec4<f32> }
+            "@group(0) @binding(2) var sun_glass_tex: texture_2d<f32>;
+struct Frame { camera_pos: vec4<f32> }
 var<private> frame: Frame;
 const TRACE_PATH = true;
 var<private> mode: vec4<f32>;
 var<private> reads: u32;
-fn frame_contact() -> vec4<f32> { return vec4<f32>(1.0, 0.0, mode.x, 0.0); }
+fn frame_contact() -> vec4<f32> { return vec4<f32>(1.0, 0.0, mode.z, 0.0); }
 fn frame_params_z() -> f32 { return 1.0; }
 fn frame_soft() -> vec4<f32> { return vec4<f32>(0.0, 0.25, 0.0, 0.0); }
-fn in_reflection_pass() -> bool { return mode.z > 0.0; }
+fn in_reflection_pass() -> bool { return mode.z == 3.0; }
 fn water_caustic_light(p:vec3<f32>, n:vec3<f32>) -> vec3<f32> { return vec3<f32>(mode.w); }
-fn contact_visibility(frag:vec2<f32>) -> f32 { reads += 1u; return frag.x; }
+fn contact_visibility(frag:vec2<f32>) -> f32 { reads += 1u; return min(frag.x, 1.0); }
 fn shadow_factor(p:vec3<f32>, n:vec3<f32>, d:f32) -> f32 { reads += 1u; return 0.0; }
 ",
         );
         source += &shader_function(common, "shadow_lift", &[]);
+        source += &shader_function(common, "traced_sun_glass", &[]);
         source += &shader_function(common, "water_caustics", &[]);
         source += "fn rule(v: vec4<f32>) -> f32 {
     mode = v;
-    let light = water_caustics(vec3<f32>(), vec3<f32>(), vec2<f32>(0.5), v.y > 0.0);
-    return select(-1.0, light.r, reads == u32(v.w));
+    let light = water_caustics(vec3<f32>(), vec3<f32>(), v.xy, v.z == 2.0);
+    if (reads != u32(v.w)) { return -1.0; }
+    if (v.y > 1.0) {
+        let green = textureLoad(sun_glass_tex, vec2<i32>(0, 1), 0).rgb;
+        if (any(light != green * 0.625)) { return -1.0; }
+    }
+    return light.g;
 }";
         let cases = [
-            [1.0, 0.0, 0.0, 1.0], // traced opaque
-            [0.0, 0.0, 0.0, 1.0], // shadow maps
-            [1.0, 1.0, 0.0, 1.0], // blended
-            [1.0, 0.0, 1.0, 1.0], // reflection
-            [1.0, 0.0, 0.0, 0.0], // no focused light
+            [0.5, 0.5, 1.0, 1.0], // clear
+            [1.5, 0.5, 1.0, 1.0], // lit mask, zero transmission
+            [0.5, 1.5, 1.0, 1.0], // tinted, with shadow lift
+            [2.5, 0.5, 1.0, 1.0], // outside the glass texture
+            [1.5, 0.5, 0.0, 1.0], // shadow maps
+            [1.5, 0.5, 2.0, 1.0], // blended receiver
+            [1.5, 0.5, 3.0, 1.0], // reflection
+            [0.5, 0.5, 1.0, 0.0], // no focused light
         ];
-        if let Some(light) = evaluate(&source, &cases) {
-            assert_eq!(light, [0.625, 0.25, 0.25, 0.25, 0.0]);
+        if let Some(light) = evaluate_with_texels(&source, &cases, Some(&glass)) {
+            assert_eq!(light, [0.625, 0.0, 0.625, 1.0, 0.25, 0.25, 0.25, 0.0]);
         }
     }
 

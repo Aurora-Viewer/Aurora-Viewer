@@ -3358,6 +3358,17 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
     return f32(texel & 1023u) / 1023.0;
 }
 
+// Blended casters filter the sun's RGB separately from the visibility mask.
+// Outside the traced image keep the receiver's own transmission.
+fn traced_sun_glass(frag: vec2<f32>, base: vec3<f32>, share: f32) -> vec3<f32> {
+    let p = vec2<i32>(frag);
+    let size = vec2<i32>(textureDimensions(sun_glass_tex));
+    if (share > 0.0 && all(p >= vec2<i32>(0)) && all(p < size)) {
+        return mix(base, textureLoad(sun_glass_tex, p, 0).rgb, share);
+    }
+    return base;
+}
+
 // The sun's shadow of an opaque surface of the main view: the ray-traced
 // mask where the view traces it (rt_shadows.rs; the contact shadows are
 // in it), else the shadow map (its soft mask where that holds) and the
@@ -3377,12 +3388,8 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     }
     // the traced mask holds where the surface is the prepass's
     if (TRACE_PATH && frame_contact().z > 0.5 && frame_params_z() > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
-        let p = vec2<i32>(frag);
-        let size = vec2<i32>(textureDimensions(sun_glass_tex));
         if (has_layer_direct) { sun_glass = layer_sun.rgb; }
-        if (contact_glass > 0.0 && all(p >= vec2<i32>(0)) && all(p < size)) {
-            sun_glass = mix(sun_glass, textureLoad(sun_glass_tex, p, 0).rgb, contact_glass);
-        }
+        sun_glass = traced_sun_glass(frag, sun_glass, contact_glass);
         var traced = contact_visibility(frag);
         if (has_layer_direct) {
             traced = mix(layer_sun.w, traced, contact_share);
@@ -6053,7 +6060,9 @@ fn water_caustics(pos:vec3<f32>,normal:vec3<f32>,frag:vec2<f32>,blended:bool)->v
     // outside the view and no cascades were drawn. A translucent layer or
     // a reflection can be at a different depth from the mask's receiver.
     if (TRACE_PATH && !blended && frame_contact().z > 0.5 && frame_params_z() > 0.5 && !in_reflection_pass()) {
-        return focused * shadow_lift(contact_visibility(frag));
+        // The material calls this before sun_shadow sets sun_glass.
+        let transmission = traced_sun_glass(frag, vec3<f32>(1.0), 1.0);
+        return focused * transmission * shadow_lift(contact_visibility(frag));
     }
     return focused*shadow_lift(shadow_factor(pos,normal,distance(pos,frame.camera_pos.xyz)));
 }
