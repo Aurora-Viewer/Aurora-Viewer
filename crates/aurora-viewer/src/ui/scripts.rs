@@ -6937,6 +6937,80 @@ print(\"bye\")"
     }
 
     #[test]
+    fn the_selected_tab_joins_its_source_frame() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(351);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(352),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Unsplit: the selected tab's face runs down to the source
+        // frame's top edge (within its stroke), with no gap and no
+        // line of the frame showing through under it.
+        let tab = editors.windows[0].tabs_state.rects[&alpha];
+        let source = doc(&editors, alpha).tools.source_rect.expect("source frame");
+        assert!(
+            (tab.bottom() - source.top()).abs() <= 1.5,
+            "unsplit: tab bottom {} vs source top {}",
+            tab.bottom(),
+            source.top()
+        );
+        // Split: each pane's selected tab joins its own frame.
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let left_tab = editors.windows[0].tabs_state.rects[&alpha];
+        let left_source = doc(&editors, alpha).tools.source_rect.expect("left source");
+        assert!(
+            (left_tab.bottom() - left_source.top()).abs() <= 1.5,
+            "split left: tab bottom {} vs source top {}",
+            left_tab.bottom(),
+            left_source.top()
+        );
+        let right_tab = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&beta];
+        let right_source = doc(&editors, beta).tools.source_rect.expect("right source");
+        // And the seam fill that erases the frame's top stroke under
+        // the selected tab is actually painted there.
+        let output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        fn find_seam(shape: &egui::Shape, top: f32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => (r.rect.height() - 2.0).abs() < 0.6 && (r.rect.top() - (top - 1.0)).abs() < 0.6,
+                egui::Shape::Vec(inner) => inner.iter().any(|s| find_seam(s, top)),
+                _ => false,
+            }
+        }
+        assert!(
+            output.shapes.iter().any(|s| find_seam(&s.shape, left_source.top())),
+            "the seam fill erases the left frame's top stroke under its tab"
+        );
+        assert!(
+            (right_tab.bottom() - right_source.top()).abs() <= 1.5,
+            "split right: tab bottom {} vs source top {}",
+            right_tab.bottom(),
+            right_source.top()
+        );
+        // With the console closed the source keeps the layout
+        // spacing the tab's attach measured too: still joined.
+        editors.console_panel.open = false;
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let tab2 = editors.windows[0].tabs_state.rects[&alpha];
+        let source2 = doc(&editors, alpha).tools.source_rect.expect("source frame");
+        assert!(
+            (tab2.bottom() - source2.top()).abs() <= 1.5,
+            "console closed: tab bottom {} vs source top {}",
+            tab2.bottom(),
+            source2.top()
+        );
+    }
+
+    #[test]
     fn dropping_a_tab_on_the_other_panes_bar_loads_it_there() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
@@ -8517,11 +8591,26 @@ print(\"bye\")"
             frame_settings(ctx, editors, settings, vec![button(to, false)]);
         }
         let before = settings.console_height_px();
+        let win_before = ctx.memory(|m| m.area_rect(egui::Id::unique(WINDOW_ID))).expect("window");
+        let src_before = doc(&editors, target).tools.source_rect.expect("source");
         drag_splitter(&ctx, &mut editors, &mut settings, rect.center(), -40.0);
         assert!(
             settings.console_height_px() > before + 30.0,
             "dragging up grew it: {before} -> {}",
             settings.console_height_px()
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // The growth came out of the source, not out of the window:
+        // a window that is not full-height must not extend at the
+        // bottom while its console grows.
+        let win_after = ctx.memory(|m| m.area_rect(egui::Id::unique(WINDOW_ID))).expect("window");
+        let src_after = doc(&editors, target).tools.source_rect.expect("source");
+        assert_eq!(win_after, win_before, "dragging the splitter grew the window");
+        assert!(
+            src_after.height() < src_before.height() - 25.0,
+            "the source gave up the height: {} -> {}",
+            src_before.height(),
+            src_after.height()
         );
         let grown = settings.console_height_px();
         settle_settings(&ctx, &mut editors, &mut settings);
