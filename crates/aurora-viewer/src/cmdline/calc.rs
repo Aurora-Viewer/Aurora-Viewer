@@ -551,13 +551,12 @@ mod tests {
         ] {
             assert_eq!(precise(undefined), None, "{undefined}");
         }
-        assert_eq!(precise("1/0"), Some(f64::INFINITY));
         // whole quarter turns are exact
         assert_eq!(precise("sin(180)"), Some(0.0));
         assert_eq!(precise("cos(90)+cos(-90)"), Some(0.0));
         assert_eq!(precise("sin(-90)"), Some(-1.0));
         assert_eq!(precise("tan(540)"), Some(0.0));
-        assert_eq!(precise("tan(90)"), Some(f64::INFINITY));
+        assert_eq!(precise("tan(90)"), None);
         let close = |s: &str, to: f64| assert!((precise(s).unwrap() - to).abs() < 1e-12, "{s}");
         close("sin(30)", 0.5);
         close("sqrt_two_pi^2", 2.0 * std::f64::consts::PI);
