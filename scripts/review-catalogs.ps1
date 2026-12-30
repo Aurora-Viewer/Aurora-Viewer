@@ -1,3 +1,18 @@
+﻿<#
+.SYNOPSIS
+    Writes one translation worklist per catalogue of a folder.
+
+.DESCRIPTION
+    Builds the catalog_delta example of aurora-i18n once, runs it for every
+    .ftl file of -CatalogDirectory and writes <language>.txt to
+    -ReportDirectory. A worklist lists the missing messages, the changed
+    English and the keys removed from English. Only community catalogues are
+    checked: the English ones, fr and ja are skipped, because every pull
+    request maintains them (docs/TRANSLATING.md).
+
+.EXAMPLE
+    ./scripts/review-catalogs.ps1 -PreviousEnglish .scratch/previous-en.ftl -CatalogDirectory crates/aurora-i18n/locales -ReportDirectory .scratch/reports
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PreviousEnglish,
@@ -7,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$repo = Split-Path $PSScriptRoot -Parent
 $previous = (Resolve-Path -LiteralPath $PreviousEnglish).Path
 $current = if ($CurrentEnglish) {
     (Resolve-Path -LiteralPath $CurrentEnglish).Path
@@ -15,7 +30,7 @@ $current = if ($CurrentEnglish) {
     Join-Path $repo 'crates/aurora-i18n/locales/en.ftl'
 }
 $catalogs = @(Get-ChildItem -LiteralPath $CatalogDirectory -Filter '*.ftl' -File |
-    Where-Object { $_.BaseName -ne 'en' } | Sort-Object Name)
+    Where-Object { $_.BaseName -notin 'en', 'en-GB', 'en-AU', 'fr', 'ja' } | Sort-Object Name)
 if ($catalogs.Count -eq 0) {
     throw 'No translated Fluent files were found.'
 }
@@ -26,7 +41,7 @@ try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     Push-Location $repo
     try {
-        $build = & cargo build --quiet --locked -p aurora-i18n --example catalog_delta --message-format=json
+        $build = & cargo build --quiet --locked -p aurora-i18n --example catalog_delta --message-format=json-render-diagnostics
         if ($LASTEXITCODE -ne 0) { throw "Building catalog_delta failed with exit $LASTEXITCODE." }
     } finally {
         Pop-Location
