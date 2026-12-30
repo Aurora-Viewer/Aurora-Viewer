@@ -74,6 +74,78 @@ fn auto_reply_messages_open_the_away_and_replies_tab() {
     );
 }
 
+/// The cog of the studio lights' page opens the tab of the nearby lights on
+/// their own row, wherever that row is.
+#[test]
+fn the_light_settings_open_on_the_nearby_lights() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("local_light_count".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    let Some((page, tab, _)) = st.go_to else {
+        panic!("no such row");
+    };
+    st.open_lights();
+    assert_eq!((st.page, st.tab), (page, tab));
+    assert_eq!(st.reveal, Some((page, tab, aurora_i18n::tr!("ui-options-max-nearby-lights"))));
+}
+
+/// The button of the notice that ray tracing is paused finds its row, also
+/// when the upscaler changed between DLSS and FSR since the notice came: a
+/// name no row has kept Preferences on that page.
+#[test]
+fn the_room_setting_is_found_after_the_upscaler_changed() {
+    use crate::room_setting::RoomSetting as Room;
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    for (setting, antialiasing, dlss) in [
+        (Room::DlssMode, 7, true),
+        (Room::DlssMode, 7, false),
+        (Room::FsrMode, 7, true),
+        (Room::FsrMode, 7, false),
+        // another anti-aliasing: its row is greyed, under FSR's name
+        (Room::DlssMode, 1, true),
+        (Room::RenderScale, 7, true),
+        (Room::TextureMemory, 1, false),
+    ] {
+        let ctx = egui::Context::default();
+        theme.apply(&ctx, 1.0);
+        let icons = Icons::load(&ctx, None);
+        let mut settings = Settings {
+            antialiasing,
+            dlss,
+            ..Settings::default()
+        };
+        let mut st = OptionsUi {
+            dlss: aurora_render::DlssSupport::Ready,
+            ..Default::default()
+        };
+        st.open_room_setting(setting, &settings);
+        let (page, tab, _) = st.reveal.expect("asked");
+        assert_eq!((st.page, st.tab), (page, tab));
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut true);
+            }));
+        }
+        assert_eq!(
+            st.reveal, None,
+            "{setting:?}, anti-aliasing {antialiasing}, DLSS {dlss}: no such row"
+        );
+        assert!(st.flash.is_some(), "{setting:?}: lit");
+    }
+}
+
 #[test]
 fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
     let ctx = egui::Context::default();
@@ -248,6 +320,7 @@ const BEFORE: &[&str] = &[
     "reflection_probes",
     "probe_count",
     "probe_range",
+    "probe_refresh",
     "colored_sky_ambient",
     "antialiasing",
     "specular_aa",
@@ -357,6 +430,7 @@ const BEFORE: &[&str] = &[
     "show_recent_emojis",
     "compact_automated_chat",
     "compact_im_system_lines",
+    "compact_keyword_alerts",
     "chat_keep_focus",
     "chat_enter_toggles",
     "chat_enter_last_field",
@@ -421,6 +495,13 @@ const BEFORE: &[&str] = &[
     "keywords",
     "friend_request_prompt",
     "region_message_prompt",
+    "gift_moment",
+    "gift_moment_colours",
+    "teleport_moment",
+    "request_moment",
+    "moments_from",
+    "moment_light",
+    "moment_sent",
     // Controls
     "mouse_sensitivity",
     "invert_mouse",
@@ -442,6 +523,7 @@ const BEFORE: &[&str] = &[
     "colors",
     "bandwidth_kbps",
     "download_connections",
+    "downloads_at_once",
     "no_neighbour_regions",
     "cache_size_mb",
     "cache_location",
@@ -616,6 +698,7 @@ fn camera_and_vr_page_resets_are_independent() {
 fn a_page_reset_leaves_the_other_pages_alone() {
     let mut s = Settings {
         draw_distance: 300.0,
+        pbr_enabled: false,
         shadow_quality: 0,
         shadows: false,
         ui_scale: 1.4,
@@ -642,6 +725,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
+    assert!(s.pbr_enabled);
     assert_eq!((s.shadow_quality, s.shadows), (d.shadow_quality, d.shadows));
     assert_eq!(s.ui_scale, 1.4);
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
@@ -874,6 +958,46 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
         run_page(&mut cx, Page::Graphics, None);
     });
     texts.into_iter().map(|t| t.source).collect()
+}
+
+#[test]
+fn pbr_finds_the_material_switch_on_the_graphics_page() {
+    let label = aurora_i18n::tr!("ui-options-pbr-rendering");
+    assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
+}
+
+/// Quick Find was called Command Search in the betas of 0.9.16: its settings
+/// and its shortcut are found by both names, and only the new one is written.
+#[test]
+fn quick_find_is_still_found_by_its_former_name() {
+    use aurora_i18n::tr;
+    // the texts a search draws on a page
+    let searched_on = |page: Page, query: &str| -> Vec<String> {
+        let p = crate::theme::Theme::default().palette();
+        let (mut s, d) = (Settings::default(), Settings::default());
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        let texts = Frames::new().run(Vec::new(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+            run_page(&mut cx, page, None);
+        });
+        texts.into_iter().map(|t| t.source).collect()
+    };
+    let (name, former) = (tr!("command-search-title"), tr!("command-search-former-name"));
+    let opacity = tr!("ui-options-opacity-command-search-override");
+    let slider = format!("{opacity} › {name}");
+    for query in [cx::fold(former), cx::fold(name)] {
+        for (page, rows) in [
+            (Page::Shortcuts, [tr!("command-search-enable"), name]),
+            (Page::Appearance, [opacity, slider.as_str()]),
+        ] {
+            let texts = searched_on(page, &query);
+            for row in rows {
+                assert!(texts.iter().any(|t| t == row), "{query} finds {row}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|t| t.contains(former)), "{query}: {texts:?}");
+            assert!(counts(&mut Settings::default(), &query).hits(page) >= rows.len());
+        }
+    }
 }
 
 /// Power saving where no power state is reported (Windows and Linux without
@@ -1469,9 +1593,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
             }
             let heading_label = aurora_i18n::tr!("parcel-visibility-always-visible");
             let heading = if mode == Mode::Show {
-                let filtering = text(&shapes, &aurora_i18n::tr!("parcel-visibility-filter").to_uppercase()).pos;
-                let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
-                let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
+                let filtering = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-filter"))).pos;
+                let scope = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-parcels"))).pos;
+                let exceptions = text(&shapes, &aurora_i18n::upper(heading_label)).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
                 exceptions + egui::vec2(14.0, 0.0)
             } else {
@@ -1733,6 +1857,9 @@ fn the_dot_of_a_modified_row_puts_it_back() {
 #[test]
 fn the_cog_shows_the_rows_behind_it() {
     let mut frames = Frames::new();
+    // The test paints the entire Quality tab without the preferences
+    // window's scroll area. Keep the physics detail row in the viewport.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
     let mut texts = Vec::new();
@@ -2194,6 +2321,7 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-accent-color"),
         tr!("ui-options-surface-color"),
         tr!("ui-options-text-color"),
+        tr!("ui-options-teal-color"),
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
@@ -2234,6 +2362,23 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     let found = counts(&mut s, &cx::fold(tr!("ui-options-text-size")));
     assert_eq!(found.hits(Page::Accessibility), 0);
     assert!(found.hits(Page::Appearance) >= 1);
+}
+
+/// A highlight too dark for the windows is drawn lighter: the page says so,
+/// and says nothing of one that reads as chosen.
+#[test]
+fn the_page_says_when_the_highlight_colour_was_moved() {
+    let note = aurora_i18n::tr!("ui-options-interface-colors-teal-adjusted");
+    for (teal, moved) in [(None, false), (Some([244, 114, 182, 255]), false), (Some([30, 58, 138, 255]), true)] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        s.interface_colors.teal = teal;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Appearance, 2, Vec::new());
+        }
+        assert_eq!(texts.iter().any(|t| t.source == note), moved, "{teal:?}");
+    }
 }
 
 /// A row shown on Accessibility edits its page's setting: its modified dot
@@ -2451,6 +2596,32 @@ fn the_weather_lives_in_its_own_window_only() {
     let paths = collected();
     let rows: Vec<_> = paths.iter().filter(|(_, p)| p.starts_with("weather.")).collect();
     assert!(rows.is_empty(), "weather rows in Preferences: {rows:?}");
+}
+
+#[test]
+fn a_search_for_the_disk_cache_lists_its_size_and_usage() {
+    // the group's title is not searched: the size and usage rows carry it
+    // as a keyword, so a search for the cache lists them (#6533); in the
+    // interface's language (the tests may run in French)
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let query = cx::fold(aurora_i18n::tr!("ui-options-disk-cache"));
+    let shapes = Frames::new().shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, &query);
+        run_page(&mut cx, Page::Network, Some(0));
+    });
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for label in [aurora_i18n::tr!("ui-options-maximum-size"), aurora_i18n::tr!("ui-options-usage")] {
+        assert!(texts.iter().any(|t| t == label), "{label} listed by the search: {texts:?}");
+    }
 }
 
 #[test]
@@ -3586,14 +3757,16 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 #[test]
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
-    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // A row not translated yet is in English: its word is the English one.
+    let hint = aurora_i18n::tr!("ui-options-chat-people-look-hint");
+    let query = if hint == aurora_i18n::text_in("en", "ui-options-chat-people-look-hint") {
+        aurora_i18n::text_in("en", "ui-options-aurora-compact")
+    } else {
+        aurora_i18n::tr!("ui-options-aurora-compact")
+    };
     // The new row itself answers the search (the page already had other
     // rows naming "compact", so the page's hit count alone proves nothing).
-    let row = format!(
-        "{} {}",
-        aurora_i18n::tr!("ui-options-chat-people-look"),
-        aurora_i18n::tr!("ui-options-chat-people-look-hint")
-    );
+    let row = format!("{} {hint}", aurora_i18n::tr!("ui-options-chat-people-look"));
     assert!(cx::found(&row, &cx::words(query)), "{row}");
     // How many of the page's other rows share the word depends on the
     // language ("compacts" does not start with "compacte" in French): the
@@ -3805,4 +3978,152 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!panel);
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// Click the row's list, whose value reads `shown`; the texts once it is open.
+fn open_list(frames: &mut Frames, s: &mut Settings, page: Page, tab: usize, shown: &str) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut frame = |frames: &mut Frames, events| page_frame(frames, s, &mut st, &mut r, page, tab, events);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(frames, Vec::new());
+    }
+    let at = texts.iter().find(|t| t.source == shown).expect("the list's value").rect.center();
+    for events in click(at) {
+        frame(frames, events);
+    }
+    for _ in 0..4 {
+        texts = frame(frames, Vec::new());
+    }
+    texts
+}
+
+#[test]
+fn the_language_list_opens_on_the_current_language() {
+    let mut frames = Frames::new();
+    // (the system's own language is at the top of the list)
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let mut s = Settings {
+        language: code.to_owned(),
+        ..Default::default()
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let texts = open_list(&mut frames, &mut s, Page::System, 0, &name);
+    let first = aurora_i18n::tr!("language-system");
+    // (its row shows it too)
+    assert_eq!(
+        texts.iter().filter(|t| t.source == name).count(),
+        2,
+        "the current language is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first), "the list is longer than it shows");
+}
+
+#[test]
+fn a_list_of_the_shared_rows_opens_on_its_current_choice() {
+    use crate::world::names::GroupTitles;
+
+    let mut frames = Frames::new();
+    // (short enough for the four choices to need scrolling)
+    frames.ctx.all_styles_mut(|style| style.spacing.combo_height = 40.0);
+    let [first, .., last] = GroupTitles::ALL;
+    let mut s = Settings {
+        group_titles: last,
+        ..Default::default()
+    };
+    let texts = open_list(&mut frames, &mut s, Page::Avatars, 1, last.label());
+    assert_eq!(
+        texts.iter().filter(|t| t.source == last.label()).count(),
+        2,
+        "the current choice is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first.label()), "the list is longer than it shows");
+}
+
+/// Debug Settings takes any text for the language: what the list shows as
+/// current is where it opens and where the arrows start.
+#[test]
+fn the_language_list_knows_the_current_language_by_its_other_names() {
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let region = format!("{code}-{}", if code == "uk" { "UA" } else { "TR" });
+    let system = aurora_i18n::tr!("language-system");
+    // the entry below the current one
+    let next = |saved: &str, shown: &str| {
+        let mut frames = Frames::new();
+        let mut s = Settings {
+            language: saved.to_owned(),
+            ..Default::default()
+        };
+        let texts = open_list(&mut frames, &mut s, Page::System, 0, shown);
+        assert_eq!(texts.iter().filter(|t| t.source == shown).count(), 2, "{saved:?} is in view");
+        assert_eq!(s.language, saved, "opening the list changes nothing");
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            for pressed in [true, false] {
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                page_frame(&mut frames, &mut s, &mut st, &mut r, Page::System, 0, vec![press]);
+            }
+        }
+        assert!(r.changed);
+        s.language
+    };
+    assert_eq!(next(&region, &name), next(code, &name));
+    assert_eq!(next("", system), next("default", system));
+}
+
+#[test]
+fn a_sound_device_found_while_its_list_is_open_comes_into_view() {
+    let mut frames = Frames::new();
+    let mut s = Settings::default();
+    s.audio.output_device = "Device 25".to_owned();
+    let mut st = OptionsUi {
+        devices_listing: true,
+        ..Default::default()
+    };
+    let mut r = OptionsResult::default();
+    let mut frame = |st: &mut OptionsUi, events| page_frame(&mut frames, &mut s, st, &mut r, Page::Sound, 0, events);
+    let shown = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().filter(|t| t.source == "Device 25").count();
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(&mut st, Vec::new());
+    }
+    let at = texts
+        .iter()
+        .find(|t| t.source == "Device 25")
+        .expect("the device's row")
+        .rect
+        .center();
+    for events in click(at) {
+        frame(&mut st, events);
+    }
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 1, "only its row shows it");
+    let looking = aurora_i18n::tr!("ui-options-listing-devices");
+    assert!(texts.iter().any(|t| t.source == looking), "the list is open");
+
+    st.output_devices = (0..40).map(|i| format!("Device {i}")).collect();
+    st.devices_listing = false;
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 2, "the current device is in view");
+    // the page behind the list has not moved
+    assert!(texts.iter().any(|t| t.source == "Device 25" && t.rect.center().distance(at) < 1.0));
 }

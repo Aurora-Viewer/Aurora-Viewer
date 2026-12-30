@@ -76,7 +76,9 @@ fn water_ocean_weights(chop: f32) -> vec2<f32> {
 // its way (m: which of the open sea's rays reaches here, water_shelter.rs
 // `refract`); `seam`: 0 to 1 where its two arms cross in an island's lee.
 // (0, open water, is what a point read without the grid takes.)
-struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32, along: f32, seam: f32 };
+// `far`: how far past the sea grid it is (0..1): there, on the far sea's
+// 16 m cells, the waves end at the shore without breaking.
+struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32, along: f32, seam: f32, far: f32 };
 // `breaking` and `crest`: the main swell's as it breaks; `surf`: the
 // beach's surf similarity (water_surf_similarity: spilling, plunging, crashing).
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
@@ -349,7 +351,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // room: water_depth_cap)
     let cap=0.28*max(shallow,0.0);
     // (a wave a few centimetres high laps, it does not break white)
-    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,shallow),1e-3))*dry*smoothstep(0.03,0.15,grown);
+    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,shallow),1e-3))*dry*smoothstep(0.03,0.15,grown)*(1.0-at.far);
     // (the spectrum's: the open sea's or a lake's chop, by the fetch here;
     // `ocean` is read with the same shares, water_fx_ocean)
     let weights=water_ocean_weights(at.chop);
@@ -378,7 +380,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // against what stands steep (rocks, a cliff, a wall) the swell is
     // thrown back on itself and stands up the face instead of shoaling out:
     // higher, and less held down by the depth (Sea::local)
-    let wall=crash*(1.0-smoothstep(0.5,6.0,shallow));
+    let wall=crash*(1.0-smoothstep(0.5,6.0,shallow))*(1.0-at.far);
     let main=min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*calm;
     // (and the chop dies out over the last two metres of the real bed, and
     // the swell's sway over the last metre and a half: Sea::local's `chop`
@@ -427,11 +429,16 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     let local=p-sea.frame.xy;
     var linger=0.0;
     var scaled=0.0;
+    // the chop as the light sees it. On the distant shores the wind still
+    // ruffles the water its waves have left: as smooth as they are low, a
+    // strip some 20 m wide along the shore mirrored the sun, white from above
+    var ruffled=0.0;
     if(sea.shore.w>0.0){
         scaled=left*sea.look.y;
+        ruffled=mix(scaled,sqrt(shelter)*(1.0-m.take)*sea.look.y,at.far);
         linger=ocean.foam*scaled;
         offset+=vec3<f32>(ocean.offset.xy*scaled*water_chop_sway(ocean.jacobian*scaled),ocean.offset.z*scaled);
-        gradient+=ocean.slope*scaled;
+        gradient+=ocean.slope*ruffled;
         jacobian+=ocean.jacobian*scaled;
     }
     for(var i=1u;i<select(min(quality+2u,4u),1u,sea.shore.w>0.0);i++) {
@@ -473,7 +480,7 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // texture's bubbles dotted: the human, 2026-11-27)
     out.breakers=chop_fold+max(chop_fold,0.0)*4.0*clamp(swell_fold,0.0,0.25);
     out.linger=linger;
-    out.chop=scaled;
+    out.chop=ruffled;
     // the breakers whiten; the swash's foam is its own lace (env's
     // water_swash_foam), as far as it really runs up: a calm lake's
     // centimetre ripples draw none (by the beach's shape alone they drew
@@ -501,25 +508,72 @@ fn water_micro_count(quality:u32)->u32 {
     let q=min(quality,3u);
     return select(12u+4u*(q-2u),6u+2u*q,q<2u);
 }
+// The two tables are read at constant indices only, one wave a call, never
+// in a loop over `i`: with the loop's index, Radeon drivers (RX 7900 XTX and
+// RX 9070 XT, Vulkan, 26.3.1 to 26.12.1) drew the water in wide regular
+// stripes at the highest quality, worse with the viewing angle's reflections
+// (#4796, #5377), while other GPUs drew it right. The sums, their order and
+// each quality's count are those of the loop.
+fn water_micro_term(p: vec2<f32>, time: f32, footprint: f32, i: u32, mode: vec2<f32>, amplitude: f32) -> vec3<f32> {
+    let k=mode*0.3926990817;let frequency=length(k);
+    let phase=dot(k,p)-time*sqrt(9.81*frequency)+f32(i)*2.31;
+    let attenuation=1.0-smoothstep(0.6,2.5,frequency*footprint);
+    return vec3<f32>(k*cos(phase),sin(phase))*amplitude*attenuation;
+}
 // xy slope, z height. The same normals bend the rays in the caustics map.
 fn water_micro(p: vec2<f32>, time: f32, quality: u32, footprint: f32) -> vec3<f32> {
+    let count=water_micro_count(quality);
     var wave=vec3<f32>(0.0);
-    for(var i=0u;i<water_micro_count(quality);i++) {
-        let k=WATER_MICRO_MODES[i]*0.3926990817;let frequency=length(k);
-        let phase=dot(k,p)-time*sqrt(9.81*frequency)+f32(i)*2.31;
-        let attenuation=1.0-smoothstep(0.6,2.5,frequency*footprint);
-        wave+=vec3<f32>(k*cos(phase),sin(phase))*WATER_MICRO_AMPLITUDES[i]*attenuation;
-    }
+    wave+=water_micro_term(p,time,footprint,0u,WATER_MICRO_MODES[0],WATER_MICRO_AMPLITUDES[0]);
+    wave+=water_micro_term(p,time,footprint,1u,WATER_MICRO_MODES[1],WATER_MICRO_AMPLITUDES[1]);
+    wave+=water_micro_term(p,time,footprint,2u,WATER_MICRO_MODES[2],WATER_MICRO_AMPLITUDES[2]);
+    wave+=water_micro_term(p,time,footprint,3u,WATER_MICRO_MODES[3],WATER_MICRO_AMPLITUDES[3]);
+    wave+=water_micro_term(p,time,footprint,4u,WATER_MICRO_MODES[4],WATER_MICRO_AMPLITUDES[4]);
+    wave+=water_micro_term(p,time,footprint,5u,WATER_MICRO_MODES[5],WATER_MICRO_AMPLITUDES[5]);
+    if(count<=6u){return wave;}
+    wave+=water_micro_term(p,time,footprint,6u,WATER_MICRO_MODES[6],WATER_MICRO_AMPLITUDES[6]);
+    wave+=water_micro_term(p,time,footprint,7u,WATER_MICRO_MODES[7],WATER_MICRO_AMPLITUDES[7]);
+    if(count<=8u){return wave;}
+    wave+=water_micro_term(p,time,footprint,8u,WATER_MICRO_MODES[8],WATER_MICRO_AMPLITUDES[8]);
+    wave+=water_micro_term(p,time,footprint,9u,WATER_MICRO_MODES[9],WATER_MICRO_AMPLITUDES[9]);
+    wave+=water_micro_term(p,time,footprint,10u,WATER_MICRO_MODES[10],WATER_MICRO_AMPLITUDES[10]);
+    wave+=water_micro_term(p,time,footprint,11u,WATER_MICRO_MODES[11],WATER_MICRO_AMPLITUDES[11]);
+    if(count<=12u){return wave;}
+    wave+=water_micro_term(p,time,footprint,12u,WATER_MICRO_MODES[12],WATER_MICRO_AMPLITUDES[12]);
+    wave+=water_micro_term(p,time,footprint,13u,WATER_MICRO_MODES[13],WATER_MICRO_AMPLITUDES[13]);
+    wave+=water_micro_term(p,time,footprint,14u,WATER_MICRO_MODES[14],WATER_MICRO_AMPLITUDES[14]);
+    wave+=water_micro_term(p,time,footprint,15u,WATER_MICRO_MODES[15],WATER_MICRO_AMPLITUDES[15]);
     return wave;
 }
 
+// One wave's share of water_micro_curvature (constant indices: water_micro_term).
+fn water_micro_curvature_term(p:vec2<f32>,time:f32,i:u32,mode:vec2<f32>,amplitude:f32)->vec3<f32> {
+    let k=mode*0.3926990817;
+    let phase=dot(k,p)-time*sqrt(9.81*length(k))+f32(i)*2.31;
+    return vec3<f32>(k.x*k.x,k.x*k.y,k.y*k.y)*sin(phase)*amplitude;
+}
 // xx, xy, yy second derivatives of the same surface, for its optical Jacobian.
 fn water_micro_curvature(p:vec2<f32>,time:f32,quality:u32)->vec3<f32> {
+    let count=water_micro_count(quality);
     var curvature=vec3<f32>(0.0);
-    for(var i=0u;i<water_micro_count(quality);i++) {
-        let k=WATER_MICRO_MODES[i]*0.3926990817;
-        let phase=dot(k,p)-time*sqrt(9.81*length(k))+f32(i)*2.31;
-        curvature-=vec3<f32>(k.x*k.x,k.x*k.y,k.y*k.y)*sin(phase)*WATER_MICRO_AMPLITUDES[i];
-    }
+    curvature-=water_micro_curvature_term(p,time,0u,WATER_MICRO_MODES[0],WATER_MICRO_AMPLITUDES[0]);
+    curvature-=water_micro_curvature_term(p,time,1u,WATER_MICRO_MODES[1],WATER_MICRO_AMPLITUDES[1]);
+    curvature-=water_micro_curvature_term(p,time,2u,WATER_MICRO_MODES[2],WATER_MICRO_AMPLITUDES[2]);
+    curvature-=water_micro_curvature_term(p,time,3u,WATER_MICRO_MODES[3],WATER_MICRO_AMPLITUDES[3]);
+    curvature-=water_micro_curvature_term(p,time,4u,WATER_MICRO_MODES[4],WATER_MICRO_AMPLITUDES[4]);
+    curvature-=water_micro_curvature_term(p,time,5u,WATER_MICRO_MODES[5],WATER_MICRO_AMPLITUDES[5]);
+    if(count<=6u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,6u,WATER_MICRO_MODES[6],WATER_MICRO_AMPLITUDES[6]);
+    curvature-=water_micro_curvature_term(p,time,7u,WATER_MICRO_MODES[7],WATER_MICRO_AMPLITUDES[7]);
+    if(count<=8u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,8u,WATER_MICRO_MODES[8],WATER_MICRO_AMPLITUDES[8]);
+    curvature-=water_micro_curvature_term(p,time,9u,WATER_MICRO_MODES[9],WATER_MICRO_AMPLITUDES[9]);
+    curvature-=water_micro_curvature_term(p,time,10u,WATER_MICRO_MODES[10],WATER_MICRO_AMPLITUDES[10]);
+    curvature-=water_micro_curvature_term(p,time,11u,WATER_MICRO_MODES[11],WATER_MICRO_AMPLITUDES[11]);
+    if(count<=12u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,12u,WATER_MICRO_MODES[12],WATER_MICRO_AMPLITUDES[12]);
+    curvature-=water_micro_curvature_term(p,time,13u,WATER_MICRO_MODES[13],WATER_MICRO_AMPLITUDES[13]);
+    curvature-=water_micro_curvature_term(p,time,14u,WATER_MICRO_MODES[14],WATER_MICRO_AMPLITUDES[14]);
+    curvature-=water_micro_curvature_term(p,time,15u,WATER_MICRO_MODES[15],WATER_MICRO_AMPLITUDES[15]);
     return curvature;
 }

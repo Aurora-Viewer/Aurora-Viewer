@@ -258,6 +258,7 @@ fn walls_coarse(@builtin(global_invocation_id) id: vec3<u32>) {
 // The local lights' light scattered toward the camera at `p`, the camera
 // looking along `dir`; `frag` its column in pixels (light_tiles.rs sets).
 fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec3<f32> {
+    lamps_taken = vec3<f32>(0.0);
     var sum = vec3<f32>(0.0);
     let walk = light_walk(p, frag);
     var w = walk;
@@ -270,9 +271,10 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         if (d >= lt.pos_radius.w || d < 1e-3) { continue; }
         let atten = ll_light_atten(d / lt.pos_radius.w, lt.color_falloff.w);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
-        // (too faint to show: no walk through the walls)
-        if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
-        sum += lit * fog_light_seen(p, lt.pos_radius.xyz);
+        // (too faint to show: no walk through the walls. One below zero takes
+        // from the fog what its opposite would give it)
+        if (max(max(abs(lit.r), abs(lit.g)), abs(lit.b)) < 1e-3) { continue; }
+        sum += lamp_given(lit * fog_light_seen(p, lt.pos_radius.xyz));
     }
     // the projectors light their frustum only, softly at its edges (their
     // texture is not read: the beam's colour is the light's)
@@ -291,9 +293,10 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         if (edge <= 0.0) { continue; }
         let atten = ll_light_atten(d / lt.pos_radius.w, lt.color_falloff.w) * smoothstep(0.0, 0.15, edge);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
-        if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
-        sum += lit * fog_light_seen(p, lt.pos_radius.xyz);
+        if (max(max(abs(lit.r), abs(lit.g)), abs(lit.b)) < 1e-3) { continue; }
+        sum += lamp_given(lit * fog_light_seen(p, lt.pos_radius.xyz));
     }
+    lamps_taken *= FOG_LIGHT_GAIN;
     return sum * FOG_LIGHT_GAIN;
 }
 
@@ -342,7 +345,7 @@ fn inject(@builtin(global_invocation_id) id: vec3<u32>) {
         let sun = fog_sun(p - cam) * fog_phase(dot(dir, frame.sun_dir.xyz), g) * fog_sun_shadow(p, dist);
         var light = sky + sun;
         if (fp.look.y > 0.5) {
-            light += fog_local_light(p, dir, uv * frame.screen.xy, g);
+            light = darkened(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));
         }
         scatter = sigma * frame.fog_look[1].rgb * light;
     }

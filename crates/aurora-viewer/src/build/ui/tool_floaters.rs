@@ -24,6 +24,27 @@ pub(super) fn floater_id(which: Tool) -> &'static str {
     }
 }
 
+/// Runs `step`, a button, menu entry or shortcut of the user's
+/// (`BuildTool::bar_click`, Escape): the build windows it closes open
+/// inside the viewer's window the next time, as with their cross.
+pub(crate) fn user_step(ctx: &egui::Context, tool: &mut BuildTool, step: impl FnOnce(&mut BuildTool)) {
+    const ALL: [Tool; 5] = [Tool::Edit, Tool::Focus, Tool::Grab, Tool::Create, Tool::Land];
+    // the main window under Edit
+    let shown = |tool: &BuildTool| {
+        ALL.map(|which| match which {
+            Tool::Edit => tool.lit(None),
+            _ => tool.open && tool.tool_window_open(which),
+        })
+    };
+    let before = shown(tool);
+    step(tool);
+    for ((which, was), is) in ALL.into_iter().zip(before).zip(shown(tool)) {
+        if was && !is {
+            widgets::closed_by_user(ctx, floater_id(which));
+        }
+    }
+}
+
 /// The size a tool window first opens at: its panel without a scroll bar
 /// (the Create window's height follows its content).
 fn default_size(which: Tool) -> Vec2 {

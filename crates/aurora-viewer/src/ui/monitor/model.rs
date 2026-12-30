@@ -197,8 +197,8 @@ pub struct MediaProcess {
     /// What it shows (a parcel's media, a face's page, a profile's web
     /// page).
     pub label: String,
-    /// A video or audio player (libvlc) rather than a web browser.
-    pub video: bool,
+    /// What runs in it: the web browser (CEF).
+    pub engine: &'static str,
 }
 
 /// Video memory now (bytes).
@@ -269,6 +269,7 @@ impl Attribution {
 const GROUPS: &[(&str, RowId)] = &[
     ("aurora-pages", RowId::TexPages),
     ("aurora-texcache", RowId::TexCache),
+    ("aurora-meshpack", RowId::MeshCache),
     ("aurora-trash", RowId::Scene),
     ("aurora-audio-out", RowId::AudioMixer),
     ("aurora-audio-stream", RowId::AudioStream),
@@ -734,12 +735,12 @@ mod tests {
             MediaProcess {
                 pid: 77,
                 label: "page".into(),
-                video: false,
+                engine: "CEF",
             },
             MediaProcess {
                 pid: 78,
                 label: "ended".into(),
-                video: true,
+                engine: "CEF",
             },
         ];
         let a = attribute(&Inputs {
@@ -763,6 +764,22 @@ mod tests {
         let a = attribute(&Inputs { disk, ..Inputs::default() });
         assert_eq!(a.get(RowId::MeshCache).get(Column::Disk), Some(150.0));
         assert_eq!(a.get(RowId::Services).get(Column::Disk), Some(8.0));
+    }
+
+    #[test]
+    fn the_time_of_the_packs_threads_goes_to_their_caches() {
+        let cpu = CpuSnapshot {
+            cores: 4,
+            process: 10.0,
+            groups: vec![group("aurora-texcache", 8.0), group("aurora-meshpack", 24.0)],
+            ..CpuSnapshot::default()
+        };
+        let a = attribute(&Inputs {
+            cpu: Some(&cpu),
+            ..Inputs::default()
+        });
+        let time = |row: RowId| a.get(row).get(Column::Cpu);
+        assert_eq!([RowId::TexCache, RowId::MeshCache].map(time), [Some(2.0), Some(6.0)]);
     }
 
     #[test]

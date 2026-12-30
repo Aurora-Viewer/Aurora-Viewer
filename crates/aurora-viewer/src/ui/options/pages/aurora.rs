@@ -28,6 +28,10 @@ pub enum Look {
 /// sky ambient, still experimental: only their own rows do; the Legacy look
 /// turns them off.
 pub fn set_all(s: &mut Settings, look: Look) {
+    s.choose(|s| write_all(s, look));
+}
+
+fn write_all(s: &mut Settings, look: Look) {
     let aurora = look == Look::Aurora;
     s.chat_style = if aurora { ChatStyle::Aurora } else { ChatStyle::Legacy };
     s.classic_name_tags = !aurora;
@@ -250,7 +254,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             look(
                 cx,
                 tr!("ui-options-aurora-profiles"),
-                tr!("ui-options-aurora-profiles-help"),
+                tr!("ui-options-aurora-profiles-styles-help"),
                 tr!("ui-options-aurora-profiles-aurora"),
                 tr!("ui-options-aurora-profiles-classic"),
                 &field!(classic_profiles),

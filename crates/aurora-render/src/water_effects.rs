@@ -36,7 +36,14 @@ const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS 
 /// seams (`WaterGround::sea`'s last two; read by `water_fx_sea_label`).
 const SEA_LABEL_ROW: u32 = OCEAN_MIP_ROW + ALL_MIP_ROWS;
 const _: () = assert!(SEA_LABEL_ROW == 1792);
+/// Where the far sea starts, under the ray labels (`FarSea`: per cell its
+/// depth and packed exposure, then the previous one's; read by
+/// `water_fx_far`).
+const FAR_ROW: u32 = SEA_LABEL_ROW + SEA_GRID as u32;
+const _: () = assert!(FAR_ROW == 1920);
 pub const SEA_EXTENT: f32 = 512.0;
+/// The far sea's side (m): `SEA_GRID` cells of 16 m.
+pub const FAR_EXTENT: f32 = 2048.0;
 const MAX_WATER_IMPULSES: usize = 192;
 // Three connected quads per sheet instance; ordinary droplets use the first
 // quad and collapse the others. Counts remain within the shared particle cap.
@@ -447,9 +454,83 @@ pub struct WaterGround {
     pub sea_prev: std::sync::Arc<[[f32; 8]]>,
     pub sea_origin: [f32; 2],
     pub sea_extent: f32,
+    /// The sea past that grid, out to about a kilometre.
+    pub far: FarSea,
     /// The spectrum's maps of the wind sea this frame (water_fft.rs,
     /// `SeaDriver::maps`; empty: none), uploaded under the sea grids.
     pub ocean: std::sync::Arc<crate::water_fft::OceanMaps>,
+}
+
+/// The sea round the sea grid, coarse (the viewer's scene/water_far.rs):
+/// the waves calm towards distant shores and behind distant land, where they
+/// ran over it as open sea. Past it, open sea.
+#[derive(Debug, Clone, Default)]
+pub struct FarSea {
+    /// `SEA_GRID` cells a side over `FAR_EXTENT` m from `origin`: the wave
+    /// depth, how much of the swell comes there and the chop, as in
+    /// `WaterGround::sea`. Empty: open sea all over.
+    pub cells: std::sync::Arc<[[f32; 3]]>,
+    /// The one before, on the same cells, fading out.
+    pub prev: std::sync::Arc<[[f32; 3]]>,
+    pub origin: [f32; 2],
+    /// How far that fade has gone (0 the one before, 1 this one).
+    pub blend: f32,
+}
+
+/// Open water to the waves, as `FarSea::cells`.
+pub const OPEN_SEA: [f32; 3] = [OPEN_DEPTH, 1.0, 1.0];
+
+impl FarSea {
+    pub fn is_empty(&self) -> bool {
+        self.cells.len() != SEA_GRID * SEA_GRID
+    }
+
+    /// The sea at `xy`, bilinear, as `water_fx_far`.
+    pub fn at(&self, xy: Vec2) -> [f32; 3] {
+        let Some(mut now) = bilinear(&self.cells, SEA_GRID, self.origin, FAR_EXTENT, xy) else {
+            return OPEN_SEA;
+        };
+        if self.blend < 1.0
+            && let Some(old) = bilinear(&self.prev, SEA_GRID, self.origin, FAR_EXTENT, xy)
+        {
+            for k in 0..3 {
+                now[k] = old[k] + (now[k] - old[k]) * self.blend;
+            }
+        }
+        now
+    }
+
+    /// What a point `past` m out of the sea grid shows, `edge` being the
+    /// grid's cell nearest to it: what stands in the water there goes over
+    /// `EDGE_FADE`, its depth and exposure turn into the far sea's over
+    /// `FAR_FADE` (without one, into the open sea's over `EDGE_FADE`). The
+    /// travel's and the ray label's offsets go on.
+    pub fn past_edge(&self, mut edge: [f32; 8], xy: Vec2, past: f32) -> [f32; 8] {
+        if past <= 0.0 {
+            return edge;
+        }
+        let ramp = |over: f32| {
+            let t = (past / over).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let out = ramp(EDGE_FADE);
+        let (sea, to) = if self.is_empty() {
+            (OPEN_SEA, out)
+        } else {
+            (self.at(xy), ramp(FAR_FADE))
+        };
+        for (k, value, t) in [
+            (0, sea[0], to),
+            (1, 1.0, out),
+            (2, OPEN_CLEARANCE, out),
+            (4, sea[1], to),
+            (5, sea[2], to),
+            (7, 0.0, out),
+        ] {
+            edge[k] += (value - edge[k]) * t;
+        }
+        edge
+    }
 }
 
 /// The clearance of a cell with nothing above its water, and the most any
@@ -461,7 +542,10 @@ pub const OPEN_CLEARANCE: f32 = 6.0;
 pub const OPEN_DEPTH: f32 = 20.0;
 pub const LAND_DEPTH: f32 = 3.0;
 /// Outside the grid, its edge fades into open sea over this (m).
-const EDGE_FADE: f32 = 120.0;
+pub const EDGE_FADE: f32 = 120.0;
+/// Its depth and exposure fade into the far sea's (`FarSea`) over this (m):
+/// the two are about the same there, both made from the same land.
+pub const FAR_FADE: f32 = 32.0;
 
 /// One cell of the sea grid as the bathymetry texture's w holds it (the
 /// calm in 1/255, the clearance in centimetres): exact in an f32, decoded
@@ -570,6 +654,16 @@ impl WaterGround {
         if inside > 0.0 && depth < 0.9 {
             runup += (self.runup(xy, wave) - runup) * inside;
         }
+        // (no surf nor swash on the distant shores: `far`)
+        let lo = Vec2::from_array(self.sea_origin);
+        let past = xy.distance(xy.clamp(lo, lo + Vec2::splat(self.sea_extent)));
+        // (none without a far sea: the open sea's, as `water_fx_sea_at`)
+        let far = if self.far.is_empty() {
+            0.0
+        } else {
+            crate::water_sea::smoothstep(0.0, FAR_FADE, past)
+        };
+        runup *= 1.0 - far;
         SeaPoint {
             depth: d,
             slope,
@@ -589,16 +683,17 @@ impl WaterGround {
             ocean,
             bed: depth,
             runup,
+            far,
         }
     }
 
     /// The sea grid at `xy` (depth, calm, clearance, travel, shadow, chop),
     /// bilinear, the previous grid faded out by `blend`, but for the travel:
     /// the new grid's, and last the previous one's, whose waves crossfade;
-    /// outside the grid its nearest edge, fading into open sea over
-    /// `EDGE_FADE`. The travel is the plane wave along `d0` (the swell now)
-    /// plus the grid's refraction offset. Last the ray label's offset (its
-    /// edge's going on past the grid, as the travel's) and the seam.
+    /// outside the grid its nearest edge, fading into the far sea
+    /// (`FarSea::past_edge`). The travel is the plane wave along `d0` (the
+    /// swell now) plus the grid's refraction offset. Last the ray label's
+    /// offset (its edge's going on past the grid, as the travel's) and the seam.
     fn sea_cell(&self, xy: Vec2, d0: Vec2, blend: f32) -> Option<[f32; 9]> {
         if self.sea.len() != SEA_GRID * SEA_GRID || !self.sea_extent.is_finite() || self.sea_extent <= 0.0 || !xy.is_finite() {
             return None;
@@ -613,10 +708,7 @@ impl WaterGround {
                 v[k] = old[k] + (v[k] - old[k]) * blend;
             }
         }
-        let t = (xy.distance(inside) / EDGE_FADE).clamp(0.0, 1.0);
-        let t = t * t * (3.0 - 2.0 * t);
-        let open = [OPEN_DEPTH, 1.0, OPEN_CLEARANCE, 0.0, 1.0, 1.0, v[6], 0.0];
-        let cell: [f32; 8] = std::array::from_fn(|i| v[i] + (open[i] - v[i]) * t);
+        let cell = self.far.past_edge(v, xy, xy.distance(inside));
         // the travel: the plane wave along the swell now, and the grid's
         // refraction offset, its edge's going on past the grid (faded out
         // there, the swell's delay was squeezed into the fade: a line of
@@ -779,6 +871,7 @@ struct Uniform {
     sea: Sea,           // the wind's sea (water_sea.rs, WaterSea)
     fine: [f32; 4],     // the GPU's finer maps: on, the cascades' tiles (water_ocean_gpu.rs); the foam texture's slot
     wet: [f32; 4],      // the wet look: darkening, shine, beads, water line (WaterEffects::wet_look)
+    far: [f32; 4],      // the far sea: origin xy, extent (0: none), its fade (FarSea)
 }
 
 pub(crate) struct WaterGpu {
@@ -865,6 +958,8 @@ pub(crate) struct WaterGpu {
     sea_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
     sea_prev_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
     ocean_snapshot: Option<std::sync::Arc<crate::water_fft::OceanMaps>>,
+    /// The far sea uploaded: this one and the one before.
+    far_snapshot: Option<[std::sync::Arc<[[f32; 3]]>; 2]>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
     size: u32,
@@ -1207,7 +1302,7 @@ impl WaterGpu {
             size: if sea_rows {
                 wgpu::Extent3d {
                     width: SEA_GRID as u32,
-                    height: SEA_LABEL_ROW + SEA_GRID as u32,
+                    height: FAR_ROW + SEA_GRID as u32,
                     depth_or_array_layers: 1,
                 }
             } else {
@@ -1344,6 +1439,7 @@ impl WaterGpu {
             sea_snapshot: None,
             sea_prev_snapshot: None,
             ocean_snapshot: None,
+            far_snapshot: None,
             group,
             pipeline,
             size,
@@ -1429,6 +1525,7 @@ impl WaterGpu {
             sea_snapshot: _,
             sea_prev_snapshot: _,
             ocean_snapshot: _,
+            far_snapshot: _,
             group: _,
             pipeline: _,
             size: _,
@@ -1577,6 +1674,12 @@ impl WaterGpu {
                 settings.foam_texture as f32,
             ],
             wet: settings.wet_look(),
+            far: [
+                ground.far.origin[0],
+                ground.far.origin[1],
+                if ground.far.is_empty() { 0.0 } else { FAR_EXTENT },
+                ground.far.blend.clamp(0.0, 1.0),
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         if valid_ground
@@ -1741,6 +1844,46 @@ impl WaterGpu {
                         y: SEA_LABEL_ROW,
                         z: 0,
                     },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SEA_GRID as u32 * 16),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: SEA_GRID as u32,
+                    height: SEA_GRID as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        if flags != 0
+            && !ground.far.is_empty()
+            && self.far_snapshot.as_ref().is_none_or(|[now, prev]| {
+                !std::sync::Arc::ptr_eq(now, &ground.far.cells) || !std::sync::Arc::ptr_eq(prev, &ground.far.prev)
+            })
+        {
+            self.far_snapshot = Some([ground.far.cells.clone(), ground.far.prev.clone()]);
+            // (none before it: its own values, so the fade changes nothing)
+            let prev = if ground.far.prev.len() == ground.far.cells.len() {
+                &ground.far.prev
+            } else {
+                &ground.far.cells
+            };
+            let texels: Vec<[f32; 4]> = ground
+                .far
+                .cells
+                .iter()
+                .zip(prev.iter())
+                .map(|(c, p)| [c[0], pack_exposure(c[1], c[2]), p[0], pack_exposure(p[1], p[2])])
+                .collect();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.ground,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: FAR_ROW, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
                 bytemuck::cast_slice(&texels),
@@ -2059,6 +2202,53 @@ mod tests {
         }
     }
 
+    /// Past the sea grid the waves go by the far sea: they end at a shore
+    /// there, without a step at the grid's edge, nor a swash.
+    #[test]
+    fn the_waves_past_the_sea_grid_end_at_the_far_sea_s_shores() {
+        let cell = [20.0, 1.0, 6.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+        // land from x = 640 on, a slope up to it from 576
+        let far: Vec<[f32; 3]> = (0..SEA_GRID * SEA_GRID)
+            .map(|i| {
+                let x = -768.0 + ((i % SEA_GRID) as f32 + 0.5) * 16.0;
+                [((640.0 - x) * 0.3).clamp(-LAND_DEPTH, OPEN_DEPTH), 0.5, 0.5]
+            })
+            .collect();
+        let mut ground = WaterGround {
+            sea: vec![cell; SEA_GRID * SEA_GRID].into(),
+            sea_extent: SEA_EXTENT,
+            far: FarSea {
+                cells: far.into(),
+                origin: [-768.0; 2],
+                blend: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut sea = Sea::default();
+        sea.shore[0] = 1.0;
+        let at = |g: &WaterGround, x: f32| g.sea_point(Vec2::new(x, 256.0), &sea, 20.0);
+        let exposed = |p: &SeaPoint| p.swell.as_ref().expect("swell").shadow;
+        assert_eq!(exposed(&at(&ground, 511.0)), 1.0, "the grid's own");
+        let edge = at(&ground, 513.0);
+        assert!((edge.depth - 20.0).abs() < 0.1 && exposed(&edge) > 0.95, "no step");
+        assert!((exposed(&at(&ground, 550.0)) - 0.5).abs() < 0.01, "the far sea's");
+        let land = at(&ground, 700.0);
+        assert!(land.depth < 0.0 && land.runup == 0.0, "{} {}", land.depth, land.runup);
+        // (in the shallows before it the waves end without breaking)
+        let shallows = at(&ground, 632.0);
+        assert!(shallows.depth > 0.5 && shallows.far == 1.0 && at(&ground, 511.0).far == 0.0);
+        assert_eq!(at(&ground, 3000.0).depth, OPEN_DEPTH, "open past it");
+        // half faded in, half way
+        ground.far.prev = vec![OPEN_SEA; SEA_GRID * SEA_GRID].into();
+        ground.far.blend = 0.5;
+        assert!((exposed(&at(&ground, 550.0)) - 0.75).abs() < 0.01);
+        // without one, open sea as it was
+        ground.far = FarSea::default();
+        assert_eq!(at(&ground, 700.0).depth, OPEN_DEPTH);
+        assert_eq!(at(&ground, 700.0).far, 0.0);
+    }
+
     #[test]
     fn camera_waterline_follows_crests_and_troughs_and_respects_flat_modes() {
         let ground = WaterGround {
@@ -2325,6 +2515,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     let slope=array<vec2<f32>,5>(vec2<f32>(0.08,0.0),vec2<f32>(0.0),vec2<f32>(0.02,-0.015),vec2<f32>(0.06,0.02),vec2<f32>(-0.7,0.2))[query%5u];
     var at:WaterSeaAt;
     at.depth=depth;at.slope=slope;at.bed=depth;at.runup=1.0;
+    at.far=array<f32,4>(0.0,0.0,0.4,1.0)[query%4u];
     at.shelter=array<f32,2>(1.0,0.4)[query%2u];
     at.cap=array<f32,3>(1.0,0.7,0.2)[query%3u];
     // a refracted swell: its phase at xy, wave vector and shadow
@@ -2420,6 +2611,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
                 ocean: None,
                 bed: 20.0 - ground,
                 runup: 1.0,
+                far: [0.0, 0.0, 0.4, 1.0][query % 4],
             };
             let cpu = surface_level(xy, time, settings, &sea, 20.0, &at);
             assert!(

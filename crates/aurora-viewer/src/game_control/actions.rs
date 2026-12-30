@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h
 //     Copyright (C) 2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -11,11 +14,15 @@
 
 //! What the controller does to the viewer this frame. Port of
 //! LLGameControllerManager::computeAgentActions and getFlycamInputs
-//! (indra/llwindow/llgamecontrol.cpp, LL viewer 26.5, originally LGPL 2.1).
+//! (indra/llwindow/llgamecontrol.cpp, LL viewer 26.5, originally LGPL 2.1);
+//! the view's turn follows LLAgent::propagate and pitch
+//! (indra/newview/llagent.cpp, originally LGPL 2.1).
 
 use super::engine::Engine;
 use super::mappings::Action;
 use super::{NUM_AXES, NUM_BUTTONS};
+use aurora_net::control;
+use std::f32::consts::FRAC_PI_2;
 
 /// AvatarMiscAction: one-shot commands, on the press of their button.
 pub const TOGGLE_FLY: u32 = 1 << 0;
@@ -51,7 +58,7 @@ pub struct AgentActions {
     /// A stick, not a button, moves the avatar this frame: only then does
     /// `running` apply (LL lets a D-pad walk end a run; here it keeps it).
     pub analog_movement: bool,
-    /// -1..1, the turn and look rates.
+    /// -1..1, the turn and look rates (`turn_view`).
     pub yaw: f32,
     pub pitch: f32,
     /// -1..1, the cursor mode's pointer.
@@ -61,6 +68,40 @@ pub struct AgentActions {
     /// closer).
     pub zoom: f32,
     pub scroll: f32,
+}
+
+impl AgentActions {
+    /// -1..1, how fast the view goes up. `pitch` is the stick's own value,
+    /// positive when pulled down, and LLAgent::propagate hands it to
+    /// LLAgent::pitch, where a positive angle turns the view down: a stick
+    /// pushed up looks up. Up and down at once cancel out.
+    ///
+    /// (The Second Life viewer gives its Look up button a positive value too,
+    /// which looks down: here it looks up, `agent_actions` turns the two
+    /// buttons round.)
+    fn look_up_rate(&self) -> f32 {
+        let up = self.control_flags & control::PITCH_NEG != 0;
+        let down = self.control_flags & control::PITCH_POS != 0;
+        if up == down { 0.0 } else { -self.pitch }
+    }
+
+    /// Turns the avatar's view, as LLAgent::propagate: 90°/s a unit of
+    /// yawKey / pitchKey. `turn` and `look` are the mode's speed factors.
+    pub fn turn_view(&self, i: &mut crate::agent::MoveInput, turn: f32, look: f32) {
+        let f = self.control_flags;
+        let yaw = if f & control::YAW_POS != 0 {
+            self.yaw.abs()
+        } else if f & control::YAW_NEG != 0 {
+            -self.yaw.abs()
+        } else {
+            0.0
+        };
+        if yaw != 0.0 {
+            i.joystick_yaw += yaw * turn * FRAC_PI_2;
+            i.joystick_mouselook_yaw = true;
+        }
+        i.joystick_pitch += self.look_up_rate() * look * FRAC_PI_2;
+    }
 }
 
 /// The flycam's channels (FlycamChannel order: truck, dolly, pan, tilt,
@@ -125,12 +166,17 @@ pub fn agent_actions(e: &Engine, run: &mut RunLatch) -> AgentActions {
         }
         let Some(action) = e.lookup.buttons[btn] else { continue };
         if let Some((flag, _, _)) = action.avatar_button() {
-            r.control_flags |= flag;
+            // the look buttons go the way of their name (`look_up_rate`)
+            r.control_flags |= match action {
+                Action::LookUp => control::PITCH_NEG,
+                Action::LookDown => control::PITCH_POS,
+                _ => flag,
+            };
             match action {
                 Action::TurnLeft => keep(&mut yaw, 32767),
                 Action::TurnRight => keep(&mut yaw, -32767),
-                Action::LookUp => keep(&mut pitch, 32767),
-                Action::LookDown => keep(&mut pitch, -32767),
+                Action::LookUp => keep(&mut pitch, -32767),
+                Action::LookDown => keep(&mut pitch, 32767),
                 _ => {}
             }
             continue;

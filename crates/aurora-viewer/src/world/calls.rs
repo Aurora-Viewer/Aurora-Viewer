@@ -262,7 +262,15 @@ pub const VOLUMES_FILE: &str = "voice_volumes.xml";
 impl Calls {
     /// The account's voice volumes (LLSD map: resident → volume).
     pub fn load_volumes(&mut self, path: std::path::PathBuf) {
-        let saved = std::fs::read(&path).ok().and_then(|b| aurora_llsd::from_xml(&b).ok());
+        let file = crate::tolerant::read_list(path.clone());
+        let saved = file.bytes.and_then(|b| {
+            aurora_llsd::from_xml(&b)
+                .inspect_err(|e| {
+                    log::warn!("voice volumes unreadable: {e}");
+                    crate::tolerant::backup_bytes(&path, b);
+                })
+                .ok()
+        });
         self.volumes = saved
             .as_ref()
             .and_then(|v| v.as_map())
@@ -274,7 +282,7 @@ impl Calls {
                     .collect()
             })
             .unwrap_or_default();
-        self.volumes_path = Some(path);
+        self.volumes_path = file.save_to;
     }
 
     /// A resident's volume, 0.5 (heard as sent) when none is kept.
@@ -575,7 +583,7 @@ impl World {
                 log::warn!("conference: start failed ({status})");
                 self.calls.conferences.remove(&session);
                 if let Some(info) = self.groups.sessions.get_mut(&session) {
-                    info.closed = true;
+                    info.end();
                     info.failed_conference_start = true;
                     if !info.pending_messages.is_empty() {
                         info.pending_messages.clear();

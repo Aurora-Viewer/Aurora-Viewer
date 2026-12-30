@@ -3,6 +3,7 @@
 
 pub(crate) mod catalogue;
 mod material_editor;
+mod material_variants;
 pub(crate) use material_editor::{map_allowed, map_source};
 pub(crate) mod previews;
 pub(crate) mod texture_view;
@@ -132,6 +133,16 @@ pub enum Action {
         material: aurora_assets::PbrMaterial,
         name: Option<String>,
     },
+    /// A new material variant: a copy of `item`, saved with `material`
+    /// when given, then linked to `root`, its original (#1372).
+    /// Asked for in the window of `from`, which opens it.
+    SaveMaterialVariant {
+        from: Uuid,
+        item: Uuid,
+        root: Uuid,
+        name: String,
+        material: Option<aurora_assets::PbrMaterial>,
+    },
     RefreshTexture(Uuid),
     ExportTexture {
         item: Uuid,
@@ -169,6 +180,7 @@ pub struct LibraryUi {
     pub message: String,
     pub wanted_images: HashSet<Uuid>,
     map_uploads: HashMap<Uuid, (Uuid, usize)>,
+    variant_creation: Option<material_variants::Creation>,
 }
 impl LibraryUi {
     pub fn demo(&mut self, mode: &str, agent: Uuid) {
@@ -301,7 +313,7 @@ impl LibraryUi {
                     .iter()
                     .position(|index| Some(self.catalogue.entries[*index].id) == self.selected);
                 if horizontal {
-                    widgets::search_scroll_to_column(ui, egui::ScrollArea::horizontal(), selected_index, 48.0)
+                    widgets::search_scroll_to_column(ui, crate::ui::scroll_area::ScrollArea::horizontal(), selected_index, 48.0)
                         .id_salt("library_strip")
                         .max_height(61.0)
                         .show_viewport(ui, |ui, viewport| {
@@ -339,7 +351,7 @@ impl LibraryUi {
                     let (mut list, foot) = widgets::above_footer(ui);
                     widgets::search_scroll_to_row(
                         &list,
-                        egui::ScrollArea::vertical(),
+                        crate::ui::scroll_area::ScrollArea::vertical(),
                         selected_index.map(|index| index / 2),
                         row_height,
                     )
@@ -605,9 +617,11 @@ impl LibraryUi {
                     this.scope = Scope::All;
                     ui.close();
                 }
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show_rows(ui, 22.0, this.catalogue.folders.len(), |ui, rows| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show_rows(
+                    ui,
+                    22.0,
+                    this.catalogue.folders.len(),
+                    |ui, rows| {
                         for row in rows {
                             let folder = &this.catalogue.folders[row];
                             if super::menu::item(ui, p, "folder-filled", &folder.label) {
@@ -616,7 +630,8 @@ impl LibraryUi {
                                 ui.close();
                             }
                         }
-                    });
+                    },
+                );
             });
             response.on_hover_text(label);
             let manage = icon_button(ui, p, "folder-filled", aurora_i18n::tr!("texture-library-manage"))

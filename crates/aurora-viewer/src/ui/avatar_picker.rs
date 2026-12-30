@@ -210,7 +210,7 @@ impl AvatarPicker {
             egui::Frame::new().fill(p.field).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(list_h);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt((&self.id, self.tab))
                     .max_height(list_h)
                     .auto_shrink([false, false])
@@ -277,6 +277,7 @@ impl AvatarPicker {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked() {
                     self.open = false;
+                    widgets::closed_by_user(ui.ctx(), &self.id);
                 }
                 ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("ui-avatar-picker-select")).clicked() {

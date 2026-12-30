@@ -801,7 +801,7 @@ fn custom_colour(ui: &mut egui::Ui, p: &Palette, world: &mut World, set: &str, c
     let id = ui.make_persistent_id("set-editor-custom-colour");
     let [r, g, b, a] = cfg.color;
     let mut srgba = Color32::from(egui::Rgba::from_rgba_unmultiplied(r, g, b, a)).to_srgba_unmultiplied();
-    menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+    let open = menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
         let mut state = ui
             .ctx()
             .data(|d| d.get_temp::<widgets::color::ColorPickState>(id))
@@ -815,6 +815,9 @@ fn custom_colour(ui: &mut egui::Ui, p: &Palette, world: &mut World, set: &str, c
         }
         ui.ctx().data_mut(|d| d.insert_temp(id, state));
     });
+    if !open {
+        widgets::color::forget(ui.ctx(), id);
+    }
 }
 
 /// What a segment of `glyph_choice` shows before its word.
@@ -1276,6 +1279,7 @@ fn footer(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut ContactsUi
     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if widgets::primary_button_sized(ui, p, aurora_i18n::tr!("set-editor-done"), Vec2::new(90.0, 30.0)).clicked() {
             close(world, st, set);
+            widgets::closed_by_user(ui.ctx(), "contact_set_config");
         }
         ui.label(
             RichText::new(aurora_i18n::tr!("set-editor-applies-at-once"))
@@ -1708,5 +1712,30 @@ mod tests {
             typed.as_deref().is_some_and(|t| t.len() == "Busy here!".len() && t.contains('!')),
             "the field took no text: {typed:?}"
         );
+    }
+
+    /// "Done" closes the window outside as its cross does: it opens inside
+    /// the next time.
+    #[test]
+    fn closed_by_done_it_opens_inside_the_next_time() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.contact_sets.add_set("A");
+        let p = crate::theme::Theme::default().palette();
+        let mut st = ContactsUi::default();
+        st.configure_set("A");
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let id = egui::Id::unique("contact_set_config");
+        crate::outside::want(&ctx, id, true);
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = frames.run(Vec::new(), |ui| footer(ui, &p, &mut world, &mut st, "A"));
+        }
+        assert!(st.config.is_some() && crate::outside::wanted(&ctx, id));
+        let done = painted(&texts, aurora_i18n::tr!("set-editor-done")).rect.center();
+        frames.click(done, |ui| footer(ui, &p, &mut world, &mut st, "A"));
+        assert!(st.config.is_none());
+        assert!(!crate::outside::wanted(&ctx, id));
     }
 }

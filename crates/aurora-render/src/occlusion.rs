@@ -31,6 +31,10 @@ pub(crate) struct CullDraw {
     pub _pad: [u32; 3],
 }
 
+/// The counters of the hidden draws (occlusion.wgsl `hidden`).
+const HIDDEN: usize = 3;
+const HIDDEN_BYTES: u64 = HIDDEN as u64 * 4;
+
 /// Never tested (terrain, water, draws without bounds).
 pub(crate) const KIND_NONE: u32 = 0;
 /// Depth prepass draw, both phases.
@@ -72,6 +76,8 @@ pub(crate) struct Occlusion {
     copied: Option<usize>,
     /// Draws hidden in the last measured frame.
     pub last_hidden: u32,
+    /// Triangles of the solid draws among them.
+    pub last_hidden_triangles: u32,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -230,7 +236,7 @@ impl Occlusion {
             count: 0,
             hidden: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("occlusion hidden"),
-                size: 8,
+                size: HIDDEN_BYTES,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -238,7 +244,7 @@ impl Occlusion {
                 .map(|_| {
                     let b = device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("occlusion readback"),
-                        size: crate::readback::readback_size(8),
+                        size: crate::readback::readback_size(HIDDEN_BYTES),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
@@ -247,6 +253,7 @@ impl Occlusion {
                 .collect(),
             copied: None,
             last_hidden: 0,
+            last_hidden_triangles: 0,
         }
     }
 
@@ -255,8 +262,9 @@ impl Occlusion {
         for (buf, ready, pending) in self.readback.iter_mut() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
-                    let n = crate::readback::u32_array::<2>(&view[..8]);
+                    let n = crate::readback::u32_array::<HIDDEN>(&view[..HIDDEN_BYTES as usize]);
                     self.last_hidden = n[0] + n[1];
+                    self.last_hidden_triangles = n[2];
                 }
                 buf.unmap();
                 *pending = false;
@@ -492,7 +500,7 @@ impl Occlusion {
         pass.dispatch_workgroups(groups(self.count, 64), 1, 1);
         drop(pass);
         if let Some(slot) = self.readback.iter().position(|r| !r.2) {
-            encoder.copy_buffer_to_buffer(&self.hidden, 0, &self.readback[slot].0, 0, 8);
+            encoder.copy_buffer_to_buffer(&self.hidden, 0, &self.readback[slot].0, 0, HIDDEN_BYTES);
             self.copied = Some(slot);
         }
     }
@@ -507,8 +515,9 @@ mod tests {
 
     /// The occlusion test of `spheres` (camera at the origin looking down
     /// -Z) against a depth of `w` x `h` whose columns left of `wall` hold a
-    /// near occluder and the others nothing.
-    fn visible(w: u32, h: u32, wall: u32, proj: Mat4, spheres: &[(Vec3, f32)]) -> Vec<bool> {
+    /// near occluder and the others nothing. Each draw has as many triangles
+    /// as its place in the list, from one; with them, those counted hidden.
+    fn visible(w: u32, h: u32, wall: u32, proj: Mat4, spheres: &[(Vec3, f32)], kind: u32) -> (Vec<bool>, u32) {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("occlusion test requires a GPU");
@@ -564,11 +573,11 @@ mod tests {
             .iter()
             .map(|(c, r)| CullDraw {
                 sphere: [c.x, c.y, c.z, *r],
-                kind: KIND_TESTED,
+                kind,
                 _pad: [0; 3],
             })
             .collect();
-        let args: Vec<u32> = (0..spheres.len() as u32).flat_map(|i| [3, 1, 0, 0, i]).collect();
+        let args: Vec<u32> = (0..spheres.len() as u32).flat_map(|i| [3 * (i + 1), 1, 0, 0, i]).collect();
         let main_args = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("occlusion test args"),
             contents: bytemuck::cast_slice(&args),
@@ -605,11 +614,29 @@ mod tests {
         occlusion.encode_cull(&device, &mut encoder, &main_args);
         encoder.copy_buffer_to_buffer(&main_args, 0, &readback, 0, main_args.size());
         queue.submit([encoder.finish()]);
+        occlusion.after_submit();
         readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("occlusion readback"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("occlusion GPU completion");
+        occlusion.harvest();
         let view = readback.get_mapped_range(..).expect("occlusion args");
         let out = crate::readback::u32s(&view[..main_args.size() as usize]);
-        out.as_chunks::<5>().0.iter().map(|a| a[1] != 0).collect()
+        let seen = out.as_chunks::<5>().0.iter().map(|a| a[1] != 0).collect();
+        (seen, occlusion.last_hidden_triangles)
+    }
+
+    /// The choice of the shade-once pass follows the solid triangles in view:
+    /// those of the solid draws behind the wall are counted, not the others'.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_triangles_of_hidden_solid_draws_are_counted() {
+        let (w, h) = (1280u32, 720u32);
+        let aspect = w as f32 / h as f32;
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, aspect, 0.1);
+        let at = |ndc_x: f32| (Vec3::new(ndc_x * aspect * 0.5f32.tan() * 6.0, 0.0, -6.0), 0.4);
+        let spheres = [at(-0.6), at(0.6), at(-0.4), at(0.8)];
+        let seen = vec![false, true, false, true];
+        assert_eq!(visible(w, h, w / 2, proj, &spheres, KIND_PREPASS), (seen.clone(), 1 + 3));
+        assert_eq!(visible(w, h, w / 2, proj, &spheres, KIND_TESTED), (seen, 0));
     }
 
     /// #2459: the pyramid's levels are floor-sized, and an odd level used to
@@ -628,7 +655,7 @@ mod tests {
             let open = (at(0.615, 6.0), 1.5);
             let small_open = (at(0.8, 20.0), 0.6);
             let behind = (at(-0.6, 6.0), 0.5);
-            let got = visible(w, h, wall, proj, &[open, small_open, behind]);
+            let (got, _) = visible(w, h, wall, proj, &[open, small_open, behind], KIND_TESTED);
             assert_eq!(got, [true, true, false], "{w} x {h}: open, small open, behind the wall");
         }
     }
