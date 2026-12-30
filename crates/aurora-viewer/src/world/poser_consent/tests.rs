@@ -167,7 +167,9 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
         // once accepted, the way that works from any distance is told too
         let accepted = text("poser-consent-dialog-accepted");
         let (_, by_im) = accepted.split_once(&format!("/{POSE_STOP_CHANNEL} stop")).unwrap();
-        assert!(by_im.contains("IM") && by_im.contains("stop"), "{language}: {accepted}");
+        // (full width in Japanese, docs/TRANSLATING.md)
+        let im = if language == "ja" { "ＩＭ" } else { "IM" };
+        assert!(by_im.contains(im) && by_im.contains("stop"), "{language}: {accepted}");
         // both texts name the button as it is written on it
         for key in ["poser-consent-dialog-accepted", "poser-consent-stopped-by-im"] {
             assert!(text(key).contains(&stop), "{language} {key}");

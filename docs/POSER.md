@@ -359,9 +359,11 @@ message to us that says only `stop` (any case, any punctuation around it)
 ends it too, from any distance and with any viewer. The viewer reads that one
 word before our own filters, friends-only mode or RLVa's `@recvim` can hide
 it, only from someone who accepted, and never in an object's, a group's or an
-offline message; the IM still shows in its conversation. Stopping sends them
-a short line (`llRegionSayTo` from the bridge; an ordinary IM from us after
-an IM, none under RLVa's `@sendim`) and ends our pose at once, with a notice.
+offline message. The IM itself then follows the usual rules: it shows in its
+conversation unless one of those filters drops it, and `@recvim` hides its
+text. Stopping sends them a short line (`llRegionSayTo` from the bridge; an
+ordinary IM from us after an IM, none under RLVa's `@sendim`) and ends our
+pose at once, with a notice.
 Nothing can close a dialog on someone else's screen, so a Stop dialog they
 left open stays there until they close it: its button does nothing once the
 posing has stopped, and our IM says they can close it.
