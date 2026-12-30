@@ -319,8 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Let other residents know your favourite places in Second Life.
-
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
 common-favorites = Favourites
@@ -432,8 +430,6 @@ ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from gr
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
 
-ui-profile-delete-this-favorite = Delete this favourite?
-
 common-remove-from-favorites = Remove from favourites
 
 ui-emoji-favorites = Favourites
@@ -479,6 +475,14 @@ demo-teleport-access-neighbour = Adult neighbour (demo)
 photo-placed-color = Colour
 
 photo-placed-color-tip = Choose any colour
+
+photo-placed-shade-color-tip = Below 0%, a light takes away every colour alike.
+
+photo-placed-cloud-mix = Colour mix
+
+photo-placed-cloud-mix-tip = How far the points’ colours may be from the light’s own. At 0% they are all of that colour, at 100% of every colour.
+
+studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
 
 photo-look-colors-1970 = 1970s colours
 
@@ -614,8 +618,6 @@ script-color-hint = Possible colour: click to open the colour picker.
 radar-opt-color-names = Colour names by distance
 
 ui-options-reset-windows-text = Every window is reset to its default place and size, and a minimised window opens expanded. Your settings are kept. You can still undo for a few seconds.
-
-ui-options-aurora-profiles-help = A header with an image, badges and actions, with content in cards, or Legacy Viewer-style windows with tabs such as Second Life, Feed and Favourites. Both styles apply to avatars and groups.
 
 ui-options-aurora-rez-effect-help = An object or avatar appearing while you watch: a glowing grid while it loads, then a line of light that reveals it. Or grey until it has loaded, like the Legacy Viewer. Off with Reduce animations.
 
@@ -823,9 +825,11 @@ inventory-favorites-show-parent-folders-help = Show favourites in their original
 
 inventory-folder-colors = Folder colours
 
-inventory-folder-colors-help = Add “Folder colour…” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
+inventory-folder-colors-help = Add “Folder colour” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
 
-inventory-folder-color = Folder colour…
+inventory-folder-colors-inherit = New folders take their parent's colour
+
+inventory-folder-colors-inherit-help = A folder you create inside a coloured folder gets the same colour.
 
 inventory-folder-color-title = Folder colour
 
@@ -834,6 +838,8 @@ inventory-folder-color-custom = Custom colour
 inventory-folder-color-private = Only you see these colours.
 
 inventory-folder-color-none = Select a folder to colour it.
+
+inventory-folder-color-subfolders = Also colour subfolders ({ $count })
 
 ui-weather-northern-lights-colours = Colours
 
@@ -944,6 +950,8 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+ui-options-camera-ots-height-tip = How far above your avatar's centre the camera sits when you look straight ahead. It turns with your aim.
 ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
 ui-options-prompts-colors = Match item colours
 ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
@@ -952,3 +960,14 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+
+menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
+menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
+prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme
+prefs-keywords-ui-options-color-vision = colour blind, colourblind, deuteranopia, protanopia, tritanopia
+menu-keywords-common-places = landmarks, favourites, favourites
+menu-keywords-avatar-health-menu = stuck avatar, bent avatar, broken avatar, fix avatar, cloud, ruth, grey avatar, grey avatar
+menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey avatar, grey avatar, cloud
+prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
+prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when minimised
+prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures

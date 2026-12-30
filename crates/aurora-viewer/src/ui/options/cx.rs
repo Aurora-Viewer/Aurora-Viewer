@@ -26,6 +26,7 @@ use crate::settings::Settings;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
+use std::collections::HashMap;
 
 /// The control a row of Preferences draws (`Cx::row_with`): true when it
 /// changed a setting.
@@ -217,27 +218,89 @@ macro_rules! fields {
 pub(super) use {field, fields};
 
 /// Folds a text for the search: lower case, without accents (é → e, œ → oe),
-/// as people type a setting's name.
-pub(super) fn fold(text: &str) -> String {
+/// as people type a setting's name. The menus' search folds the same way
+/// (`ui::menu`).
+pub(crate) fn fold(text: &str) -> String {
+    // most names, and thousands of them in Command Search
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    fold_letters(text)
+}
+
+fn fold_letters(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
+        // full-width Latin, as an East Asian input method types it
+        let c = match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).map_or(c, |c| c.to_ascii_lowercase()),
+            _ => c,
+        };
         match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
-            'ç' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
-            'ñ' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => out.push('c'),
+            'ď' | 'đ' => out.push('d'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => out.push('e'),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => out.push('g'),
+            'ĥ' | 'ħ' => out.push('h'),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => out.push('i'),
+            'ĵ' => out.push('j'),
+            'ķ' => out.push('k'),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => out.push('l'),
+            'ñ' | 'ń' | 'ņ' | 'ň' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => out.push('o'),
+            'ŕ' | 'ŗ' | 'ř' => out.push('r'),
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => out.push('s'),
+            'ţ' | 'ť' | 'ŧ' | 'ț' => out.push('t'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => out.push('u'),
+            'ŵ' => out.push('w'),
+            'ý' | 'ÿ' | 'ŷ' => out.push('y'),
+            'ź' | 'ż' | 'ž' => out.push('z'),
             'œ' => out.push_str("oe"),
             'æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             '’' => out.push('\''),
-            _ => out.push(c),
+            // the final sigma is the same letter
+            'ς' => out.push('σ'),
+            // direction and zero-width marks, which nobody sees or types
+            '\u{200b}'..='\u{200f}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => {}
+            // the same letter typed or stored decomposed (é as e and U+0301);
+            // after a Latin letter only, so that other scripts keep theirs
+            '\u{300}'..='\u{36f}' if out.ends_with(|c: char| c.is_ascii_lowercase()) => {}
+            _ => match out.chars().next_back().and_then(|last| composed(last, c)) {
+                Some(one) => {
+                    out.pop();
+                    out.push(one);
+                }
+                None => out.push(c),
+            },
         }
     }
     out
+}
+
+/// The one character two stand for, in the scripts whose letters come both
+/// ways (names saved on a Mac are often decomposed): Hangul, the voiced
+/// kana and the Cyrillic letters with a mark.
+fn composed(last: char, next: char) -> Option<char> {
+    let (l, n) = (u32::from(last), u32::from(next));
+    let one = match (last, next) {
+        ('и', '\u{306}') => return Some('й'),
+        ('у', '\u{306}') => return Some('ў'),
+        ('е', '\u{308}') => return Some('ё'),
+        ('і', '\u{308}') => return Some('ї'),
+        ('う', '\u{3099}') => return Some('ゔ'),
+        ('ウ', '\u{3099}') => return Some('ヴ'),
+        (_, '\u{3099}') if "かきくけこさしすせそたちつてとはひふへほカキクケコサシスセソタチツテトハヒフヘホ".contains(last) => {
+            l + 1
+        }
+        (_, '\u{309a}') if "はひふへほハヒフヘホ".contains(last) => l + 2,
+        // leading consonant and vowel, then the trailing consonant
+        ('\u{1100}'..='\u{1112}', '\u{1161}'..='\u{1175}') => 0xac00 + ((l - 0x1100) * 21 + (n - 0x1161)) * 28,
+        ('\u{ac00}'..='\u{d7a3}', '\u{11a8}'..='\u{11c2}') if (l - 0xac00) % 28 == 0 => l + (n - 0x11a7),
+        _ => return None,
+    };
+    char::from_u32(one)
 }
 
 /// The words of a text, folded: its runs of letters and digits ("Ctrl+M"
@@ -258,13 +321,16 @@ pub(super) fn words(query: &str) -> Vec<String> {
 /// hightlightAndHide, llsearchableui.cpp): 区画 finds 常に表示する区画.
 pub(super) fn found(text: &str, words: &[String]) -> bool {
     let folded = fold(text);
-    words.iter().all(|w| {
-        if anywhere(w) {
-            folded.contains(w.as_str())
-        } else {
-            tokens(&folded).any(|t| t.starts_with(w.as_str()))
-        }
-    })
+    words.iter().all(|w| word_found(&folded, w))
+}
+
+/// [`found`] for one word, in a text already folded.
+fn word_found(folded: &str, word: &str) -> bool {
+    if anywhere(word) {
+        folded.contains(word)
+    } else {
+        tokens(folded).any(|t| t.starts_with(word))
+    }
 }
 
 /// Scripts for which a search term may start inside a word.
@@ -304,6 +370,11 @@ fn found_in(label: &str, words: &[String]) -> Option<(usize, usize)> {
 pub(super) struct Counts {
     pub modified: Vec<(Page, usize)>,
     pub hits: Vec<(Page, usize)>,
+    /// The rows found only with a word one letter off: they become the
+    /// hits when nothing is found as typed (`typos`).
+    pub near: Vec<(Page, usize)>,
+    /// The hits are the rows found with a word one letter off.
+    pub typos: bool,
 }
 
 impl Counts {
@@ -323,12 +394,138 @@ impl Counts {
         self.modified.iter().map(|(_, n)| n).sum()
     }
 
-    /// `page`'s counts taken again (`counted`: that page's alone).
+    /// `page`'s counts taken again (`counted`: that page's alone). The rows
+    /// found as typed and those a letter off are told apart again first,
+    /// then typos are forgiven for the whole.
     pub fn replace(&mut self, page: Page, counted: Counts) {
+        if self.typos {
+            self.near = std::mem::take(&mut self.hits);
+        }
         self.modified.retain(|(p, _)| *p != page);
         self.hits.retain(|(p, _)| *p != page);
+        self.near.retain(|(p, _)| *p != page);
         self.modified.extend(counted.modified);
         self.hits.extend(counted.hits);
+        self.near.extend(counted.near);
+        self.forgive_typos();
+    }
+
+    /// Nothing found as typed: the rows a word one letter off finds are
+    /// the hits, and the search shows them.
+    pub fn forgive_typos(&mut self) {
+        self.typos = self.hits.is_empty() && !self.near.is_empty();
+        if self.typos {
+            self.hits = std::mem::take(&mut self.near);
+        }
+    }
+}
+
+/// How the search finds a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    No,
+    /// Every word as typed.
+    Exact,
+    /// A word only one letter off.
+    Typo,
+}
+
+/// The other names the catalogues give the row labelled `label`
+/// (`prefs-keywords-<the label's key>`), lower case: "view distance" finds
+/// Draw distance. None for a label not taken from the catalogue as it is.
+fn label_keywords(label: &str) -> Vec<String> {
+    aurora_i18n::key_of(label).map_or_else(Vec::new, |key| crate::ui::search_words::keywords("prefs-keywords", key))
+}
+
+/// What the search says of one row.
+struct Answer {
+    hit: Hit,
+    /// The other name it was found by, when its label does not show why
+    /// ("Draw distance" found by "view distance").
+    name: Option<String>,
+}
+
+impl Answer {
+    /// The search finds a row by its name, its help, its choices
+    /// (`keywords`) and the other names the catalogues give it
+    /// ([`label_keywords`]); not by its page or group, which would list a
+    /// whole page for one word. A word one letter off finds it by the name,
+    /// the choices and the other names only, as the help's many words would
+    /// find a near one for most typos.
+    fn new(words: &[String], label: &str, hint: &str, keywords: &str) -> Self {
+        use crate::ui::search_words::near;
+        let names = label_keywords(label);
+        let short = fold(&format!("{label} {keywords} {}", names.join(", ")));
+        let help = fold(hint);
+        let typed = |w: &String| word_found(&short, w) || word_found(&help, w);
+        let hit = if words.iter().all(typed) {
+            Hit::Exact
+        } else if words.iter().all(|w| typed(w) || near(w, &short)) {
+            Hit::Typo
+        } else {
+            Hit::No
+        };
+        let name = if hit == Hit::No || found(label, words) {
+            None
+        } else {
+            names.into_iter().find(|name| {
+                let folded = fold(name);
+                words
+                    .iter()
+                    .any(|w| word_found(&folded, w) || (hit == Hit::Typo && near(w, &folded)))
+            })
+        };
+        Answer { hit, name }
+    }
+}
+
+/// The answers of the search under way, worked out once a row and read on
+/// every frame after (the count of a new search goes over them all).
+#[derive(Default)]
+pub(super) struct Answers {
+    words: Vec<String>,
+    /// The catalogue and the money they were worked out with
+    /// (`aurora_i18n::changes`).
+    changes: u64,
+    /// By what the answer depends on (`Answers::of`).
+    rows: HashMap<egui::Id, Answer>,
+    /// The answers worked out so far (the tests check none is twice).
+    #[cfg(test)]
+    pub worked: usize,
+}
+
+impl Answers {
+    /// More than Preferences has rows: a text that changes all the time
+    /// (a count, a name) does not pile up.
+    const MOST: usize = 10_000;
+
+    /// Ready for a search: another one, another catalogue (the user's file
+    /// may have the bundled one's language) or another money starts over.
+    fn search(&mut self, words: &[String]) {
+        let changes = aurora_i18n::changes();
+        if self.words != words || self.changes != changes {
+            self.words = words.to_vec();
+            self.changes = changes;
+            self.rows.clear();
+        }
+    }
+
+    /// The answer for a row, kept under its texts: a row whose choices or
+    /// help change (a shortcut set, a device plugged in) is another one. The
+    /// label's key too: two messages may read the same and have other names
+    /// of their own.
+    fn of(&mut self, label: &str, hint: &str, keywords: &str) -> &Answer {
+        let id = egui::Id::unique((aurora_i18n::key_of(label), label, hint, keywords));
+        if self.rows.len() >= Self::MOST && !self.rows.contains_key(&id) {
+            self.rows.clear();
+        }
+        self.rows.entry(id).or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.worked += 1;
+            }
+            Answer::new(&self.words, label, hint, keywords)
+        })
     }
 }
 
@@ -364,6 +561,8 @@ const GAP: f32 = 24.0;
 const TWO_COLUMNS: f32 = 660.0;
 /// The gutter of the modified dot, left of the label.
 const GUTTER: f32 = 18.0;
+/// Room between a row's control and the row's right edge.
+const EDGE: f32 = 10.0;
 /// Indent of the rows under a cog.
 const SUB_INDENT: f32 = 18.0;
 /// Width of a row's cog.
@@ -397,6 +596,9 @@ pub(super) struct Cx<'a> {
     mode: Mode,
     number_width: f32,
     words: Vec<String>,
+    /// The search shows the rows found with a word one letter off: none
+    /// was found as typed (`Counts::forgive_typos`).
+    typos: bool,
     page: Page,
     tab: usize,
     group: String,
@@ -436,8 +638,9 @@ pub(super) struct Cx<'a> {
     current_link: String,
     link_buf: String,
     pub collected: Vec<(Page, &'static str)>,
-    /// `Mode::Collect`: each setting a row edits, with its label and hint.
-    pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each setting a row edits, with its label, its hint
+    /// and the label's other names (`prefs-keywords-<key>`).
+    pub described: Vec<(&'static str, String, String, Vec<String>)>,
     /// `Mode::Collect`: each row's link ids, with its label and whether the
     /// row links to that one destination only.
     pub linked: Vec<(String, String, bool)>,
@@ -445,6 +648,10 @@ pub(super) struct Cx<'a> {
     /// can take (`linked`'s, empty: none), for the test that every row has
     /// one.
     pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
+    /// `Mode::Collect`: the catalogue key of each row's label, with its
+    /// page (the keys `prefs-keywords-<key>` may name).
+    #[cfg(test)]
+    pub label_keys: Vec<(Page, &'static str)>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -490,6 +697,13 @@ impl<'a> Cx<'a> {
         } else {
             0.0
         };
+        // the counts' typo verdict holds for the search they were taken for
+        // only: on the frame the query changes, the rows match as typed
+        let typos = mode == Mode::Search && st.counts.typos && st.counted.as_ref().is_some_and(|(_, counted)| counted == query);
+        let words = words(query);
+        if !words.is_empty() {
+            st.answers.search(&words);
+        }
         Cx {
             ui,
             p,
@@ -499,7 +713,8 @@ impl<'a> Cx<'a> {
             d,
             mode,
             number_width,
-            words: words(query),
+            words,
+            typos,
             page: Page::Aurora,
             tab: 0,
             group: String::new(),
@@ -524,6 +739,8 @@ impl<'a> Cx<'a> {
             described: Vec::new(),
             linked: Vec::new(),
             link_rows: Vec::new(),
+            #[cfg(test)]
+            label_keys: Vec::new(),
             changed: false,
         }
     }
@@ -731,6 +948,15 @@ impl<'a> Cx<'a> {
             return;
         }
         self.end_block();
+        self.row_note(text);
+    }
+
+    /// A line of text under the row just drawn, inside the block of an open
+    /// cog where there is one (shown on the page only).
+    pub fn row_note(&mut self, text: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {
@@ -862,10 +1088,18 @@ impl<'a> Cx<'a> {
                 return false;
             }
             Mode::Collect => {
+                #[cfg(test)]
+                if let Some(key) = aurora_i18n::key_of(label) {
+                    self.label_keys.push((self.page, key));
+                }
                 let mut paths = Vec::new();
                 t.paths(&mut paths);
-                self.described
-                    .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let keywords = label_keywords(label);
+                self.described.extend(
+                    paths
+                        .iter()
+                        .map(|path| (*path, label.to_owned(), hint.to_owned(), keywords.clone())),
+                );
                 let first = self.linked.len();
                 if self.current_link.is_empty() {
                     let sole = paths.len() == 1;
@@ -904,8 +1138,10 @@ impl<'a> Cx<'a> {
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
                 }
-                if !self.words.is_empty() && !self.unsupported && self.matches(label, hint, &next.keywords) {
-                    Counts::add(&mut self.counts.hits, self.page);
+                match self.hit(label, hint, &next.keywords) {
+                    Hit::Exact => Counts::add(&mut self.counts.hits, self.page),
+                    Hit::Typo => Counts::add(&mut self.counts.near, self.page),
+                    Hit::No => {}
                 }
                 // a row asked by its label behind a closed cog: open it
                 if let Some(parent) = &self.parent
@@ -918,7 +1154,11 @@ impl<'a> Cx<'a> {
                 }
                 return false;
             }
-            Mode::Search if self.unsupported || !self.matches(label, hint, &next.keywords) => return false,
+            Mode::Search => {
+                if !self.shown_by_search(label, hint, &next.keywords) {
+                    return false;
+                }
+            }
             Mode::Modified if !modified => return false,
             _ => {}
         }
@@ -1125,14 +1365,31 @@ impl<'a> Cx<'a> {
         egui::Id::unique(("preferences-row", self.page, self.group.as_str(), parent, label))
     }
 
-    /// The search finds a row by its name, its help and its choices; not
-    /// by its page or group, which would list a whole page for one word.
-    fn matches(&self, label: &str, hint: &str, keywords: &str) -> bool {
-        !self.words.is_empty() && found(&format!("{label} {hint} {keywords}"), &self.words)
+    /// How the search finds a row ([`Answer::new`]). Counting also tells the
+    /// rows a word one letter off finds.
+    fn hit(&mut self, label: &str, hint: &str, keywords: &str) -> Hit {
+        if self.words.is_empty() || self.unsupported {
+            return Hit::No;
+        }
+        match self.st.answers.of(label, hint, keywords).hit {
+            Hit::Typo if self.mode != Mode::Count && !self.typos => Hit::No,
+            hit => hit,
+        }
+    }
+
+    /// The search draws the row: found as typed, or one letter off when
+    /// nothing was found as typed.
+    fn shown_by_search(&mut self, label: &str, hint: &str, keywords: &str) -> bool {
+        self.hit(label, hint, keywords) != Hit::No
     }
 
     fn columns(&self) -> usize {
         if self.grid.width >= TWO_COLUMNS { 2 } else { 1 }
+    }
+
+    /// The width a control under its label has in a wide row.
+    pub fn control_room(&self) -> f32 {
+        self.ui.available_width() - self.grid.indent - GUTTER - EDGE
     }
 
     /// The rect of the next cell: one column, or the whole width.
@@ -1318,7 +1575,7 @@ impl<'a> Cx<'a> {
             .map(|(_, size)| *size)
             .unwrap_or(vec2((cell.width() * 0.45).min(240.0), 24.0));
         let left = cell.left() + GUTTER;
-        let right = cell.right() - 10.0;
+        let right = cell.right() - EDGE;
         let cog_w = if cog.is_some() { COG_W + 8.0 } else { 0.0 };
         let go_w = if search { 26.0 } else { 0.0 };
         let mark_w = if next.experimental { 19.0 } else { 0.0 };
@@ -1348,6 +1605,16 @@ impl<'a> Cx<'a> {
                 job.append(&label[b..], 0.0, text(p.ink));
             }
             None => job.append(label, 0.0, text(p.ink)),
+        }
+        // found by another name: which one, lit as a found word is
+        if self.mode == Mode::Search
+            && let Some(name) = &self.st.answers.of(label, hint, &next.keywords).name
+        {
+            job.append("  ", 0.0, text(p.muted));
+            let mut lit = egui::TextFormat::simple(egui::FontId::proportional(11.5), p.muted);
+            lit.background = p.teal.gamma_multiply(0.18);
+            // whole on its line: a break inside reads as two notes
+            job.append(&name.replace(' ', "\u{a0}"), 0.0, lit);
         }
         job.wrap.max_width = label_w.max(1.0);
         let galley = ctx.fonts_mut(|f| f.layout_job(job));
@@ -1577,6 +1844,26 @@ mod tests {
     fn the_search_ignores_case_and_accents() {
         assert_eq!(fold("Qualité des Ombres"), "qualite des ombres");
         assert_eq!(fold("Œuvre"), "oeuvre");
+        // other Latin letters, precomposed and decomposed alike
+        for (one, other) in [
+            ("świata", "swiata"),
+            ("Wyłącz", "wylacz"),
+            ("IŞIK", "ışık"),
+            ("č", "c\u{30c}"),
+            ("ş", "s\u{327}"),
+            // other scripts, decomposed as a Mac saves names
+            ("が", "か\u{3099}"),
+            ("パ", "ハ\u{309a}"),
+            ("한", "\u{1112}\u{1161}\u{11ab}"),
+            ("й", "и\u{306}"),
+            ("ＡＢＣ　１", "abc\u{3000}1"),
+            ("ΚΟΣΜΟΣ", "κοσμος"),
+            ("a\u{200f}b", "ab"),
+        ] {
+            assert_eq!(fold(one), fold(other), "{one} / {other}");
+        }
+        assert_ne!(fold("й"), fold("и"));
+        assert_ne!(fold("が"), fold("か"));
         assert_eq!(words("  Ombré  ÉCUME "), vec!["ombre".to_owned(), "ecume".to_owned()]);
         assert!(found("Qualité des ombres", &words("OMBRE")));
     }
@@ -1622,6 +1909,14 @@ mod tests {
         assert_eq!(&label[a..b], "Écume");
         assert_eq!(found_in("Bulles", &w), None);
         assert_eq!(found_in("Nombre", &words("ombre")), None);
+    }
+
+    /// A plain name takes the short way to what the long one makes of it.
+    #[test]
+    fn a_plain_name_folds_as_any_other() {
+        let all: String = (0..128u8).map(char::from).collect();
+        assert_eq!(fold(&all), fold_letters(&all));
+        assert_eq!(fold("Écume 2 RIVAGES"), "ecume 2 rivages");
     }
 
     /// An untitled group draws no title bar and leaves no space after it; a

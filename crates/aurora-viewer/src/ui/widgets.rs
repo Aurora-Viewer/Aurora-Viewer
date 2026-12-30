@@ -44,14 +44,21 @@ mod collapse_tests;
 #[cfg(test)]
 mod field_centering_tests;
 #[cfg(test)]
+mod fit_tests;
+#[cfg(test)]
 mod movement_tests;
 #[cfg(test)]
 mod outside_tests;
+#[cfg(test)]
+mod photo_windows_tests;
 #[cfg(test)]
 mod title_buttons_tests;
 pub(crate) use cascade::Group as CascadeGroup;
 #[cfg(test)]
 mod auto_height_tests;
+mod choice;
+#[cfg(test)]
+pub(crate) mod choice_tests;
 pub mod color;
 mod copy_on_click;
 pub mod demo;
@@ -88,14 +95,15 @@ mod tracks;
 mod unread;
 mod volume;
 mod workspace;
+pub use choice::{ChoiceList, choice_entry, choice_label, choice_value, reveal_choice};
 pub use color::color_button;
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
-    chip_row, clearable_search_box, clearable_search_box_with_id, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at,
-    filter_pill_width, pill_tab, pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item,
-    search_scroll_to_column, search_scroll_to_row, search_text_edit, search_text_edit_with_margin, select_on_focus,
+    chip_row, clearable_search_box, clearable_search_box_with_id, clearable_search_box_with_toggle, dot_pill, dot_pill_width, filter_field,
+    filter_pill, filter_pill_at, filter_pill_width, pill_tab, pill_tab_wide, reveal_search_selection, search_box, search_cleared,
+    search_list_item, search_scroll_to_column, search_scroll_to_row, search_text_edit, search_text_edit_with_margin, select_on_focus,
 };
 pub use text_field::text_field;
 pub use tracks::{
@@ -906,7 +914,8 @@ pub struct Floater<'a> {
     /// window adding the second value around it (see `keep_aspect`).
     pub aspect: Option<(f32, Vec2)>,
     /// Its layer: the windows' own (`Middle`), or `Foreground` over an
-    /// overlay whose controls sit there (the photo viewfinder's poser).
+    /// overlay whose controls sit there (the photo viewfinder's poser). A
+    /// `Middle` one follows the photo mode (`PhotoWindows`).
     pub order: egui::Order,
     /// No title bar: its close cross in a small box against its right edge
     /// (see `headless`).
@@ -991,6 +1000,15 @@ impl<'a> Floater<'a> {
 
     pub fn fixed(mut self) -> Self {
         self.resizable = false;
+        self
+    }
+
+    /// Above the photo mode's viewfinder while `over_photo`, whose controls
+    /// sit in the `Foreground` layer.
+    pub(crate) fn raised(mut self, over_photo: bool) -> Self {
+        if over_photo {
+            self.order = egui::Order::Foreground;
+        }
         self
     }
 
@@ -1284,12 +1302,24 @@ impl<'a> Floater<'a> {
         // (stepped aside for this frame, unless minimised: `hide_this_frame`)
         let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
         let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
+        if self.order == egui::Order::Middle {
+            self.order = window_order(ctx);
+        }
         // A window outside the viewer's stays up while the interface is
         // hidden (mouselook, immersive mode, "Hide the interface"): it
         // covers nothing of the world. It is still counted with the hidden
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
         let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // (the photo mode, which draws some of the windows: `PhotoWindows`)
+        let photo = photo_windows(ctx);
+        let hidden = hidden || (photo == PhotoWindows::OutsideOnly && put_away(ctx, window_id, *open && !outside));
+        if outside && *open && photo != PhotoWindows::Ordinary {
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id())
+                    .insert(crate::outside::viewport(window_id))
+            });
+        }
         // A window of a group closed before it took its own reset opens as
         // a new one, after the others and at the rect its group remembers:
         // the reset was the closed window's
@@ -2821,13 +2851,35 @@ fn header_rows<'a>(
     };
     if !states.is_empty() || action.is_some() || buttons.is_some() {
         let status = |ui: &mut egui::Ui| {
+            const GLYPH: f32 = 11.0;
+            const GAP: f32 = 3.0;
+            const BETWEEN: f32 = 7.0;
+            let texts: Vec<_> = states
+                .iter()
+                .map(|(_, label, color)| RichText::new(label).size(11.0).color(*color))
+                .collect();
+            let widths = texts
+                .iter()
+                .map(|text| {
+                    egui::WidgetText::from(text.clone())
+                        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                        .size()
+                        .x
+                })
+                .collect();
+            let count = states.len() as f32;
+            let room = ui.available_width() - count * (GLYPH + GAP) - (count - 1.0).max(0.0) * BETWEEN;
+            let widest = shared_width(widths, room);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(7.0, 2.0);
-                for (name, label, color) in states {
+                ui.spacing_mut().item_spacing = Vec2::new(BETWEEN, 2.0);
+                for ((name, _, color), text) in states.iter().zip(texts) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        glyph(ui, name, *color, 11.0);
-                        ui.label(RichText::new(label).size(11.0).color(*color));
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        glyph(ui, name, *color, GLYPH);
+                        match widest {
+                            Some(widest) => ui.add(elided_label(ui, text, widest)),
+                            None => ui.label(text),
+                        }
                     });
                 }
             });
@@ -3129,6 +3181,104 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
             d.remove::<HiddenWindows>(hidden_windows_id());
         }
     });
+}
+
+/// Where the windows drawn from now on go, the photo mode being open: its
+/// viewfinder covers the picture, and its controls sit in the `Foreground`
+/// layer. The frame that draws windows there sets it before them and puts
+/// `Ordinary` back after (app/photo_inventory.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum PhotoWindows {
+    /// As outside the photo mode.
+    #[default]
+    Ordinary,
+    /// Above the viewfinder's controls.
+    Raised,
+    /// The windows outside the viewer's, which cover nothing of the picture,
+    /// and what they open meanwhile, raised. Those inside that were open when
+    /// this began stay open, not drawn (`put_away`).
+    OutsideOnly,
+}
+
+/// The windows inside the viewer's `PhotoWindows::OutsideOnly` keeps out of
+/// sight: those open on the frame it began (`capture`).
+#[derive(Clone)]
+struct PutAway {
+    capture: u64,
+    ids: std::collections::HashSet<egui::Id>,
+}
+
+fn put_away_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_put_away")
+}
+
+/// The window `id`, `open` inside the viewer's or not, is kept out of sight
+/// this frame. One opened since shows, and so does one asked to the front.
+fn put_away(ctx: &egui::Context, id: egui::Id, open: bool) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let mut state = d.get_temp::<PutAway>(put_away_id()).unwrap_or(PutAway {
+            capture: frame,
+            ids: Default::default(),
+        });
+        let asked = d.get_temp::<u64>(id.with(FRONT)).is_some_and(|at| at + 1 >= frame);
+        let hidden = if !open || (asked && state.capture != frame) {
+            state.ids.remove(&id);
+            false
+        } else if state.capture == frame {
+            state.ids.insert(id);
+            true
+        } else {
+            state.ids.contains(&id)
+        };
+        d.insert_temp(put_away_id(), state);
+        hidden
+    })
+}
+
+fn photo_outside_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_outside")
+}
+
+fn photo_windows_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_windows")
+}
+
+pub(crate) fn set_photo_windows(ctx: &egui::Context, how: PhotoWindows) {
+    ctx.data_mut(|d| {
+        d.insert_temp(photo_windows_id(), how);
+        if how == PhotoWindows::Raised {
+            // (all shown: those left open are put away anew afterwards)
+            d.remove::<PutAway>(put_away_id());
+        }
+    });
+}
+
+fn photo_windows(ctx: &egui::Context) -> PhotoWindows {
+    ctx.data(|d| d.get_temp(photo_windows_id())).unwrap_or_default()
+}
+
+/// The photo mode is over: the next one starts anew (`PhotoWindows`).
+pub(crate) fn end_photo_windows(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<PutAway>(put_away_id());
+        d.remove::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id());
+    });
+}
+
+/// `viewport` is the window, outside the viewer's, of one drawn for the photo
+/// mode with `set_photo_windows`: the inventory's.
+pub(crate) fn photo_window_outside(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    ctx.data(|d| d.get_temp::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id()))
+        .is_some_and(|known| known.contains(&viewport))
+}
+
+/// The layer of a window that chose none of its own (`Floater::order`).
+pub(crate) fn window_order(ctx: &egui::Context) -> egui::Order {
+    match photo_windows(ctx) {
+        PhotoWindows::Ordinary => egui::Order::Middle,
+        PhotoWindows::Raised | PhotoWindows::OutsideOnly => egui::Order::Foreground,
+    }
 }
 
 /// Where `hide_this_frame` keeps the frame the window `id` was last asked
@@ -3450,7 +3600,7 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
 /// drawn. A button in a window outside the viewer's runs in that window's
 /// pass, where `move_to_top` orders that window's layers, not the viewer's.
 fn to_front(ctx: &egui::Context, id: &str) {
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+    ctx.move_to_top(egui::LayerId::new(window_order(ctx), egui::Id::unique(id)));
     queue_floater_front(ctx, id);
 }
 
@@ -4602,6 +4752,23 @@ pub fn segmented_with_disabled(
     segmented_track(ui, p, selected, options, disabled, SEGMENT_H)
 }
 
+/// `segmented_with_disabled` for a line of `room`: words too long for it
+/// stand closer together, where that is enough.
+pub fn segmented_in_room(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+    disabled: &[Option<&str>],
+    room: f32,
+) -> bool {
+    const CLOSEST: f32 = 4.0;
+    let over = segmented_size(ui, options).x - room;
+    let pad = SEGMENT_PAD_X - over.max(0.0) / options.len().max(1) as f32;
+    let pad = if pad < CLOSEST { SEGMENT_PAD_X } else { pad };
+    segmented_padded_track(ui, p, selected, options, disabled, Vec2::new(pad, SEGMENT_H)).0
+}
+
 fn segmented_track(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -4610,7 +4777,7 @@ fn segmented_track(
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
-    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+    segmented_padded_track(ui, p, selected, options, disabled, Vec2::new(SEGMENT_PAD_X, height)).0
 }
 
 /// `segmented` that also says which segment was activated this frame (by
@@ -4618,20 +4785,21 @@ fn segmented_track(
 /// whose second press reopens its settings (the import window's Custom
 /// collision quality). Returns (selection changed, segment activated).
 pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
-    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+    segmented_padded_track(ui, p, selected, options, &[], Vec2::new(SEGMENT_PAD_X, SEGMENT_H))
 }
 
-fn segmented_pressed_track(
+/// `track` is the room around a label and the height.
+fn segmented_padded_track(
     ui: &mut egui::Ui,
     p: &Palette,
     selected: &mut usize,
     options: &[(&str, bool)],
     disabled: &[Option<&str>],
-    height: f32,
+    track: Vec2,
 ) -> (bool, Option<usize>) {
     let galleys = segment_galleys(ui, options);
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + SEGMENT_PAD_X).collect();
-    let size = Vec2::new(segmented_size(ui, options).x, height);
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + track.x).collect();
+    let size = Vec2::new(widths.iter().sum::<f32>() + SEGMENT_PAD * 2.0, track.y);
     let (track, _) = ui.allocate_exact_size(size, Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(track, radius, p.bar);
@@ -4896,6 +5064,14 @@ pub fn flat_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respons
     text_button(ui, p.ink, label, None)
 }
 
+/// The width of `flat_button` with this label.
+pub fn flat_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), control_font(ui, 12.0), Color32::PLACEHOLDER);
+    text.size().x + 2.0 * ui.spacing().button_padding.x
+}
+
 /// A light toolbar action using the same gray/active underline as the tabs.
 pub(crate) fn underlined_button(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> egui::Response {
     let response = ui.add(
@@ -4941,6 +5117,54 @@ pub fn paint_ink_left(painter: &egui::Painter, galley: std::sync::Arc<egui::Gall
     // the ink's left edge where the whole ink's centring put it
     let left = left_center.x + galley.size().x / 2.0 - ink_rect(&galley).center().x;
     paint_row_text(painter, galley, left, left_center.y, color);
+}
+
+/// The text size at which buttons with these labels and the gap after each
+/// take at most `room` on one line: `size` when they fit as they are, else
+/// with less padding at the sides (set in `ui`), then with smaller letters.
+/// None, and nothing set, when even the smallest are too wide. For a line
+/// whose words are longer in some languages.
+pub(crate) fn fit_buttons(ui: &mut egui::Ui, labels: &[&str], size: f32, room: f32) -> Option<f32> {
+    const PADDING: f32 = 4.0;
+    const SMALLEST: f32 = 0.8;
+    let text: f32 = labels
+        .iter()
+        .map(|label| {
+            let text = egui::WidgetText::from(RichText::new(*label).size(size));
+            text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+                .size()
+                .x
+        })
+        .sum();
+    let sides = 2.0 * labels.len() as f32;
+    let gaps = labels.len() as f32 * ui.spacing().item_spacing.x;
+    let padding = ui.spacing().button_padding.x;
+    let over = text + sides * padding + gaps - room;
+    if over <= 0.0 {
+        return Some(size);
+    }
+    let less = (over / sides).min((padding - PADDING).max(0.0));
+    let share = (text - (over - sides * less)) / text;
+    if share < SMALLEST {
+        return None;
+    }
+    ui.spacing_mut().button_padding.x = padding - less;
+    Some(size * share.min(1.0))
+}
+
+/// The width at which texts of these widths take at most `room` together,
+/// the longest ones giving way first; none when they fit as they are.
+fn shared_width(mut widths: Vec<f32>, mut room: f32) -> Option<f32> {
+    widths.sort_by(f32::total_cmp);
+    let count = widths.len();
+    for (index, width) in widths.into_iter().enumerate() {
+        let share = room / (count - index) as f32;
+        if width > share {
+            return Some(share.max(0.0));
+        }
+        room -= width;
+    }
+    None
 }
 
 /// Equal-sized dialog buttons; long script labels keep their full hover text.
@@ -5137,6 +5361,45 @@ pub fn height_slider(
         }
     })
     .inner
+}
+
+/// The edit of a number field that shows a value out of its range as it is
+/// (`clamp_existing_to_range(false)`), kept in the range: egui does it for
+/// what is typed or dragged, not for the arrow keys. And only an edit: a
+/// field left as it was found changes nothing, where egui reads its text
+/// back, clamped and rounded (LLSpinCtrl::onEditorLostFocus: an editor that
+/// is not dirty does not commit). `before` is the value the field was given.
+pub fn keep_edit_in<T: PartialOrd + Copy>(r: &mut egui::Response, value: &mut T, before: T, range: std::ops::RangeInclusive<T>) {
+    if r.changed() {
+        let within = |v: T| {
+            if v < *range.start() {
+                *range.start()
+            } else if v > *range.end() {
+                *range.end()
+            } else {
+                v
+            }
+        };
+        // what is typed is applied as it is typed: a change that only comes
+        // as the focus leaves is the text the field was opened with
+        let (typed, removed) = r.ctx.input(|i| {
+            use egui::{Event, Key};
+            (
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Ime(_))),
+                i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete) || i.events.contains(&Event::Cut),
+            )
+        });
+        // (Backspace at the start of the text removes nothing)
+        let edited = typed || (removed && *value != within(before));
+        if r.lost_focus() && !edited {
+            *value = before;
+            r.flags.remove(egui::response::Flags::CHANGED);
+        } else {
+            *value = within(*value);
+        }
+    }
 }
 
 /// Progress bar of the interface: a flat track filled with the brand
@@ -5410,8 +5673,10 @@ fn action_button_inner(
     let enabled = enabled && ui.is_enabled();
     let font = control_font(ui, 12.5);
     let (lead, mut text_w, caps_w) = keyed_parts(ui, icon, label, key);
-    // the room the label has beside the caller's control
-    let room = (trailing > 0.0 && size.x > 0.0).then(|| (size.x - trailing - KEYED_PAD / 2.0 - lead - caps_w).max(0.0));
+    // the room the label has beside the caller's control, or on a face
+    // narrower than the content
+    let spills = size.x > 0.0 && key.is_none() && lead + text_w > size.x;
+    let room = (trailing > 0.0 && size.x > 0.0 || spills).then(|| (size.x - trailing - KEYED_PAD / 2.0 - lead - caps_w).max(0.0));
     let elided = room.is_some_and(|room| text_w > room);
     if let Some(room) = room {
         text_w = text_w.min(room);
@@ -6753,5 +7018,150 @@ mod tabs_disabled_tests {
         assert_eq!(sel, 0);
         assert!(click(&mut frames, &mut sel, "Cccc"), "an enabled tab takes it");
         assert_eq!(sel, 2);
+    }
+}
+
+#[cfg(test)]
+mod keep_edit_tests {
+    use super::keep_edit_in;
+    use crate::ui::widgets::elide_tests::Frames;
+
+    /// A field given a value out of its range keeps it until it is edited,
+    /// then an arrow key stays in the range.
+    #[test]
+    fn only_an_edit_is_kept_in_the_range() {
+        let up = || egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for (first, after) in [(250.0, 100.0), (100.0, 100.0), (99.0, 100.0), (-5.0, 0.0)] {
+            let mut frames = Frames::new();
+            let mut value = first;
+            let mut draw = |frames: &mut Frames, events| {
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(egui::DragValue::new(&mut value).range(0.0..=100.0).clamp_existing_to_range(false));
+                    r.request_focus();
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                });
+                value
+            };
+            for _ in 0..3 {
+                assert_eq!(draw(&mut frames, Vec::new()), first, "only shown");
+            }
+            assert_eq!(draw(&mut frames, vec![up()]), after, "{first} and an arrow key");
+            assert_eq!(draw(&mut frames, Vec::new()), after);
+        }
+    }
+
+    /// A field entered and left with Tab keeps its value, out of the range
+    /// or with more decimals than it shows, and reports no change; one that
+    /// was typed in keeps what was typed.
+    #[test]
+    fn a_field_left_as_it_was_found_changes_nothing() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for (first, text, after) in [
+            (250.0, None, 250.0),
+            (0.123, None, 0.123),
+            (250.0, Some("300"), 100.0),
+            (250.0, Some("7"), 7.0),
+        ] {
+            let mut frames = Frames::new();
+            let (mut value, mut edits, mut focused) = (first, 0, false);
+            let mut draw = |frames: &mut Frames, events, focus: bool| {
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(1),
+                    );
+                    if focus {
+                        r.request_focus();
+                    }
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                    edits += usize::from(r.changed());
+                    focused = r.has_focus();
+                    let _ = ui.button("next");
+                });
+                (value, edits, focused)
+            };
+            draw(&mut frames, Vec::new(), true);
+            assert!(draw(&mut frames, Vec::new(), false).2);
+            if let Some(text) = text {
+                draw(
+                    &mut frames,
+                    vec![
+                        // (a click selects the whole text)
+                        key(egui::Key::A, egui::Modifiers::COMMAND),
+                        egui::Event::Text(text.into()),
+                    ],
+                    false,
+                );
+            }
+            draw(&mut frames, vec![key(egui::Key::Tab, egui::Modifiers::NONE)], false);
+            let (value, edits, focused) = draw(&mut frames, Vec::new(), false);
+            assert!(!focused);
+            assert_eq!(value, after, "{first} {text:?}");
+            assert_eq!(edits > 0, text.is_some(), "{first} {text:?}");
+        }
+    }
+
+    /// What is typed or cut in the very frame Enter closes the field counts.
+    #[test]
+    fn an_edit_in_the_frame_of_enter_is_kept() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let typed = vec![key(egui::Key::A, egui::Modifiers::COMMAND), egui::Event::Text("7".into())];
+        // "250.0" without its last three characters
+        let mut cut = vec![key(egui::Key::End, none)];
+        cut.extend([(); 3].map(|()| key(egui::Key::ArrowLeft, shift)));
+        cut.push(egui::Event::Cut);
+        // these remove nothing: the field is as it was found
+        let start = vec![key(egui::Key::Home, none), key(egui::Key::Backspace, none)];
+        let end = vec![key(egui::Key::End, none), key(egui::Key::Delete, none)];
+        for (mut events, after) in [(typed, 7.0), (cut, 25.0), (start, 250.0), (end, 250.0)] {
+            events.push(key(egui::Key::Enter, none));
+            let mut frames = Frames::new();
+            let mut value = 250.0;
+            let mut draw = |frames: &mut Frames, events, focus: bool| {
+                let mut state = (0.0, false);
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(1),
+                    );
+                    if focus {
+                        r.request_focus();
+                    }
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                    state = (value, r.changed());
+                });
+                state
+            };
+            draw(&mut frames, Vec::new(), true);
+            assert_eq!(draw(&mut frames, Vec::new(), false), (250.0, false));
+            assert_eq!(draw(&mut frames, events, false), (after, after != 250.0));
+            assert_eq!(draw(&mut frames, Vec::new(), false), (after, false));
+        }
     }
 }

@@ -127,11 +127,7 @@ impl App {
                     aurora_i18n::tr!("monitor-media-face", what = what)
                 }
             };
-            out.push(MediaProcess {
-                pid,
-                label,
-                video: m.is_time_media(),
-            });
+            out.push(MediaProcess { pid, label, engine: "CEF" });
         }
         let pages = [
             (self.search_ui.web_process_id(), aurora_i18n::tr!("monitor-media-search")),
@@ -149,7 +145,7 @@ impl App {
                 out.push(MediaProcess {
                     pid,
                     label: label.to_owned(),
-                    video: false,
+                    engine: "CEF",
                 });
             }
         }
@@ -157,10 +153,30 @@ impl App {
             out.push(MediaProcess {
                 pid,
                 label: aurora_i18n::tr!("monitor-media-profile").to_owned(),
-                video: false,
+                engine: "CEF",
             });
         }
         out
+    }
+
+    /// The rate the frames are held to, for the frame rate's colour in the top
+    /// bar, on the Performance card and in the Resource monitor. Vsync as the
+    /// window presents, like the frame limiter: DLSS frame generation can
+    /// present without it while the setting is on (`presents_in_vsync`), and
+    /// with a headset on the mode is the desktop mirror's, unpaced where the
+    /// surface offers it (`vr_mirror::Mirror`); the saved cap is no target
+    /// while the headset paces the frames (`frame_cap`).
+    pub(super) fn fps_target(&self, renderer: &aurora_render::Renderer) -> Option<f32> {
+        ui::bars::fps_target(
+            self.settings.fps_cap && !renderer.vr_engaged(),
+            self.settings.fps_limit,
+            presents_in_vsync(renderer.present_mode(), renderer.vsync()),
+            // a screen with no reported rate gives no vsync target
+            self.screen_rate.reported_hz().unwrap_or(0.0),
+            // Low Power Mode or the computer's heat, while it lowers the rate
+            // (app/power_saving.rs)
+            self.options_ui.power_limit.map(|held| held.fps),
+        )
     }
 
     fn monitor_snapshot(&mut self, renderer: &aurora_render::Renderer, media: &[MediaProcess]) -> Snapshot {
@@ -353,6 +369,9 @@ impl App {
                 gpu_by_pass: self.perf.gpu_by_pass,
                 render_thread: r.render_thread.then_some(self.perf.render_thread_shown),
                 held_fps: self.held_to(),
+                // (not `perf`'s: that one stays as it was while the interface
+                // is hidden, and the samples go on)
+                fps_target: self.fps_target(renderer),
             },
             memory,
             page_faults_per_s,

@@ -183,9 +183,9 @@ fn material_snapshots_keep_distinct_submaterials_from_the_same_file_and_follow_s
         assert!(images[0].is_some());
         assert_eq!(
             copy.upload_path.as_ref().unwrap(),
-            &vec![aurora_net::inventory::operations::folder_name(aurora_i18n::tr!(
-                "import-folders-materials"
-            ))]
+            &vec![aurora_net::inventory::operations::folder_name(
+                crate::text_validation::default_name("import-folders-materials")
+            )]
         );
     }
     assert!(imports.queue.is_empty() && imports.spent == 0);

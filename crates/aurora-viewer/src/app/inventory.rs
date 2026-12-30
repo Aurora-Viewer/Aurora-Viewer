@@ -1,14 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
-//   newview/llappearancemgr.h, newview/llinventorybridge.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llinventorybridge.cpp,
 //   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
 //   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
 //   newview/llviewerinventory.cpp, newview/llviewerinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
+//   [Firestorm] newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -645,6 +647,106 @@ impl App {
         }
     }
 
+    /// The inventory's windows: the main one (`open`), the right pane, the
+    /// additional ones, their documents, dialogs and questions, and what they
+    /// ask. Called by the frame that draws the windows and by the photo
+    /// mode's (app/photo_inventory.rs). `landmark`: a landmark to teleport to.
+    pub(super) fn inventory_windows(
+        &mut self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        open: &mut bool,
+        landmark: &mut Option<Uuid>,
+    ) {
+        if !self.panels.inventory_dual {
+            self.inventory_ui.windows.append(&mut self.dual_inventory_ui.windows);
+        }
+        if !self.inventory_ui.merchant_requested {
+            self.inventory_ui.merchant_requested = true;
+            self.send(NetCommand::RequestInventoryMerchant);
+        }
+        timed!(
+            "prepare_inventory_marketplace_commands",
+            self.prepare_inventory_marketplace_commands()
+        );
+        let inventory_actions = timed!(
+            "inventory::show",
+            ui::inventory::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &mut self.world,
+                &mut self.inventory_ui,
+                self.panels.inventory_dual.then_some(&mut self.dual_inventory_ui),
+                &mut self.settings.inventory,
+                open,
+                self.appearance_ui.pending.is_some(),
+                &self.ui_images,
+                &self.inventory_hover_images.ready,
+                &self.avatar_pics,
+                &self.settings.script_editor,
+                // the inventory scenarios were written for the Legacy window,
+                // but for Aurora's own
+                if self.demo && ui::inventory::aurora_demo_active() {
+                    false
+                } else {
+                    self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
+                },
+            )
+        );
+        let marketplace_asked = self.listings_ui.asking();
+        for ia in inventory_actions {
+            self.photo_inventory_says(&ia);
+            match ia {
+                ui::inventory::InvAction::TeleportLandmark(asset) => *landmark = Some(asset),
+                ui::inventory::InvAction::Panel { editor, action } => match *action {
+                    ui::inventory::InvAction::TeleportLandmark(asset) => *landmark = Some(asset),
+                    other => self.apply_inventory_action_from(editor, other),
+                },
+                other => timed!("apply_inventory_action", self.apply_inventory_action(other)),
+            }
+        }
+        self.photo_marketplace_asks(marketplace_asked);
+        ui::inventory::default_permissions::show(
+            ctx,
+            p,
+            &mut self.inventory_ui.default_permissions_open,
+            &mut self.settings.inventory.creation_permissions,
+            &mut self.settings.imports,
+        );
+        ui::inventory::view::set_picker_sort(ctx, self.settings.inventory.sort);
+    }
+
+    /// After the inventory's windows and those that share its settings: the
+    /// ones changed since `inventory` and `imports` are applied and saved,
+    /// once the button is let go.
+    pub(super) fn inventory_settings_follow(
+        &mut self,
+        ctx: &egui::Context,
+        inventory: &ui::inventory::InventoryPreferences,
+        imports: &crate::imports::Preferences,
+    ) {
+        // the dual-panel layout, from the toolbar or the window's button
+        self.settings.inventory.dual_panel = self.panels.inventory_dual;
+        // LLFloaterPermsDefault::ok: changed defaults are posted again
+        let objects = self.settings.inventory.creation_permissions;
+        if objects.objects != inventory.creation_permissions.objects && self.in_world() {
+            if self.build.default_object_perms.is_some() {
+                self.build.default_object_perms = Some(objects.objects);
+            }
+            self.send(NetCommand::SetDefaultObjectPerms {
+                masks: objects.object_masks(),
+                initial: false,
+            });
+        }
+        self.inventory_ui.preferences_dirty |= self.settings.inventory != *inventory;
+        self.inventory_ui.preferences_dirty |= self.settings.imports != *imports;
+        if self.inventory_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
+            self.inventory_ui.preferences_dirty = false;
+            timed!("settings.save", self.settings.save());
+        }
+    }
+
     pub(super) fn apply_inventory_action(&mut self, action: InvAction) {
         self.apply_inventory_action_from(Uuid::nil(), action);
     }
@@ -803,8 +905,8 @@ impl App {
                     self.gesture_action(crate::ui::gestures::Action::Open(id));
                     return;
                 }
-                if let Some(f) = self.world.inventory.folders.get_mut(&id) {
-                    f.state = crate::world::inventory::FetchState::Unknown;
+                if self.world.inventory.folders.contains_key(&id) {
+                    self.world.inventory.mark_unread([id]);
                     self.world.inventory.request(id);
                 } else if let Some(it) = self.world.inventory.items.get(&id).cloned() {
                     if Some(it.id) == crate::shape_editor::worn_shape(&self.world) {
@@ -1129,9 +1231,7 @@ impl App {
                 // A multi-operation request can partially succeed. Re-read parents
                 // before another mutation instead of restoring speculative state.
                 for id in &self.inventory_ui.pending_refresh {
-                    if let Some(f) = self.world.inventory.folders.get_mut(id) {
-                        f.state = crate::world::inventory::FetchState::Unknown;
-                    }
+                    self.world.inventory.mark_unread([*id]);
                     self.world.inventory.request(*id);
                 }
             }
@@ -1492,7 +1592,12 @@ impl App {
                 attachment.point = self.world.rlva_rez_point(attachment.item_id, attachment.point);
             }
         }
-        match crate::world::appearance::plan(&self.world.inventory, action, &self.world.outfit_attachment_points()) {
+        match crate::world::appearance::plan_limited(
+            &self.world.inventory,
+            action,
+            &self.world.outfit_attachment_points(),
+            self.world.attachment_limit(),
+        ) {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));

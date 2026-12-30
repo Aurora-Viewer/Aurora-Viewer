@@ -28,8 +28,8 @@ wgpu = { version = "30.0.2", features = ["counters", "naga-ir"] }
 # opcodes its rewrite reads
 naga = { version = "30.0.2", features = ["wgsl-in", "spv-out"] }
 spirv = "0.4"
-bcdec_rs = "0.2.0"
-intel_tex_2 = "0.5.0"
+# BC7 blocks for textures: our own encoder and reader.
+aurora-bc7 = { path = "../aurora-bc7" }
 
 # Vulkan under wgpu: memory budget (vram.rs), texture pages in memory of
 # their own (dedicated.rs); macOS draws through Metal instead
@@ -59,6 +59,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 # CPU time of a thread, for the profile (thread_cpu.rs); already in the tree
 libc = "0.2.190"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# starts the script that rebuilds sl-ngx for this viewer (dlss.rs), with `dlss`
+aurora-child = { version = "0.1.0", path = "../aurora-child", optional = true }
+
 # Shared native OpenXR path (Vulkan on Linux/Windows, Metal on macOS): the
 # system's loader is loaded at run time. The `xr-static-loader` feature builds
 # the Khronos loader in instead (it needs CMake): the published Windows viewer
@@ -73,7 +77,7 @@ xr-static-loader = ["openxr/static"]
 # puts in their own folder: nothing of NVIDIA's is linked or shipped. Linux
 # and Windows x86-64; off by default (docs/DLSS.md). The viewer's version is
 # what Streamline is told it runs.
-dlss = ["dep:aurora-version"]
+dlss = ["dep:aurora-version", "dep:aurora-child"]
 
 [dev-dependencies]
 # (`hlsl-out` and `msl-out` serve the tests that check the other writers of

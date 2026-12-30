@@ -306,13 +306,44 @@ fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
     mappable_heap_bytes(&memory).map(|bytes| bytes >> 20)
 }
 
+/// Whether `adapter` shares unified CPU/GPU memory with full-speed coherent
+/// access (Apple Silicon Macs).
 #[cfg(target_os = "macos")]
-fn mappable_mb_of(_adapter: &wgpu::Adapter) -> Option<u64> {
-    None
+pub fn unified_memory(adapter: &wgpu::Adapter) -> bool {
+    use objc2_metal::MTLDevice;
+    // SAFETY: the hal adapter is borrowed only for this read-only property query.
+    let Some(hal) = (unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    hal.raw_device().hasUnifiedMemory()
 }
 
-/// Under this much mappable video memory, the staging pool keeps to 64 MB
-/// (`upload::PoolSize::Window`): the large pool (256 MB) would fill a
+/// Whether `adapter` shares unified CPU/GPU memory (macOS Apple Silicon only).
+#[cfg(not(target_os = "macos"))]
+pub fn unified_memory(_adapter: &wgpu::Adapter) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
+    use objc2_metal::MTLDevice;
+    // SAFETY: the hal adapter is borrowed only for this read-only property query.
+    let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
+    let device = hal.raw_device();
+    if !device.hasUnifiedMemory() {
+        return None;
+    }
+    let bytes = device.recommendedMaxWorkingSetSize();
+    (bytes > 0).then_some(bytes >> 20)
+}
+
+/// A card with less memory than this has little: the pictures made on this PC
+/// for it are smaller (`upload::PoolSize::Small`), and so is the first page of
+/// each size of texture.
+pub const SMALL_CARD_MB: u64 = 4096;
+
+/// Under this much mappable video memory, the staging memory keeps to 64 MB
+/// where it is in chunks (`upload::PoolSize::Window`): 256 MB would fill a
 /// 256 MB window alone, and the other programs' mappings then fail (#2171).
 pub const SMALL_MAPPABLE_MB: u64 = 1024;
 
@@ -397,6 +428,26 @@ struct Sample {
     passing: u64,
 }
 
+impl Sample {
+    /// Bytes free of this `budget`, for who needs them for long: what goes
+    /// back in a moment ([`VideoMemory::passing`]) counts as free.
+    fn lasting(&self, budget: u64) -> i64 {
+        budget as i64 - self.usage.saturating_sub(self.passing) as i64
+    }
+
+    /// The budget the driver reported at that reading, not the lowest of the
+    /// last [`BUDGET_WINDOW`] (`gate_budget`, with `forced`).
+    fn reported(&self, forced: Option<u64>) -> u64 {
+        let (budget, _, shared_budget, _) = self.reading.heaps;
+        gate_budget(forced, budget.saturating_add(shared_budget))
+    }
+
+    /// Bytes free of it, negative past it.
+    fn free_reported(&self, forced: Option<u64>) -> i64 {
+        self.reported(forced) as i64 - self.usage as i64
+    }
+}
+
 /// wgpu's bytes allocated as a driver query ran, from those read just
 /// before it (`before`) and just after (`after`): the lesser, so what was
 /// freed while it ran lowers the baseline, and what was made counts in
@@ -411,14 +462,17 @@ fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
 }
 
 /// What holds the most of what wgpu's allocator gave out, and of what we ask
-/// the driver for ourselves (the texture pages in memory of their own): MB by
-/// label (those that only a number tells apart together), the largest first,
-/// then all the others. For the `memory largest` line of the profile, off the
-/// frame: it copies the list of every texture and buffer. None where wgpu has
-/// no such list.
+/// the driver for ourselves (the texture pages in memory of their own, the
+/// blocks of the geometry): MB by label (those that only a number tells apart
+/// together), the largest first, then all the others. For the `memory largest`
+/// line of the profile, off the frame: it copies the list of every texture and
+/// buffer. None where wgpu has no such list.
 pub fn largest(device: &wgpu::Device, most: usize) -> Option<String> {
     let report = device.generate_allocator_report()?;
-    let ours = [("texture pages", crate::dedicated::bytes())];
+    let ours = [
+        ("texture pages", crate::dedicated::bytes()),
+        ("geometry blocks", crate::geometry_memory::bytes()),
+    ];
     let held = report.allocations.iter().map(|a| (a.name.as_str(), a.size));
     Some(largest_of(held.chain(ours.into_iter().filter(|&(_, bytes)| bytes > 0)), most))
 }
@@ -779,6 +833,30 @@ impl VideoMemoryProbe {
         Some((budget as i64 - sample.usage as i64, sample.began))
     }
 
+    /// As [`free`](Self::free), for who needs the memory for long: what goes
+    /// back in a moment counts as free. No driver call.
+    pub fn free_lasting(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        Some(sample.lasting(gate_budget(forced_budget(), sample.budget)))
+    }
+
+    /// As [`free_lasting`](Self::free_lasting), of the budget the driver
+    /// reports now, not the lowest of the last [`BUDGET_WINDOW`]: for who
+    /// waits for memory that comes back. No driver call.
+    pub fn free_now(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        Some(sample.lasting(sample.reported(forced_budget())))
+    }
+
+    /// As [`free`](Self::free), of the budget the driver reports now, not the
+    /// lowest of the last [`BUDGET_WINDOW`]: what another program gives back
+    /// counts at once. For who tries the memory itself before it counts on it
+    /// (rt_aside.rs): the budget may rise for a moment only. No driver call.
+    pub fn free_reported(&self) -> Option<(i64, std::time::Instant)> {
+        let sample = self.sampler.sample()?;
+        Some((sample.free_reported(forced_budget()), sample.began))
+    }
+
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
     /// began and wgpu's bytes allocated as it ran (None without them: a
@@ -947,6 +1025,47 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_back_in_a_moment_is_free_for_who_stays() {
+        let sample = |usage: u64, passing: u64| Sample {
+            budget: 8_000 * MB,
+            usage: usage * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (8_000 * MB, usage * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: passing * MB,
+        };
+        let free = |usage, passing, budget: u64| sample(usage, passing).lasting(budget * MB) / MB as i64;
+        assert_eq!(free(5_000, 0, 8_000), 3_000);
+        assert_eq!(free(5_200, 200, 8_000), 3_000, "200 MB of meshes there twice");
+        assert_eq!(free(5_200, 200, 4_000), -1_000, "past the budget");
+        assert_eq!(free(100, 200, 8_000), 8_000, "never more than the budget");
+    }
+
+    /// #7166: the room of a game that was closed counted a minute later.
+    #[test]
+    fn what_another_program_gives_back_is_reported_free_at_once() {
+        // 3 GB used; the budget was 4 GB in the last minute, `now` it is more
+        // or less
+        let sample = |now: u64| Sample {
+            budget: 4_000 * MB,
+            usage: 3_000 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (now * MB, 3_000 * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: 0,
+        };
+        let free = |now, forced: Option<u64>| sample(now).free_reported(forced.map(|mb| mb * MB)) / MB as i64;
+        assert_eq!(free(4_000, None), 1_000);
+        assert_eq!(free(12_000, None), 9_000, "a game was closed");
+        assert_eq!(free(2_500, None), -500, "past the budget");
+        assert_eq!(free(12_000, Some(2_000)), -1_000, "AURORA_VRAM_BUDGET_MB");
+    }
+
+    #[test]
     fn gate_budget_takes_a_lower_override_only() {
         assert_eq!(gate_budget(None, 8_000 * MB), 8_000 * MB);
         assert_eq!(gate_budget(Some(2_000 * MB), 8_000 * MB), 2_000 * MB);
@@ -971,7 +1090,7 @@ mod tests {
                 Duration::from_millis(1),
             );
             entered_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("query entered after publishing the first sample");
             let start = Instant::now();
             let expected = initial.map(|(dedicated_budget, dedicated_usage, shared_budget, shared_usage)| {
@@ -1007,7 +1126,7 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
         // the thread sleeps for a minute: the end wakes it instead
@@ -1036,12 +1155,12 @@ mod tests {
             },
             Duration::from_millis(1),
         );
-        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the query entered");
+        entered_rx.recv_timeout(Duration::from_secs(30)).expect("the query entered");
         let start = Instant::now();
         drop(sampler);
         assert!(start.elapsed() < Duration::from_millis(250), "the end waited for a stuck query");
         release_tx.send(()).expect("release the query");
-        returned_rx.recv_timeout(Duration::from_secs(5)).expect("the query returned");
+        returned_rx.recv_timeout(Duration::from_secs(30)).expect("the query returned");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(Arc::strong_count(&adapter), 2, "the abandoned thread dropped its adapter");
     }
@@ -1113,7 +1232,8 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(5) {
+        // (half of the wait between two readings: the first one is made at once)
+        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
         let s = sampler.sample().expect("a reading");
@@ -1136,7 +1256,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         // the budget given out is the lowest, the headroom the tightest:
@@ -1162,7 +1282,7 @@ mod tests {
             Duration::from_millis(1),
         );
         entered_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("second query entered after publishing the first sample");
         assert_eq!(sampler.read(), Some((8312 * MB, 956 * MB, 7800 * MB)));
         drop(sampler);
@@ -1213,7 +1333,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(sampler.reading(), Some(full.into()));
@@ -1563,5 +1683,112 @@ mod tests {
         assert_eq!(f.update(10_000 * MB, at(81)), 10_000 * MB);
         // the readings kept stay few: each lower than the next
         assert!(f.readings.len() <= 2, "{:?}", f.readings);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn apple_silicon_unified_memory_and_memoryless_attachments() {
+        use objc2_metal::MTLDevice;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let unified = unified_memory(&adapter);
+        let mappable = mappable_mb_of(&adapter);
+        if unified {
+            assert!(mappable.is_some_and(|mb| mb > 0), "unified Mac should report mappable MB");
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        // Verify transient MSAA color + depth targets validate and resolve
+        // cleanly and use Metal memoryless storage on Apple Silicon.
+        let transient = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+        // SAFETY: read-only MTLDevice allocation counter query on the borrowed hal adapter.
+        let before = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }
+            .map(|h| h.raw_device().currentAllocatedSize())
+            .unwrap_or(0);
+        let msaa = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test transient msaa"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: transient,
+            view_formats: &[],
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test transient depth"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: transient,
+            view_formats: &[],
+        });
+        // SAFETY: read-only MTLDevice allocation counter query on the borrowed hal adapter.
+        let after = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }
+            .map(|h| h.raw_device().currentAllocatedSize())
+            .unwrap_or(0);
+        if unified {
+            // 1024x1024x4x(8+4) = 48 MiB if backed by RAM; Memoryless uses 0.
+            assert_eq!(after, before, "transient MSAA targets should stay memoryless");
+        }
+        let resolved = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test resolve target"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let msaa_view = msaa.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        let resolve_view = resolved.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test transient pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(&resolve_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::GREEN),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit([encoder.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

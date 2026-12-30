@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
-//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   llui/llfloaterreg.h, newview/llavataractions.cpp,
+//   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
 //   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
 //   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
@@ -12,7 +13,9 @@
 //   newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kitty Barnett (RLVa:KB, build, edit and fartouch checks)
+//     with changes by Kitty Barnett (RLVa:KB, build, edit, fartouch and
+//     @share checks) and Ansariel Hiller (FS:Ansariel, no Share under
+//     @showinv)
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -54,16 +57,39 @@ pub(super) struct UrlConfirm {
 }
 
 impl App {
+    /// "Share" on a resident (LLAvatarActions::share,
+    /// indra/newview/llavataractions.cpp): the inventory is shown in front,
+    /// to drag from it what to give. `conversation` opens theirs too, which
+    /// takes the drop and says so ("share_alert"); a profile takes it
+    /// itself. RLVa's `@share` refuses it first, and `@showinv` leaves
+    /// everything closed.
+    pub(super) fn share_with(&mut self, id: Uuid, conversation: bool) {
+        if !self.world.rlva.allows("share", &id.to_string()) {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+            return;
+        }
+        if self.world.rlva.has("showinv") {
+            return;
+        }
+        if conversation {
+            self.open_conversation_to_type(id);
+            // (none was opened under `@startim`)
+            if self.world.social.has_session(&id) {
+                self.world.conversation_hint(id, aurora_i18n::tr!("ui-chat-share-drag-here"));
+            }
+        }
+        ui::widgets::show_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+    }
+
     /// Open a web link already checked (`open_web_link`) where the browser
     /// choice sends it: the system browser, the Marketplace window for a
     /// Marketplace page, else the Web browser window, shown and brought to
     /// the front like LLWeb::loadURLInternal (indra/newview/llweb.cpp).
     pub(super) fn route_web_link(&mut self, url: String, entry: crate::link_trust::BrowserEntryPoint) {
         let marketplace = self.marketplace_home();
-        let marketplace_url = matches!(
-            entry,
-            crate::link_trust::BrowserEntryPoint::MarketplaceLink | crate::link_trust::BrowserEntryPoint::MarketplaceWindow
-        ) || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
+        let marketplace_url = entry == crate::link_trust::BrowserEntryPoint::MarketplaceLink
+            || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
         let system = crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -313,6 +339,7 @@ impl App {
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
+                        self.interactions.pick_again(&self.world, idx);
                         Target::Object { key, full_id, offset }
                     }
                 }
@@ -712,7 +739,7 @@ impl App {
         }
     }
 
-    fn release_object_profile_selection(&mut self, id: Uuid) {
+    pub(super) fn release_object_profile_selection(&mut self, id: Uuid) {
         if let Some(index) = self.world.objects.index_of_uuid(&id)
             && let Some(object) = self.world.objects.get(index)
             && !object.is_client_preview()
@@ -886,8 +913,8 @@ impl App {
                 if let Some(o) = self.world.worn_attachment(&item).and_then(|i| self.world.objects.get(i))
                     && o.update_flags & ui::context::flags::HANDLE_TOUCH != 0
                 {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    let crate::world::objects::ObjKey { region: handle, local_id } = o.key;
+                    self.send(NetCommand::Touch { handle, local_id });
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
@@ -938,7 +965,7 @@ impl App {
                     }
                 }
             }
-            CtxAction::Touch(local_id) => self.menu_touch(local_id),
+            CtxAction::Touch(key) => self.menu_touch(key),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
                     && let Some(object) = self.world.objects.get(idx)
@@ -1065,6 +1092,7 @@ impl App {
                 self.set_partial_block(owner, crate::world::partial_blocks::Part::Sound(flag), blocked)
             }
             CtxAction::InviteToGroup(id) => self.group_profile_ui.invite.choose_group(vec![id]),
+            CtxAction::Share(id) => self.share_with(id, true),
             CtxAction::GiveCallingCard(id) => self.world.offer_calling_card(id),
             CtxAction::ToggleBlockObject { id, name } => {
                 if let Err(e) = self.world.toggle_block_object(id, &name) {
@@ -1113,16 +1141,11 @@ impl App {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                let Some(idx) = self.world.objects.index_of_uuid(&id) else {
-                    return;
-                };
-                let family = crate::build::family(&self.world, linkset_root(&self.world, idx));
-                let prim_flags: Vec<u32> = family
-                    .iter()
-                    .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((vec![id], text)),
+                // (what goes with it when it is part of a selection too:
+                // LLSelectMgr::selectDelete asks about all it deletes)
+                let ids = self.build.action_objects(&self.world, &self.settings.build, id);
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }

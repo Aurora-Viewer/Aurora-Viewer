@@ -76,7 +76,7 @@ pub enum Action {
         cut: bool,
         editor: Uuid,
     },
-    /// A Marketplace page, in the Marketplace window.
+    /// A Marketplace page, where the browser choice opens it.
     OpenMarketplace(String),
     /// A page outside the Marketplace, in the system browser.
     OpenExternal(String),
@@ -310,6 +310,11 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 }
 
 impl ListingsUi {
+    /// A question of theirs waits for its answer.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
     pub fn open(&mut self, ctx: &egui::Context) -> bool {
@@ -1514,6 +1519,24 @@ mod tests {
             "updating listing refuses the edit"
         );
         assert!(listings.confirm.is_none(), "refusal must not leave a deletion for later approval");
+    }
+
+    /// The texture library's Delete (a material variant, a texture): an item
+    /// of a listed listing asks first, one of a draft or outside the listings
+    /// does not (LLInventoryAction::doToSelected).
+    #[test]
+    fn a_delete_from_an_items_own_window_asks_the_listing_question() {
+        let inv = demo_inventory();
+        let mut listings = merchant(&inv);
+        let mut ask = |id: Uuid| {
+            listings.confirm = None;
+            let change = rules::patch(&inv, id, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
+            let deletion = super::super::inventory::DeleteRequest::from_elsewhere(&inv, &Default::default(), id, change);
+            let passed = listings.guard_inventory_delete(&inv, deletion).is_some();
+            (passed, listings.confirm.as_ref().map(Confirm::prompt))
+        };
+        assert_eq!(ask(Uuid::from_u128(8_400_102)), (false, Some(Prompt::ActiveChange)));
+        assert_eq!(ask(Uuid::from_u128(8_400_110)), (true, None), "outside the listings");
     }
 
     #[test]

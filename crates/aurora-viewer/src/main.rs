@@ -70,6 +70,7 @@ mod external_url;
 mod far_terrain;
 mod fast_hash;
 mod file_watch;
+mod film_memory;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -119,6 +120,7 @@ mod oiia;
 mod omnifilter;
 mod open_files;
 mod open_path;
+mod openxr_layers;
 mod outside;
 mod overlay_hooks;
 mod own_motion;
@@ -131,6 +133,7 @@ mod proxy;
 mod raw_mouse;
 mod recorder;
 mod report_abuse;
+mod room_setting;
 mod save_retry;
 mod saves;
 mod scene;
@@ -202,6 +205,8 @@ fn main() -> anyhow::Result<()> {
     let vulkan_layers_off = unsafe { aurora_render::vulkan_layers::disable(allow_overlays) };
     // SAFETY: as above, no other thread yet.
     let dozen_off = unsafe { aurora_render::vulkan_drivers::disable() };
+    // SAFETY: as above, no other thread yet.
+    let openxr_layers_off = unsafe { openxr_layers::disable() };
     // the switch to a new version shows the startup splash's window
     // throughout (splash/), handed to the new viewer's own splash
     let mut update_window = splash::UpdateWindow::default();
@@ -250,11 +255,18 @@ fn main() -> anyhow::Result<()> {
     // before the first window (the splash) maps; logged once the log is up
     #[cfg(target_os = "linux")]
     let desktop_entry = desktop_entry::install();
+    // Linux: the thread that starts every other program (the splash, the
+    // media plugins, ffmpeg…), before the renderer opens the graphics card,
+    // whose file it must not hold (aurora-child)
+    let child_starter = aurora_child::start();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    if let Err(error) = child_starter {
+        log::warn!("no thread of their own to start programs: {error}; on a busy AMD graphics card they may not start");
+    }
     // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
     // source checkout: development builds alone. After the log starts, so
     // that the folder it found reaches the log
@@ -311,6 +323,9 @@ fn main() -> anyhow::Result<()> {
             aurora_render::vulkan_drivers::DISABLE_VARIABLE,
             aurora_render::vulkan_drivers::DOZEN_GLOB
         );
+    }
+    if !openxr_layers_off.is_empty() {
+        log::info!("{}", openxr_layers::log_line(&openxr_layers_off));
     }
     // the hooks injected later (Discord's overlay…) cannot be kept out:
     // they are named in the log when they arrive
