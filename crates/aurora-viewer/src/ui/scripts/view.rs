@@ -48,6 +48,9 @@ pub(super) struct EditorTiming {
     fonts: std::time::Duration,
     /// Job-building sub-phases.
     custom: std::time::Duration,
+    /// Breadcrumb cache freshness + refresh/build in `path_row`
+    /// (outside `source()`'s own phases).
+    crumb: std::time::Duration,
     pills: std::time::Duration,
     folding: std::time::Duration,
     tabstops: std::time::Duration,
@@ -1512,6 +1515,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // processed flag or the language changed (see `Tools`).
     let processed = e.tools.processed;
     let lua = e.lua();
+    let crumb_t0 = editor_timing_on().then(std::time::Instant::now);
     let fresh = e
         .tools
         .breadcrumb_cache
@@ -1523,7 +1527,16 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         // lexing it a second time for the path analysis.
         let tokens = shared_tokens(&mut e.tools.lex_cache, shown, lua);
         let lexed = super::syntax::lexed_tokens(&tokens, shown);
-        e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build_lexed(shown, processed, lua, &lexed));
+        let mut cache = e.tools.breadcrumb_cache.take();
+        let refreshed = cache.as_mut().is_some_and(|c| c.refresh(shown, processed, lua, &lexed));
+        e.tools.breadcrumb_cache = Some(if refreshed {
+            cache.expect("just refreshed")
+        } else {
+            super::breadcrumb::Cache::build_lexed(shown, processed, lua, &lexed)
+        });
+    }
+    if let Some(t0) = crumb_t0 {
+        e.tools.timing.crumb += t0.elapsed();
     }
     // The caret straight from the field's own state: `tools.position`
     // only refreshes on frames where the field reports a cursor, and
@@ -5066,7 +5079,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let t = std::mem::take(&mut e.tools.timing);
                                                 let per = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / f64::from(t.frames);
                                                 log::info!(
-                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame (lex {:.3} ms, job {:.3} ms, fonts {:.3} ms; custom {:.3}, pills {:.3}, folding {:.3}, tabstops {:.3}, bracket {:.3})",
+                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame (lex {:.3} ms, job {:.3} ms, fonts {:.3} ms; custom {:.3}, crumb {:.3}, pills {:.3}, folding {:.3}, tabstops {:.3}, bracket {:.3})",
                                                     ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
                                                     t.frames,
                                                     t.layout_calls,
@@ -5078,6 +5091,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     per(t.job),
                                                     per(t.fonts),
                                                     per(t.custom),
+                                                    per(t.crumb),
                                                     per(t.pills),
                                                     per(t.folding),
                                                     per(t.tabstops),

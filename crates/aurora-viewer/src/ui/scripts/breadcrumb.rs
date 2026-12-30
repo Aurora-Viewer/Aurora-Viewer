@@ -63,19 +63,49 @@ pub(super) struct Cache {
 
 /// FNV-1a over the text bytes: deterministic across calls, unlike the
 /// standard hasher's random keys.
+/// The shared byte prefix of `a` and `b`, by chunked compares.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let mut n = 0;
+    while n + 32 <= a.len().min(b.len()) && a[n..n + 32] == b[n..n + 32] {
+        n += 32;
+    }
+    n + a[n..].iter().zip(&b[n..]).take_while(|(x, y)| x == y).count()
+}
+
+/// The shared byte suffix of `a` and `b`, at most `within` bytes.
+fn common_suffix(a: &[u8], b: &[u8], within: usize) -> usize {
+    let mut n = 0;
+    while n + 32 <= within && a[a.len() - n - 32..a.len() - n] == b[b.len() - n - 32..b.len() - n] {
+        n += 32;
+    }
+    while n < within && a[a.len() - 1 - n] == b[b.len() - 1 - n] {
+        n += 1;
+    }
+    n
+}
+
 fn stamp_of(source: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in source.as_bytes() {
+    // FNV-1a over 8-byte chunks (the stamp is only ever compared for
+    // equality with itself): the per-byte form cost ~0.4 ms a frame
+    // on a half-megabyte script just to answer "unchanged?".
+    let bytes = source.as_bytes();
+    let mut hash = 0xcbf2_9ce4_8482_2325u64;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        hash ^= u64::from_le_bytes(*chunk);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for byte in remainder {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    hash
+    hash ^ (bytes.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 impl Cache {
     #[cfg(test)]
     pub(super) fn build(source: &str, processed: bool, lua: bool) -> Self {
-        let lexed = super::syntax::lexed(source, lua);
+        let lexed = crate::ui::scripts::syntax::lexed(source, lua);
         Self::build_lexed(source, processed, lua, &lexed)
     }
 
@@ -133,6 +163,108 @@ impl Cache {
     /// language.
     pub(super) fn is_fresh(&self, source: &str, processed: bool, lua: bool) -> bool {
         self.stamp == stamp_of(source) && self.source.len() == source.len() && self.processed == processed && self.lua == lua
+    }
+
+    /// Update the cache in place for `source` (same view and
+    /// language): splice the char, code, string and line-start
+    /// tables at the changed range instead of rebuilding them over
+    /// the whole text per keystroke, then re-derive the blocks or
+    /// functions from the spliced tables. Returns false when the
+    /// view or language changed (the caller builds afresh).
+    pub(super) fn refresh(&mut self, source: &str, processed: bool, lua: bool, lexed: &[super::syntax::Lexed]) -> bool {
+        if self.processed != processed || self.lua != lua {
+            return false;
+        }
+        let old_text = std::mem::take(&mut self.source);
+        let old_bytes = old_text.as_bytes();
+        let new_bytes = source.as_bytes();
+        let mut prefix = common_prefix(old_bytes, new_bytes);
+        while !source.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+        let room = old_bytes.len().min(new_bytes.len()) - prefix;
+        let mut suffix = common_suffix(old_bytes, new_bytes, room);
+        while suffix > 0 && !source.is_char_boundary(source.len() - suffix) {
+            suffix -= 1;
+        }
+        let prefix_chars = old_text[..prefix].chars().count();
+        let suffix_chars = old_text[old_text.len() - suffix..].chars().count();
+        let old_mid_end_char = self.chars.len() - suffix_chars;
+        let new_mid_end_byte = source.len() - suffix;
+        let new_mid_end_char = prefix_chars + source[prefix..new_mid_end_byte].chars().count();
+        let old_mid_len = old_mid_end_char - prefix_chars;
+        let new_mid_len = new_mid_end_char - prefix_chars;
+        // The changed range's code/string flags, from the tokens that
+        // overlap it (the shared lexing of the new text).
+        let mut mid_code = vec![false; new_mid_len];
+        let mut mid_strings = vec![false; new_mid_len];
+        let mut cur_byte = prefix;
+        let mut cur_char = 0usize;
+        for token in lexed {
+            if token.bytes.end <= prefix {
+                continue;
+            }
+            if token.bytes.start >= new_mid_end_byte {
+                break;
+            }
+            let tok_start = token.bytes.start.max(prefix);
+            if tok_start > cur_byte {
+                cur_char += source[cur_byte..tok_start].chars().count();
+                cur_byte = tok_start;
+            }
+            let tok_end = token.bytes.end.min(new_mid_end_byte);
+            let text = &source[token.bytes.clone()];
+            let token_code = match token.kind {
+                super::syntax::Lex::Word | super::syntax::Lex::Punct => true,
+                super::syntax::Lex::Atom => text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
+                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive => false,
+            };
+            let token_string = token.kind == super::syntax::Lex::Atom && text.starts_with('"');
+            let count = source[cur_byte..tok_end].chars().count();
+            for (slot, string_slot) in mid_code[cur_char..]
+                .iter_mut()
+                .take(count)
+                .zip(mid_strings[cur_char..].iter_mut().take(count))
+            {
+                *slot = token_code;
+                *string_slot = token_string;
+            }
+            cur_char += count;
+            cur_byte = tok_end;
+            if tok_end >= new_mid_end_byte {
+                break;
+            }
+        }
+        let middle_chars: Vec<char> = source[prefix..new_mid_end_byte].chars().collect();
+        self.chars.splice(prefix_chars..old_mid_end_char, middle_chars);
+        self.code.splice(prefix_chars..old_mid_end_char, mid_code);
+        self.strings.splice(prefix_chars..old_mid_end_char, mid_strings);
+        let char_delta = new_mid_len as isize - old_mid_len as isize;
+        let mut starts: Vec<usize> = self.line_starts.iter().copied().filter(|&s| s <= prefix_chars).collect();
+        for (i, c) in self.chars[prefix_chars..new_mid_end_char].iter().enumerate() {
+            if *c == '\n' {
+                starts.push(prefix_chars + i + 1);
+            }
+        }
+        starts.extend(
+            self.line_starts
+                .iter()
+                .filter(|&&s| s > old_mid_end_char)
+                .map(|&s| (s as isize + char_delta) as usize),
+        );
+        self.line_starts = starts;
+        self.source = source.to_owned();
+        self.stamp = stamp_of(source);
+        if lua {
+            let functions = lua_functions(self, lexed);
+            self.functions = functions;
+            self.blocks = Vec::new();
+        } else {
+            let blocks = lsl_blocks(self);
+            self.blocks = blocks;
+            self.functions = Vec::new();
+        }
+        true
     }
 
     /// The 0-based line holding char index `at`.
@@ -507,6 +639,49 @@ mod tests {
         );
         let names: Vec<_> = cache.path_at(1, 24).into_iter().map(|step| step.text).collect();
         assert_eq!(names, vec!["default", "state_entry()"]);
+    }
+
+    #[test]
+    fn refresh_matches_fresh_build_after_edits() {
+        let base = "integer touches = 0;\ndefault {\n    touch_start(integer total) {\n        if (total > 0) {\n            llSay(PUBLIC_CHANNEL, \"hi\");\n        }\n    }\n}\n";
+        let edits = [
+            format!("// note\n{base}"),
+            base.replace("touches +=", "touches += 1 +"),
+            base.replace("llSay(PUBLIC_CHANNEL, \"hi\");\n", ""),
+            base.replace("total > 0", "total > 9"),
+            base.replace("\"hi\"", "\"hello\""),
+            base.replacen('{', "{\n        integer extra = 1;", 1),
+            base.replace("\n", "\n\n"),
+        ];
+        for edited in &edits {
+            let mut cache = Cache::build(base, false, false);
+            let lexed = crate::ui::scripts::syntax::lexed(edited, false);
+            assert!(cache.refresh(edited, false, false, &lexed), "same view and language");
+            let fresh = Cache::build(edited, false, false);
+            for line in 0..edited.lines().count() + 1 {
+                for column in [0, 1, 5, 20] {
+                    assert_eq!(
+                        cache.path_at(line, column),
+                        fresh.path_at(line, column),
+                        "path at {line}:{column} after editing to {edited:?}"
+                    );
+                }
+            }
+        }
+        // Lua goes through the refreshed tables too.
+        let lua_base = "local function greet(name: string)\n    ll.Say(0, name)\nend\nll.Say(0, \"x\")\n";
+        let lua_edited = lua_base.replace("greet(name", "greet(who").replace("\"x\"", "\"longer\"");
+        let mut cache = Cache::build(lua_base, false, true);
+        let lexed = crate::ui::scripts::syntax::lexed(&lua_edited, true);
+        assert!(cache.refresh(&lua_edited, false, true, &lexed));
+        let fresh = Cache::build(&lua_edited, false, true);
+        for line in 0..lua_edited.lines().count() + 1 {
+            assert_eq!(cache.path_at(line, 3), fresh.path_at(line, 3), "lua path at line {line}");
+        }
+        // A view or language switch refuses the splice.
+        let mut cache = Cache::build(base, false, false);
+        let lexed = crate::ui::scripts::syntax::lexed(base, false);
+        assert!(!cache.refresh(base, true, false, &lexed));
     }
 
     #[test]
