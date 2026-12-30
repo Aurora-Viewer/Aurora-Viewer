@@ -601,34 +601,36 @@ impl super::Scene {
         // the mesh weighs what an avatar of the grid does
         let mut dense = Vec::new();
         if let Some(&j) = rig.names.get("mChest") {
-            const SIDE: usize = 150;
+            // (45,000 triangles a tube, a single lighter one for less)
+            let wanted = crate::demo::animesh_dense_triangles();
+            let side = (wanted / 2).isqrt().clamp(1, 150);
             let center = rest[j].w_axis.truncate();
-            for k in 0..crate::demo::animesh_dense_triangles().div_ceil(2 * SIDE * SIDE).min(7) {
+            for k in 0..wanted.div_ceil(2 * 150 * 150).min(7) {
                 let mut tube = FaceGeom {
-                    vertices: Vec::with_capacity((SIDE + 1) * (SIDE + 1)),
-                    indices: Vec::with_capacity(6 * SIDE * SIDE),
+                    vertices: Vec::with_capacity((side + 1) * (side + 1)),
+                    indices: Vec::with_capacity(6 * side * side),
                     skin: Some(vec![
                         SkinVertex {
                             joints: [j as u8, 0, 0, 0],
                             weights: [u16::MAX, 0, 0, 0],
                         };
-                        (SIDE + 1) * (SIDE + 1)
+                        (side + 1) * (side + 1)
                     ]),
                 };
                 let radius = 0.2 + 0.015 * k as f32;
-                for ring in 0..=SIDE {
-                    for seg in 0..=SIDE {
-                        let (u, v) = (seg as f32 / SIDE as f32, ring as f32 / SIDE as f32);
+                for ring in 0..=side {
+                    for seg in 0..=side {
+                        let (u, v) = (seg as f32 / side as f32, ring as f32 / side as f32);
                         let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
                         let p = center + Vec3::new(cos * radius, sin * radius, (v - 0.5) * 0.5);
                         tube.vertices
                             .push(aurora_render::Vertex::new(p.to_array(), [cos, sin, 0.0], [u, v]));
                     }
                 }
-                for ring in 0..SIDE {
-                    for seg in 0..SIDE {
-                        let a = (ring * (SIDE + 1) + seg) as u16;
-                        let b = a + SIDE as u16 + 1;
+                for ring in 0..side {
+                    for seg in 0..side {
+                        let a = (ring * (side + 1) + seg) as u16;
+                        let b = a + side as u16 + 1;
                         tube.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
                     }
                 }

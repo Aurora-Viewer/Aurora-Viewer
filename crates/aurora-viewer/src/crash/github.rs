@@ -90,12 +90,10 @@ impl Authorization {
 }
 
 fn entry() -> Option<keyring::Entry> {
-    if aurora_updater::test_environment().is_some() {
-        return None;
-    }
-    keyring::Entry::new(SERVICE, ACCOUNT)
+    crate::credentials::open_entry(SERVICE, ACCOUNT)
         .map_err(|e| log::warn!("credential store unavailable: {e}"))
         .ok()
+        .flatten()
 }
 
 fn load() -> Option<Authorization> {

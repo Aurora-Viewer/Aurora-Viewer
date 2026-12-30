@@ -1706,6 +1706,53 @@ mod tests {
     }
 
     #[test]
+    fn stale_descendents_listing_does_not_claim_pending_reveal() {
+        let root = temp();
+        let mut w = world(&root);
+        w.inventory_offers.show_accepted = true;
+        let folder = Uuid::from_u128(0x50);
+        w.inventory.created_folders(vec![InvFolder {
+            id: folder,
+            parent: w.inventory.root,
+            type_default: -1,
+            name: "Inbox".into(),
+            version: 5,
+            ..Default::default()
+        }]);
+        if let Some(f) = w.inventory.folders.get_mut(&folder) {
+            f.info.version = 5;
+            f.state = crate::world::inventory::FetchState::Fetched;
+        }
+        w.on_im(offer(im::TASK_INVENTORY_OFFERED, "Free gift"));
+        let n = w.notifications.list[0].id;
+        w.respond_notification(n, Response::Accept);
+        assert_eq!(w.take_inventory_reveal(Instant::now()), None);
+
+        let stale = Uuid::from_u128(0x99);
+        w.apply(aurora_net::NetEvent::InventoryDescendents {
+            folder_id: folder,
+            version: 4,
+            folders: Vec::new(),
+            items: vec![item(stale, folder)],
+        });
+        assert!(!w.inventory.items.contains_key(&stale), "stale listing must not apply records");
+        assert_eq!(
+            w.take_inventory_reveal(Instant::now()),
+            None,
+            "pending Added reveal must not become Known for a stale item"
+        );
+
+        let gift = Uuid::from_u128(0x32);
+        w.apply(aurora_net::NetEvent::InventoryUpdated {
+            bulk: false,
+            folders: Vec::new(),
+            items: vec![item(gift, folder)],
+        });
+        assert_eq!(w.take_inventory_reveal(Instant::now()), Some(gift));
+        clean(&w, &root);
+    }
+
+    #[test]
     fn an_object_s_folder_shows_the_folder_not_its_contents() {
         let root = temp();
         let mut w = world(&root);

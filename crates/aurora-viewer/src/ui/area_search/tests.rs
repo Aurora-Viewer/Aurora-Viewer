@@ -612,7 +612,14 @@ fn area_search_card_opens_profiles_but_not_under_shownames() {
     }
     h.ui.table.dirty = true;
     h.settle();
-    let at = h.find(aurora_i18n::tr!("inspect-owned-by")).center();
+    // the card's, not the heading of the owners under it (one word in Japanese)
+    let (out, _) = h.frame(Vec::new());
+    let at = out
+        .shapes
+        .iter()
+        .find_map(|s| text_rect(&s.shape, aurora_i18n::tr!("inspect-owned-by")))
+        .expect("the card's owner")
+        .center();
     assert!(matches!(h.click_at(at).1, Some(Action::Group(id)) if id == Uuid::from_u128(0xAA)));
     for row in &mut h.ui.table.rows {
         row.names_hidden = true;

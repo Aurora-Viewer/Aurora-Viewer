@@ -1226,6 +1226,7 @@ impl ToolbarUi {
     /// offers its type only; locked, the settings are hidden; a row that can
     /// never be chosen is not listed (human request, 2026-11-29).
     pub fn context(&mut self, response: &Response, p: &Palette, bar: Bar, style: Style, button: Option<&ToolButton>, locked: bool) {
+        let p = &p.window();
         // Buttons such as Favorites also own a left-click dropdown.
         menu::context_menu_of_button(response, p, |ui| {
             self.context_body(ui, p, bar, style, button, response.rect, locked);

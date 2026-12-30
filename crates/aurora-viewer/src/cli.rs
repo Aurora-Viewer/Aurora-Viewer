@@ -243,6 +243,15 @@ fn parse_fps_limit(value: &str) -> Option<u32> {
     limit
 }
 
+/// The tag an automated test window carries in its title
+/// (`scripts/automation-window-border.ps1` looks for the same text).
+pub const AUTOMATION_TAG: &str = "[AUTOMATION - DO NOT TOUCH]";
+
+/// Whether `title` is that of an automated test (docs/TESTING.md).
+pub fn automation_title(title: &str) -> bool {
+    title.contains(AUTOMATION_TAG)
+}
+
 /// The window title, ending with the build profile ("(Dev)", "(Release)",
 /// "(Debug)"): test windows of different builds can be told apart.
 pub fn window_title() -> String {
@@ -347,6 +356,13 @@ pub fn title_slug() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_automated_test_is_told_by_the_tag_anywhere_in_its_title() {
+        // the tag of docs/TESTING.md
+        assert!(automation_title("Test my-task [AUTOMATION - DO NOT TOUCH]"));
+        assert!(!automation_title("Test my-task"));
+    }
 
     #[test]
     fn uninstall_is_a_flag_and_a_link_cannot_carry_it() {

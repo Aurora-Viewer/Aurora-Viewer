@@ -29,7 +29,8 @@
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 
-use super::{icons, menu, widgets};
+use super::widgets::{self, ChoiceList as _};
+use super::{icons, menu};
 use crate::{
     theme::Palette,
     world::{World, appearance as model, outfit_folders::Entry},
@@ -1715,7 +1716,7 @@ fn temporary_menu(response: &egui::Response, p: &Palette, t: &crate::world::temp
     use crate::ui::context::{CtxAction, request};
     menu::context_menu(response, p, |ui| {
         if menu::item_if(ui, p, "click-filled", aurora_i18n::tr!("ui-context-touch"), t.touch) {
-            request(ui.ctx(), CtxAction::Touch(t.key.local_id));
+            request(ui.ctx(), CtxAction::Touch(t.key));
         }
         if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit")) {
             request(ui.ctx(), CtxAction::EditAttachment(t.key));
@@ -2042,7 +2043,11 @@ pub fn show(
                     },
                 );
             });
-            let worn = aurora_i18n::tr!("ui-appearance-worn-38-attachments", count = format!("{}", count));
+            let worn = aurora_i18n::tr!(
+                "ui-appearance-worn-attachments",
+                count = format!("{}", count),
+                limit = world.attachment_limit()
+            );
             widgets::tabs(
                 ui,
                 p,
@@ -2416,10 +2421,10 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
         egui::ComboBox::from_id_salt("outfit_save_in")
             .width(ui.available_width())
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (id, depth) in &targets {
                     let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
-                    if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
+                    if widgets::choice_label(ui, chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }
                 }
@@ -2912,6 +2917,9 @@ mod tests {
         world.agent_id = crate::demo::DEMO_AGENT;
         model::seed_demo(&mut world.inventory, world.agent_id);
         model::seed_demo_wearables(&mut world.inventory, world.agent_id);
+        // Polish names these boots as it does the shoes, a system wearable
+        let boots = world.inventory.items.get_mut(&Uuid::from_u128(720)).expect("the boots");
+        boots.name = "Attached boots".into();
         let folder = Uuid::from_u128(705);
         for view in 0..3 {
             let mut st = AppearanceUi::default();
@@ -3244,10 +3252,14 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
             ..Default::default()
         };
-        draw_output(ctx, world, st, input)
-            .1
+        let shapes = draw_output(ctx, world, st, input).1;
+        // the whole text before a longer one, and the lower of two: the title
+        // names the worn outfit, which can have the name of an item
+        shapes
             .iter()
-            .find_map(|s| text_position(&s.shape, label))
+            .filter_map(|s| menu_text_position(&s.shape, label))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .or_else(|| shapes.iter().find_map(|s| text_position(&s.shape, label)))
             .expect(label)
     }
 
@@ -3455,7 +3467,11 @@ mod tests {
                 draw_input(&ctx, &mut world, &mut st, input(grab + delta * (i as f32 / 20.0).min(1.0), None));
             }
             let dragged = area();
-            assert_eq!(dragged.width(), 390.0, "down to its minimum width");
+            // egui rounds each edge to 1/32 of a point
+            assert!(
+                (dragged.width() - 390.0).abs() <= 1.0 / 32.0,
+                "down to its minimum width: {dragged:?}"
+            );
             draw_input(&ctx, &mut world, &mut st, input(grab + delta, Some(false)));
             for _ in 0..20 {
                 draw(&ctx, &mut world, &mut st, None);
@@ -3624,6 +3640,12 @@ mod tests {
         }
     }
 
+    /// The window tall enough for every worn item: which one is the last
+    /// follows the language.
+    fn tall_window(ctx: &egui::Context) {
+        widgets::place_floater(ctx, "appearance", egui::pos2(18.0, 60.0), Vec2::new(580.0, 800.0));
+    }
+
     /// A world where our avatar wears an object from each of `items`, with
     /// the Worn tab drawn.
     fn worn_objects(items: &[Uuid]) -> (egui::Context, World, AppearanceUi) {
@@ -3641,6 +3663,7 @@ mod tests {
             world.objects.upsert(1, object);
             assert!(items::worn_items(&world).contains(item));
         }
+        tall_window(&ctx);
         let mut st = AppearanceUi::default();
         st.open(2, false);
         for _ in 0..4 {
@@ -5193,7 +5216,10 @@ mod tests {
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let _icons = icons::Icons::load(&ctx, None);
         let palette = crate::theme::Theme::default().palette();
-        let world = wardrobe(300);
+        let mut world = wardrobe(300);
+        // some languages give an outfit the name of this item in it
+        let jacket = world.inventory.items.get_mut(&Uuid::from_u128(715)).expect("the jacket");
+        jacket.name = "Item of the outfit".into();
         let mut st = AppearanceUi {
             tab: 1,
             ..Default::default()
@@ -5325,6 +5351,7 @@ mod tests {
             model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
             let id = Uuid::from_u128(target);
             let name = world.inventory.items[&id].name.clone();
+            tall_window(&ctx);
             let mut st = AppearanceUi::default();
             st.open(2, false);
             for _ in 0..5 {

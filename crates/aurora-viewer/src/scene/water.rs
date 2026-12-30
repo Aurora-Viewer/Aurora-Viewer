@@ -57,6 +57,10 @@ struct Tile {
     size: Vec2,
     record: u32,
     patches: Vec<(u32, Vec3, Vec2)>,
+    /// The patches under the land (`WaterGpu::bury`), as many as `patches`;
+    /// `buried`: all of it is. Empty and false: none.
+    under: Vec<bool>,
+    buried: bool,
     /// A slab's own graded grid (curved planet), in region metres.
     mesh: Option<MeshAlloc>,
 }
@@ -236,6 +240,8 @@ impl WaterGpu {
                 size: Vec2::new(w, h),
                 record,
                 patches,
+                under: Vec::new(),
+                buried: false,
                 mesh: None,
             });
         };
@@ -297,10 +303,39 @@ impl WaterGpu {
                 size: Vec2::new(w, h),
                 record,
                 patches: Vec::new(),
+                under: Vec::new(),
+                buried: false,
                 mesh: Some(slab),
             });
             self.slabs.push(slab);
         }
+    }
+
+    /// Leaves out of the draws the water that lies under the land: the
+    /// patches `cover` hides, all of them again without one. Called when
+    /// either changed (`key`: the tiles there are). How many are, of how many.
+    pub fn bury(&mut self, cover: Option<&super::land_map::Cover>) -> (usize, usize) {
+        let (mut under, mut all) = (0, 0);
+        for tile in &mut self.tiles {
+            tile.under.clear();
+            tile.buried = false;
+            let Some(cover) = cover else { continue };
+            // (the far slabs have none)
+            if tile.patches.is_empty() {
+                continue;
+            }
+            tile.under
+                .extend(tile.patches.iter().map(|(_, at, size)| cover.hides(at.truncate(), *size, at.z)));
+            tile.buried = tile.under.iter().all(|u| *u);
+            under += tile.under.iter().filter(|u| **u).count();
+            all += tile.under.len();
+        }
+        (under, all)
+    }
+
+    /// Another value each time the tiles are made again.
+    pub fn key(&self) -> u64 {
+        self.key
     }
 
     /// `radius`: planet curvature's (m), None when flat. `quality`: the
@@ -342,8 +377,14 @@ impl WaterGpu {
                     // farthest corner (the frustum test is flat)
                     let far = (view.eye.truncate() - center.truncate()).abs() + size * 0.5;
                     let sag = curvature.drop_at(view.eye.truncate() + far);
-                    let drawn =
-                        (i == 0) != subdivide && view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + sag * 0.5);
+                    let under = if i == 0 {
+                        tile.buried
+                    } else {
+                        tile.under.get(i - 1).is_some_and(|u| *u)
+                    };
+                    let drawn = (i == 0) != subdivide
+                        && !under
+                        && view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + sag * 0.5);
                     if drawn {
                         picks[0] = own.or(quad);
                     }
