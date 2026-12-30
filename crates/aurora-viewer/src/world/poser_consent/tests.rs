@@ -355,10 +355,8 @@ fn stop_in_an_im_ends_the_consent_from_any_distance_and_is_answered_once() {
     let lines: Vec<_> = world.social.session_mut(peer).lines.iter().map(|l| l.text.clone()).collect();
     assert_eq!(lines, ["stop", answer.as_str()]);
     // our answer does not hide their message from the notices
-    let [received] = std::mem::take(&mut world.im_messages)
-        .try_into()
-        .ok()
-        .expect("one message received");
+    assert_eq!(world.im_messages.len(), 1, "one message received");
+    let received = world.im_messages.remove(0);
     assert!(world.message_flashes_conversations(&received));
     world.attention.clear();
     world.message_attention(&received);

@@ -76,7 +76,7 @@
 //! decides from the settings, the focus and do not disturb
 //! (`app/attention.rs`).
 
-use super::{ChatKind, World};
+use super::World;
 use crate::ui_sound::{ImKind, ImMessage};
 use uuid::Uuid;
 
