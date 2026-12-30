@@ -3034,17 +3034,21 @@ const THIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The planes of the faces beside them (`ThinNormalOut::c`).
 const THIN_PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
-/// The targets of the shade-once pass, and the group it reads them by.
+/// The targets of the shade-once pass, and the groups it reads them by.
 struct Thin {
     views: [wgpu::TextureView; 3],
+    /// Without deep snow in the prepass.
     group: wgpu::BindGroup,
+    /// With it: its mark beside them (`Targets::snow_mask`), once it is made.
+    snowy: Option<wgpu::BindGroup>,
     /// The third one has the window's size: the prepass writes the mesh
     /// normals too (one texel otherwise, nothing reads it).
     planes: bool,
 }
 
 impl Thin {
-    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool) -> Self {
+    /// `bare`: the one black texel read where deep snow leaves no mark.
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool, bare: &wgpu::TextureView) -> Self {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let (w, h) = (size.width, size.height);
         let plane = if planes { (w, h) } else { (1, 1) };
@@ -3054,12 +3058,21 @@ impl Thin {
             ("thin planes", THIN_PLANE_FORMAT, plane),
         ]
         .map(|(label, format, (w, h))| make_view(device, label, w, h, format, 1, usage).1);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = Self::group(device, &views, bare);
+        Self {
+            views,
+            group,
+            snowy: None,
+            planes,
+        }
+    }
+
+    fn group(device: &wgpu::Device, views: &[wgpu::TextureView; 3], snow: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shade once"),
             layout: &thin_layout(device),
-            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2])],
-        });
-        Self { views, group, planes }
+            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2]), tex(43, snow)],
+        })
     }
 
     /// Whether a prepass that writes the mesh normals, or not, can use them:
@@ -3076,6 +3089,7 @@ fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             tex_entry(40, wgpu::TextureSampleType::Uint),
             tex_entry(41, wgpu::TextureSampleType::Uint),
             tex_entry(42, wgpu::TextureSampleType::Uint),
+            tex_entry(43, wgpu::TextureSampleType::Float { filterable: false }),
         ],
     })
 }
@@ -10562,7 +10576,9 @@ impl Backend {
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Less,
             constants,
-            ..base(label, "vs_once", "fs_once")
+            gbuf,
+            albedo,
+            ..base(label, "vs_once", g("fs_once", "fs_once_g"))
         };
         const PLANES: &[(&str, f64)] = &[("ONCE_PLANES", 1.0)];
         fold.note(pipeline_fold::Slot::Once, &module, &once_pl, once_desc("shade once", &[]));
@@ -17756,7 +17772,16 @@ impl Backend {
             let size = self.targets.depth_ss_tex.size();
             let planes = self.motion_now;
             let lost = self.lost.get();
-            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| Thin::new(d, size, planes));
+            let bare = &self.dummies.black;
+            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| {
+                Thin::new(d, size, planes, bare)
+            });
+        }
+        // (the mark is made anew with the other targets only, as `thin`)
+        if let (Some(thin), Some((_, mark))) = (&mut self.targets.thin, &self.targets.snow_mask)
+            && thin.snowy.is_none()
+        {
+            thin.snowy = Some(Thin::group(&self.device, &thin.views, mark));
         }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
         self.follow_shelter(f.camera_pos);
@@ -20389,9 +20414,9 @@ impl Backend {
         // each pixel lit once (`shade_once`): the prepass writes what the
         // full-screen pass of scene pass A lights
         let limits = crate::shade_once::Limits {
-            other_targets: self.targets.color_msaa.is_some() || self.targets.gbuf.is_some(),
+            multisampled: self.targets.color_msaa.is_some(),
             shadows_alone: normals.is_none() && main.params[2] >= 0.5,
-            other_prepass: draw_lists.portal_clipping || snow_in_prepass,
+            portal: draw_lists.portal_clipping,
             wet_avatars: scene.avatar_marks.any() && !(weather_apart && weather_vertices(&self.device.limits())),
             terrain_mask: rg.terrain_mask.1 != 0,
             mip_bias: main.tex_lod[0] != 0.0,
@@ -22142,14 +22167,14 @@ impl Backend {
                 (mask, rg.mask),
                 (mask_2s, rg.mask_2s),
             ];
-            if let Some(Thin { group, .. }) = once {
+            if let Some(Thin { group, snowy, .. }) = once {
                 let (generic, folded) = if normals.is_some() {
                     (&p.once_planes, folded.map(|s| &s.once_planes))
                 } else {
                     (&p.once, folded.map(|s| &s.once))
                 };
                 pass.set_pipeline(folded.unwrap_or(generic));
-                pass.set_bind_group(3, group, &[]);
+                pass.set_bind_group(3, snowy.as_ref().filter(|_| snow_in_prepass).unwrap_or(group), &[]);
                 pass.draw(0..3, 0..1);
             } else {
                 for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
@@ -28355,10 +28380,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             "if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
             "let texels = max(length(across * map_size), length(down * map_size));",
             "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
-            "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
+            "let still = uv + across * frame_jitter().x + down * frame_jitter().y;",
             "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
             "let grain = toksvig_variance(length(wide)) * share;",
-            "m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));",
+            "return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));",
+            "m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));",
         ] {
             assert!(object.contains(line), "object.wgsl lacks `{line}`");
         }
@@ -28367,7 +28393,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (the reflections' roughness is set before the highlights' widens
         // the material's)
         let own = object
-            .find("m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));")
+            .find("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));")
             .expect("the grain's line");
         let highlights = object
             .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")

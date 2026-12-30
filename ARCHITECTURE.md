@@ -4607,7 +4607,8 @@ shader, with the same order, coverage, culling and glow.
 `shade_once.rs` chooses, from the solid triangles in view for each pixel,
 whether the depth prepass also writes what the lighting reads of the
 surface (object.wgsl `fs_thin`), so that one full-screen pass (`fs_once`)
-lights each pixel once in place of the opaque and masked draws.
+lights each pixel once in place of the opaque and masked draws, with the
+G-buffer beside it where the frame has one (`fs_once_g`).
 
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse
