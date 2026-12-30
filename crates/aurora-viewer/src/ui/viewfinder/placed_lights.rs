@@ -835,21 +835,37 @@ fn shine_rows(
         })
     };
     let mut unset = None;
-    let mut percent = light.brightness * 100.0;
-    let brightness = *placed::BRIGHTNESS.start() * 100.0..=*placed::BRIGHTNESS.end() * 100.0;
+    let mut percent = light.strength() * 100.0;
+    // (a cloud is only seen: it takes no light away)
+    let darker = light.kind != Kind::Bokeh;
+    let least = if darker { *placed::BRIGHTNESS.start() } else { 0.0 };
+    let brightness = least * 100.0..=*placed::BRIGHTNESS.end() * 100.0;
     let mut changed = false;
     if said_row(ui, p, tr!("photo-placed-brightness"), said(Side::Strength, true), |ui| {
-        changed = slider_in(ui, p, None, &mut percent, brightness, ("%", 0));
+        let tip = darker.then(|| tr!("photo-placed-brightness-tip"));
+        // (under the slider, whose handle covers it)
+        let mark = ui.painter().add(egui::Shape::Noop);
+        let slider = slider_added(ui, p, tip, &mut percent, brightness.clone(), ("%", 0));
+        if darker {
+            let zero = zero_mark(ui, p, &brightness, slider.rect);
+            ui.painter().set(mark, zero);
+        }
+        changed = slider.changed();
     }) {
         unset = Some(Side::Strength);
     } else if changed {
         light.brightness = percent / 100.0;
     }
+    // (what darkens takes every colour alike: its own waits)
+    let colored = !light.darkens();
     if said_row(ui, p, tr!("photo-placed-color"), said(Side::Color, true), |ui| {
         let [r, g, b] = placed::tint_srgb(light.tint);
         let mut color = [r, g, b, 255];
-        if widgets::color_button(ui, p, "placed_light_color", &mut color, false)
+        let swatch = ui.add_enabled_ui(colored, |ui| widgets::color_button(ui, p, "placed_light_color", &mut color, false));
+        if swatch
+            .inner
             .on_hover_text(tr!("photo-placed-color-tip"))
+            .on_disabled_hover_text(tr!("photo-placed-shade-color-tip"))
             .changed()
         {
             light.tint = Tint::Rgb([color[0], color[1], color[2]]);
@@ -901,11 +917,13 @@ fn cloud_rows(ui: &mut egui::Ui, p: &Palette, cloud: &mut cloud::Cloud) {
 /// The colour as a lamp's, from warm to cool, in a row of its own: beside the
 /// swatch it passed for a slider of the colour chosen there. With such a
 /// colour it has no value, and waits in the middle; moved, it takes its place.
+/// It waits where it is while the light darkens, which has no colour.
 fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, said: Option<Said>) {
     let (mut kelvin, own) = match light.tint {
         Tint::Kelvin(k) => (k, false),
         Tint::Rgb(_) => (placed::DAYLIGHT, true),
     };
+    let colored = !light.darkens();
     said_row(ui, p, tr!("photo-knob-warmth"), said, |ui| {
         slider_room(ui, p);
         let mut slider = egui::Slider::new(&mut kelvin, placed::KELVIN)
@@ -917,7 +935,11 @@ fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, said: Opt
         } else {
             slider.suffix(" K")
         };
-        if ui.add(slider).on_hover_text(tr!("studio-lights-warmth-tip")).changed() {
+        let moved = ui
+            .add_enabled(colored, slider)
+            .on_hover_text(tr!("studio-lights-warmth-tip"))
+            .on_disabled_hover_text(tr!("photo-placed-shade-color-tip"));
+        if moved.changed() {
             light.tint = Tint::Kelvin(kelvin);
         }
     });
@@ -1001,14 +1023,18 @@ fn slider_row(
 }
 
 /// The slider of such a row and its value, in the room there is.
-fn slider_in(
+fn slider_in(ui: &mut egui::Ui, p: &Palette, tip: Option<&str>, value: &mut f32, range: RangeInclusive<f32>, unit: (&str, usize)) -> bool {
+    slider_added(ui, p, tip, value, range, unit).changed()
+}
+
+fn slider_added(
     ui: &mut egui::Ui,
     p: &Palette,
     tip: Option<&str>,
     value: &mut f32,
     range: RangeInclusive<f32>,
     (unit, decimals): (&str, usize),
-) -> bool {
+) -> egui::Response {
     // (a hair under zero, as a new light may be around its subject, would
     // read "-0")
     let mut shown = if value.abs() < 0.5 * 0.1f32.powi(decimals as i32) {
@@ -1029,7 +1055,28 @@ fn slider_in(
     if moved.changed() {
         *value = shown;
     }
-    moved.changed()
+    moved
+}
+
+/// Where `value` stands on a slider of `range` whose handle goes along `rail`.
+fn rail_place(range: &RangeInclusive<f32>, value: f32, rail: egui::Rangef) -> f32 {
+    egui::remap(value, range.clone(), rail.min..=rail.max)
+}
+
+/// The mark at 0 of a slider of `range` drawn from the left of `rect`, its
+/// value beside it: above and under the rail, where a light starts to darken.
+fn zero_mark(ui: &egui::Ui, p: &Palette, range: &RangeInclusive<f32>, rect: Rect) -> egui::Shape {
+    // (egui's Slider::desired_size and SliderGeometry::position_range)
+    let high = ui.text_style_height(&egui::TextStyle::Body).max(ui.spacing().interact_size.y);
+    let aspect = match ui.visuals().handle_shape {
+        egui::style::HandleShape::Circle => 1.0,
+        egui::style::HandleShape::Rect { aspect_ratio } => aspect_ratio,
+    };
+    let handle = high / 2.5;
+    let rail = egui::Rangef::new(rect.left(), rect.left() + ui.spacing().slider_width).shrink(handle * aspect);
+    let x = rail_place(range, 0.0, rail);
+    let y = rect.center().y;
+    egui::Shape::line_segment([egui::pos2(x, y - handle), egui::pos2(x, y + handle)], Stroke::new(1.5, p.muted))
 }
 
 #[cfg(test)]
@@ -1420,6 +1467,25 @@ mod tests {
                     }],
                 );
             }
+        }
+
+        /// The slider of the row named `label` drawn to one of its ends.
+        fn pull(&mut self, view: &PlacedView, label: &str, right: bool) {
+            twice(self, view);
+            let row = self.text(|t| t == label);
+            let at = egui::pos2(self.sight.left() + 190.0, row.center().y);
+            let end = egui::pos2(if right { 10_000.0 } else { -10_000.0 }, at.y);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(view, vec![egui::Event::PointerMoved(at)]);
+            self.frame(view, vec![button(at, true)]);
+            self.frame(view, vec![egui::Event::PointerMoved(end)]);
+            self.frame(view, vec![button(end, false)]);
+            self.frame(view, Vec::new());
         }
 
         fn press_at(&mut self, pos: egui::Pos2) {
@@ -1814,6 +1880,71 @@ mod tests {
             }
             assert!(page.settings);
             assert_eq!(page.lights, before);
+        }
+    }
+
+    /// Below zero for what lights the subject; a cloud is only seen, and what
+    /// its lamp was set to waits for it.
+    #[test]
+    fn the_brightness_goes_below_zero_but_not_a_clouds() {
+        for (kind, least) in [(Kind::Bulb, -1.0), (Kind::Spot, -1.0), (Kind::Softbox, -1.0), (Kind::Bokeh, 0.0)] {
+            let mut page = three();
+            page.lights.current().expect("the third").kind = kind;
+            for (right, end) in [(false, least), (true, 4.0)] {
+                page.pull(&VIEW, tr!("photo-placed-brightness"), right);
+                assert_eq!(page.lights.current().expect("the third").brightness, end, "{kind:?}");
+            }
+        }
+        let mut page = three();
+        let light = page.lights.current().expect("the third");
+        (light.kind, light.brightness) = (Kind::Bokeh, -0.5);
+        twice(&mut page, &VIEW);
+        assert!(!page.has("-50") && page.has("0"), "{:?}", page.texts);
+        assert_eq!(page.lights.current().expect("the third").brightness, -0.5);
+        page.lights.current().expect("the third").kind = Kind::Bulb;
+        twice(&mut page, &VIEW);
+        assert!(page.has("-50"), "{:?}", page.texts);
+    }
+
+    /// What darkens takes every colour alike: its own waits, out of reach, for
+    /// the light to be above zero again.
+    #[test]
+    fn the_colour_waits_while_a_light_darkens() {
+        for (brightness, moves) in [(-0.5, false), (0.5, true)] {
+            let mut page = three();
+            page.lights.current().expect("the third").brightness = brightness;
+            twice(&mut page, &VIEW);
+            let before = page.texts.len();
+            let row = page.text(|t| t == tr!("photo-placed-color"));
+            page.press_at(egui::pos2(page.sight.left() + 160.0, row.center().y));
+            page.frame(&VIEW, Vec::new());
+            assert_eq!(page.texts.len() > before, moves, "its picker opens, at {brightness}");
+            let mut page = three();
+            page.lights.current().expect("the third").brightness = brightness;
+            page.pull(&VIEW, tr!("photo-knob-warmth"), true);
+            let tint = page.lights.current().expect("the third").tint;
+            let hottest = Tint::Kelvin(*placed::KELVIN.end());
+            assert_eq!(tint == hottest, moves, "{tint:?} at {brightness}");
+            assert!(moves || tint == Tint::default());
+        }
+        // a light change can still leave the colour as it was
+        let mut page = three();
+        page.lights.current().expect("the third").brightness = -0.5;
+        let view = on(OnTrack {
+            marks: Marks::ALL,
+            ..CHANGE
+        });
+        twice(&mut page, &view);
+        let row = page.text(|t| t == tr!("photo-placed-color"));
+        page.press_in(&view, egui::pos2(page.sight.right() - 25.0, row.center().y));
+        assert_eq!(page.track, [TrackAsk::Unset(2, Side::Color)]);
+    }
+
+    #[test]
+    fn the_mark_stands_at_zero() {
+        let rail = egui::Rangef::new(10.0, 110.0);
+        for (value, at) in [(-100.0, 10.0), (0.0, 30.0), (400.0, 110.0)] {
+            assert_eq!(rail_place(&(-100.0..=400.0), value, rail), at);
         }
     }
 
