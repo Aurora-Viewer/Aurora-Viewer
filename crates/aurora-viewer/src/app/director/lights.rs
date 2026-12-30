@@ -24,6 +24,7 @@ impl App {
             lights: lights.lights().len(),
             lacking: lights.lacking(own.here(&stage)),
             full: lights.changes().len() >= MAX_CHANGES,
+            steps: self.director.steps,
         })
     }
 

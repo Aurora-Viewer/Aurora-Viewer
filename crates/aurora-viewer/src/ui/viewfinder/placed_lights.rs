@@ -94,6 +94,8 @@ pub struct OnTrack {
     pub lacking: usize,
     /// It has as many light changes as it can.
     pub full: bool,
+    /// How many times something was undone, or done again.
+    pub steps: u32,
 }
 
 /// What the page asks of the track.
@@ -302,8 +304,9 @@ fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
 pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> Asked {
     // (each set of lights has controls of its own: a slider held, or a number
     // being typed, does not go on into the light in the same place of another
-    // one as the page changes from the one to the other)
-    let set = view.track.map(|track| track.change.map(|(index, _)| index));
+    // one as the page changes from the one to the other; nor into the same one
+    // after something was undone, which it would do again)
+    let set = view.track.map(|track| (track.change.map(|(index, _)| index), track.steps));
     ui.push_id(("studio_lights_of", set), |ui| page(ui, p, lights, view, textures))
         .inner
 }
@@ -1459,6 +1462,7 @@ mod tests {
         lights: 3,
         lacking: 0,
         full: false,
+        steps: 0,
     };
 
     fn on(track: OnTrack) -> PlacedView {
@@ -1589,11 +1593,12 @@ mod tests {
     }
 
     /// A slider held as the page goes on to other lights (another light change,
-    /// the user's own) moves none of these: the hand was on the ones before.
+    /// the user's own) moves none of these: the hand was on the ones before. Nor
+    /// the same ones as something is undone, which would not last.
     #[test]
     fn a_slider_held_lets_go_as_the_lights_change() {
         let to = |change| on(OnTrack { change, ..CHANGE });
-        for next in [to(Some((3, 7.0))), WORLD] {
+        for next in [to(Some((3, 7.0))), WORLD, on(OnTrack { steps: 1, ..CHANGE })] {
             let mut page = three();
             page.lights.selected = Some(0);
             let first = to(CHANGE.change);

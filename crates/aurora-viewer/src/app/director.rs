@@ -956,6 +956,7 @@ impl App {
             } else {
                 self.director.d.remove_selected();
             }
+            ui::director::let_go(&self.egui_ctx);
         }
         // (the release is the Director's too: it must not reach a shortcut)
         true

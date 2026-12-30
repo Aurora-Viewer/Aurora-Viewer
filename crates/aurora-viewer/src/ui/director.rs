@@ -1480,6 +1480,12 @@ pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
     pressed_on(ctx, had, &mut own.into_iter().chain(cameras))
 }
 
+/// What the pointer holds in the viewer's window is let go, a mark of the strip
+/// or a slider: a key has just changed what it would go on with.
+pub fn let_go(ctx: &egui::Context) {
+    ctx.stop_dragging();
+}
+
 /// The same for Undo and Redo while the track's lights are edited: the last
 /// press was in the Studio lights window or on the handles of a light. Not for
 /// Delete: it would take a light change away after a slider was moved.

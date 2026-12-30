@@ -357,9 +357,11 @@ fn time_rows(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize) {
     };
     widgets::form_row(ui, p, tr!("director-key-time"), |ui| {
         // (typed, it counts once it is whole: the first digit of "12" is before
-        // the change before this one, and would be put right at once)
+        // the change before this one, and would be put right at once; nor is one
+        // that a longer track pushed out of the range moved by being shown)
         let field = egui::DragValue::new(&mut time)
             .update_while_editing(false)
+            .clamp_existing_to_range(false)
             .speed(0.05)
             .range(0.0..=f64::from(track::MAX_TIME))
             .fixed_decimals(1)
@@ -391,7 +393,7 @@ mod tests {
     use crate::director::lights::desk::{Side, clear_away, lay};
     use crate::director::{History, Mode};
     use crate::snapshot::placed_lights::{PlacedLight, PlacedLights};
-    use crate::ui::director::{ask_clear, clear_prompt, keys, timeline, undo_keys};
+    use crate::ui::director::{ask_clear, clear_prompt, keys, let_go, timeline, undo_keys};
     use crate::ui::widgets::elide_tests::{Frames, Text};
     use egui::{Event, Modifiers};
     use glam::Vec3;
@@ -695,6 +697,56 @@ mod tests {
         strip.drag(from, Vec2::new(0.5 * scale, 0.0), Modifiers::NONE);
         close(strip.times()[2], 5.5);
         assert!(same(&strip));
+    }
+
+    /// Delete with a dot held takes that one alone: the next one, in its place
+    /// on the row, is not in the hand. And what is undone stays undone.
+    #[test]
+    fn a_key_lets_go_of_what_is_held() {
+        for (delete, left) in [(true, vec![0.0, 5.0]), (false, vec![0.0, 3.0, 5.0])] {
+            let mut strip = Strip::new(lit(), 0);
+            let mut history = History::default();
+            history.observe(&strip.d, true);
+            let (dot, second) = (strip.at(dot_id(1)), strip.scale());
+            strip.frame(vec![Event::PointerMoved(dot)]);
+            strip.frame(vec![Strip::button(dot, true, Modifiers::NONE)]);
+            let held = dot + Vec2::new(second, 0.0);
+            for step in [0.5, 1.0] {
+                strip.frame(vec![Event::PointerMoved(dot + Vec2::new(step * second, 0.0))]);
+            }
+            close(strip.times()[1], 4.0);
+            if delete {
+                strip.d.remove_selected();
+            } else {
+                assert!(history.undo(&mut strip.d));
+            }
+            let_go(&strip.frames.ctx);
+            for by in [4.0, 8.0] {
+                strip.frame(vec![Event::PointerMoved(held + Vec2::new(by, 0.0))]);
+            }
+            assert_eq!(strip.times(), left, "delete: {delete}");
+            strip.frame(vec![Strip::button(held, false, Modifiers::NONE)]);
+            assert_eq!(strip.times(), left);
+        }
+    }
+
+    /// The Time field shows a change that a longer track pushed out of its own
+    /// range, and leaves it there until it is used.
+    #[test]
+    fn the_section_moves_no_change_by_showing_it() {
+        let mut d = lit();
+        for (i, time) in [(1, 0.5), (2, 1.0)] {
+            d.track.set_time(i, time);
+        }
+        d.track.set_duration(1800.0);
+        let times: Vec<f64> = d.track.lights.changes().iter().map(|c| c.time).collect();
+        assert_eq!(times, [0.0, 5400.0, 9000.0]);
+        d.select_light(2);
+        let mut strip = Strip::new(d, 0);
+        for _ in 0..3 {
+            section_frame(&mut strip, Vec::new());
+        }
+        assert_eq!(strip.times(), times);
     }
 
     /// The second at the right edge of the row.
