@@ -109,8 +109,9 @@ pub struct CenterUi {
     unrolled_height: f32,
     /// The width of the panel's content this frame.
     inner_width: f32,
-    /// A card came out at this frame's `update`: the cards come to the front.
-    arrived: bool,
+    /// A scripted object's window came out at this frame's `update`: the
+    /// cards come to the front (`notifications::CARD_AREAS`).
+    prompted: bool,
 }
 
 /// What the frame tells the center besides its notifications.
@@ -182,7 +183,7 @@ pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
 pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64) -> bool {
     let dt = c.last_time.map_or(0.0, |t| (m.now - t).max(0.0));
     c.last_time = Some(m.now);
-    c.arrived = false;
+    c.prompted = false;
     // a friend online: its own small toast, never a card nor a count
     for n in list
         .list
@@ -207,7 +208,6 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 folding: None,
                 pinned: false,
             });
-            c.arrived = true;
         }
     }
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
@@ -245,7 +245,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     }
     if back {
         c.peek.sort_by_key(|p| p.id);
-        c.arrived = true;
+        c.prompted = true;
     }
     for p in c.peek.iter_mut() {
         let gone = !list.list.iter().any(|n| n.id == p.id && (p.pinned || !n.read) && card(n));
@@ -524,7 +524,7 @@ pub fn show(
         });
     // (egui raises an area only when it appears or is clicked)
     if !nui.open {
-        if nui.center.arrived {
+        if nui.center.prompted {
             ctx.move_to_top(area.response.layer_id);
         } else {
             super::notifications::keep_over_islands(ctx, area.response.layer_id);

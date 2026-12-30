@@ -493,8 +493,6 @@ pub(super) fn menu_options(
     });
 }
 
-/// One island in an area of its own at `rect`, its surface under what
-/// `body` draws there (in screen coordinates).
 fn layers_id() -> Id {
     Id::unique("bars_island_layers")
 }
@@ -505,6 +503,8 @@ pub(crate) fn layers(ctx: &egui::Context) -> std::collections::HashSet<egui::Lay
     ctx.data(|d| d.get_temp(layers_id())).unwrap_or_default()
 }
 
+/// One island in an area of its own at `rect`, its surface under what
+/// `body` draws there (in screen coordinates).
 pub(crate) fn area<R>(ctx: &egui::Context, p: &Palette, name: &'static str, rect: Rect, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     area_surface(ctx, p, name, rect, true, body)
 }

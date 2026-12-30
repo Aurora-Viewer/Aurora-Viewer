@@ -125,9 +125,11 @@ pub struct ToastEnv<'a> {
 }
 
 /// The areas of the notification cards on screen: Aurora's center, rolled
-/// out, and Firestorm's toasts. They are on the windows' layer (`Middle`): a
-/// card comes to the front when it arrives, and the window clicked after it
-/// covers it (#7371).
+/// out, and Firestorm's toasts. They are on the windows' layer (`Middle`):
+/// they come to the front when they show and with each new scripted object's
+/// window, and the window clicked after that covers them (#7371). Another
+/// card arriving does not bring them back over it: Firestorm keeps its toasts
+/// behind its windows unless FSShowToastsInFront (llscreenchannel.cpp).
 const CARD_AREAS: [&str; 2] = ["notification_center", "notification_toasts"];
 
 /// The front window's layer: `egui::Context::top_layer_id` past the
@@ -1193,7 +1195,7 @@ fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Em
 /// until answered, whatever comes after it, and is only kept in while the
 /// list is open, the view must stay clear (the photo's full frame; mouselook
 /// still draws it, `clear_view_shows`) or do not disturb holds it.
-/// Returns whether a toast came out.
+/// Returns whether a scripted object's window came out.
 fn update_toasts(
     list: &mut Notifications,
     nui: &mut NotifUi,
@@ -1203,14 +1205,12 @@ fn update_toasts(
     hidden: bool,
     dnd: bool,
 ) -> bool {
-    let mut arrived = false;
     // new arrivals become toasts (unless the list is open or the view must
     // stay clear, or they were already seen where they arrived: a card in
     // the conversation in sight)
     for n in list.list.iter().filter(|n| n.id > nui.last_seen && !n.stays_until_answered()) {
         if !nui.open && !hidden && !n.read && !n.quiet && (!dnd || super::notification_center::dnd_shows(n)) {
             nui.toasts.push((n.id, now + toast_seconds(n, message_seconds, tip_seconds)));
-            arrived = true;
         }
     }
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
@@ -1232,7 +1232,6 @@ fn update_toasts(
     }
     if back {
         nui.toasts.sort_by_key(|(id, _)| *id);
-        arrived = true;
     }
     nui.toasts.retain(|(id, until)| {
         list.list
@@ -1249,7 +1248,7 @@ fn update_toasts(
     }
     let toasts = &nui.toasts;
     list.list.retain(|n| !n.transient || toasts.iter().any(|(id, _)| *id == n.id));
-    arrived
+    back
 }
 
 /// The toasts drawn (oldest first) and how many wait behind them: the
@@ -1299,7 +1298,7 @@ pub fn show(
     // Firestorm's toasts keep their own place: the islands' column is for
     // Aurora's center only (not kept for a later frame of it)
     nui.column = None;
-    let arrived = update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
+    let prompted = update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
 
     let listed_now = list.listed().next().is_some();
     if nui.open && list_emptied(nui.was_listed, listed_now, nui.center.tab) {
@@ -1473,7 +1472,7 @@ pub fn show(
                 }
             });
         // (egui raises an area only when it appears or is clicked)
-        if arrived {
+        if prompted {
             ctx.move_to_top(area.response.layer_id);
         } else {
             keep_over_islands(ctx, area.response.layer_id);

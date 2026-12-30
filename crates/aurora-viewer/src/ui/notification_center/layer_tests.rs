@@ -1,6 +1,7 @@
 //! Where the notification cards stand among the windows, in both interface
-//! styles (#7371): a card comes to the front when it arrives, the window
-//! clicked after it covers it, the next arrival brings the cards back.
+//! styles (#7371): they show in front, the window clicked after that covers
+//! them, a new scripted object's window brings them back and another card
+//! does not.
 
 use super::*;
 use crate::ui::icons::Icons;
@@ -147,7 +148,7 @@ impl Room {
 }
 
 #[test]
-fn a_clicked_window_covers_the_cards_until_another_arrives() {
+fn a_clicked_window_covers_the_cards_until_a_script_asks_again() {
     for legacy in [false, true] {
         let mut room = Room::new(legacy);
         let window = LayerId::new(Order::Middle, Id::unique("test window"));
@@ -177,8 +178,11 @@ fn a_clicked_window_covers_the_cards_until_another_arrives() {
 
         room.click(beside);
         assert_eq!(room.front(shared), window.id, "legacy {legacy}");
+        room.list.push(Kind::Info, "Tip", "A short line", Data::None);
+        room.settle();
+        assert_eq!(room.front(shared), window.id, "legacy {legacy}: another card stays behind");
         room.script_asks();
-        assert_eq!(room.front(shared), area, "legacy {legacy}: the next arrival is in front");
+        assert_eq!(room.front(shared), area, "legacy {legacy}: a new script prompt is in front");
         assert_eq!(notifications::top_window_layer(&room.ctx), Some(window), "legacy {legacy}");
 
         // the list the user opens stays over the windows
