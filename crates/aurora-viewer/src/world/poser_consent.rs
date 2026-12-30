@@ -2,14 +2,18 @@
 //! it: a standard script dialog (llDialog) shows the resident a Yes / No
 //! question, then once they accept how to stop, with a Stop button and
 //! `stop` on [`POSE_STOP_CHANNEL`] in nearby chat (`world/bridge/query.lsl`).
-//! It works whatever viewer the resident uses, and nothing goes from our
-//! viewer to theirs (Second Life's shared experience policy; AGENTS.md, "No
-//! data of our own in shared places"). The pose itself is drawn on our
-//! screen only (`ik_edit::poser`). A consent holds while both stay in the
-//! region: it ends when either leaves, when they stop it, or when we cancel.
+//! Chat is heard within 20 m and a closed dialog does not come back, so an
+//! instant message that says only `stop` ends it too, from any distance
+//! ([`World::posing_stopped_by_im`]).
+//! It works whatever viewer the resident uses, and no data goes from our
+//! viewer to theirs, only sentences they read (Second Life's shared
+//! experience policy; AGENTS.md, "No data of our own in shared places"). The
+//! pose itself is drawn on our screen only (`ik_edit::poser`). A consent
+//! holds while both stay in the region: it ends when either leaves, when
+//! they stop it, or when we cancel.
 use super::World;
 use aurora_net::{
-    NetCommand,
+    InstantMessage, NetCommand,
     bridge::{
         Endpoint,
         query::{POSE_STOP_CHANNEL, PoseDialog, PoseKind, Query},
@@ -103,10 +107,47 @@ pub fn dialog() -> PoseDialog {
         &tr!("poser-consent-dialog-question", channel = channel.clone()),
         tr!("poser-consent-dialog-yes"),
         tr!("poser-consent-dialog-no"),
-        &tr!("poser-consent-dialog-granted", channel = channel),
+        &tr!("poser-consent-dialog-accepted", channel = channel),
         tr!("poser-consent-dialog-stop"),
         tr!("poser-consent-dialog-stopped"),
     )
+}
+/// Whether an instant message is the resident's word to stop: `stop` alone,
+/// in any case, whatever punctuation is around it (`Stop!`, `((stop))`). The
+/// chat command typed in the IM by mistake counts too: the Second Life viewer
+/// and Alchemy send it as typed. Firestorm sends an IM that starts with a
+/// channel to nearby chat instead, so the word alone is what we ask for.
+fn says_stop(text: &str) -> bool {
+    let text = text.trim();
+    let command = format!("/{POSE_STOP_CHANNEL}");
+    text.strip_prefix(command.as_str())
+        .unwrap_or(text)
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .eq_ignore_ascii_case("stop")
+}
+impl World {
+    /// A resident we may pose sends us `stop` in an instant message: their
+    /// consent ends, our bridge forgets it, and they are told so, as when
+    /// they press Stop. Read on the message as it arrives, before our own
+    /// filters, friends-only mode or RLVa's `@recvim` can hide it: none of
+    /// them may keep someone from stopping. An object's or a group's message,
+    /// and one kept while we were offline, stop nothing. The message itself
+    /// goes on to its conversation. Returns the answer sent, for that
+    /// conversation; the automatic response's dialog, so that no viewer
+    /// answers it.
+    pub(super) fn posing_stopped_by_im(&mut self, im: &InstantMessage) -> Option<String> {
+        let peer = im.from_agent_id;
+        if im.dialog != 0 || im.offline || im.from_group || !says_stop(&im.message) || !self.poser_consent.stop(peer) {
+            return None;
+        }
+        // RLVa @sendim: we may not write to them; the consent ended anyway
+        if !self.rlva_allows_im("sendim", peer) {
+            return None;
+        }
+        let answer = aurora_i18n::tr!("poser-consent-dialog-stopped").to_owned();
+        self.auto_im(peer, im.session_id, &answer);
+        Some(answer)
+    }
 }
 impl State {
     pub fn sync(&mut self, world: &World, now: Instant) {
@@ -188,6 +229,16 @@ impl State {
         if let Some(id) = self.accepted.remove(&peer) {
             self.send(Out::Forget { request: id, peer });
         }
+    }
+    /// The resident stops without the dialog (an instant message), loaded or
+    /// not: false when we hold no consent of theirs.
+    fn stop(&mut self, peer: Uuid) -> bool {
+        if !self.accepted.contains_key(&peer) {
+            return false;
+        }
+        self.cancel(peer);
+        self.notice = Some("poser-consent-ended");
+        true
     }
     /// Called only after the worn bridge root and its owner/region were
     /// checked: `peer` is the avatar who answered our bridge's dialog.

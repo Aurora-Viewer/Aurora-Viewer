@@ -13134,7 +13134,6 @@ poser-consent-ended = 摆姿势许可已结束。本地姿势已释放。
 poser-consent-dialog-question = 我可以为拍照给您的化身摆姿势吗？仅在我的屏幕上：对您和其他人都没有任何改变。如果您同意，可随时停止：在附近聊天中输入 /{ $channel } stop。
 poser-consent-dialog-yes = 是
 poser-consent-dialog-no = 否
-poser-consent-dialog-granted = 谢谢！如需随时停止，请按“停止”或在附近聊天中输入 /{ $channel } stop。我们任何一方离开区域时也会结束。
 poser-consent-dialog-stop = 停止
 poser-consent-dialog-stopped = 摆姿势已停止：我无法再为您的化身摆姿势。
 poser-consent-ask = 请求

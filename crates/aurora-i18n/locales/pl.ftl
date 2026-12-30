@@ -13471,7 +13471,6 @@ poser-consent-ended = Zgoda na pozowanie zakończyła się. Lokalna poza został
 poser-consent-dialog-question = Czy mogę ustawić pozę awatara do zdjęcia? Tylko na moim ekranie: nic się nie zmienia ani dla właściciela awatara, ani dla nikogo innego. Po wyrażeniu zgody można to przerwać w dowolnej chwili: wystarczy wpisać /{ $channel } stop w czacie w pobliżu.
 poser-consent-dialog-yes = Tak
 poser-consent-dialog-no = Nie
-poser-consent-dialog-granted = Dziękuję! Aby przerwać w dowolnej chwili, naciśnij Zatrzymaj lub wpisz /{ $channel } stop w czacie w pobliżu. Zgoda wygasa też, gdy któreś z nas opuści region.
 poser-consent-dialog-stop = Zatrzymaj
 poser-consent-dialog-stopped = Pozowanie zatrzymane: nie mogę już ustawiać pozy tego awatara.
 poser-consent-ask = Zapytaj

@@ -6372,6 +6372,8 @@ impl World {
             }
             return;
         }
+        // first, so that no filter of ours keeps them from stopping
+        let posing_stopped = self.posing_stopped_by_im(&im);
         if self.im_blocked(&im) {
             return;
         }
@@ -6479,6 +6481,9 @@ impl World {
                 self.log_conversation(im.from_agent_id, true);
             }
             if rlva_filter != rlva::communication::Received::Masked {
+                if let Some(answer) = posing_stopped {
+                    self.auto_reply_line(im.from_agent_id, &answer);
+                }
                 self.send_autoresponse(&im, autoresponse);
             }
             return;

@@ -2095,7 +2095,8 @@ accept, refuse, stop, cancel), nonces, timeouts and cooldowns, and the texts
 of the dialog. `app/poser.rs` drives the transport and the ended notice. The
 dialog itself is shown by our bridge (`world/bridge/query.lsl`, through the
 private HTTPS query service): a standard `llDialog` to the resident, answered
-with its buttons or `stop` in nearby chat, whatever viewer they use. No
+with its buttons or `stop` in nearby chat, whatever viewer they use; `stop`
+in an IM to us, read at the top of `World::on_im`, ends it from any distance. No
 message goes to another viewer (AGENTS.md, "No data of our own in shared
 places").
 See [the local trial and validation](docs/POSER.md).

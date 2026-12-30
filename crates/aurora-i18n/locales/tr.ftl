@@ -13180,7 +13180,6 @@ poser-consent-ended = Poz verme izni sona erdi. Yerel poz bırakıldı.
 poser-consent-dialog-question = Bir fotoğraf için avatarınıza poz verebilir miyim? Yalnızca benim ekranımda: sizin ya da başkası için hiçbir şey değişmez. Kabul ederseniz istediğiniz zaman durdurabilirsiniz: yakındaki sohbete /{ $channel } stop yazın.
 poser-consent-dialog-yes = Evet
 poser-consent-dialog-no = Hayır
-poser-consent-dialog-granted = Teşekkürler! İstediğiniz zaman durdurmak için Durdur'a basın veya yakındaki sohbete /{ $channel } stop yazın. İkimizden biri bölgeden ayrıldığında da sona erer.
 poser-consent-dialog-stop = Durdur
 poser-consent-dialog-stopped = Poz verme durduruldu: artık avatarınıza poz veremem.
 poser-consent-ask = Sor

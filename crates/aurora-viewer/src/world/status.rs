@@ -657,7 +657,12 @@ impl World {
             return;
         };
         self.auto_im(im.from_agent_id, im.session_id, &text);
-        self.social.session_mut(im.from_agent_id);
+        self.auto_reply_line(im.from_agent_id, &text);
+    }
+
+    /// The line of an automatic answer of ours in its conversation.
+    pub(super) fn auto_reply_line(&mut self, to: Uuid, text: &str) {
+        self.social.session_mut(to);
         let line = ChatLine {
             time: SystemTime::now(),
             from: String::new(),
@@ -670,7 +675,7 @@ impl World {
             speaker: Default::default(),
             private_history: false,
         };
-        self.conversation_push(im.from_agent_id, line, false);
+        self.conversation_push(to, line, false);
     }
 }
 

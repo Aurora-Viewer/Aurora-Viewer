@@ -13165,7 +13165,6 @@ poser-consent-ended = Il consenso alla posa è terminato. La posa locale è stat
 poser-consent-dialog-question = Posso mettere in posa il suo avatar per una foto? Solo sul mio schermo: non cambia nulla per lei né per nessun altro. Se accetta, può interrompere in qualsiasi momento: digiti /{ $channel } stop nella chat locale.
 poser-consent-dialog-yes = Sì
 poser-consent-dialog-no = No
-poser-consent-dialog-granted = Grazie! Per interrompere in qualsiasi momento, prema Interrompi o digiti /{ $channel } stop nella chat locale. Termina anche quando uno di noi lascia la regione.
 poser-consent-dialog-stop = Interrompi
 poser-consent-dialog-stopped = Posa interrotta: non posso più mettere in posa il suo avatar.
 poser-consent-ask = Chiedi
