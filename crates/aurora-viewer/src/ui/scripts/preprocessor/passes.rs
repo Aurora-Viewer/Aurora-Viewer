@@ -2218,6 +2218,36 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
     None
 }
 
+/// Whether the token at `start` sits in a `for` header's condition
+/// clause (between its two separators): `for (; n++; )`. There the
+/// preceding `;` is a header separator, not a statement boundary,
+/// and the expression's value decides looping, so it is never a
+/// removable standalone statement. The init and update clauses
+/// (before the first / after the second separator) do not count.
+fn in_for_condition(tokens: &[Token], start: usize) -> bool {
+    if start == 0 {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut separators = 0usize;
+    let mut i = start;
+    while i > 0 {
+        i -= 1;
+        match tokens[i].text.as_str() {
+            ")" => depth += 1,
+            "(" => {
+                if depth == 0 {
+                    return separators == 1 && i > 0 && tokens[i - 1].kind == Kind::Word && tokens[i - 1].text == "for";
+                }
+                depth -= 1;
+            }
+            ";" if depth == 0 => separators += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// What deleting the statement starting at `start` must leave
 /// behind: nothing at a block boundary, an empty statement where
 /// the statement was an unbraced body (`if (..) stmt;`, `else
@@ -2226,6 +2256,11 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
 fn stmt_replacement(tokens: &[Token], start: usize) -> Option<&'static str> {
     if start == 0 {
         return Some("");
+    }
+    // A `for` condition is not a standalone statement, whatever
+    // precedes it (`for (; n++; )`): keep it.
+    if in_for_condition(tokens, start) {
+        return None;
     }
     match tokens[start - 1].text.as_str() {
         ";" | "{" | "}" => Some(""),
@@ -2256,6 +2291,7 @@ fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, us
         Some("=" | "+=" | "-=" | "*=" | "&=" | "|=" | "^=")
     ) && reference > 0
         && matches!(tokens[reference - 1].text.as_str(), ";" | "{" | "}")
+        && !in_for_condition(tokens, reference)
     {
         let semi = statement_semi(tokens, reference)?;
         if pure_expr(tokens, reference + 2, semi) {
@@ -3216,6 +3252,25 @@ mod tests {
             "default { state_entry() { integer unused_value = 1; integer kept_value = unused_value++; llSay(0, (string)kept_value); } }";
         let result = local_constants(source);
         assert!(result.contains("unused_value++"), "{result}");
+        // An increment in a `for` condition decides looping: the
+        // semicolon before it is the header separator, not a
+        // statement boundary, so the condition (and the local) stay.
+        for source in [
+            "default { state_entry() { integer counter_value = 1; for (; counter_value++; ) { } } }",
+            "default { state_entry() { integer counter_value = 1; for (; ++counter_value; ) { } } }",
+            "default { state_entry() { integer counter_value = 1; for (; counter_value = 0; ) { } } }",
+        ] {
+            let result = local_constants(source);
+            assert!(result.contains("counter_value"), "{result}");
+            assert!(result.contains("for ("), "{result}");
+            assert!(!result.contains("for (; )"), "{result}");
+            assert!(!result.contains("for (; ; )"), "{result}");
+        }
+        // The same increment in the update clause is value-unused
+        // and still removable.
+        let source = "default { state_entry() { integer counter_value = 1; for (; counter_value < 3; counter_value++) { } } }";
+        let result = local_constants(source);
+        assert!(result.contains("counter_value < 3"), "{result}");
     }
 
     #[test]
