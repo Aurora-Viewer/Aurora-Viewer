@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h
 //     Copyright (C) 2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -11,7 +14,9 @@
 
 //! What the controller does to the viewer this frame. Port of
 //! LLGameControllerManager::computeAgentActions and getFlycamInputs
-//! (indra/llwindow/llgamecontrol.cpp, LL viewer 26.5, originally LGPL 2.1).
+//! (indra/llwindow/llgamecontrol.cpp, LL viewer 26.5, originally LGPL 2.1);
+//! the view's turn follows LLAgent::propagate and pitch
+//! (indra/newview/llagent.cpp, originally LGPL 2.1).
 
 use super::engine::Engine;
 use super::mappings::Action;
