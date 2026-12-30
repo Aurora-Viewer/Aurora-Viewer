@@ -1003,6 +1003,15 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// Above the photo mode's viewfinder while `over_photo`, whose controls
+    /// sit in the `Foreground` layer.
+    pub(crate) fn raised(mut self, over_photo: bool) -> Self {
+        if over_photo {
+            self.order = egui::Order::Foreground;
+        }
+        self
+    }
+
     /// Let this window cross the side/bottom stops while its title stays
     /// reachable, as LLFloaterView::adjustToFitScreen(allow_partial_outside).
     pub(crate) fn allow_partial_outside(mut self) -> Self {
