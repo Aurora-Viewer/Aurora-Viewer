@@ -497,7 +497,7 @@ impl App {
             self.attention.title.update(g.window.id(), inputs, |title| {
                 g.window.set_title(title);
                 // still on screen until the new one has drawn (gpu_recovery.rs)
-                if let Some(old) = &self.retired_window {
+                for old in &self.retired_windows {
                     old.set_title(title);
                 }
             });

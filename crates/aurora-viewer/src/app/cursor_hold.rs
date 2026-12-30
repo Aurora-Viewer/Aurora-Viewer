@@ -325,6 +325,12 @@ impl App {
             // take the real cursor of someone using the PC
             return;
         }
+        if !self.retired_windows.is_empty() {
+            // a recovery's new window is not on screen yet: X11 refuses its
+            // grab, and a hold noted here would not be asked for again
+            // (mouselook asks at each frame)
+            return;
+        }
         // the camera's hold takes over from a pointer hidden by typing
         self.typing_pointer.show();
         let mouselook = self.mouselook_capture_enabled();
