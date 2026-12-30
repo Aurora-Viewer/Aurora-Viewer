@@ -359,6 +359,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
     {
         items.push((Uuid::nil(), e.name.clone()));
     }
+    w.keep_listed_pick(&items);
     if items.is_empty() {
         let name = display_name(world, w.scope, &w.id);
         let count = aurora_i18n::tr!("ui-profile-aurora-picks-count", count = 0, limit = limit as i64);
@@ -387,9 +388,6 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
             start_new_pick(w, world);
         }
         return;
-    }
-    if w.pick_sel.is_none_or(|s| !items.iter().any(|(id, _)| *id == s)) {
-        w.pick_sel = items.first().map(|(id, _)| *id);
     }
     let sel = w.pick_sel.unwrap_or_default();
     // every pick's details, as Firestorm's panel of each pick asks them

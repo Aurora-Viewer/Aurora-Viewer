@@ -175,6 +175,8 @@ pub(crate) struct State {
     submenus: Vec<egui::LayerId>,
     /// Offline capture fixture: the first pointer frame of a held drag.
     demo_drag: Option<u64>,
+    /// Offline capture fixture: the entry whose sub-menu opens by itself.
+    pub(super) demo_open: Option<&'static str>,
     pub(crate) notecard: Option<super::context_notecards::Mode>,
     queries: std::collections::BTreeMap<String, String>,
     #[cfg(test)]
@@ -279,6 +281,22 @@ pub(crate) fn show(
     available: &[Entry],
     profile: &mut Profile,
     state: &mut State,
+) -> Option<usize> {
+    show_with(ui, p, item, scope, available, profile, state, &mut |_, _| {})
+}
+
+/// [`show`] with the content of the [`Kind::Panel`] entries: `panel` draws
+/// the one of this index in its open sub-menu.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_with(
+    ui: &mut Ui,
+    p: &Palette,
+    item: Uuid,
+    scope: &str,
+    available: &[Entry],
+    profile: &mut Profile,
+    state: &mut State,
+    panel: &mut dyn FnMut(&mut Ui, usize),
 ) -> Option<usize> {
     state.viewport = ui.ctx().viewport_id();
     if lost_window_focus(ui.ctx(), state.viewport) {
@@ -396,6 +414,7 @@ pub(crate) fn show(
         resolved: &resolved,
         profile,
         state,
+        panel,
         chosen: None,
         context_handled: fresh || !handle_right || right_dismissed,
         query: String::new(),
@@ -467,6 +486,7 @@ struct View<'a> {
     resolved: &'a Resolved,
     profile: &'a mut Profile,
     state: &'a mut State,
+    panel: &'a mut dyn FnMut(&mut Ui, usize),
     chosen: Option<usize>,
     context_handled: bool,
     query: String,
@@ -646,6 +666,7 @@ impl View<'_> {
                     } else {
                         let down = match entry.kind {
                             Kind::Group { direction, .. } => Some(direction == Direction::Vertical),
+                            Kind::Panel(_) => Some(false),
                             _ => None,
                         };
                         // the entry's shortcut, from the inventory's one table
@@ -782,6 +803,26 @@ impl View<'_> {
                     && egui::DragAndDrop::payload::<Dragged>(ui.ctx()).is_none()
                 {
                     self.chosen = Some(index);
+                }
+                if !icon {
+                    self.row_drop(ui, response, entry, zone, None);
+                }
+            }
+            Kind::Panel(index) => {
+                // Arranging the menu moves the entry; only a locked menu opens it.
+                if self.profile.locked && entry.enabled && !hidden_zone(self.resolved, zone) {
+                    if self.state.demo_open == Some(entry.id.as_str()) {
+                        let id = egui::containers::menu::SubMenu::id_from_widget_id(response.id);
+                        egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+                    }
+                    // It holds a switch and disabled controls: a click inside
+                    // leaves it open, a choice closes the whole menu.
+                    menu::editable_submenu(ui, self.p, response, false, icon, true, |ui| {
+                        self.state.submenus.push(ui.layer_id());
+                        menu::distinct_surface(ui);
+                        (self.panel)(ui, index);
+                        self.state.regions.push(ui.min_rect().expand(4.0));
+                    });
                 }
                 if !icon {
                     self.row_drop(ui, response, entry, zone, None);

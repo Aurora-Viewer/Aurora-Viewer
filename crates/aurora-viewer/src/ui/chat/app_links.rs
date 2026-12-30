@@ -371,7 +371,10 @@ pub(super) fn link_emphasized(
     } else {
         super::super::colors::text(k.chat_slurl)
     };
-    let r = super::action_marker::link(ui, super::action_marker::Action::app(link), text, size, color, None, emphasis);
+    // a resident's link is dragged too (`menu`, `name_menu`)
+    let drag =
+        matches!(link, AppLink::Agent { id, .. } if crate::ui::context::name_has_menu(world, crate::world::names::NameScope::Roster, *id));
+    let r = super::action_marker::link(ui, super::action_marker::Action::app(link), text, size, color, None, emphasis, drag);
     menu(&r, p, world, url, link, text);
     if r.on_hover_text(tooltip(link)).clicked() {
         request(ui.ctx(), CtxAction::AppLink(link.clone()));

@@ -12,6 +12,9 @@
 //   newview/skins/default/xui/en/panel_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,8 +234,9 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
         let mut inspector = Inspector::new();
         inspector.settings.legacy_window = legacy;
         inspector.settings.transform_expanded = false;
-        inspector.screen = vec2(1600.0, 1400.0);
-        resize_inspector(&mut inspector, vec2(700.0, 1190.0));
+        // (tall enough for the last field under every language's wrapped lines)
+        inspector.screen = vec2(1600.0, 1600.0);
+        resize_inspector(&mut inspector, vec2(700.0, 1390.0));
         let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
         let object = inspector.world.objects.get_mut(idx).unwrap();
         object.volume.path.curve_type = aurora_prim::params::LL_PCODE_PATH_FLEXIBLE;
@@ -2735,8 +2739,16 @@ fn blinn_phong_captions_follow_the_legacy_panel() {
     let shininess = caption(aurora_i18n::tr!("build-ui-texture-shininess")).expect("a Shininess caption");
     let glossiness = caption(aurora_i18n::tr!("build-legacy-glossiness")).expect("a Glossiness caption");
     assert!(shininess.top() < glossiness.top(), "the menu comes before the exponent");
-    assert!(
-        caption(aurora_i18n::tr!("common-brightness")).is_none(),
+    // some languages name one of the tab's own rows with that word
+    let brightness = aurora_i18n::tr!("common-brightness");
+    let own = [
+        aurora_i18n::tr!("build-ui-texture-glow"),
+        aurora_i18n::tr!("build-ui-texture-shininess"),
+        aurora_i18n::tr!("build-legacy-glossiness"),
+    ];
+    assert_eq!(
+        texts.iter().filter(|(text, _)| text == brightness).count(),
+        own.iter().filter(|name| **name == brightness).count(),
         "no Brightness caption on the Blinn-Phong tab"
     );
 }
@@ -3126,9 +3138,17 @@ fn material_spinner_drags_commit_all_uv_channels_and_glow_only_on_release() {
                 }
             }
             let (_, texts) = inspector.show(vec![]);
+            // the row, not the emissive map of the same name in Russian
             let glow = texts
                 .iter()
-                .find(|(text, _)| text == aurora_i18n::tr!("build-ui-texture-glow"))
+                .filter(|(text, _)| text == aurora_i18n::tr!("build-ui-texture-glow"))
+                .find(|(_, caption)| {
+                    texts.iter().any(|(text, rect)| {
+                        aurora_i18n::parse_number(text).is_some()
+                            && rect.left() > caption.right()
+                            && (rect.center().y - caption.center().y).abs() < 10.0
+                    })
+                })
                 .unwrap()
                 .1;
             let point = texts
@@ -3909,16 +3929,23 @@ fn gltf_repeats_follow_the_faces_axes() {
 /// The value under a row's caption: the first number or "—" to its right,
 /// on the same line.
 fn row_field(texts: &[(String, egui::Rect)], caption: &str) -> Option<(String, egui::Rect)> {
-    let label = texts.iter().find(|(text, _)| text == caption)?.1;
-    texts
-        .iter()
-        .filter(|(text, rect)| {
-            (text == "—" || aurora_i18n::parse_number(text).is_some())
-                && (rect.center().y - label.center().y).abs() < 8.0
-                && rect.left() > label.right()
-        })
-        .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
-        .cloned()
+    row_fields(texts, caption).next()
+}
+
+/// `row_field` of each row with this caption, which two rows share in some
+/// languages.
+fn row_fields<'a>(texts: &'a [(String, egui::Rect)], caption: &'a str) -> impl Iterator<Item = (String, egui::Rect)> + 'a {
+    texts.iter().filter(move |(text, _)| text == caption).filter_map(|(_, label)| {
+        texts
+            .iter()
+            .filter(|(text, rect)| {
+                (text == "—" || aurora_i18n::parse_number(text).is_some())
+                    && (rect.center().y - label.center().y).abs() < 8.0
+                    && rect.left() > label.right()
+            })
+            .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+            .cloned()
+    })
 }
 
 /// #1956: the other mixed texture spinners take a value typed over "—" too,
@@ -4036,7 +4063,10 @@ fn typed_value_over_the_other_mixed_texture_fields_reaches_every_face() {
                 Field::Environment => aurora_i18n::tr!("common-environment"),
                 Field::MaskCutoff => aurora_i18n::tr!("build-ui-texture-mask-cutoff"),
             };
-            let (shown, rect) = row_field(&texts, caption).unwrap_or_else(|| panic!("{case}: no field beside {caption}"));
+            // (of two rows with one caption, the mixed one)
+            let (shown, rect) = row_fields(&texts, caption)
+                .min_by_key(|(shown, _)| shown != "—")
+                .unwrap_or_else(|| panic!("{case}: no field beside {caption}"));
             assert_eq!(shown, "—", "{case}: the field is mixed");
             press(&mut inspector, rect.center());
             assert!(
@@ -4711,9 +4741,10 @@ fn compact_object_shape_fields_stay_inside_at_large_text_size() {
     inspector.settings.transform_expanded = false;
     inspector.screen = vec2(1600.0, 1400.0);
     // Keep a normal Build width: large text must reflow inside it, not grow the floater.
-    // Height is only enough to keep the top shape rows on screen at 1.75× (rows are taller).
+    // Height is only enough to keep the top shape rows on screen at 1.75× (rows are taller,
+    // and two lines high in some languages).
     let min = super::minimum_size(&inspector.tool, &inspector.settings);
-    resize_inspector(&mut inspector, vec2(min.x.max(320.0), 1100.0));
+    resize_inspector(&mut inspector, vec2(min.x.max(320.0), 1340.0));
     let (window, texts) = inspector.show(vec![]);
     // Top shape rows stay reachable without horizontal clipping; they are the ones Heeks
     // saw clipped past the right edge while the middle stayed empty.
@@ -5904,5 +5935,60 @@ fn rotation_x_typed_at_y_90_stays_in_its_field() {
         inspector.show(vec![]);
         assert!(shows(&mut inspector, "45.0"), "legacy={legacy}: the new rotation is not shown");
         assert!(!shows(&mut inspector, "30.0"), "legacy={legacy}: the typed X stayed");
+    }
+}
+
+/// A face whose Blinn-Phong material is not loaded yet, in both styles: its
+/// controls are greyed and a line says why; both end when it is there. The
+/// panel asks the region for it, also on a face showing its PBR material.
+#[test]
+fn the_blinn_phong_controls_wait_for_the_faces_material() {
+    let id = uuid::Uuid::from_u128(0x7992);
+    let material = crate::scene::legacy_mat::LegacyMaterial {
+        normal_map: texture::DEFAULT_NORMAL,
+        specular_map: texture::DEFAULT_SPECULAR,
+        specular_exp: 123,
+        ..Default::default()
+    };
+    let line = aurora_i18n::tr!("build-material-loading");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        inspector.tool.edit_mode = EditMode::Face;
+        inspector.tool.faces.insert(inspector.tool.selection[0], vec![0]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        let region = object.key.region;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = id;
+        let caps = [("RenderMaterials".to_owned(), "https://region.example/materials".to_owned())];
+        inspector.world.regions.get_mut(&region).unwrap().caps = Arc::new(caps.into_iter().collect());
+        let slot = egui::Id::unique(("material_preview", "Normal".to_owned()));
+        for loaded in [false, true] {
+            if loaded {
+                inspector.scene.legacy_mats.insert(id, material.clone());
+                inspector.frame += 60;
+            }
+            let mut texts = Vec::new();
+            for _ in 0..5 {
+                texts = resize_inspector(&mut inspector, vec2(430.0, 1500.0)).1;
+            }
+            let case = format!("legacy: {legacy}, loaded: {loaded}");
+            assert_eq!(texts.iter().any(|(text, _)| text == line), !loaded, "{case}");
+            assert_eq!(texts.iter().any(|(text, _)| text == "123"), loaded, "{case}");
+            if !loaded {
+                for frame in 0..60 {
+                    let texts = inspector.show(vec![]).1;
+                    assert!(texts.iter().any(|(text, _)| text == line), "{case}: the line stays, frame {frame}");
+                }
+            }
+            let point = inspector.ctx.data(|d| d.get_temp::<egui::Rect>(slot)).unwrap().center();
+            click_at(&mut inspector, point);
+            assert_eq!(inspector.tool.ui.picker.open, loaded, "{case}: the Normal slot");
+            if !loaded {
+                assert_eq!(inspector.scene.legacy_mats.counts().1, 1, "{case}: asked");
+            }
+        }
     }
 }

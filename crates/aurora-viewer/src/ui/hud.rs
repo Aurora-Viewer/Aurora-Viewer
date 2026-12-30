@@ -386,6 +386,22 @@ fn with_bubble(tag: egui::Rect, bubble: Option<&super::chat_bubbles::Bubble>) ->
     })
 }
 
+/// Sorts the name tags far first, so that near ones draw on top. While the
+/// overlapping ones slide apart, two about as far away keep their order: the
+/// nearest stays on its avatar.
+fn far_first<T>(
+    settings: &crate::settings::Settings,
+    state: &mut super::nameplate::declutter::Declutter,
+    tags: &mut Vec<T>,
+    of: impl Fn(&T) -> (uuid::Uuid, f32),
+) {
+    if settings.name_tag_declutter {
+        state.far_first(tags, of);
+    } else {
+        tags.sort_by(|a, b| of(b).1.total_cmp(&of(a).1));
+    }
+}
+
 /// Where the name tags that overlap slid to (`nameplate::declutter`), in
 /// the order of `items`; none moves with the setting off.
 fn declutter_offsets(
@@ -1095,8 +1111,9 @@ pub fn draw(
     ts = crate::frame_profile::step("tags_texts_paint", ts);
     // the classic tag is a small card of the theme
     let tag_radius = ctx.global_style().visuals.window_corner_radius;
-    // far first so near tags draw on top
-    tags.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if plates.is_none() {
+        far_first(settings, &mut visibility.declutter, &mut tags, |t| (t.5.unwrap_or_default(), t.0));
+    }
     let opacity = bubbles.as_ref().map_or(0.0, |b| b.opacity);
     // measured before any is drawn: the ones that overlap slide apart
     let measured: Vec<(f32, Vec<_>)> = tags
@@ -1209,7 +1226,7 @@ pub fn draw(
     }
     ts = crate::frame_profile::step("tags_classic_paint", ts);
     if let Some(plates) = plates {
-        plate_tags.sort_by(|a, b| b.distance.total_cmp(&a.distance));
+        far_first(settings, &mut visibility.declutter, &mut plate_tags, |t| (t.id, t.distance));
         // a plate's size is known once drawn: the plates of the last frame
         // slide apart, a new one joins them once it has been drawn at rest
         let (index, items): (Vec<usize>, Vec<_>) = plate_tags
