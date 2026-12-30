@@ -120,7 +120,10 @@ impl Profiles {
             if tries >= WATCH_TRIES {
                 self.watched.remove(&id);
             } else {
-                self.refresh(id);
+                // not `refresh`: that is for a reopened window and drops
+                // the confirmed pick locations
+                self.requested.remove(&id);
+                self.pending.insert(id);
                 self.watched.insert(id, (now, tries + 1));
             }
         }
@@ -1105,6 +1108,29 @@ mod legacy_merge_tests {
         // a late reply is still taken
         ps.insert(properties(id));
         assert!(!ps.awaiting(&id));
+    }
+
+    #[test]
+    fn a_retry_keeps_the_confirmed_pick_locations() {
+        let id = Uuid::from_u128(7);
+        let pick = Uuid::from_u128(9);
+        let t0 = Instant::now();
+        let mut ps = Profiles::default();
+        ps.pick_locations.insert(
+            pick,
+            PickLocation {
+                owner: id,
+                position: glam::DVec3::ZERO,
+                requested: None,
+                confirmed: true,
+                saved: None,
+            },
+        );
+        ps.want_watched(id, t0);
+        assert_eq!(ps.take_requests(), [id]);
+        ps.retry_unanswered(t0 + WATCH_RETRY_AFTER);
+        assert_eq!(ps.take_requests(), [id]);
+        assert!(ps.pick_locations.contains_key(&pick));
     }
 
     #[test]

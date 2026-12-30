@@ -4122,7 +4122,8 @@ impl World {
                     // friend's heart is red for them. Asked again when the
                     // reply is overdue (`Profiles::retry_unanswered`).
                     // Firestorm asks its own profile at login too
-                    // (LLAgentPicksInfo::requestNumberOfPicks).
+                    // (LLAgentPicksInfo::requestNumberOfPicks,
+                    // newview/llagentpicksinfo.cpp).
                     self.profiles.want_watched(self.agent_id, Instant::now());
                 }
                 None
