@@ -668,8 +668,10 @@ fn device_mappings_tab(cx: &mut Cx) {
     let devices = cx.st.game_control.devices.clone();
     {
         let (id, devices) = (id.clone(), devices.clone());
+        let (_, name) = device_options(cx.s, &devices, &id);
         cx.link_as("game_controls.restore_device")
             .asks(tr!("command-search-asks-controller"))
+            .about(&id, &name)
             .press(
                 tr!("game-control-restore-device"),
                 tr!("game-control-restore-device-hint"),
@@ -754,8 +756,10 @@ fn device_options_tab(cx: &mut Cx) {
     let live = devices.iter().find(|d| d.id == id).cloned().unwrap_or_default();
     {
         let (id, devices) = (id.clone(), devices.clone());
+        let (_, name) = device_options(cx.s, &devices, &id);
         cx.link_as("game_controls.restore_device_options")
             .asks(tr!("command-search-asks-controller-axes"))
+            .about(&id, &name)
             .press(
                 tr!("game-control-restore-device-options"),
                 tr!("game-control-restore-device-options-hint"),

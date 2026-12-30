@@ -867,8 +867,12 @@ impl List {
                 hovered: resp.hovered(),
                 written: self.written.contains(&row) || fresh < ROWS_ANYWAY || started.elapsed() < FRAME_SHARE,
                 asks: setting
-                    .and_then(|s| s.row.asks.clone())
-                    .filter(|_| self.asked.as_ref().is_some_and(|(asked, _)| *asked == row)),
+                    .filter(|_| self.asked.as_ref().is_some_and(|(asked, _)| *asked == row))
+                    .and_then(|s| {
+                        let question = s.row.asks.as_ref()?;
+                        let about = f.preferences.as_ref().and_then(|pr| pr.state.question_about(s.row.id));
+                        Some(about.map_or_else(|| question.clone(), |name| format!("{name} · {question}")))
+                    }),
             };
             if !line.written {
                 ui.ctx().request_repaint();
@@ -1008,6 +1012,11 @@ impl List {
                         self.asked = None;
                         self.leaves |= opens;
                     }
+                    // (no question left to answer: the next press asks anew)
+                    Press::Withdrawn => {
+                        self.asked.take_if(|(asked, _)| *asked == row);
+                        ui.ctx().request_repaint();
+                    }
                     Press::Acts | Press::Held => {}
                 }
                 let own = slot.parts.iter().map(|(part, _)| *part).chain(slot.reset);
@@ -1026,7 +1035,7 @@ impl List {
                 // here: the app does what it asks for)
                 let pressed = |part| ui.ctx().read_response(part).is_some_and(|r| r.clicked());
                 let used = slot.changed || !opened && (entered.is_some() || own.clone().any(pressed));
-                let used = used && slot.press != Press::Asked;
+                let used = used && !matches!(slot.press, Press::Asked | Press::Withdrawn);
                 if used && self.counted.insert(key.clone()) && pr.settings.command_search_usage {
                     f.usage.record(&key, usage::now());
                 }

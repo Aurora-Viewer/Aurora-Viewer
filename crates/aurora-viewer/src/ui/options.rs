@@ -570,6 +570,9 @@ pub struct OptionsUi {
     from_palette: Option<Box<OptionsResult>>,
     /// What a click on a row that is only a button does (`cx::Cx::press`).
     press: cx::Press,
+    /// The row of the palette's last question, and what it was about
+    /// (`cx::Cx::about`).
+    asked_about: Option<(egui::Id, cx::About)>,
     /// Set in a test, no such button acts: the names of those pressed.
     #[cfg(test)]
     pub(crate) stand_in: Option<Vec<String>>,
@@ -850,8 +853,23 @@ impl OptionsUi {
     /// the cogs it is behind open.
     pub(crate) fn open_row(&mut self, row: &cx::SettingRow) {
         self.open(row.page, row.tab);
+        // the page of a game-control mode shows that mode's rows alone
+        // (`open_setting`); chosen here by the resident, as with its list
+        if let Some((_, link)) = row.key.split_once(':')
+            && let Some(mode) = pages::game_controls::mode_of_link(link)
+            && self.game_control_mode != Some(mode)
+        {
+            self.game_control_mode = Some(mode);
+            self.game_control_capture = None;
+        }
         self.go_to = Some((row.page, row.tab, Some(RowFlash::GoTo(row.id))));
         self.open_parent.clone_from(&row.cogs);
+    }
+
+    /// The name of what the palette's question on `row` is about.
+    pub(crate) fn question_about(&self, row: egui::Id) -> Option<&str> {
+        let (asked, about) = self.asked_about.as_ref()?;
+        (*asked == row && !about.name.is_empty()).then_some(about.name.as_str())
     }
 
     /// Follow a shareable link without changing any of the resident's settings.
@@ -2000,7 +2018,54 @@ fn collect_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>, Vec<cx::Setting
             }
         });
     }
+    // the same rows under other names, and the ones that come, in the other
+    // states of the Graphics page: for the palette only, since a link leads
+    // to one name
+    for (state, mut s, mut st) in graphics_states() {
+        let mut r = OptionsResult::default();
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+            run_page(&mut cx, Page::Graphics, None);
+            for mut row in std::mem::take(&mut cx.rows) {
+                if seen_settings.insert((row.page, row.tab, row.id)) {
+                    // (its own: what is used often in this state is this row)
+                    row.key = format!("{}#{state}", row.key);
+                    settings.push(row);
+                }
+            }
+        });
+    }
     (out, rows, settings)
+}
+
+/// The states of the graphics card and of the anti-aliasing under which the
+/// Graphics page has rows, or names for them, that a new OptionsUi has not:
+/// DLSS drawing in place of FSR, its files missing, its library refusing it,
+/// and a Mac with MetalFX. Which of them are there is asked of the page as it
+/// is (`list::List::is_there`).
+fn graphics_states() -> [(&'static str, Settings, OptionsUi); 4] {
+    use aurora_render::{DlssSupport, MetalFxSupport};
+    let upscaled = |dlss| Settings {
+        antialiasing: 7,
+        dlss,
+        dlss_rr: dlss,
+        ..Settings::default()
+    };
+    let dlss = |dlss| OptionsUi {
+        dlss,
+        ..OptionsUi::default()
+    };
+    let metalfx = OptionsUi {
+        metalfx: MetalFxSupport::Ready,
+        metalfx_fg: MetalFxSupport::Ready,
+        ..OptionsUi::default()
+    };
+    [
+        ("dlss", upscaled(true), dlss(DlssSupport::Ready)),
+        ("dlss-missing", upscaled(true), dlss(DlssSupport::NoFiles)),
+        ("dlss-refused", upscaled(true), dlss(DlssSupport::Failed)),
+        ("metalfx", upscaled(false), metalfx),
+    ]
 }
 
 /// The link tables built, by what their labels are written with

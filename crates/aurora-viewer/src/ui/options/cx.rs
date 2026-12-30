@@ -430,6 +430,7 @@ struct Next {
     /// It is only a button (`press`), and what that asks first (`asks`).
     press: bool,
     asks: String,
+    about: Option<About>,
     /// The button only opens something (`opens`).
     opens: bool,
     keywords: String,
@@ -472,6 +473,14 @@ pub(crate) struct SettingRow {
     pub opens: bool,
 }
 
+/// What a button takes something away from, when its page chooses it as it
+/// is drawn and it can change by itself (`Cx::about`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct About {
+    pub id: String,
+    pub name: String,
+}
+
 /// What a click on a row that is only a button does (`Cx::press`).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum Press {
@@ -482,6 +491,9 @@ pub(crate) enum Press {
     /// The palette asks first: nothing happens yet.
     Held,
     Asked,
+    /// The question asked was about something else than the button is for
+    /// now (`Cx::about`): it ends, and nothing happens.
+    Withdrawn,
 }
 
 /// Where the command palette draws the control of a row, and what the row
@@ -845,6 +857,18 @@ impl<'a> Cx<'a> {
     /// …".
     pub fn asks(&mut self, question: &str) -> &mut Self {
         question.clone_into(&mut self.next.asks);
+        self
+    }
+
+    /// What the next row's button (`press`) acts on, when it can become
+    /// another one between the palette's question and its answer: the
+    /// controller unplugged, the page takes the next one. The question names
+    /// it, and an answer never acts on another.
+    pub fn about(&mut self, id: &str, name: &str) -> &mut Self {
+        self.next.about = Some(About {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
         self
     }
 
@@ -1280,11 +1304,25 @@ impl<'a> Cx<'a> {
                 let layer = self.ui.layer_id();
                 let drawn = |ui: &egui::Ui| ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
                 let before = drawn(self.ui);
-                self.st.press = if slot.held { Press::Held } else { Press::Acts };
+                // (compared on the frame that acts, with what it would act on)
+                let asked = self.st.asked_about.as_ref().filter(|(row, _)| *row == id).map(|(_, about)| about);
+                let withdrawn = asked.is_some() && asked != next.about.as_ref();
+                let unasked = asked.is_none() && next.about.is_some();
+                self.st.press = if slot.held || withdrawn || unasked {
+                    Press::Held
+                } else {
+                    Press::Acts
+                };
                 // (its own id, not one counted from the palette's: the list
                 // around it changes while it is used)
                 (changed, slot.size) = self.draw_control(egui::UiBuilder::new().scope_id(own), room, slot.off, body);
                 slot.press = std::mem::take(&mut self.st.press);
+                if withdrawn {
+                    slot.press = Press::Withdrawn;
+                    self.st.asked_about = None;
+                } else if slot.press == Press::Asked {
+                    self.st.asked_about = next.about.clone().map(|about| (id, about));
+                }
                 slot.parts = self.ui.ctx().viewport(|v| {
                     let parts = v.this_pass.widgets.get_layer(layer).skip(before);
                     let reached = parts.filter(|w| w.enabled && w.sense.is_focusable());

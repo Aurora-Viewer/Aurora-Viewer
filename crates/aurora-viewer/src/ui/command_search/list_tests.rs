@@ -1759,3 +1759,193 @@ fn a_list_without_a_current_choice_starts_on_its_first() {
     let (at, _) = marked(&b).expect("a choice is marked");
     assert_eq!(text_in(&b.shapes, at).as_deref(), Some(tr!("ui-options-system-default")));
 }
+
+const RESTORE_CONTROLLER: [(&str, &str); 2] = [
+    ("game_controls.restore_device", "command-search-asks-controller"),
+    ("game_controls.restore_device_options", "command-search-asks-controller-axes"),
+];
+
+/// Two controllers, both with mappings and axes of their own, the first one
+/// chosen, and the row of the button `link` lit.
+fn two_controllers(link: &str) -> (Bench, String) {
+    use crate::game_control::device::Options;
+    let mut b = Bench::new();
+    b.options.stand_in = None;
+    let mut own = Options::default();
+    own.axis_map[0] = 3;
+    own.axes[0].multiplier = -1;
+    for (id, name) in [("a", "Pad A"), ("b", "Pad B")] {
+        b.options.game_control.devices.push(crate::game_control::DeviceView {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..Default::default()
+        });
+        b.settings.game_control.devices.insert(id.to_owned(), own.save(name, true));
+    }
+    let index = options::palette_index().expect("built at once in a test");
+    let row = index.iter().map(|r| &r.row).find(|r| r.key.ends_with(&format!(":{link}")));
+    let row = row.expect("the button's row");
+    b.type_in(&row.label);
+    b.idle(20);
+    assert!(b.search.list.light(&row.key), "{link} is listed");
+    b.idle(2);
+    let question = row.asks.clone().expect("it asks");
+    (b, question)
+}
+
+fn controllers(b: &Bench) -> [Option<String>; 2] {
+    ["a", "b"].map(|id| b.settings.game_control.devices.get(id).cloned())
+}
+
+/// The controller unplugged between the question and its answer: the page
+/// takes the next one, which is not the one that was asked about.
+#[test]
+fn a_question_about_a_controller_never_resets_another() {
+    for (link, asks) in RESTORE_CONTROLLER {
+        // seen before the second Enter, on its frame, and on the ones that
+        // bring it to the button
+        for late in 0..6 {
+            let (mut b, question) = two_controllers(link);
+            assert_eq!(question, aurora_i18n::text(asks), "{link}");
+            let before = controllers(&b);
+            let about = |name: &str| format!("{name} · {question}");
+            b.press(Key::Enter);
+            b.wait();
+            assert!(b.text_at(&about("Pad A")).is_some(), "{link}: the question names its controller");
+            assert_eq!(controllers(&b), before);
+            if late == 0 {
+                b.options.game_control.devices.remove(0);
+                b.idle(1);
+            }
+            b.frame(stroke(Key::Enter, Modifiers::NONE).to_vec());
+            for frame in 1..=20 {
+                if frame == late {
+                    b.options.game_control.devices.remove(0);
+                }
+                b.idle(1);
+            }
+            assert_eq!(controllers(&b)[1], before[1], "{link}, {late}: the other one was reset");
+            assert!(b.text_at(&about("Pad A")).is_none(), "{link}, {late}: the question is over");
+        }
+    }
+}
+
+/// The question is over when its controller goes, and what follows is a new
+/// one, which waits for its own answer.
+#[test]
+fn a_new_question_is_asked_about_the_next_controller() {
+    for (link, _) in RESTORE_CONTROLLER {
+        let (mut b, question) = two_controllers(link);
+        let before = controllers(&b);
+        let about = |name: &str| format!("{name} · {question}");
+        b.press(Key::Enter);
+        b.wait();
+        b.options.game_control.devices.remove(0);
+        b.idle(2);
+        assert!(
+            b.text_at(&about("Pad A")).is_none() && b.text_at(&about("Pad B")).is_none(),
+            "{link}: over"
+        );
+        b.press(Key::Enter);
+        assert!(b.text_at(&about("Pad B")).is_some(), "{link}: asked anew");
+        // (too early: a double press)
+        b.press(Key::Enter);
+        b.wait();
+        assert_eq!(controllers(&b), before, "{link}: asked only");
+        b.press(Key::Enter);
+        assert_eq!(controllers(&b)[0], before[0], "{link}");
+        assert_ne!(controllers(&b)[1], before[1], "{link}: the one asked about");
+    }
+}
+
+#[test]
+fn the_controller_asked_about_is_the_one_reset() {
+    for (link, _) in RESTORE_CONTROLLER {
+        let (mut b, _) = two_controllers(link);
+        let before = controllers(&b);
+        b.press(Key::Enter);
+        b.wait();
+        // (another one that goes changes nothing)
+        b.options.game_control.devices.remove(1);
+        b.press(Key::Enter);
+        assert_ne!(controllers(&b)[0], before[0], "{link}");
+        assert_eq!(controllers(&b)[1], before[1], "{link}");
+    }
+}
+
+/// The names and the rows the Graphics page has with DLSS or MetalFX are in
+/// the palette when the page shows them, and only then.
+#[test]
+fn what_the_graphics_page_shows_in_another_state_is_found() {
+    use aurora_render::{DlssSupport as Dlss, MetalFxSupport as MetalFx};
+    let index = options::palette_index().expect("built at once in a test");
+    let known: std::collections::HashSet<_> = index.iter().map(|r| (r.row.page, r.row.tab, r.row.id)).collect();
+    let (mode, interpolation) = (tr!("ui-options-dlss-quality"), tr!("ui-options-metalfx-fg"));
+    for (dlss, chosen, reconstruction, metalfx) in [
+        (Dlss::NotBuilt, false, false, MetalFx::NotMacOs),
+        (Dlss::Ready, false, false, MetalFx::NotMacOs),
+        (Dlss::Ready, true, false, MetalFx::NotMacOs),
+        (Dlss::Ready, true, true, MetalFx::NotMacOs),
+        (Dlss::NoFiles, true, false, MetalFx::NotMacOs),
+        (Dlss::Failed, true, true, MetalFx::NotMacOs),
+        (Dlss::NotBuilt, false, false, MetalFx::Ready),
+    ] {
+        let state = format!("{dlss:?} {chosen} {reconstruction} {metalfx:?}");
+        let mut b = Bench::new();
+        b.settings.antialiasing = 7;
+        b.settings.dlss = chosen;
+        b.settings.dlss_rr = reconstruction;
+        b.options.dlss = dlss;
+        b.options.metalfx = metalfx;
+        b.options.metalfx_fg = metalfx;
+        let there: Vec<SettingRow> = drawn_everywhere(&mut b)
+            .into_iter()
+            .filter_map(|(row, there, _)| there.then_some(row))
+            .collect();
+        let keys: std::collections::HashSet<&str> = there.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys.len(), there.len(), "{state}: two rows with one key");
+        // every row the page has, its name in this state included
+        let mut met = Default::default();
+        let tabs: Vec<(Page, usize)> = (0..Page::Graphics.tabs().len()).map(|tab| (Page::Graphics, tab)).collect();
+        let ctx = egui::Context::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            options::palette_rows(ui, &b.p, &mut b.settings, &mut b.options, &tabs, &mut [], &mut met);
+        }));
+        for ((page, tab), rows) in &met {
+            let missing = rows.iter().filter(|id| !known.contains(&(*page, *tab, **id))).count();
+            assert_eq!(missing, 0, "{state}: {missing} rows of {page:?} {tab} are not in the palette");
+        }
+        // (`dlss_wanted`: never in a build without DLSS)
+        let drawing = aurora_render::dlss_wanted(chosen) && matches!(dlss, Dlss::Ready | Dlss::Failed);
+        for (name, there) in [(mode, drawing), (interpolation, metalfx == MetalFx::Ready)] {
+            b.type_in(name);
+            b.idle(60);
+            assert_eq!(b.lit() == name, there, "{state}: {}", b.lit());
+            b.clear();
+        }
+    }
+}
+
+/// Used in the state it is there in, and not lost in the one it is not.
+#[test]
+fn a_row_of_another_state_comes_back_with_what_is_used_often() {
+    use aurora_render::MetalFxSupport as MetalFx;
+    let mut b = Bench::new();
+    b.menus = true;
+    b.options.metalfx_fg = MetalFx::Ready;
+    let name = tr!("ui-options-metalfx-fg");
+    b.type_in(name);
+    b.idle(60);
+    assert_eq!(b.lit(), name);
+    b.press(Key::Enter);
+    let reopen = |b: &mut Bench| {
+        b.search.toggle(&b.ctx.clone(), false);
+        b.search.toggle(&b.ctx.clone(), false);
+        b.idle(60);
+    };
+    for (state, listed) in [(MetalFx::Ready, true), (MetalFx::NotMacOs, false), (MetalFx::Ready, true)] {
+        b.options.metalfx_fg = state;
+        reopen(&mut b);
+        assert_eq!(b.search.list.names() == [name], listed, "{state:?}: {:?}", b.search.list.names());
+    }
+}
