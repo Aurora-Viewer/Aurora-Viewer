@@ -682,27 +682,7 @@ impl EnvironmentUi {
                 night_sky_rows(ui, p, night);
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if self.confirm_reset {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
-                            .size(12.0)
-                            .color(p.ink),
-                    );
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
-                        self.confirm_reset = false;
-                        out = Some(EnvAction::Shared);
-                    }
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                        self.confirm_reset = false;
-                    }
-                } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
-                    .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
-                    .clicked()
-                {
-                    self.confirm_reset = true;
-                }
-            });
+            out = foot_reset(ui, p, &mut self.confirm_reset, &mut self.balance);
             if !same_sky(&before, &s) {
                 eep.edit_personal(|sky| {
                     *sky = s;
@@ -790,6 +770,45 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
     });
 }
 
+/// The foot of "Personal lighting": "Reset" asks once ("Return to shared
+/// environment?"), then returns [`EnvAction::Shared`] and sets the light
+/// balance (`gains`) back to 1 with it: with gains left on, the picture would
+/// not be the shared environment. Only this button does so: the other ways back
+/// to the shared environment leave the user's gains.
+fn foot_reset(ui: &mut egui::Ui, p: &Palette, asked: &mut bool, gains: &mut [f32; 3]) -> Option<EnvAction> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        if *asked {
+            ui.label(
+                RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                    .size(12.0)
+                    .color(p.ink),
+            );
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
+                *asked = false;
+                *gains = [1.0; 3];
+                out = Some(EnvAction::Shared);
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
+                *asked = false;
+            }
+        } else {
+            let hint = format!(
+                "{}\n{}",
+                aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"),
+                aurora_i18n::tr!("lighting-reset-also-balance")
+            );
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                *asked = true;
+            }
+        }
+    });
+    out
+}
+
 /// The balance of sunlight, ambient light and reflections (`gains`, in that
 /// order). The values are settings, not part of the sky.
 fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_sky: bool) {
@@ -810,7 +829,7 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
             .on_hover_text(aurora_i18n::tr!("lighting-ambient-gain-help"));
         slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, range)
             .on_hover_text(aurora_i18n::tr!("lighting-reflection-gain-help"));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if let Some(stops) = crate::light_balance::contrast_stops(*sun, *ambient) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!(
@@ -821,7 +840,7 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
                     .color(p.muted_dim),
                 );
             }
-            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("lighting-reset-balance")).clicked() {
                 (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
             }
         });
@@ -1281,6 +1300,7 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
 
     #[test]
     fn scrolling_environment_popup_keeps_its_width_across_frames_and_filtering() {
@@ -1540,5 +1560,59 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(gains, [1.234, 0.0, 2.999]);
+    }
+
+    /// Clicks the foot's "Reset", then `answer` under its question: what the
+    /// window asks of the app, and the gains afterwards.
+    fn answer_the_foot_reset(answer: &str) -> (Option<EnvAction>, [f32; 3]) {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let (mut asked, mut gains, mut out) = (false, [3.0, 0.5, 0.0], None);
+        for label in [aurora_i18n::tr!("common-reset"), answer] {
+            let mut draw = |ui: &mut egui::Ui| out = foot_reset(ui, &p, &mut asked, &mut gains).or(out);
+            let texts = frames.run(Vec::new(), &mut draw);
+            frames.click(painted(&texts, label).rect.center(), &mut draw);
+        }
+        assert!(!asked, "the question is answered");
+        (out, gains)
+    }
+
+    #[test]
+    fn a_confirmed_foot_reset_sets_the_light_balance_back() {
+        let (out, gains) = answer_the_foot_reset(aurora_i18n::tr!("common-yes"));
+        assert_eq!(out, Some(EnvAction::Shared));
+        assert_eq!(gains, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_declined_foot_reset_keeps_the_light_balance() {
+        let (out, gains) = answer_the_foot_reset(aurora_i18n::tr!("common-no"));
+        assert_eq!(out, None);
+        assert_eq!(gains, [3.0, 0.5, 0.0]);
+    }
+
+    /// The lists' own way back to the shared environment (the restore button,
+    /// also in Quick preferences) is not the foot's "Reset".
+    #[test]
+    fn the_lists_shared_environment_keeps_the_light_balance() {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let mut window = EnvironmentUi {
+            balance: [3.0, 0.5, 0.0],
+            ..Default::default()
+        };
+        let (mut lighting, mut out) = (false, Vec::new());
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.set_max_width(360.0);
+            window.selector_body(ui, &p, LocalView::SHARED, false, None, 100.0, &mut lighting, None, &mut out);
+        };
+        let texts = frames.run(Vec::new(), &mut draw);
+        // the restore button stands right after "Personal lighting…"
+        let button = painted(&texts, aurora_i18n::tr!("common-personal-lighting")).rect;
+        for x in (8..40).step_by(4) {
+            frames.click(egui::pos2(button.right() + x as f32, button.center().y), &mut draw);
+        }
+        assert!(out.contains(&EnvAction::Shared), "the restore button was not hit: {out:?}");
+        assert_eq!(window.balance, [3.0, 0.5, 0.0]);
     }
 }
