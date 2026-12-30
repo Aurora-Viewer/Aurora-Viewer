@@ -1,11 +1,10 @@
-//! The media plugins (SLPlugin, CEF, and a video plugin on macOS and Linux:
-//! on Windows the browser plays video too) are published as a pack of their
-//! own, once per version of those binaries and not inside every viewer
-//! package: they weigh more than the viewer and seldom change. A viewer is
-//! built for one pack of its system, named here with its size and SHA-256,
-//! and installs it in the user's data folder: nothing downloaded is kept
-//! unless it is that exact archive, and a folder only gets its final name
-//! once complete.
+//! The media plugins (SLPlugin and CEF, the browser that shows the web pages
+//! and plays video and sound) are published as a pack of their own, once per
+//! version of those binaries and not inside every viewer package: they weigh
+//! more than the viewer and seldom change. A viewer is built for one pack of
+//! its system, named here with its size and SHA-256, and installs it in the
+//! user's data folder: nothing downloaded is kept unless it is that exact
+//! archive, and a folder only gets its final name once complete.
 
 use crate::{
     Cancel, Failure, Progress,
@@ -73,21 +72,14 @@ const REQUIRED: [&str; 3] = [
     "llplugin/media_plugin_cef.exe",
     "llplugin/media_plugin_cef.dll",
 ];
-/// Video through the system's GStreamer, as in the Legacy Viewer: no
-/// LibVLC plugin is built for Linux.
 #[cfg(target_os = "linux")]
-const REQUIRED: [&str; 3] = [
-    "llplugin/SLPlugin",
-    "llplugin/libmedia_plugin_cef.so",
-    "llplugin/libmedia_plugin_gstreamer.so",
-];
-/// SLPlugin.app as the Legacy Viewer's application holds it, its plugins
-/// in its Contents/Frameworks (DarwinManifest, viewer_manifest.py).
+const REQUIRED: [&str; 2] = ["llplugin/SLPlugin", "llplugin/libmedia_plugin_cef.so"];
+/// SLPlugin.app as Firestorm's application holds it, its plugin in
+/// its Contents/Frameworks (DarwinManifest, viewer_manifest.py).
 #[cfg(target_os = "macos")]
-const REQUIRED: [&str; 3] = [
+const REQUIRED: [&str; 2] = [
     "llplugin/SLPlugin.app/Contents/MacOS/SLPlugin",
     "llplugin/SLPlugin.app/Contents/Frameworks/media_plugin_cef.dylib",
-    "llplugin/SLPlugin.app/Contents/Frameworks/media_plugin_libvlc.dylib",
 ];
 
 #[derive(serde::Deserialize)]

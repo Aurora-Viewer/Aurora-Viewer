@@ -38,7 +38,6 @@ use crate::game_control::{
     flycam,
 };
 use aurora_net::{NetCommand, control};
-use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
@@ -556,23 +555,7 @@ impl App {
             Mode::Avatar => (s.speed_factor(Mode::Avatar), 1.0),
             _ => (1.0, 1.0),
         };
-        // LLAgent::propagate: 90°/s a unit of yawKey / pitchKey
-        let sign = |pos: u32, neg: u32| {
-            if f & pos != 0 {
-                1.0
-            } else if f & neg != 0 {
-                -1.0
-            } else {
-                0.0
-            }
-        };
-        let yaw = sign(control::YAW_POS, control::YAW_NEG) * a.yaw.abs() * turn * FRAC_PI_2;
-        let pitch = sign(control::PITCH_POS, control::PITCH_NEG) * a.pitch.abs() * look * FRAC_PI_2;
-        if yaw != 0.0 {
-            i.joystick_yaw += yaw;
-            i.joystick_mouselook_yaw = true;
-        }
-        i.joystick_pitch += pitch;
+        a.turn_view(i, turn, look);
     }
 
     /// LLAgentCamera::updateFlycam with this controller's flycam: the

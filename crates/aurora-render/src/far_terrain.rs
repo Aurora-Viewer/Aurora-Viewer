@@ -183,8 +183,6 @@ pub struct FarFrame {
     /// The water's height, and the height nothing is drawn under.
     pub water: f32,
     pub floor: f32,
-    /// A square of the land around to survey with this frame.
-    pub survey: Option<Arc<crate::far_survey::Survey>>,
 }
 
 /// (not the patches' data: thousands of numbers each)
@@ -1323,7 +1321,6 @@ mod tests {
             fade: 400.0,
             water: 20.0,
             floor: 5.0,
-            survey: None,
         };
         let eye = Vec3::new(10.0, 10.0, 40.0);
         assert!(!far.covers(eye, Vec3::new(5.0, 5.0, 30.0)), "real land");
@@ -1376,7 +1373,6 @@ mod tests {
             fade: 400.0,
             water: 20.0,
             floor: 5.0,
-            survey: None,
         };
         let eye = Vec3::new(15.0, -600.0, 100.0);
         let ground = |x: f32| 23.0 + x / 8.0;
