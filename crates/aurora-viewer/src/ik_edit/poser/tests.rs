@@ -1244,6 +1244,12 @@ fn owned_animesh(world: &mut World, posed: bool) -> (usize, Uuid) {
 }
 /// Draws the poser window with its subject menu open, and the texts painted.
 fn draw_subject_menu(editor: &mut Editor, world: &World) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    open_subject_menu(editor, world).1
+}
+fn open_subject_menu(
+    editor: &mut Editor,
+    world: &World,
+) -> (crate::ui::widgets::elide_tests::Frames, Vec<crate::ui::widgets::elide_tests::Text>) {
     use crate::ui::widgets::elide_tests::Frames;
     let mut frames = Frames::new();
     let p = crate::theme::Theme::default().palette();
@@ -1260,7 +1266,7 @@ fn draw_subject_menu(editor: &mut Editor, world: &World) -> Vec<crate::ui::widge
     for _ in 0..3 {
         texts = frames.run(Vec::new(), &mut draw);
     }
-    texts
+    (frames, texts)
 }
 #[test]
 fn an_owned_animesh_with_no_pose_yet_is_neither_offered_nor_picked() {
@@ -3602,8 +3608,13 @@ fn a_subject_seated_on_something_not_loaded_leaves_the_window_open_on_you() {
     assert_eq!(editor.poser.subject, world.agent_id);
     assert!(editor.editor_frame(&world).is_some(), "the window has something to show");
     let tip = aurora_i18n::text("poser-accepted");
-    let texts = draw_subject_menu(&mut editor, &world);
-    assert!(texts.iter().any(|t| t.source == tip), "still listed");
+    let (mut frames, texts) = open_subject_menu(&mut editor, &world);
+    let button = texts.iter().find(|t| t.source == tip).expect("still listed").rect.center();
+    let p = crate::theme::Theme::default().palette();
+    let frame = editor.editor_frame(&world).unwrap();
+    let texts = frames.hover(button, |ui| editor.poser_ui(ui.ctx(), &p, &world, &frame));
+    let why = aurora_i18n::text("poser-consent-loading");
+    assert!(texts.iter().any(|t| t.source == why), "the greyed button says why");
     editor.pick_subject(&world, peer);
     assert_eq!(editor.poser.subject, world.agent_id, "not posable without a place");
     // they stand up: the pose is still theirs
@@ -3626,6 +3637,12 @@ fn the_scene_is_asked_for_the_skeletons_of_the_subjects_only_while_an_editor_is_
     let asked = editor.subjects_in_use(&world);
     assert!(asked.contains(&peer), "accepted: posable at once, so never without a skeleton");
     assert!(asked.contains(&animesh), "posed");
+    // closed with "Stop when closed" off: the poses go on, nobody is offered
+    editor.poser.stop_on_close = false;
+    editor.close_poser();
+    let asked = editor.subjects_in_use(&world);
+    assert!(asked.contains(&animesh) && !asked.contains(&peer), "only who is posed");
+    editor.open = true;
     editor.poser.active = false;
     editor.clip.active = true;
     let asked = editor.subjects_in_use(&world);

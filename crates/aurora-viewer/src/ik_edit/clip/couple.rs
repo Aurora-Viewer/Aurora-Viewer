@@ -543,7 +543,8 @@ impl Editor {
         }
     }
     /// A switch asked for while a preview was building, and the partner
-    /// gone (they withdrew their consent, or are no longer there).
+    /// gone (they withdrew their consent, are no longer there, or sit on
+    /// something not loaded: with no place the window would show nothing).
     pub(in crate::ik_edit) fn tick_couple(&mut self, world: &World) {
         let Some(couple) = self.clip.couple.as_ref() else { return };
         if !self.clip.active {
@@ -553,7 +554,7 @@ impl Editor {
         let partner = couple.partner;
         let pending_switch = couple.pending_switch;
         let present = match partner {
-            Partner::Avatar(id) => world.poser_consent.can_pose(world, id),
+            Partner::Avatar(id) => world.poser_consent.can_pose(world, id) && !poser::unplaced(world, id),
             Partner::Mirror(id) => world.is_mirror(&id) && world.objects.index_of_uuid(&id).is_some(),
         };
         if !present {
@@ -842,6 +843,75 @@ mod tests {
         let closer = now - Vec3::new(0.1, 0.0, 0.0);
         editor.set_couple_place(&world, closer, 0.0);
         assert!(editor.couple_place_local(&world).0.abs_diff_eq(closer, 1e-3));
+    }
+
+    /// You and a resident who accepted, yours the only skeleton posed yet.
+    fn world_with_peer(lib: &Arc<AvatarLibrary>) -> (World, Uuid) {
+        use crate::demo;
+        let mut world = World::new(lib.clone());
+        world.agent_id = demo::DEMO_AGENT;
+        world.main_region = Some(1);
+        for object in [demo::action_avatar(false), demo::poser::peer()] {
+            world.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle: 1,
+                objects: vec![object],
+            });
+        }
+        let rig = &lib.rig;
+        let bind = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        let pose = bind.iter().zip(&rig.default_world_inv).map(|(p, i)| *p * *i).collect();
+        world.avatar_poses.insert(world.agent_id, pose);
+        let peer = demo::poser::PEER;
+        let mut consent = std::mem::take(&mut world.poser_consent);
+        consent.request(&world, peer, Instant::now());
+        consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+        world.poser_consent = consent;
+        (world, peer)
+    }
+
+    #[test]
+    fn a_partner_seated_on_something_not_loaded_ends_couple_mode_and_keeps_their_animation() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let (mut world, peer) = world_with_peer(&lib);
+        let mut editor = couple_editor(&lib);
+        editor.clip.couple.as_mut().expect("couple").partner = Partner::Avatar(peer);
+        editor.switch_person();
+        editor.tick_couple(&world);
+        assert!(editor.clip.couple.as_ref().is_some_and(|c| c.editing_b));
+        let index = world.objects.index_of_uuid(&peer).expect("peer");
+        world.objects.get_mut(index).expect("peer").parent_id = 4_040_404;
+        editor.tick_couple(&world);
+        assert!(editor.clip.couple.is_none());
+        assert_eq!(editor.edited_subject(&world), world.agent_id, "the window has you to show");
+        assert_eq!(editor.clip.document.as_ref().map(|d| d.name.as_str()), Some("Hug"));
+        assert!(editor.clip.history.iter().any(|d| d.name == "Hug B"));
+        assert_eq!(editor.clip.error.as_deref(), Some(aurora_i18n::text("anim-couple-partner-left")));
+    }
+
+    #[test]
+    fn a_partner_who_accepted_can_be_used_once_their_skeleton_is_there() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let lib = Arc::new(AvatarLibrary::load());
+        let (mut world, peer) = world_with_peer(&lib);
+        let mut editor = couple_editor(&lib);
+        editor.clip.couple = None;
+        let palette = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let label = aurora_i18n::text("anim-couple-use");
+        let tip = aurora_i18n::text("poser-consent-loading");
+        frames.run(Vec::new(), |ui| editor.couple_ui(ui, &palette, &world));
+        let texts = frames.run(Vec::new(), |ui| editor.couple_ui(ui, &palette, &world));
+        let at = texts.iter().find(|t| t.source == label).expect("Use").rect.center();
+        let texts = frames.hover(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(texts.iter().any(|t| t.source == tip), "it says what it waits for");
+        frames.click(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(editor.clip.couple.is_none() && editor.clip.error.is_none(), "greyed");
+        let pose = world.avatar_poses[&world.agent_id].clone();
+        world.avatar_poses.insert(peer, pose);
+        let texts = frames.hover(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(!texts.iter().any(|t| t.source == tip));
+        frames.click(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert_eq!(editor.couple_partner(), Some(peer));
     }
 
     #[test]

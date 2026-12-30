@@ -93,12 +93,12 @@ fn distance_from(world: &World, index: usize, own_at: Option<Vec3>) -> Option<f3
 /// Whether the poser can open on this subject now: an animesh whose
 /// skeleton is not posed yet (its rigged mesh still loading) has no frame,
 /// and the poser window would show nothing for it.
-pub(super) fn has_frame(world: &World, id: Uuid) -> bool {
+pub(in crate::ik_edit) fn has_frame(world: &World, id: Uuid) -> bool {
     id == world.agent_id || Frame::subject(world, id).is_some()
 }
 /// Whether a resident's avatar has no known place: seated on something that
 /// is not loaded.
-fn unplaced(world: &World, id: Uuid) -> bool {
+pub(in crate::ik_edit) fn unplaced(world: &World, id: Uuid) -> bool {
     id != world.agent_id
         && world.objects.index_of_uuid(&id).is_some_and(|index| {
             world.objects.get(index).is_some_and(|o| o.is_avatar()) && Scene::object_transform(world, index, Instant::now(), 0).is_none()
@@ -197,8 +197,8 @@ impl Editor {
             .collect()
     }
     /// The people and animesh whose skeleton the poser and the animation
-    /// editor need wherever the camera looks from: those posed, and those who
-    /// accepted. The scene stops posing an avatar a little past the draw
+    /// editor need wherever the camera looks from: those posed, and, while a
+    /// window offers them, those who accepted. The scene stops posing an avatar a little past the draw
     /// distance (`Scene::watched` says for whom it does not); without a
     /// skeleton the subject would have no frame, and the window nothing to
     /// show.
@@ -208,9 +208,10 @@ impl Editor {
         }
         let consent = &world.poser_consent;
         let posed = self.poser.sessions.keys().copied().filter(|_| self.poser.active);
+        // (a pose kept by "stop when closed" off goes on with its window closed)
         consent
             .accepted_peers()
-            .filter(|peer| consent.can_pose(world, *peer))
+            .filter(|peer| self.open && consent.can_pose(world, *peer))
             .chain(posed)
             .collect()
     }
@@ -928,7 +929,8 @@ fn person_row(
     if let (Some(consent), Some(b), Some(at)) = (consent, button, button_rect) {
         widgets::paint_tile_button(ui, p, at, consent.icon, consent.label, consent.accent, consent.enabled, b.hovered());
         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, consent.enabled, consent.label));
-        clicked_button = consent.enabled && b.on_hover_text(consent.tip).clicked();
+        // the tip first: a greyed button says why it waits
+        clicked_button = b.on_hover_text(consent.tip).clicked() && consent.enabled;
     }
     row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, name));
     // a cut name or account shows whole under the pointer

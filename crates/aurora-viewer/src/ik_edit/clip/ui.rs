@@ -807,7 +807,7 @@ impl Editor {
     /// Couple mode's section: who Person B is and the switch between the
     /// two, or the residents to pick B from, each with the posing
     /// consent's state (they accept as for the poser).
-    fn couple_ui(&mut self, ui: &mut egui::Ui, palette: &Palette, world: &World) {
+    pub(super) fn couple_ui(&mut self, ui: &mut egui::Ui, palette: &Palette, world: &World) {
         use crate::world::poser_consent::{self, Status};
         let size = egui::vec2(ui.available_width().min(260.0), ui.spacing().interact_size.y);
         ui.label(egui::RichText::new(aurora_i18n::tr!("anim-couple-title")).strong());
@@ -949,7 +949,7 @@ impl Editor {
             let name = poser_consent::name(world, id);
             ui.horizontal(|ui| {
                 let (icon, label, enabled) = match status {
-                    Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), true),
+                    Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), poser::has_frame(world, id)),
                     Status::Pending => ("clock-filled", aurora_i18n::tr!("poser-asked"), false),
                     Status::Refused => ("circle-x-filled", aurora_i18n::tr!("poser-refused"), false),
                     Status::NoAnswer => ("clock-filled", aurora_i18n::tr!("poser-no-answer"), false),
@@ -961,7 +961,12 @@ impl Editor {
                 } else {
                     widgets::ActionKind::Flat
                 };
-                if widgets::action_button_if(ui, palette, icon, label, kind, button, enabled).clicked() {
+                let mut response = widgets::action_button_if(ui, palette, icon, label, kind, button, enabled);
+                if status == Status::Accepted && !enabled {
+                    // accepted, with no skeleton to pose yet
+                    response = response.on_hover_text(aurora_i18n::text("poser-consent-loading"));
+                }
+                if response.clicked() {
                     match status {
                         Status::Accepted => chosen = Some(id),
                         Status::Ask => self.push_poser_request(poser::Request::Ask(id)),

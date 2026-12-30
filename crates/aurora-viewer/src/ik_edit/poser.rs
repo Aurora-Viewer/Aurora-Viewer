@@ -44,6 +44,7 @@ mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(super) use subjects::{has_frame, unplaced};
 #[cfg(test)]
 mod tests;
 
