@@ -1126,6 +1126,27 @@ fn the_entries_make_way_and_the_dropped_one_glides_into_place() {
     assert_eq!(h.st.reorder.offset_of(BOB), egui::Vec2::ZERO, "landed");
 }
 
+/// The photo mode hides the chat's windows and leaves them open: what they
+/// hold is out of sight meanwhile, so a message there is news.
+#[test]
+fn a_conversation_the_photo_mode_hides_is_not_in_sight() {
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(500.0, 40.0), egui::vec2(700.0, 500.0));
+        h.st.selected = Some(JANE);
+        h.settle();
+        let ctx = h.frames.ctx.clone();
+        let in_sight = |h: &Harness, main_open, drawn| super::super::conversations_in_sight(&ctx, &h.st, main_open, drawn);
+        assert_eq!(in_sight(&h, true, true), [Some(JANE)], "{style:?}");
+        assert!(in_sight(&h, true, false).is_empty(), "{style:?}: Conversations left open");
+        // the nearby chat in a window of its own
+        h.st.popped.pop_out(None, false, false, false);
+        h.settle();
+        assert_eq!(in_sight(&h, false, true), [None], "{style:?}");
+        assert!(in_sight(&h, false, false).is_empty(), "{style:?}: a window of its own left open");
+    }
+}
+
 /// The nearby chat drags out of the window into its own (#910); the chat
 /// island's button then shows and hides that window alone.
 #[test]
@@ -1146,7 +1167,7 @@ fn the_nearby_chat_drags_out_and_its_button_shows_and_hides_it() {
         assert!(h.st.nearby_apart(), "{style:?}");
         assert!(h.st.nearby_window_shown(&h.frames.ctx), "{style:?}");
         let ctx = h.frames.ctx.clone();
-        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false).contains(&None);
+        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false, true).contains(&None);
         assert!(in_sight(&h), "{style:?}");
         // put away: the window is not drawn, the nearby chat out of sight
         h.st.toggle_nearby_window(&ctx);

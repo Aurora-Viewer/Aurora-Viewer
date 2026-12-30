@@ -8071,6 +8071,7 @@ impl App {
         // (in front in any of the viewer's windows: Conversations may be
         // in one outside)
         let in_front = self.in_front();
+        let drawn = self.windows_drawn();
         let w = &mut self.world;
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
@@ -8097,9 +8098,10 @@ impl App {
         };
         // a conversation in sight: its tab shown in the Conversations window
         // or its own window (FSFloaterIM visible), whether or not the viewer
-        // has the focus
+        // has the focus; none of them while the photo mode hides the windows,
+        // where a message to a conversation left open is news
         let minimized = crate::ui::widgets::floater_minimized(&self.egui_ctx, "conversations");
-        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, self.panels.chat);
+        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, self.panels.chat, drawn);
         // the Conversations button goes out once the window is shown
         // (FSFloaterIMContainer::setVisible), or with its preference off
         let flash = &mut self.chat_ui.button_flash;
@@ -8117,7 +8119,9 @@ impl App {
         }
         let now = self.egui_ctx.input(|i| i.time);
         for m in std::mem::take(&mut w.im_messages) {
-            let front = in_front && ((self.panels.chat && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
+            let front = in_front
+                && drawn
+                && ((self.panels.chat && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
             if !dnd && let Some(s) = ui.im_sound(m, front) {
                 w.ui_sounds.push(s);
             }
@@ -25026,7 +25030,11 @@ impl App {
                 // sight needs no toast (LLOfferHandler: a toast only when the
                 // IM floater is closed; or its own window, `popout.rs`)
                 let mut open: Vec<uuid::Uuid> = self.chat_ui.selected.filter(|_| self.panels.chat).into_iter().collect();
-                open.extend(ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false).into_iter().flatten());
+                open.extend(
+                    ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false, true)
+                        .into_iter()
+                        .flatten(),
+                );
                 if !open.is_empty() {
                     let seen: Vec<u64> = self
                         .world
@@ -25108,6 +25116,9 @@ impl App {
                     classic_bars,
                     toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
                 };
+                // a conversation shown again at this very frame, as the photo
+                // mode ends, is read: its message starts no card
+                self.world.acknowledge_read_messages();
                 // the cards read the world for their links' names (#898): the
                 // lists leave it while they are drawn, then come back
                 let mut list = std::mem::take(&mut self.world.notifications);
