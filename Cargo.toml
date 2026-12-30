@@ -32,6 +32,10 @@ lto = "off"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The cloth solver runs every frame: at opt-level 1 it takes several times as long.
+[profile.dev.package.aurora-cloth]
+opt-level = 3
+
 # The one exception to the single profile: the viewer crate's own test
 # executable, the heaviest compile of the workspace, is built without
 # optimisation. It only runs the tests, and the CI builds them unoptimised

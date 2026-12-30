@@ -6,7 +6,9 @@
 //! moves without the wearer saying so. Names are written by creators and only ever tip a case that the
 //! geometry already allows.
 use crate::Capsule;
+use crate::grid::Grid;
 use crate::math::*;
+use std::collections::HashSet;
 
 /// What a joint belongs to, for the weight shares of an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +218,15 @@ pub enum Why {
     Clings,
 }
 
+/// Where an item that moves hangs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hang {
+    Head,
+    Waist,
+    /// Its own top edge: a cape, or something the wearer ticked.
+    Top,
+}
+
 impl Verdict {
     /// Whether the item moves, given the wearer's choice.
     pub fn moves(&self, choice: Choice) -> bool {
@@ -225,11 +236,28 @@ impl Verdict {
             Choice::Still => false,
         }
     }
-    /// How a marked item is treated: hair hangs from the head, everything else from its top or where it clings.
-    pub fn as_hair(&self, stats: &Stats) -> bool {
-        let head = stats.share(Region::Head);
+    /// `all`: the whole item.
+    pub fn hangs_from(&self, all: &Stats, name: &str) -> Hang {
+        let head = all.share(Region::Head);
         // long hair is often weighted to the neck and chest as much as to the head
-        self.kind == Kind::Hair || head > 0.6 || (head > 0.3 && stats.above_head > 0.03)
+        let hair = self.kind == Kind::Hair
+            || (named_as(name) == Named::Hair && all.on_head())
+            || head > 0.6
+            || (all.above_head > 0.03 && all.below_hips < 0.3 && head > 0.1);
+        if hair {
+            Hang::Head
+        } else if self.kind == Kind::Skirt && !is_cape(name) {
+            Hang::Waist
+        } else {
+            Hang::Top
+        }
+    }
+}
+
+impl Stats {
+    /// Weighted to the head, or reaching the crown: what is called hair must be on it.
+    fn on_head(&self) -> bool {
+        self.share(Region::Head) > 0.1 || self.above_head > -0.02
     }
 }
 
@@ -238,76 +266,263 @@ fn named(name: &str, words: &[&str]) -> bool {
         .any(|w| words.iter().any(|x| w.eq_ignore_ascii_case(x)))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    Hair,
+    Garment,
+    /// A thing that has no loose cloth or hair.
+    Firm,
+    Unknown,
+}
+
+fn is_cape(name: &str) -> bool {
+    named(name, &["cape", "cloak", "poncho", "veil", "shawl", "scarf", "capelet"])
+}
+
+/// What the name says. Creators write words together ("MiniDress", "Hairstyle"), so the telling ones are looked for
+/// inside others too.
+fn named_as(name: &str) -> Named {
+    let mut low = name.to_lowercase();
+    // a mohair sweater, a braided belt and a dress shirt are neither hair nor dresses
+    for other in [
+        "mohair",
+        "braided",
+        "dress shirt",
+        "dress vest",
+        "dress jacket",
+        "dress suit",
+        "dress coat",
+        "dress sock",
+    ] {
+        low = low.replace(other, "");
+    }
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&[
+        "hairbase",
+        "hair base",
+        "hairpin",
+        "hair pin",
+        "hairclip",
+        "hair clip",
+        "hairband",
+        "headdress",
+        "wheelchair",
+    ]) {
+        return Named::Firm;
+    }
+    let hair = has(&["hair", "ponytail", "pigtail", "braid", "dreadlock", "ヘア", "髪", "头发"]) && !low.contains("chair");
+    if hair || named(name, &["wig", "bangs", "dreads"]) {
+        return Named::Hair;
+    }
+    if has(&["pants", "trousers", "legging", "shoes", "boots", "heels", "body suit", "bodysuit"]) {
+        return Named::Firm;
+    }
+    let garment = has(&[
+        "dress",
+        "skirt",
+        "gown",
+        "kimono",
+        "sarong",
+        "kaftan",
+        "ドレス",
+        "スカート",
+        "连衣裙",
+    ]);
+    if garment || is_cape(name) || named(name, &["robe", "robes", "kilt", "tutu", "sari", "coat"]) {
+        return Named::Garment;
+    }
+    if named(
+        name,
+        &[
+            "body", "head", "hand", "hands", "feet", "armor", "armour", "helmet", "helm", "hat", "mask", "horns", "ears",
+        ],
+    ) {
+        return Named::Firm;
+    }
+    Named::Unknown
+}
+
+/// The parts of one item as one thing. Weighted by their vertices.
+pub fn together(parts: &[Stats]) -> Stats {
+    let mut all = Stats {
+        above_head: f32::MIN,
+        below_neck: f32::MIN,
+        ..Stats::default()
+    };
+    let count: usize = parts.iter().map(|s| s.vertices).sum();
+    let (mut low, mut low_clear) = (0.0, 0.0);
+    for s in parts.iter().filter(|s| s.vertices > 0) {
+        let part = s.vertices as f32 / count as f32;
+        for (a, b) in all.share.iter_mut().zip(&s.share) {
+            *a += b * part;
+        }
+        all.above_head = all.above_head.max(s.above_head);
+        all.below_neck = all.below_neck.max(s.below_neck);
+        all.clear += s.clear * part;
+        all.below_hips += s.below_hips * part;
+        low += s.below_hips * part;
+        low_clear += s.below_hips * s.clear_below_hips * part;
+        all.bridge = all.bridge.max(s.bridge);
+    }
+    all.vertices = count;
+    all.clear_below_hips = if low > 0.0 { low_clear / low } else { 0.0 };
+    all
+}
+
+/// Judge the linked parts of one worn item together: hair and dresses come in several meshes, and a lower strand
+/// says nothing by itself. `name`: the item's name. One verdict per part; parts of a face or hand stay still.
+pub fn judge(parts: &[Stats], name: &str) -> Vec<Verdict> {
+    let firm: Vec<Option<Verdict>> = parts.iter().map(never).collect();
+    let loose: Vec<Stats> = parts.iter().zip(&firm).filter(|(_, f)| f.is_none()).map(|(s, _)| *s).collect();
+    let all = judge_whole(&together(&loose), name);
+    firm.into_iter().map(|f| f.unwrap_or_else(|| all.clone())).collect()
+}
+
 /// `name`: the item's name, a weak hint.
 pub fn classify(s: &Stats, name: &str) -> Verdict {
+    never(s).unwrap_or_else(|| judge_whole(s, name))
+}
+
+fn say(kind: Kind, confident: bool, why: Why) -> Verdict {
+    Verdict { kind, confident, why }
+}
+
+/// What never moves by itself, whatever it is called.
+fn never(s: &Stats) -> Option<Verdict> {
+    if s.vertices == 0 {
+        Some(say(Kind::Rigid, false, Why::Empty))
+    } else if s.share(Region::Face) > 0.02 {
+        Some(say(Kind::Head, false, Why::Face))
+    } else if s.share(Region::Hands) > 0.08 {
+        Some(say(Kind::Hands, false, Why::Fingers))
+    } else {
+        None
+    }
+}
+
+fn judge_whole(s: &Stats, name: &str) -> Verdict {
     use Region::*;
-    let say = |kind, confident, why| Verdict { kind, confident, why };
     if s.vertices == 0 {
         return say(Kind::Rigid, false, Why::Empty);
     }
-    if s.share(Face) > 0.02 {
-        return say(Kind::Head, false, Why::Face);
-    }
-    if s.share(Hands) > 0.08 {
-        return say(Kind::Hands, false, Why::Fingers);
+    let called = named_as(name);
+    let (head, trunk) = (s.share(Head), s.share(Torso) + s.share(Arms));
+    let lower = s.share(Hips) + s.share(Legs);
+    // called hair, on the head, and hanging down past the neck: a cap that lies on the skull stays
+    let hangs = s.below_neck > 0.0 && s.clear > 0.1;
+    if called == Named::Hair && s.on_head() && head + trunk > 0.6 && hangs {
+        return say(Kind::Hair, true, Why::LongHair);
     }
     let spread = [Head, Torso, Hips, Legs, Arms, Feet].iter().filter(|&&r| s.share(r) > 0.04).count();
-    if spread >= 4 && s.clear < 0.15 {
+    if spread >= 4 && s.clear < 0.15 && called != Named::Garment {
         return say(Kind::Body, false, Why::WholeBody);
     }
-    let excluded = named(
-        name,
-        &["body", "head", "hand", "hands", "feet", "shoes", "boots", "armor", "armour"],
-    );
-    let head = s.share(Head);
-    if head > 0.75 && s.above_head > 0.03 {
-        let hair = named(name, &["hair", "hairstyle", "ponytail", "braid", "braids", "bangs"]);
-        if s.below_neck > 0.02 && s.clear > 0.15 && !excluded {
-            if hair || s.below_neck > 0.12 {
+    if s.above_head > 0.03 && (head > 0.75 || (head > 0.3 && head + trunk > 0.85)) {
+        if s.below_neck > 0.02 && s.clear > 0.15 && called != Named::Firm {
+            if s.below_neck > 0.12 {
                 return say(Kind::Hair, true, Why::LongHair);
             }
             return say(Kind::Hair, false, Why::ShortHang);
         }
         return say(Kind::Rigid, false, Why::OnHead);
     }
-    let lower = s.share(Hips) + s.share(Legs) + s.share(Torso);
-    if lower > 0.7 && s.share(Arms) < 0.1 && s.below_hips > 0.25 && s.clear_below_hips > 0.3 && !excluded {
-        let skirt = named(name, &["skirt", "dress", "gown", "kilt", "sarong"]);
-        if s.bridge > 0.01 && (skirt || s.clear_below_hips > 0.6) {
-            return say(Kind::Skirt, true, Why::Hangs);
-        }
-        return say(Kind::Skirt, false, Why::StandsOffLegs);
+    // a dress is mostly bodice: called one, some loose cloth is enough, and what clings is held anyway
+    if called == Named::Garment && s.share(Feet) < 0.3 && (s.clear > 0.05 || s.clear_below_hips > 0.15) {
+        return say(Kind::Skirt, true, Why::Hangs);
     }
-    if s.clear > 0.2 && !excluded {
+    if lower + s.share(Torso) > 0.7 && s.share(Arms) < 0.1 && s.below_hips > 0.25 && s.clear_below_hips > 0.3 && called != Named::Firm {
+        // names may still be on their way: cloth across the gap between the legs says enough
+        let bridged = s.bridge > 0.03 || (s.bridge > 0.01 && s.clear_below_hips > 0.6);
+        return say(Kind::Skirt, bridged, if bridged { Why::Hangs } else { Why::StandsOffLegs });
+    }
+    if s.clear > 0.2 && called != Named::Firm {
         return say(Kind::Loose, false, Why::StandsOff);
     }
     say(Kind::Rigid, false, Why::Clings)
 }
 
-/// How firmly each vertex follows the skinned pose, for the engine: 1 = follows it, about 0 = free.
-pub fn hold(rest: &[V3], as_hair: bool, body: &[Capsule], marks: &Landmarks) -> Vec<f32> {
-    let lowest = rest.iter().fold(f32::MAX, |m, p| m.min(p[2]));
-    let from = if as_hair { marks.head[2] - 0.02 } else { marks.waist_z - 0.04 };
-    let long = (from - lowest).max(0.05);
+/// The surface of the body and of everything else worn that stays still, to tell cloth that clings to it from cloth
+/// that hangs. Capsules alone cannot: a mesh body is thicker than they are.
+pub struct Surface {
+    points: Vec<V3>,
+    grid: Grid,
+}
+
+/// Farther from the surface than this is simply clear of it.
+const SEEN: f32 = 0.06;
+
+impl Surface {
+    pub fn new(still: impl Iterator<Item = V3>) -> Surface {
+        let points = Surface::thin(still);
+        let mut grid = Grid::default();
+        grid.points(&points, SEEN);
+        Surface { points, grid }
+    }
+
+    /// One point per 8 mm, which is enough.
+    pub fn thin(all: impl Iterator<Item = V3>) -> Vec<V3> {
+        let mut taken = HashSet::new();
+        all.filter(|p| taken.insert(p.map(|c| (c / 0.008).floor() as i32))).collect()
+    }
+
+    /// Distance to the nearest point, if one is near.
+    pub fn near(&self, p: V3) -> Option<f32> {
+        let mut best = SEEN * SEEN;
+        self.grid.near(p, |i| best = best.min(dist2(self.points[i as usize], p)));
+        (best < SEEN * SEEN).then(|| best.sqrt())
+    }
+
+    /// How far `p` is from the body: its surface where there is a mesh, else the capsules.
+    pub fn clear(&self, body: &[Capsule], p: V3) -> f32 {
+        let off = off_body(body, p);
+        self.near(p).map_or(off, |d| d.min(off))
+    }
+
+    /// The least distance to the capsules at which a point that rests at `p` is still outside the body.
+    pub fn kept(&self, body: &[Capsule], p: V3) -> f32 {
+        let off = off_body(body, p);
+        match self.near(p) {
+            Some(d) if d < off => (off - d + 0.008).min(off),
+            // no mesh here: the capsules are thinner than most bodies
+            _ => off.min(0.04),
+        }
+    }
+}
+
+/// How firmly each vertex follows the skinned pose, for the engine: 1 = follows it, about 0 = free. `clear`: how far
+/// each is from the body ([`Surface::clear`]).
+pub fn hold(rest: &[V3], clear: &[f32], from: Hang, marks: &Landmarks) -> Vec<f32> {
+    let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+    for p in rest {
+        (lowest, highest) = (lowest.min(p[2]), highest.max(p[2]));
+    }
+    let start = match from {
+        Hang::Head => marks.head[2] - 0.02,
+        Hang::Waist => marks.waist_z - 0.04,
+        Hang::Top => marks.neck_z.min(highest) - 0.04,
+    };
+    let long = (start - lowest).max(0.05);
     rest.iter()
-        .map(|&p| {
-            if p[2] >= from {
+        .zip(clear)
+        .map(|(&p, &clear)| {
+            if p[2] >= start {
                 return 1.0;
             }
-            let down = ((from - p[2]) / long).clamp(0.0, 1.0);
-            let off = off_body(body, p);
-            if as_hair {
+            let down = ((start - p[2]) / long).clamp(0.0, 1.0);
+            let near_top = (1.0 - down) * (1.0 - down);
+            if from == Hang::Head {
                 // what lies on the skull stays with it; further down it only leans back to its styled shape
-                if off < 0.015 && p[2] > marks.neck_z {
+                if clear < 0.015 && p[2] > marks.neck_z {
                     return 1.0;
                 }
-                0.004 + 0.03 * (1.0 - down) * (1.0 - down)
+                0.0015 + 0.03 * near_top
             } else {
-                // clinging cloth keeps to the skinned pose, hanging cloth is nearly free
-                if off < 0.008 {
+                // clinging cloth keeps to the skinned pose, and the nearer to the body the firmer
+                if clear < 0.008 {
                     return 1.0;
                 }
-                0.0005 + 0.012 * (1.0 - down) * (1.0 - down)
+                let close = (1.0 - (clear - 0.008) / 0.03).max(0.0);
+                0.0012 + 0.012 * near_top + 0.15 * close * close
             }
         })
         .collect()
@@ -351,6 +566,86 @@ mod tests {
         (rest, w)
     }
 
+    fn clear(rest: &[V3]) -> Vec<f32> {
+        rest.iter().map(|&p| off_body(&body(), p)).collect()
+    }
+
+    /// Hair as creators rig it: a cap on the head, and strands weighted to the chest that never reach the crown.
+    #[test]
+    fn hair_in_parts_weighted_to_the_chest_moves_as_one() {
+        let part = |z, radius, region| {
+            let (rest, w) = tube(z, radius, region);
+            measure(&rest, &w, &body(), &marks())
+        };
+        let parts = [part([1.6, 1.76], 0.11, Region::Head), part([1.2, 1.62], 0.14, Region::Torso)];
+        for name in ["DOUX - Aura Hairstyle [M/Boobs]", "long hair"] {
+            let v = judge(&parts, name);
+            assert!(v.iter().all(|v| v.kind == Kind::Hair && v.confident), "{name}: {v:?}");
+            assert_eq!(v[1].hangs_from(&together(&parts), name), Hang::Head);
+        }
+        // the strands are let go above the waist
+        let (rest, _) = tube([1.2, 1.62], 0.14, Region::Torso);
+        let h = hold(&rest, &clear(&rest), Hang::Head, &marks());
+        assert!(h.iter().filter(|&&h| h < 0.02).count() > rest.len() / 2);
+        // an eye among the parts still stays with the face
+        let eyes = part([1.62, 1.66], 0.03, Region::Face);
+        let v = judge(&[parts[0], parts[1], eyes], "hair with eyes");
+        assert!(v[0].confident && !v[2].confident);
+    }
+
+    #[test]
+    fn dresses_move_by_their_name_and_bodies_never() {
+        // mostly a tight bodice, with a short flared skirt
+        let (mut rest, mut w) = tube([1.0, 1.4], 0.115, Region::Torso);
+        let (skirt, sw) = tube([0.72, 1.0], 0.24, Region::Hips);
+        rest.extend(skirt);
+        w.extend(sw);
+        let s = measure(&rest, &w, &body(), &marks());
+        for name in ["ROSE'S STYLE Anabel MiniDress - Standar Large", "neve dress - croissant Legacy"] {
+            assert!(classify(&s, name).confident, "{name}");
+        }
+        let clear = clear(&rest);
+        let h = hold(&rest, &clear, Hang::Waist, &marks());
+        assert!(h[..288].iter().all(|&h| h >= 1.0) && h[288..].iter().any(|&h| h < 0.02));
+        let (rest, w) = tube([1.0, 1.4], 0.115, Region::Torso);
+        let tight = measure(&rest, &w, &body(), &marks());
+        for name in ["[BODY] Legacy (f) (1.7.1)", "", "tight dress", "chest hair", "Mohair Sweater"] {
+            assert!(!classify(&tight, name).confident, "{name}");
+        }
+    }
+
+    #[test]
+    fn names() {
+        for (name, is) in [
+            ("DOUX - Aura Hairstyle [M/Boobs]", Named::Hair),
+            ("Throne chair", Named::Unknown),
+            ("Hairbase dark", Named::Firm),
+            ("- Hilda Mini Dress - Legacy", Named::Garment),
+            ("Dress shoes", Named::Firm),
+            ("Dress Shirt", Named::Unknown),
+            ("Mohair Sweater", Named::Unknown),
+            ("Braided Mini Dress", Named::Garment),
+            ("Braided ponytail", Named::Hair),
+            ("[BODY] Legacy (f)", Named::Firm),
+            ("Pleated Skirt for Maitreya body", Named::Garment),
+        ] {
+            assert_eq!(named_as(name), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_thick_body_is_seen_through_its_mesh() {
+        // hips 5 cm thicker than the capsules, a skirt 1 cm over them
+        let (hips, _) = tube([0.8, 1.0], 0.21, Region::Hips);
+        let dense = hips.iter().flat_map(|&p| (0..8).map(move |k| add(p, [0.0, 0.0, k as f32 * 0.002])));
+        let seen = Surface::new(dense);
+        let p = [0.22, 0.0, 0.9];
+        assert!(off_body(&body(), p) > 0.05 && seen.clear(&body(), p) < 0.02);
+        // it may come nearer to the capsules by what it stands off, no more
+        let (off, kept) = (off_body(&body(), p), seen.kept(&body(), p));
+        assert!(kept <= off && kept > off - 0.02, "{kept} of {off}");
+    }
+
     fn of(z: [f32; 2], radius: f32, region: Region, name: &str) -> Verdict {
         let (rest, w) = tube(z, radius, region);
         classify(&measure(&rest, &w, &body(), &marks()), name)
@@ -371,7 +666,7 @@ mod tests {
         rest.iter_mut().for_each(|p| p[1] += 0.13);
         rest.extend(other.into_iter().map(|p| [p[0], p[1] - 0.13, p[2]]));
         w.extend(ow);
-        let v = classify(&measure(&rest, &w, &body(), &marks()), "skirt");
+        let v = classify(&measure(&rest, &w, &body(), &marks()), "Object");
         assert!(!v.confident, "{v:?}");
     }
 
@@ -396,10 +691,10 @@ mod tests {
     #[test]
     fn the_crown_and_the_waistband_are_held() {
         let (rest, _) = tube([0.5, 1.05], 0.3, Region::Hips);
-        let h = hold(&rest, false, &body(), &marks());
+        let h = hold(&rest, &clear(&rest), Hang::Waist, &marks());
         assert!(rest.iter().zip(&h).all(|(p, &h)| (p[2] > 1.0) == (h >= 1.0)), "waistband only");
         let (rest, _) = tube([1.2, 1.75], 0.14, Region::Head);
-        let h = hold(&rest, true, &body(), &marks());
+        let h = hold(&rest, &clear(&rest), Hang::Head, &marks());
         assert!(rest.iter().zip(&h).all(|(p, &h)| p[2] < 1.63 || h >= 1.0));
         assert!(h.iter().any(|&h| h < 0.02));
     }

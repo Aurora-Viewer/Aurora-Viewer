@@ -1,6 +1,16 @@
 //! Hash grid rebuilt in place: no allocation once it has grown.
 use crate::math::*;
 
+/// A cell and its 26 neighbours: itself, then across faces, edges and corners.
+#[rustfmt::skip]
+const AROUND: [[i32; 3]; 27] = [
+    [0, 0, 0],
+    [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
+    [-1, -1, 0], [-1, 1, 0], [1, -1, 0], [1, 1, 0], [-1, 0, -1], [-1, 0, 1],
+    [1, 0, -1], [1, 0, 1], [0, -1, -1], [0, -1, 1], [0, 1, -1], [0, 1, 1],
+    [-1, -1, -1], [-1, -1, 1], [-1, 1, -1], [-1, 1, 1], [1, -1, -1], [1, -1, 1], [1, 1, -1], [1, 1, 1],
+];
+
 #[derive(Default)]
 pub struct Grid {
     cell: f32,
@@ -10,6 +20,7 @@ pub struct Grid {
     slot: Vec<u32>,
     centre: Vec<V3>,
     radius: Vec<f32>,
+    widest: f32,
     lo: V3,
     hi: V3,
 }
@@ -52,8 +63,8 @@ impl Grid {
             self.ids[self.start[s] as usize] = i as u32;
         }
     }
-    /// Triangles by centre. The cell is wide enough to find each one within `reach` of its surface,
-    /// as long as no triangle is larger than `reach` itself.
+    /// Triangles by centre. The cell is wide enough to find each one within `reach` of its surface, except the few
+    /// that are much larger than the rest: one of those must not make every cell huge.
     pub fn triangles(&mut self, x: &[V3], tris: &[[u32; 3]], reach: f32) {
         self.centre.clear();
         self.radius.clear();
@@ -66,7 +77,9 @@ impl Grid {
             self.centre.push(m);
             self.radius.push(r);
         }
-        self.cell = reach + widest.min(reach);
+        self.widest = widest;
+        let mean = self.radius.iter().sum::<f32>() / self.radius.len().max(1) as f32;
+        self.cell = reach + widest.min((2.0 * mean).max(0.04));
         self.fill();
     }
     pub fn points(&mut self, x: &[V3], cell: f32) {
@@ -79,10 +92,36 @@ impl Grid {
     pub fn covers(&self, p: V3) -> bool {
         (0..3).all(|k| p[k] >= self.lo[k] && p[k] <= self.hi[k])
     }
-    /// Squared distance that `p` has to triangle `t` at least.
-    pub fn least(&self, t: u32, p: V3) -> Option<f32> {
-        let d = dist2(self.centre[t as usize], p).sqrt() - self.radius.get(t as usize)?;
-        Some(if d > 0.0 { d * d } else { 0.0 })
+    /// Whether triangle `t` is certainly at least `d` away from `p`.
+    pub fn beyond(&self, t: u32, p: V3, d: f32) -> bool {
+        let far = d + self.radius[t as usize];
+        dist2(self.centre[t as usize], p) >= far * far
+    }
+    /// Triangles that may be closer to `p` than `limit`, nearest cells first. `f` returns the limit from then on,
+    /// so that cells which can hold nothing better are passed over. An id may come twice.
+    pub fn closer(&self, p: V3, mut limit: f32, mut f: impl FnMut(u32) -> f32) {
+        let c = self.at(p);
+        // how far `p` is from the lower and upper side of its own cell
+        let to: [[f32; 2]; 3] = std::array::from_fn(|k| {
+            let low = p[k] - c[k] as f32 * self.cell;
+            [low, self.cell - low]
+        });
+        for [i, j, k] in AROUND {
+            let gap = |axis: usize, step: i32| match step {
+                -1 => to[axis][0],
+                1 => to[axis][1],
+                _ => 0.0,
+            };
+            let (x, y, z) = (gap(0, i), gap(1, j), gap(2, k));
+            let far = limit + self.widest;
+            if x * x + y * y + z * z > far * far {
+                continue;
+            }
+            let s = self.key([c[0] + i, c[1] + j, c[2] + k]);
+            for &id in &self.ids[self.start[s] as usize..self.start[s + 1] as usize] {
+                limit = f(id);
+            }
+        }
     }
     /// Everything in the 27 cells around `p`; two cells can share a slot, so an id may come twice.
     pub fn near(&self, p: V3, mut f: impl FnMut(u32)) {

@@ -33,7 +33,7 @@ fn depth(body: &[Capsule], mask: u32, p: V3) -> f32 {
 }
 
 fn signed(l: &Layer, g: &Grid, p: V3) -> Option<f32> {
-    let [t] = nearest::<1>(l, g, p)?;
+    let [t] = nearest::<1>(l, g, p, crate::REACH)?;
     side(&l.x, l.tris[t as usize], p).filter(|s| s.off2 <= 0.004 * 0.004).map(|s| s.d)
 }
 
@@ -71,14 +71,22 @@ pub fn clipping_at(e: &Engine, head: u32, at: &mut Vec<V3>) -> Clipping {
         })
         .collect();
     for (i, l) in e.layers.iter().enumerate() {
+        if l.skin {
+            continue;
+        }
+        r.stretch = r.stretch.max(stretch(l).0);
+        // a layer apart from the others is never tested against them or the capsules: counting its points
+        // would only shrink the shares
+        if l.apart {
+            continue;
+        }
         r.of_cloth += all[i].len() as f32;
         for &p in &all[i] {
             if tell(&mut r.cloth_body, &mut r.deepest_cloth, depth(&e.body, l.body_mask, p)) {
                 at.push(p);
             }
         }
-        r.stretch = r.stretch.max(stretch(l).0);
-        for j in 0..i {
+        for j in (0..i).filter(|&j| !e.layers[j].apart) {
             for (p, d) in all[i].iter().filter_map(|&p| signed(&e.layers[j], &grids[j], p).map(|d| (p, d))) {
                 if tell(&mut r.layers, &mut r.deepest_cloth, -d) {
                     at.push(p);
@@ -104,15 +112,19 @@ pub fn clipping_at(e: &Engine, head: u32, at: &mut Vec<V3>) -> Clipping {
         }
         r.of_hair += 1.0;
         let p = lerp(h.x[i], h.x[i - 1], 0.5);
-        if tell(&mut r.hair_body, &mut r.deepest_hair, depth(&e.body, !0, p)) {
-            at.push(p);
-        }
+        // inside her: the capsules that hair touches, or her surface
+        let mut inside = depth(&e.body, h.body_mask, p);
         for &l in &under {
-            if let Some(d) = signed(&e.layers[l], &grids[l], p)
-                && tell(&mut r.hair_cloth, &mut r.deepest_hair, -d)
-            {
-                at.push(p);
+            if let Some(d) = signed(&e.layers[l], &grids[l], p) {
+                if e.layers[l].skin {
+                    inside = inside.max(-d);
+                } else if tell(&mut r.hair_cloth, &mut r.deepest_hair, -d) {
+                    at.push(p);
+                }
             }
+        }
+        if tell(&mut r.hair_body, &mut r.deepest_hair, inside) {
+            at.push(p);
         }
         let near = |d: Option<f32>| d.is_some_and(|d| d.abs() < 0.008);
         if depth(&grown(&e.body), !head, h.x[i]) > 0.0 || under.iter().any(|&l| near(signed(&e.layers[l], &grids[l], h.x[i]))) {
@@ -146,6 +158,20 @@ pub fn drawn_clipping(e: &Engine, inner: usize, x: &[V3], tris: &[[u32; 3]]) -> 
         tell(&mut body, &mut deepest, depth(&e.body, !0, p));
     }
     [layer / tris.len() as f32, body / tris.len() as f32, deepest]
+}
+
+/// Triangle centres of layer `inner` that lie outside layer `outer`, where they can be seen: how many, and the
+/// deepest.
+pub fn showing_through(e: &Engine, inner: usize, outer: usize) -> (f32, f32) {
+    let (a, b) = (&e.layers[inner], &e.layers[outer]);
+    let mut g = Grid::default();
+    g.triangles(&b.x, &b.tris, crate::REACH);
+    let (mut count, mut deepest) = (0.0, 0.0);
+    for t in &a.tris {
+        let p = mul(t.iter().fold([0.0; 3], |s, &i| add(s, a.x[i as usize])), 1.0 / 3.0);
+        tell(&mut count, &mut deepest, signed(b, &g, p).unwrap_or(0.0));
+    }
+    (count, deepest)
 }
 
 fn grown(body: &[Capsule]) -> Vec<Capsule> {

@@ -44,13 +44,19 @@ impl Wrap {
                 }
             }
         }
-        // a net point is held as firmly as its firmest vertex
+        // fixed where most of its vertices are, or a lining would pin the cloth over it; else as firm as the rest are
         let mut net_hold = vec![0.0f32; seeds.len()];
+        let mut pinned = vec![0.0f32; seeds.len()];
         for (&s, &h) in seed.iter().zip(hold) {
-            net_hold[s as usize] = net_hold[s as usize].max(h);
+            let s = s as usize;
+            if h >= 1.0 {
+                pinned[s] += 1.0;
+            } else {
+                net_hold[s] = net_hold[s].max(h);
+            }
         }
-        for (h, &n) in net_hold.iter_mut().zip(&share) {
-            if n == 0.0 {
+        for ((h, &fixed), &n) in net_hold.iter_mut().zip(&pinned).zip(&share) {
+            if fixed >= 0.5 * n {
                 *h = 1.0;
             }
         }
@@ -174,6 +180,25 @@ impl Wrap {
             })
         }));
     }
+}
+
+/// The state of one net ([`crate::Engine::state`]) for another net of the same garment, as after a change of its
+/// detail: each point takes the nearest one's. Both by their rest places.
+pub fn carry(from: &[V3], state: &[(V3, V3)], to: &[V3]) -> Vec<(V3, V3)> {
+    const REACH: f32 = 0.12;
+    let mut grid = Grid::default();
+    grid.points(from, REACH);
+    let one = |&p: &V3| {
+        let mut best = (REACH * REACH, None);
+        grid.near(p, |i| {
+            let d = dist2(from[i as usize], p);
+            if d < best.0 {
+                best = (d, state.get(i as usize));
+            }
+        });
+        best.1.copied().unwrap_or_default()
+    };
+    to.iter().map(one).collect()
 }
 
 /// Winds all triangles the same way, sheet by sheet, then turns each sheet so that most of it faces away from the

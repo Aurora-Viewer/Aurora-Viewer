@@ -5398,6 +5398,7 @@ impl Scene {
         let high = if !hud
             && self.lod_lighten
             && self.meshes.after_load
+            && !self.worn_motion.holds(idx)
             && let Some(k @ GeomKey::Mesh { lod: 3, alt: 0, .. }) = wanted
             && self.geoms.get(&k).is_none_or(|e| matches!(e.state, GeomState::Pending))
         {

@@ -32,7 +32,24 @@ fn hair_hangs_and_rests_on_clothes() {
     let (off, on) = (run(Motion::Head, false, 2.5, 60.0).1, run(Motion::Head, true, 2.5, 60.0).1);
     assert!(on.lift.abs() < 0.05, "hair flies: {on:?}");
     assert!(on.touch > 500.0, "nothing rests: {on:?}");
+    assert!(off.hair_cloth > 500.0, "the hair must reach the clothes without contact: {off:?}");
     assert!(on.hair_cloth < off.hair_cloth * 0.15, "{on:?} against {off:?}");
+}
+
+#[test]
+fn hair_stays_out_of_her_body() {
+    for (_, motion) in MOTIONS {
+        let mut f = Figure::new(motion, 200);
+        let (mut inside, mut of, mut frames) = (0.0, 0.0, 0);
+        for k in 0..180 {
+            f.frame(1.0 / 60.0);
+            if k % 10 == 0 {
+                let c = clipping(&f.engine, HEAD_BIT);
+                (inside, of, frames) = (inside + c.hair_body, of + c.of_hair, frames + 1);
+            }
+        }
+        assert!(inside < 0.005 * of, "{motion:?}: {inside} of {of} in {frames} frames");
+    }
 }
 
 #[test]
@@ -97,6 +114,69 @@ fn grid_finds_every_neighbour() {
         g.near(*a, |i| found[i as usize] = true);
         for (i, b) in p.iter().enumerate() {
             assert!(found[i] || dist2(*a, *b) >= 0.01);
+        }
+    }
+}
+
+#[test]
+fn a_rebuilt_net_goes_on_where_it_was() {
+    let mut f = Figure::new(Motion::Walk, 30);
+    for _ in 0..90 {
+        f.frame(1.0 / 60.0);
+    }
+    let e = &mut f.engine;
+    let was = e.state(1);
+    assert!(was.iter().any(|s| len(s.0) > 0.005), "nothing had moved");
+    e.reset();
+    e.set_state(1, &was);
+    // a held point goes with its pose, whatever it did before
+    for ((a, b), &hold) in e.state(1).iter().zip(&was).zip(&e.layers[1].hold) {
+        assert!(dist2(a.0, b.0) < 1e-8 && (hold >= 1.0 || dist2(a.1, b.1) < 1e-2), "{a:?} {b:?}");
+    }
+    // a pose that jumps takes the cloth along, at rest
+    for l in &mut e.layers {
+        l.to.iter_mut().for_each(|p| p[0] += 1.0);
+    }
+    e.follow();
+    for (a, b) in e.state(1).iter().zip(&was) {
+        assert!(dist2(a.0, b.0) < 1e-8 && len(a.1) < 1e-3, "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_slow_frame_takes_few_steps_and_stays_calm() {
+    let mut f = Figure::new(Motion::Walk, 30);
+    f.engine.most_steps = 8;
+    for _ in 0..40 {
+        f.frame(0.06);
+    }
+    let off = f.engine.state(1).iter().fold(0.0f32, |m, s| m.max(len(s.0)));
+    assert!(f.engine.resets < 2 && off < 0.35, "{off} m off, {} resets", f.engine.resets);
+}
+
+#[test]
+fn a_coarse_net_is_found_too() {
+    // a large garment gets a net with points 10 cm apart
+    let n = 12u32;
+    let x: Vec<V3> = (0..n * n)
+        .map(|i| [(i % n) as f32 * 0.1, (i / n) as f32 * 0.1, (i as f32).sin() * 0.02])
+        .collect();
+    let tris: Vec<[u32; 3]> = (0..n * n)
+        .filter(|i| i % n < n - 1 && i / n < n - 1)
+        .flat_map(|i| [[i, i + 1, i + n], [i + 1, i + n + 1, i + n]])
+        .collect();
+    let reach = 0.025;
+    let mut g = Grid::default();
+    g.triangles(&x, &tris, reach);
+    for i in 0..2500 {
+        let p = [(i % 50) as f32 * 0.022, (i / 50) as f32 * 0.022, 0.01];
+        let mut found = vec![false; tris.len()];
+        g.closer(p, reach, |t| {
+            found[t as usize] = true;
+            reach
+        });
+        for (t, &found) in found.iter().enumerate() {
+            assert!(found || g.beyond(t as u32, p, reach), "triangle {t} missed from {p:?}");
         }
     }
 }

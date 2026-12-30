@@ -24,10 +24,12 @@ const GRAVITY: f32 = -9.81 * 0.8;
 /// How far off a surface a point is kept.
 const GAP_BODY: f32 = 0.007;
 const GAP_CLOTH: f32 = 0.006;
-const GAP_HAIR: f32 = 0.004;
+const GAP_HAIR: f32 = 0.007;
 const GAP_STRAND: f32 = 0.005;
 /// Surfaces farther away than this are not looked at.
 const REACH: f32 = 0.05;
+/// Contacts are only looked up this close: the gap and what a point moves before the next search.
+const LOOK: f32 = 0.025;
 /// Most a layer contact moves a point in one go.
 const MAX_PUSH: f32 = 0.012;
 /// The first points of a strand follow the head.
@@ -110,6 +112,15 @@ pub struct Layer {
     pub body_mask: u32,
     /// Hair rests on it.
     pub under_hair: bool,
+    /// Not one of the garments over one another: no layer contacts with the others.
+    pub apart: bool,
+    /// The surface of the body itself, fully skinned: not solved, not counted as cloth.
+    pub skin: bool,
+    /// No point gets farther than this from the skinned pose: for what is worn close.
+    pub leash: f32,
+    /// Share of gravity it feels. A mesh is modelled as it hangs: the full pull on top would drag curls and flares
+    /// straight.
+    pub weight: f32,
     /// The skinned pose this frame has to reach.
     pub to: Vec<V3>,
     pub x: Vec<V3>,
@@ -185,6 +196,10 @@ impl Layer {
             hold,
             body_mask: !0,
             under_hair: true,
+            apart: false,
+            skin: false,
+            leash: f32::MAX,
+            weight: 1.0,
             links,
             to: rest.clone(),
             x: rest.clone(),
@@ -193,6 +208,11 @@ impl Layer {
             old: rest,
             near: vec![0; n],
         }
+    }
+    /// The pose the last step was taken towards: what `x` belongs to. It lags `to` while too little time has
+    /// passed to step, so whatever is carried along by `x - posed` stays put on such a frame.
+    pub fn posed(&self) -> &[V3] {
+        &self.from
     }
     fn free(&self, i: usize) -> bool {
         self.hold[i] < 1.0
@@ -294,6 +314,8 @@ pub struct Engine {
     pub tune: Tune,
     pub layer_contact: bool,
     pub hair_contact: bool,
+    /// Most steps in one call of [`Engine::advance`]: a slow frame takes longer steps instead of making itself slower.
+    pub most_steps: u32,
     /// Times the cloth was put back to the skinned pose (first frame, jumps, bad numbers).
     pub resets: u32,
     body: Vec<Capsule>,
@@ -326,6 +348,7 @@ impl Engine {
             tune: Tune::default(),
             layer_contact: true,
             hair_contact: true,
+            most_steps: u32::MAX,
             resets: 0,
             pairs: Vec::new(),
             hair_cloth: Vec::new(),
@@ -365,6 +388,36 @@ impl Engine {
         self.h = STEP;
     }
 
+    /// Where every point of a layer is against its pose, and its speed (m/s).
+    pub fn state(&self, layer: usize) -> Vec<(V3, V3)> {
+        let l = &self.layers[layer];
+        let points = l.x.iter().zip(&l.old).zip(&l.from);
+        points
+            .map(|((&x, &old), &from)| (sub(x, from), mul(sub(x, old), 1.0 / self.h)))
+            .collect()
+    }
+
+    /// Give a layer such a state, right after [`Engine::reset`].
+    pub fn set_state(&mut self, layer: usize, state: &[(V3, V3)]) {
+        let l = &mut self.layers[layer];
+        for (i, &(off, speed)) in state.iter().enumerate().take(l.x.len()) {
+            if l.hold[i] < 1.0 {
+                l.x[i] = add(l.to[i], off);
+                l.old[i] = sub(l.x[i], mul(speed, self.h));
+            }
+        }
+    }
+
+    /// Follow a pose that has jumped: everything keeps its place against it, at rest.
+    pub fn follow(&mut self) {
+        let still = |s: Vec<(V3, V3)>| s.into_iter().map(|(off, _)| (off, [0.0; 3])).collect::<Vec<_>>();
+        let states: Vec<_> = (0..self.layers.len()).map(|l| still(self.state(l))).collect();
+        self.reset();
+        for (l, s) in states.iter().enumerate() {
+            self.set_state(l, s);
+        }
+    }
+
     /// Move the origin by `-d`: every stored position changes, no speed does.
     pub fn shift(&mut self, d: V3) {
         let h = &mut self.hair;
@@ -391,7 +444,7 @@ impl Engine {
             return 0;
         }
         let time = std::mem::take(&mut self.left);
-        let steps = ((time / STEP - 1e-3).ceil() as u32).max(1);
+        let steps = ((time / STEP - 1e-3).ceil() as u32).clamp(1, self.most_steps.max(1));
         let h = time / steps as f32;
         let jump = self
             .body_from
@@ -440,17 +493,20 @@ impl Engine {
         self.hair_cloth.clear();
         self.strand_pairs.clear();
         for (l, g) in self.layers.iter().zip(&mut self.grids) {
-            g.triangles(&l.x, &l.tris, REACH);
+            g.triangles(&l.x, &l.tris, LOOK);
         }
         if self.layer_contact {
             for inner in 0..self.layers.len() {
                 for outer in inner + 1..self.layers.len() {
                     let (a, b) = (&self.layers[inner], &self.layers[outer]);
+                    if a.apart || b.apart {
+                        continue;
+                    }
                     self.pairs.push(Pair {
                         inner,
                         outer,
-                        outer_points: nearest_all(a, &self.grids[inner], &b.x, |i| b.free(i)),
-                        inner_points: nearest_all(b, &self.grids[outer], &a.x, |i| a.twin[i] == i as u32),
+                        outer_points: nearest_all(a, &self.grids[inner], &b.x, LOOK, |i| b.free(i)),
+                        inner_points: nearest_all(b, &self.grids[outer], &a.x, LOOK, |i| a.twin[i] == i as u32),
                     });
                 }
             }
@@ -460,7 +516,7 @@ impl Engine {
         }
         let h = &self.hair;
         for (li, l) in self.layers.iter().enumerate().filter(|(_, l)| l.under_hair) {
-            let found = nearest_all(l, &self.grids[li], &h.x, |i| i % h.pts >= ROOT_POINTS);
+            let found = nearest_all(l, &self.grids[li], &h.x, LOOK, |i| i % h.pts >= ROOT_POINTS);
             self.hair_cloth.extend(found.into_iter().map(|n| (li as u32, n)));
         }
         let look = 0.011;
@@ -493,6 +549,7 @@ impl Engine {
         let scale = time / std::mem::replace(&mut self.h, time);
         let [cloth, hair] = [0.992f32, 0.990].map(|k| k.powf(time / STEP));
         for l in &mut self.layers {
+            let pull = [pull[0], pull[1], pull[2] - (1.0 - l.weight) * GRAVITY * time * time];
             for i in 0..l.x.len() {
                 let fixed = l.hold[i] >= 1.0;
                 fall(&mut l.x[i], &mut l.old[i], l.goal[i], fixed, (scale, cloth), carry, pull);
@@ -511,8 +568,10 @@ impl Engine {
             );
         }
         let tune = self.tune;
+        // a longer step is pulled back as far as the short ones together
+        let longer = (time / STEP).powi(2);
         for turn in 0..tune.rounds {
-            for l in &mut self.layers {
+            for l in self.layers.iter_mut().filter(|l| !l.skin) {
                 for pass in 0..tune.passes {
                     let one = |k: &Link| {
                         let (a, b) = (k.a as usize, k.b as usize);
@@ -541,10 +600,19 @@ impl Engine {
                         }
                     }
                 }
+                if l.leash < f32::MAX {
+                    for i in 0..l.x.len() {
+                        let d = sub(l.x[i], l.goal[i]);
+                        let far2 = dot(d, d);
+                        if far2 > l.leash * l.leash {
+                            l.x[i] = add(l.goal[i], mul(d, l.leash / far2.sqrt()));
+                        }
+                    }
+                }
                 if turn == 0 {
                     for i in 0..l.x.len() {
                         if l.hold[i] > 0.0 && l.hold[i] < 1.0 {
-                            l.x[i] = lerp(l.x[i], l.goal[i], l.hold[i]);
+                            l.x[i] = lerp(l.x[i], l.goal[i], (l.hold[i] * longer).min(1.0));
                         }
                     }
                 }
@@ -559,7 +627,7 @@ impl Engine {
                 }
             }
             if tune.limit_last && turn + 1 == tune.rounds {
-                for l in &mut self.layers {
+                for l in self.layers.iter_mut().filter(|l| !l.skin) {
                     limit_stretch(l, tune.limit);
                 }
             }
@@ -763,14 +831,21 @@ pub(crate) fn side(x: &[V3], t: [u32; 3], p: V3) -> Option<Side> {
 }
 
 /// The closest `N` triangles, nearest first. `None` if there is none in reach.
-pub(crate) fn nearest<const N: usize>(l: &Layer, g: &Grid, p: V3) -> Option<[u32; N]> {
-    let mut best = [(REACH * REACH, NONE); N];
-    g.near(p, |t| {
+pub(crate) fn nearest<const N: usize>(l: &Layer, g: &Grid, p: V3, reach: f32) -> Option<[u32; N]> {
+    let mut best = [(reach * reach, NONE); N];
+    // the distance a triangle has to beat
+    let mut limit = reach;
+    g.closer(p, reach, |t| {
         // a triangle cannot be closer than its centre minus its size
-        if let Some(least) = g.least(t, p)
-            && least >= best[N - 1].0
-        {
-            return;
+        if g.beyond(t, p, limit) {
+            return limit;
+        }
+        // nor closer than its plane
+        let [a, b, c] = l.tris[t as usize].map(|i| l.x[i as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        let height = dot(sub(p, a), n);
+        if height * height >= best[N - 1].0 * dot(n, n) {
+            return limit;
         }
         if let Some(s) = side(&l.x, l.tris[t as usize], p)
             && s.far2 < best[N - 1].0
@@ -782,15 +857,17 @@ pub(crate) fn nearest<const N: usize>(l: &Layer, g: &Grid, p: V3) -> Option<[u32
                 best.swap(k, k - 1);
                 k -= 1;
             }
+            limit = best[N - 1].0.sqrt();
         }
+        limit
     });
     (best[0].1 != NONE).then(|| best.map(|b| b.1))
 }
 
-fn nearest_all<const N: usize>(l: &Layer, g: &Grid, x: &[V3], take: impl Fn(usize) -> bool) -> Vec<Near<N>> {
+fn nearest_all<const N: usize>(l: &Layer, g: &Grid, x: &[V3], reach: f32, take: impl Fn(usize) -> bool) -> Vec<Near<N>> {
     (0..x.len())
         .filter(|&i| take(i) && g.covers(x[i]))
-        .filter_map(|i| nearest(l, g, x[i]).map(|tris| Near { point: i as u32, tris }))
+        .filter_map(|i| nearest(l, g, x[i], reach).map(|tris| Near { point: i as u32, tris }))
         .collect()
 }
 
