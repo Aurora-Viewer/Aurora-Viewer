@@ -20,7 +20,7 @@
 //!
 //! This module only decides what is due; time and the world come from outside.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use aurora_net::AvatarAppearance;
@@ -92,6 +92,8 @@ struct Own {
 #[derive(Default)]
 pub struct AppearanceWatch {
     others: HashMap<Uuid, Other>,
+    /// Residents whose last appearance came broken, whatever we still draw.
+    broken: HashSet<Uuid>,
     own: Own,
     last_ask: Option<Instant>,
     next_look: Option<Instant>,
@@ -116,7 +118,12 @@ pub fn healthy(a: &AvatarAppearance) -> bool {
 /// (LLVOAvatar::applyParsedAppearanceMessage, indra/newview/llvoavatar.cpp:
 /// the skirt, left arm, left leg and aux channels may go away).
 pub fn keep_bakes(new: &mut AvatarAppearance, old: &AvatarAppearance) {
-    let (Some(new), Some(old)) = (new.texture_entry.as_mut(), old.texture_entry.as_ref()) else {
+    let Some(old) = old.texture_entry.as_ref() else {
+        return;
+    };
+    // (no textures at all, or unreadable ones: all of those before stay)
+    let Some(new) = new.texture_entry.as_mut() else {
+        new.texture_entry = Some(old.clone());
         return;
     };
     for slot in KEPT_BAKES {
@@ -162,22 +169,33 @@ impl AppearanceWatch {
                 });
                 self.own.healthy = false;
             }
-        } else if good
-            && let Some(other) = self.others.remove(&id)
-            && other.asked > 0
-        {
-            log::info!(
-                "appearance: {id} healthy after {} ask(s), {} s after it was missed",
-                other.asked,
-                now.saturating_duration_since(other.since).as_secs()
-            );
+        } else if !good {
+            self.broken.insert(id);
+        } else {
+            self.broken.remove(&id);
+            if let Some(other) = self.others.remove(&id)
+                && other.asked > 0
+            {
+                log::info!(
+                    "appearance: {id} healthy after {} ask(s), {} s after it was missed",
+                    other.asked,
+                    now.saturating_duration_since(other.since).as_secs()
+                );
+            }
         }
+    }
+
+    /// Another resident's last appearance came broken: an older one we hold
+    /// does not make up for it.
+    pub fn came_broken(&self, id: &Uuid) -> bool {
+        self.broken.contains(id)
     }
 
     /// The new region starts counting again; what is known of our own look
     /// stays.
     pub fn region_changed(&mut self) {
         self.others.clear();
+        self.broken.clear();
         let repairs = std::mem::take(&mut self.own.repairs);
         // (the wait after a repair goes on in the new region)
         let due = self.own.due.filter(|_| !repairs.is_empty());
@@ -442,6 +460,27 @@ mod tests {
         assert!(!healthy(&look(1, Uuid::from_u128(9))));
         assert!(!healthy(&look(200, Uuid::nil())));
         assert!(!healthy(&look(200, IMG_DEFAULT_AVATAR)));
+    }
+
+    #[test]
+    fn a_broken_look_after_a_healthy_one_is_remembered_until_a_healthy_one() {
+        let mut watch = own_is_healthy();
+        let now = Instant::now();
+        watch.came(THEM, false, &look(200, Uuid::from_u128(9)), now);
+        assert!(!watch.came_broken(&THEM));
+        watch.came(THEM, false, &look(0, Uuid::from_u128(9)), now);
+        assert!(watch.came_broken(&THEM));
+        watch.came(THEM, false, &look(200, Uuid::from_u128(9)), now);
+        assert!(!watch.came_broken(&THEM));
+    }
+
+    #[test]
+    fn a_look_without_textures_keeps_those_before() {
+        let old = look(200, Uuid::from_u128(9));
+        let mut new = look(200, Uuid::nil());
+        new.texture_entry = None;
+        keep_bakes(&mut new, &old);
+        assert_eq!(new.texture_entry.expect("textures").faces[8].texture, Uuid::from_u128(9));
     }
 
     #[test]

@@ -3612,7 +3612,10 @@ impl World {
             .avatars()
             .filter(|(_, o)| ask && !o.is_client_preview())
             .filter(|(_, o)| o.full_id != self.agent_id && !self.is_local_copy(&o.full_id))
-            .filter(|(_, o)| !self.appearances.get(&o.full_id).is_some_and(|(a, _)| appearance_watch::healthy(a)))
+            .filter(|(_, o)| {
+                self.appearance_watch.came_broken(&o.full_id)
+                    || !self.appearances.get(&o.full_id).is_some_and(|(a, _)| appearance_watch::healthy(a))
+            })
             .filter_map(|(_, o)| self.agent_distance(&o.full_id).map(|d| (o.full_id, d)))
             .collect();
         let steps = self.appearance_watch.tick(now, self.agent_id, gate, &missing);
@@ -8710,7 +8713,7 @@ mod appearance_tests {
         world.apply(NetEvent::Appearance(appearance(6, 253)));
         assert_eq!(cof(&world), Some((7, true)), "an older one");
         world.apply(NetEvent::Appearance(appearance(7, 253)));
-        assert_eq!(cof(&world), Some((7, false)), "the healthy copy");
+        assert_eq!(cof(&world), Some((7, true)), "the healthy copy, the textures before kept");
     }
 
     /// A new version came without its bakes (the ones before are kept): the
