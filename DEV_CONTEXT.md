@@ -14,6 +14,7 @@
 - RLVa FOV: accepted `setcam_fov=force` replaces held/free/gamepad transient lenses once; malformed, denied and non-force commands do not. Subsequent zoom uses the effective angle and active `fovmin`/`fovmax`. `camera_force` reports acceptance, including repeats.
 
 ## Rebase and validation
+- Merged `upstream/main` (`f589ef2d1`) into `feat/mouselook-free-pointer` (`9b15b3fac`): resolved `app.rs` test imports and `app/rlva.rs` (use `Settings::own_fov()` and clear the temporary lens when restoration changes FOV). Pointer guards reviewed statically; not built or tested. The user will monitor the next review.
 - Rebased the branch onto the local `upstream/main` snapshot. Official camera/photo/flycam/RLVa changes were retained alongside the free-pointer changes; the obsolete `TASKS.md` was dropped because official `main` removed it.
 - The aspect-dependent `free_lens` clamp is effective: `free_lens` persists across frames, `update_unrestricted` runs every frame, and `base_fov` subsequently consumes the corrected value after a window aspect change. The `max(min).min(max)` form is intentional because extreme window shapes can make the bounds cross and `f32::clamp` would panic.
 - Pushed `9fc93f0b1` (input and RLVa) and posted eight inline replies. Not built, tested or accepted locally; the user runs `aurora-tools.cmd`. No merge requested.

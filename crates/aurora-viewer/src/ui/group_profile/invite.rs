@@ -27,7 +27,7 @@ use super::view::View;
 use crate::theme::Palette;
 use crate::ui::avatar_picker::AvatarPicker;
 use crate::ui::place_details::Ctx;
-use crate::ui::widgets::{self, ActionKind, Floater};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::world::World;
 use crate::world::names::NameScope;
 use aurora_net::groups::{self, MAX_GROUP_INVITES};
@@ -532,9 +532,9 @@ impl Invitation {
                     egui::ComboBox::from_id_salt(("group_invite_role", v.id))
                         .width(ui.available_width())
                         .selected_text(current)
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for r in &roles {
-                                if ui.selectable_label(r.id == self.role, role_name(&r.name)).clicked() {
+                                if widgets::choice_label(ui, r.id == self.role, role_name(&r.name)).clicked() {
                                     self.role = r.id;
                                 }
                             }

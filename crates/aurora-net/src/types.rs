@@ -58,6 +58,11 @@
 //   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llagentbenefits.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, the attachment limit of an
+//     OpenSim region)
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
@@ -478,6 +483,9 @@ pub struct OpenSimExtras {
     /// "GridURL": the grid's Hypergrid address (`host:port`, any scheme
     /// stripped), LFSimFeatureHandler::hyperGridURL.
     pub grid_url: String,
+    /// The region gives a GridURL that is not blank, whatever `grid_url`
+    /// keeps of it: a scheme alone ("http://") leaves that one empty.
+    pub grid_url_given: bool,
     /// "search-server-url": the grid's web search page.
     pub search_url: String,
     /// "map-server-url": the grid's map tile server.
@@ -509,10 +517,21 @@ pub struct OpenSimExtras {
 /// Viewer's OS_MAX_PRIM_SCALE (indra/llmath/xform.h).
 const MAX_REGION_FIGURE: f32 = 65536.0;
 
+/// MaxAgentAttachments at the top of SimulatorFeatures (not in
+/// OpenSimExtras): None when absent or not a positive count, a negative one
+/// or one no count can be included, and the ordinary 38 is then an OpenSim
+/// region's limit.
+pub fn max_agent_attachments(v: &aurora_llsd::Llsd) -> Option<u32> {
+    // (as_i32 would wrap a text such as "4294967297" to 1)
+    let n = v["MaxAgentAttachments"].as_f64();
+    (1.0..=f64::from(i32::MAX)).contains(&n).then_some(n as u32)
+}
+
 impl OpenSimExtras {
     /// Read from SimulatorFeatures' "OpenSimExtras" map.
     pub fn from_llsd(extras: &aurora_llsd::Llsd) -> Self {
         let grid_url = extras["GridURL"].to_string_value();
+        let grid_url_given = !grid_url.trim().is_empty();
         // Only the scheme is stripped, the port and any path stay, as
         // LFSimFeatureHandler does.
         let grid_url = match grid_url.split_once("://") {
@@ -534,6 +553,7 @@ impl OpenSimExtras {
         };
         Self {
             grid_url: grid_url.trim().to_owned(),
+            grid_url_given,
             search_url: extras["search-server-url"].to_string_value().trim().to_owned(),
             map_url: extras["map-server-url"].to_string_value().trim().to_owned(),
             avatar_picker_url: extras
@@ -835,6 +855,10 @@ pub enum NetEvent {
         /// "GameControlEnabled": the region reads GameControlData
         /// (LLViewerRegion::gameControlEnabled).
         game_control: bool,
+        /// "MaxAgentAttachments": an OpenSim region's attachment limit
+        /// (LLAgentBenefits::getAttachmentLimit), None when it names none: 38.
+        /// Not read on Second Life, whose limit is the login's benefit.
+        max_agent_attachments: Option<u32>,
     },
     /// SimStats' LL_SIM_STAT_FPS of any region (process_sim_stats): the
     /// simulator's frame rate, which paces GameControlData
@@ -852,6 +876,26 @@ pub enum NetEvent {
     },
     ObjectUpdates {
         handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// Objects the region has only named by local id and CRC, read from the
+    /// object cache: `ObjectUpdates` follows for one the region sends itself.
+    SavedObjects {
+        handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// Objects the region had sent and has only named again, by local id and
+    /// CRC: nothing of them has changed. Just before the `ObjectUpdates` that
+    /// repeats them from the object cache.
+    ObjectsUnchanged {
+        handle: RegionHandle,
+        local_ids: Vec<u32>,
+    },
+    /// What the region has at local ids of the `NetCommand::CheckObjects` of
+    /// this number, just before the `ObjectUpdates` of the same message.
+    ObjectsAnswered {
+        handle: RegionHandle,
+        check: u64,
         objects: Vec<ObjectUpdate>,
     },
     TerseUpdates {
@@ -1434,6 +1478,10 @@ pub enum NetEvent {
         sources: Vec<Uuid>,
     },
     InventoryContents(Vec<crate::inventory::FolderContents>),
+    /// Complete UDP InventoryDescendents snapshot. Distinct from
+    /// [`Self::InventoryContents`] so stale rejection applies while a folder
+    /// refetch is in flight, without gating HTTP refetches.
+    InventoryUdpContents(Vec<crate::inventory::FolderContents>),
     /// Unsolicited server changes, distinct from snapshots fetched by the client.
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,
@@ -1442,6 +1490,15 @@ pub enum NetEvent {
         /// unpack, whose folders the viewer reads at once so they sort by
         /// their contents (#3025). Every other server change leaves it false.
         bulk: bool,
+    },
+    /// OpenSim InventoryDescendents listing (bought contents and similar).
+    /// Carries the listed folder and version so a delayed older listing is
+    /// rejected before any folder or item records are applied.
+    InventoryDescendents {
+        folder_id: Uuid,
+        version: i32,
+        folders: Vec<crate::inventory::InvFolder>,
+        items: Vec<crate::inventory::InvItem>,
     },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
@@ -1452,6 +1509,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,
@@ -1559,6 +1624,8 @@ pub enum NetEvent {
     },
     /// SaveAssetIntoInventory confirms that a detached object's asset is saved.
     AttachmentAssetSaved(Uuid),
+    /// An inventory server confirmed creation of this outfit folder.
+    OutfitFolderCreated(crate::inventory::InvFolder),
     OutfitUpdated {
         request: Uuid,
         result: Result<Vec<crate::inventory::FolderContents>, String>,
@@ -1679,8 +1746,11 @@ pub enum NetEvent {
         compile: Option<crate::scripts::CompileTarget>,
     },
     /// ObjectPhysicsProperties (event queue): physics shape and material
-    /// values of selected prims.
-    PhysicsProperties(Vec<(u32, crate::build::PhysicsParams)>),
+    /// values of selected prims, by their local ids in region `handle`.
+    PhysicsProperties {
+        handle: RegionHandle,
+        prims: Vec<(u32, crate::build::PhysicsParams)>,
+    },
     /// ParcelProperties answering a ParcelPropertiesRequest of the build
     /// tools (sequence ≥ 1, LLViewerParcelMgr's selection), any region.
     SelectedParcel {
@@ -1693,6 +1763,23 @@ pub enum NetEvent {
     HoverParcel {
         handle: RegionHandle,
         parcel: std::sync::Arc<ParcelInfo>,
+    },
+    /// A bake reassembled from the simulator's UDP image packets
+    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`, or
+    /// packets that never added up to the size announced, given up after a
+    /// few tries.
+    HostImage {
+        id: Uuid,
+        region: u64,
+        generation: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A bake answered `None` above whose region is on another circuit now:
+    /// that one may have it.
+    HostImageReopened {
+        id: Uuid,
+        region: u64,
+        generation: u64,
     },
 }
 
@@ -1966,6 +2053,15 @@ pub enum NetCommand {
         handle: RegionHandle,
         local_ids: Vec<u32>,
     },
+    /// Which objects the region has at these local ids, asked before one is
+    /// paid or bought (RequestMultipleObjects). `NetEvent::ObjectsAnswered`
+    /// has what the region sends for them. The last question alone waits for
+    /// an answer, by its number (`check`), and each local id is answered once.
+    CheckObjects {
+        handle: RegionHandle,
+        check: u64,
+        local_ids: Vec<u32>,
+    },
     TeleportHome,
     /// The teleport screen's Cancel (LLAgent::teleportCancel): TeleportCancel
     /// to the region we are leaving. The simulator may ignore it or get it
@@ -2182,8 +2278,10 @@ pub enum NetCommand {
         experience: Uuid,
         body: aurora_llsd::Llsd,
     },
-    /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
+    /// Touch an object of a region (ObjectGrab + ObjectDeGrab), like a left
+    /// click in SL.
     Touch {
+        handle: RegionHandle,
         local_id: u32,
     },
     ObjectGrab {
@@ -2794,6 +2892,9 @@ pub enum NetCommand {
     DummyWearablesUpdate,
     /// Forget the in-memory object caches (the files are deleted by the viewer).
     ClearObjectCache,
+    /// Bakes to fetch from the simulator that holds them (`image_udp`).
+    /// The set replaces the previous one; an empty set cancels what was in flight.
+    SyncHostImages(Vec<crate::image_udp::Want>),
     /// Build tools: selection, moves, new prims, links, terraforming.
     Build(crate::build::BuildCmd),
 }
@@ -2994,5 +3095,24 @@ mod opensim_extras_tests {
         assert_eq!(OpenSimExtras::from_llsd(&huge).say_range, Some(MAX_REGION_FIGURE));
         // Second Life: no OpenSimExtras at all
         assert_eq!(OpenSimExtras::from_llsd(&Llsd::Undef), OpenSimExtras::default());
+    }
+
+    #[test]
+    fn max_agent_attachments_is_a_positive_count_or_absent() {
+        let given = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(80))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&given), Some(80));
+        assert_eq!(super::max_agent_attachments(&Llsd::new_map()), None);
+        let zero = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(0))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&zero), None);
+        let negative = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(-1))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&negative), None);
+        for (text, count) in [("50", Some(50)), ("4294967297", None), ("-4294967295", None), ("many", None)] {
+            let given = Llsd::Map(
+                [("MaxAgentAttachments".to_owned(), Llsd::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            );
+            assert_eq!(super::max_agent_attachments(&given), count, "{text}");
+        }
     }
 }
