@@ -347,3 +347,39 @@ fn rule(v: vec4<f32>) -> f32 {
     };
     assert!(fresh[0] > 0.03 && fresh[0] == fresh[1], "{fresh:?}");
 }
+
+/// The fog loses to a light below zero what its opposite would give it, in a
+/// lamp's glow as in a projector's beam, and its faintest light is left out as
+/// its opposite's.
+#[test]
+fn fog_loses_what_its_opposite_would_give_gpu() {
+    let common = common();
+    let fog = include_str!("shaders/fog.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + "
+fn fog_light_seen(p: vec3<f32>, light: vec3<f32>) -> f32 { return 1.0; }
+fn fog_light_phase(c: f32, g: f32) -> f32 { return 1.0; }
+" + &shader_function(&fog, "fog_local_light", &["FOG_LIGHT_GAIN"])
+        + "
+// v: the light, 0 for the lamp and 1 for the projector
+fn rule(v: vec4<f32>) -> f32 {
+    lamps = select(vec2<u32>(1u, 0u), vec2<u32>(0u, 1u), v.y > 0.5);
+    let p = vec3<f32>(12.0, -7.0, 30.0);
+    frame.lights[0] = Light(vec4<f32>(p + vec3<f32>(0.0, 0.0, 3.0), 10.0), vec4<f32>(vec3<f32>(v.x), 0.5));
+    let scale = 0.005;
+    frame.projectors[0].matrix = mat4x4<f32>(
+        vec4<f32>(scale, 0.0, 0.0, 0.0), vec4<f32>(0.0, scale, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, scale, 0.0), vec4<f32>(vec3<f32>(0.5) - scale * p, 1.0));
+    return fog_local_light(p, vec3<f32>(1.0, 0.0, 0.0), vec2<f32>(0.0), 0.0).x;
+}";
+    for which in [0.0, 1.0] {
+        let cases = [3.25, -3.25, 1e-4, -1e-4].map(|light| [light, which, 0.0, 0.0]);
+        let Some(lit) = evaluate(&source, &cases) else {
+            return;
+        };
+        assert!(lit[0] > 0.0 && (lit[0] + lit[1]).abs() < 1e-5, "{which}: {lit:?}");
+        assert_eq!((lit[2], lit[3]), (0.0, 0.0), "{which}");
+    }
+    // (and the volume holds no light below none)
+    assert!(fog.contains("light = max(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));"));
+}
