@@ -12,6 +12,7 @@
 //! Startup repair of the authoritative skeleton and cached inventory, following
 //! LLInventoryModel::buildParentChildMap (llinventorymodel.cpp, LGPL 2.1).
 use super::{Inventory, parents::ItemSource};
+use std::collections::HashSet;
 
 impl Inventory {
     pub fn repair_lost_hierarchy(&mut self) {
@@ -96,15 +97,21 @@ impl Inventory {
             .filter(|f| !f.library)
             .map(|f| (f.info.id, f.info.parent))
             .collect();
+        // a child found again changes the tree, its own parent unchanged: what
+        // is kept of the tree by `generation` (the RLVa locks) is renewed
+        let mut before = HashSet::new();
         for folder in self.folders.values_mut().filter(|f| !f.library) {
-            folder.children.clear();
+            let parent = folder.info.id;
+            before.extend(folder.children.drain(..).map(|child| (child, parent)));
         }
+        let mut found = false;
         for (id, parent) in children {
             if let Some(folder) = self.folders.get_mut(&parent).filter(|f| !f.library) {
                 folder.children.push(id);
+                found |= !before.remove(&(id, parent));
             }
         }
-        if changed {
+        if changed || found || !before.is_empty() {
             self.generation += 1;
         }
         true
@@ -195,6 +202,27 @@ mod tests {
         }]);
         assert!(inv.folders[&id(1)].children.contains(&id(2)));
         assert!(inv.folders[&id(1)].children.contains(&id(3)));
+    }
+
+    /// A folder that came before its parent is under it once repaired, and
+    /// what is kept of the tree is renewed; a second repair changes nothing.
+    #[test]
+    fn a_child_found_under_a_later_parent_changes_the_generation() {
+        let mut inv = Inventory {
+            owner: id(99),
+            root: id(1),
+            ..Default::default()
+        };
+        for f in [folder(1, 0, 8, false), folder(5, 4, -1, false), folder(4, 1, -1, false)] {
+            inv.folders.insert(f.info.id, f);
+        }
+        inv.folders.get_mut(&id(1)).expect("root").children.push(id(4));
+        let before = inv.generation;
+        inv.repair_lost_folders();
+        assert_eq!(inv.folders[&id(4)].children, [id(5)]);
+        assert_eq!(inv.generation, before + 1);
+        inv.repair_lost_folders();
+        assert_eq!(inv.generation, before + 1);
     }
 
     /// The repair sorts every list once: the result is the one of the two
