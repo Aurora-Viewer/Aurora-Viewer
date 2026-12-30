@@ -1541,7 +1541,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     }
     let mut crumbs: Vec<(Crumb, f32, String, egui::Color32, Option<usize>)> = Vec::new();
     let container_icon = if e.target.object.is_nil() { "folder-filled" } else { "cube" };
-    let name_icon = if lua { "moon" } else { "file-code" };
+    let name_icon = if lua { "luau-filled" } else { "code" };
     let name_tint = if e.running == Some(true) { p.teal } else { p.muted };
     let name_color = if steps.is_empty() { p.ink } else { p.muted };
     if !e.container.is_empty() {
@@ -1978,7 +1978,7 @@ fn paint_document_tab(
     }
     tab_icon(
         painter,
-        if e.lua { "moon" } else { "file-code" },
+        if e.lua { "luau-filled" } else { "code" },
         if e.lua { "☾" } else { "▤" },
         egui::pos2(left + 6.0, rect.center().y),
         12.0,
@@ -2064,7 +2064,7 @@ pub(super) fn paint_tab_drag_preview(
     }
     tab_icon(
         &painter,
-        if d.lua { "moon" } else { "file-code" },
+        if d.lua { "luau-filled" } else { "code" },
         if d.lua { "☾" } else { "▤" },
         egui::pos2(left + 6.0, rect.center().y),
         12.0,
@@ -2570,7 +2570,7 @@ pub(super) fn document_tabs(
             let query = state.tab_search.to_lowercase();
             crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for tab in tabs.iter().filter(|tab| tab.name.to_lowercase().contains(&query)) {
-                    let icon = if tab.lua { "moon" } else { "file-code" };
+                    let icon = if tab.lua { "luau-filled" } else { "code" };
                     if menu::item(ui, p, icon, &tab.name) {
                         pick = Some(TabPick::Select(tab.target, right_pane));
                         ui.close();
