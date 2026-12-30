@@ -1772,7 +1772,12 @@ impl Coverage {
 // `fs_blend` with split 2 discards the half-covered texels. If even one
 // reserved full-alpha texel was lost, keep every fringe draw from then
 // on, including views which replay no writes of their own.
-const FRINGE_CONSTANTS: &[(&str, f64)] = &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)];
+const FRINGE_CONSTANTS: &[(&str, f64)] = &[
+    ("BLEND_EARLY_DISCARD", 1.0),
+    ("BLEND_SPLIT", 2.0),
+    ("BLEND_WRITES_DEPTH", 0.0),
+    ("WATER_CLIP", 1.0),
+];
 
 fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage {
     if lost.iter().copied().any(RiggedCoverage::fixed_alpha) {
@@ -6053,6 +6058,12 @@ fn make_pipeline_folded(
             write_mask,
         }));
     }
+    // (a fragment that leaves without `discard` would write its depth)
+    debug_assert!(
+        !(d.depth_write && d.constants.contains(&("BLEND_WRITES_DEPTH", 0.0))),
+        "{}: writes depth, and tells its shader that it does not",
+        d.label
+    );
     let options = wgpu::PipelineCompilationOptions {
         constants: d.constants,
         ..Default::default()
@@ -9187,7 +9198,7 @@ impl Backend {
                         write_mask: wgpu::ColorWrites::ALL,
                         depth_write: false,
                         depth_compare: wgpu::CompareFunction::GreaterEqual,
-                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                         samples: pass_samples,
                         ..base("stochastic accumulation", "vs_main", "fs_blend")
                     },
@@ -9586,7 +9597,11 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write,
                 depth_compare,
-                constants: &[("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }), ("WATER_CLIP", clip)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }),
+                    ("BLEND_WRITES_DEPTH", if depth_write { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", clip),
+                ],
                 ..base(label, "vs_main", "fs_blend")
             })
         };
@@ -9659,7 +9674,7 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                 ..base("blend rigged colour", "vs_main", "fs_blend")
             },
         );
@@ -9675,7 +9690,12 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", 1.0),
+                    ("BLEND_SPLIT", 1.0),
+                    ("BLEND_WRITES_DEPTH", 1.0),
+                    ("WATER_CLIP", 1.0),
+                ],
                 ..base("blend rigged solid", "vs_main", "fs_blend")
             },
         );
@@ -10837,6 +10857,11 @@ impl Backend {
             blend: Some(premultiplied()),
             depth_write,
             depth_compare,
+            constants: if depth_write {
+                &[("BLEND_WRITES_DEPTH", 1.0)]
+            } else {
+                &[("BLEND_WRITES_DEPTH", 0.0)]
+            },
             ..base(label, "vs_main", "fs_reflect_blend")
         };
         let refl_blend_rigged = pipe(refl_blend_desc("reflection blended rigged", true, wgpu::CompareFunction::Greater));
