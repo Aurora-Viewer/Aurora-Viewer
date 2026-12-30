@@ -21494,7 +21494,7 @@ impl Backend {
             first
         };
         if let Some(o) = &mut self.shadow_occlusion {
-            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            let cascades_drawn = draw_sun_cascades && shadow_depth_only && gpu.as_ref().is_some_and(|g| g.shadows);
             if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
                 o.prepare(
                     &self.device,
