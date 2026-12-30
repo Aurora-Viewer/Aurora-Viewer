@@ -839,6 +839,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
+            // questions for the user (terms, a two-factor code, another
+            // server, no encryption) are no failures, and the terms are long
+            if !e.is_question() {
+                log::warn!("login failed: {e}");
+            }
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
             let critical = matches!(e, LoginError::CriticalMessage(_));
             let bad_credentials = matches!(&e, LoginError::Refused { reason, .. } if reason == "key");
@@ -1859,15 +1864,23 @@ impl Session<'_> {
         // this answer replaces what World has for the handle: every other
         // circuit on it owes its own again, and its request still running
         // is cancelled, so that it cannot answer after this one
+        let mut shared = false;
         for (other, sim) in self.sims.iter_mut() {
             if *other != addr && sim.handle == handle {
+                shared = true;
                 sim.cancel_features();
                 sim.owe_features();
             }
         }
         let Some(sim) = self.sims.get_mut(&addr) else { return };
-        // World may hold another circuit's: reset if this request fails
-        let replaces = sim.owes_features();
+        // World may hold another circuit's (one on the handle now, or one
+        // that left it): reset now, so that its grid or its attachment limit
+        // does not pass for this one's until the answer comes, and again if
+        // this request fails
+        let replaces = shared || sim.owes_features();
+        if replaces {
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
+        }
         sim.cancel_features();
         // owed until the answer is published
         sim.owe_features();
@@ -1889,6 +1902,9 @@ impl Session<'_> {
                     let lua_scripts = v["LuaScriptsEnabled"].as_bool();
                     let group_chat_post_links = v["GroupChatPostLinksEnabled"].as_bool();
                     let game_control = v["GameControlEnabled"].as_bool();
+                    // OpenSim names MaxAgentAttachments at the top level
+                    // (LLAgentBenefits::getAttachmentLimit); Second Life does not.
+                    let max_agent_attachments = crate::types::max_agent_attachments(&v);
                     // an OpenSim grid's status feed and page
                     // (LFSimFeatureHandler::setSupportedFeatures)
                     let extras = &v["OpenSimExtras"];
@@ -1916,6 +1932,7 @@ impl Session<'_> {
                         export_supported,
                         group_chat_post_links,
                         game_control,
+                        max_agent_attachments,
                     })
                 }
                 Err(_) => {
@@ -1947,26 +1964,25 @@ impl Session<'_> {
         // as LLEnvironment::recordEnvironment does)
         let parcel_id = parcel.unwrap_or(-1);
         self.spawn_for_login(async move {
-            match caps::get_xml(&http, &url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
-                        && let Ok(v) = aurora_llsd::from_xml(&bytes)
-                    {
-                        // coroRequestEnvironment: an answer without "environment" is ignored
-                        let environment = &v["environment"];
-                        if environment.is_undef() {
-                            log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
-                            return;
-                        }
-                        let _ = events.send(NetEvent::Environment {
-                            handle,
-                            parcel_id,
-                            environment: environment.clone(),
-                        });
+            // Asked at login, this comes before the grid has placed the
+            // agent: OpenSim answers 503 with `Retry-After: 5` until then
+            // (EnvironmentModule.GetExtEnvironmentSettings, no ScenePresence).
+            // Asked once, the region's sky never came (issue #4857).
+            match caps::get_xml_retried(&http, &url, "ExtEnvironment", crate::fetch::RetryPolicy::FIRESTORM).await {
+                Ok(answer) => {
+                    // coroRequestEnvironment: an answer without "environment" is ignored
+                    let environment = &answer["environment"];
+                    if environment.is_undef() {
+                        log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
+                        return;
                     }
+                    let _ = events.send(NetEvent::Environment {
+                        handle,
+                        parcel_id,
+                        environment: environment.clone(),
+                    });
                 }
-                Ok(resp) => log::info!("ExtEnvironment: HTTP {}", resp.status()),
-                Err(e) => log::info!("ExtEnvironment failed: {}", e.without_url()),
+                Err(e) => log::warn!("ExtEnvironment (parcel {parcel_id}) failed: {e}"),
             }
         });
     }
@@ -8454,6 +8470,59 @@ mod event_queue_tests {
         assert_eq!(session.agent_parcel.as_ref().unwrap().env_version, 4);
     }
 
+    /// OpenSim answers 503 with `Retry-After` until the grid has placed the
+    /// agent, a few seconds after the first request at login (issue #4857).
+    #[tokio::test]
+    async fn the_region_environment_is_asked_again_until_the_region_is_ready() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let handle = session.sims[&main].handle;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        session.sims.get_mut(&main).unwrap().caps = Arc::new(HashMap::from([(
+            "ExtEnvironment".into(),
+            format!("http://{}/environment", server.local_addr().unwrap()),
+        )]));
+        session.request_environment(None);
+        let mut environment = Llsd::new_map();
+        environment.insert("parcel_id", -1);
+        let mut answer = Llsd::new_map();
+        answer.insert("environment", environment);
+        let body = aurora_llsd::to_xml(&answer);
+        // (2 s: the first wait is 1 s when the server names none)
+        let mut asked = Vec::new();
+        for (status, body) in [("503 Service Unavailable\r\nRetry-After: 2", &[][..]), ("200 OK", &body[..])] {
+            assert!(received.try_iter().all(|(_, e)| !matches!(e, NetEvent::Environment { .. })));
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("the region is asked again")
+                .unwrap();
+            asked.push(std::time::Instant::now());
+            let mut request = vec![0; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /environment "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
+                .await
+                .unwrap();
+            stream.write_all(body).await.unwrap();
+            crate::test_http::finish(stream);
+        }
+        let event = tokio::task::spawn_blocking(move || {
+            std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(5)).ok())
+                .map(|(_, event)| event)
+                .find(|event| matches!(event, NetEvent::Environment { .. }))
+        });
+        assert!(matches!(
+            event.await.unwrap(),
+            Some(NetEvent::Environment { handle: h, parcel_id: -1, .. }) if h == handle
+        ));
+        assert!(asked[1] - asked[0] > Duration::from_millis(1500), "the server's wait is kept");
+    }
+
     /// A parcel's environment is asked of its own region, whatever region the
     /// agent is in by then; one that is gone fails that parcel's request.
     #[tokio::test]
@@ -10948,14 +11017,20 @@ mod event_queue_tests {
             "127.0.0.1:13047".parse().expect("B"),
             "127.0.0.1:13048".parse().expect("C"),
         );
-        let (events, _received) = crossbeam_channel::unbounded();
+        let (events, received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = three_circuits(&sh, sock, a, b, c);
         session.main = Some(c);
-        assert!(!session.sims[&a].features_owed);
+        assert!(!session.sims[&a].features_owed && !session.sims[&b].features_owed);
+        received.try_iter().for_each(drop);
 
         let url = session.sims[&b].caps["SimulatorFeatures"].clone();
         session.request_features(b, 10, url);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            matches!(events.as_slice(), [NetEvent::SimulatorFeaturesUnknown { handle: 10 }]),
+            "World forgets A's at once: {events:?}"
+        );
         assert!(session.sims[&a].features_owed, "B's answer replaces A's");
         promote(&mut session, a);
 
@@ -11062,6 +11137,36 @@ mod event_queue_tests {
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
         assert!(published[0].is_main);
+    }
+
+    /// B, with the capability, becomes main on A's handle: World forgets
+    /// A's features at once, not when B's answer comes.
+    #[tokio::test]
+    async fn a_main_that_asks_its_features_resets_those_of_the_circuit_before() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13155".parse().expect("A"),
+            "127.0.0.1:13156".parse().expect("B"),
+            "127.0.0.1:13157".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        received.try_iter().for_each(drop);
+
+        promote(&mut session, b);
+
+        assert!(session.sims[&b].features_task.is_some(), "B asks its own");
+        let resets = |events: &crossbeam_channel::Receiver<_>| {
+            events
+                .try_iter()
+                .filter(|(_, event): &(_, NetEvent)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count()
+        };
+        assert_eq!(resets(&received), 1);
+        // C, alone on its handle, has nothing of another circuit to forget
+        promote(&mut session, c);
+        assert_eq!(resets(&received), 0);
     }
 
     /// A second, larger answer to a neighbour's seed brings the

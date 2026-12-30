@@ -3,6 +3,7 @@
 
 pub(crate) mod catalogue;
 mod material_editor;
+mod material_variants;
 pub(crate) use material_editor::{map_allowed, map_source};
 pub(crate) mod previews;
 pub(crate) mod texture_view;
@@ -132,6 +133,16 @@ pub enum Action {
         material: aurora_assets::PbrMaterial,
         name: Option<String>,
     },
+    /// A new material variant: a copy of `item`, saved with `material`
+    /// when given, then linked to `root`, its original (#1372).
+    /// Asked for in the window of `from`, which opens it.
+    SaveMaterialVariant {
+        from: Uuid,
+        item: Uuid,
+        root: Uuid,
+        name: String,
+        material: Option<aurora_assets::PbrMaterial>,
+    },
     RefreshTexture(Uuid),
     ExportTexture {
         item: Uuid,
@@ -169,6 +180,7 @@ pub struct LibraryUi {
     pub message: String,
     pub wanted_images: HashSet<Uuid>,
     map_uploads: HashMap<Uuid, (Uuid, usize)>,
+    variant_creation: Option<material_variants::Creation>,
 }
 impl LibraryUi {
     pub fn demo(&mut self, mode: &str, agent: Uuid) {

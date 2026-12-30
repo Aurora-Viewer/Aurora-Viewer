@@ -23,7 +23,7 @@ fn a_named_loose_file_folder_preserves_real_source_roots_inner_edits_and_default
         imports.sync_destinations(&prefs, &world, &inventory);
         let mut expected = vec!["Release".to_owned()];
         if layout == Layout::Type {
-            expected.push(folder_name(aurora_i18n::tr!("import-folders-textures")));
+            expected.push(folder_name(crate::text_validation::default_name("import-folders-textures")));
         }
         assert_eq!(imports.entries[2].upload_path.as_ref(), Some(&expected));
         assert_eq!(imports.entries[0].upload_path.as_ref().unwrap()[0], "Project");
@@ -51,7 +51,7 @@ fn every_layout_can_include_rename_or_omit_the_source_root_without_wrapping_loos
     assert!(imports.rename_source_root("Project", "Release"));
     assert!(!imports.rename_source_root("Project", "a/b"));
     assert!(!imports.rename_source_root("Project", ""));
-    let kind = folder_name(aurora_i18n::tr!("import-folders-textures"));
+    let kind = folder_name(crate::text_validation::default_name("import-folders-textures"));
     for layout in [Layout::Flat, Layout::Type, Layout::Mirror] {
         for include in [true, false, true] {
             imports.sync_destinations(
@@ -195,4 +195,38 @@ fn admitting_a_source_folder_preserves_the_current_tab_and_selects_the_first_fil
         assert_eq!(imports.tab, tab);
         assert_eq!(imports.active, Some(id));
     }
+}
+
+#[test]
+fn every_type_has_a_folder_name_the_inventory_can_hold_whole() {
+    let names = [
+        (Some(Kind::Texture), "import-folders-textures"),
+        (Some(Kind::Sound), "import-folders-sounds"),
+        (Some(Kind::Animation), "import-folders-animations"),
+        (Some(Kind::Material), "import-folders-materials"),
+        (Some(Kind::Mesh), "import-folders-meshes"),
+        (None, "import-folders-other"),
+    ]
+    .map(|(kind, key)| {
+        let name = type_folder(kind);
+        // the word of the language in use where the inventory keeps it whole
+        let word = aurora_i18n::text(key);
+        let kept = folder_name(word) == word && valid_path(&[word.to_owned()]);
+        let expected = if kept { word } else { aurora_i18n::text_in("en", key) };
+        assert_eq!(name, expected, "{key}");
+        name
+    });
+    assert!(valid_path(&names), "{names:?}");
+    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len(), "{names:?}");
+}
+
+/// A word that is no name of one folder gives the English one: with a "/" the
+/// import would refuse its own folder.
+#[test]
+fn a_type_folder_is_always_one_folder() {
+    let key = "import-folders-sounds";
+    for word in ["Sound / audio", "Sound\\audio", "..", " "] {
+        assert_eq!(type_folder_name(word, key), "Sounds", "{word}");
+    }
+    assert_eq!(type_folder_name("Sons", key), "Sons");
 }

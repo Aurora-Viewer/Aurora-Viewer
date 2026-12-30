@@ -30,6 +30,7 @@ mod common_folders;
 pub mod demo;
 pub mod items;
 mod lost;
+pub mod material_variants;
 pub(crate) mod outgoing;
 mod parents;
 pub mod preview;
@@ -154,6 +155,9 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The original each material variant was made from
+    /// (`material_variants`), loaded for the account at login.
+    pub material_variants: material_variants::MaterialVariants,
     /// The user names of the residents keyed calling cards name, once known
     /// (`name_calling_cards`): a card read again takes its name at once.
     pub(crate) card_names: HashMap<Uuid, String>,

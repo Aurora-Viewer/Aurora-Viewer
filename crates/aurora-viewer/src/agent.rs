@@ -881,10 +881,11 @@ impl AgentState {
         if input.joystick_yaw < 0.0 && (!mouselook || input.joystick_mouselook_yaw) {
             f |= control::YAW_NEG;
         }
-        if input.joystick_pitch > 0.0 {
+        // PITCH_POS is down (LLAgent::movePitch, LLViewerJoystick::agentPitch)
+        if input.joystick_pitch < 0.0 {
             f |= control::PITCH_POS;
         }
-        if input.joystick_pitch < 0.0 {
+        if input.joystick_pitch > 0.0 {
             f |= control::PITCH_NEG;
         }
         // a held key always sends FAST_* (LLAgent::moveAt / moveLeft /

@@ -97,13 +97,30 @@ fn set_thread_priority(raised: bool) {
             SetThreadPriority(GetCurrentThread(), priority);
         }
     }
+    // Raise the frame threads alone. Lowering decode workers to Utility
+    // delayed texture arrivals under CPU contention on Apple Silicon.
+    #[cfg(target_os = "macos")]
+    {
+        // <sys/qos.h> ABI constants (stable since macOS 10.10).
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        const QOS_CLASS_DEFAULT: u32 = 0x15;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        let qos = if raised { QOS_CLASS_USER_INTERACTIVE } else { QOS_CLASS_DEFAULT };
+        // SAFETY: `pthread_set_qos_class_self_np` operates only on the
+        // calling thread with a valid QoS class constant and relative priority 0.
+        unsafe {
+            pthread_set_qos_class_self_np(qos, 0);
+        }
+    }
     // Linux: no raise. A nice value below the process's needs RLIMIT_NICE
     // or CAP_SYS_NICE (neither on a stock desktop); with the default
     // autogroups it would only weigh against the viewer's own threads, not
     // against a compiler or a browser; and every process the raised main
     // thread starts (the media plugin) would inherit it. The background
     // jobs are lowered instead (scene/jobs.rs), which needs no right.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = raised;
 }
 
@@ -230,6 +247,27 @@ mod tests {
             assert_eq!(APPLIED.with(Cell::get), NORMAL);
             set_raised(true);
             assert!(raised());
+        })
+        .join()
+        .expect("thread");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_qos_tracks_raised_state() {
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        const QOS_CLASS_DEFAULT: u32 = 0x15;
+        unsafe extern "C" {
+            fn qos_class_self() -> u32;
+        }
+
+        std::thread::spawn(|| {
+            set_thread_priority(true);
+            // SAFETY: `qos_class_self` queries only the calling thread's QoS class.
+            assert_eq!(unsafe { qos_class_self() }, QOS_CLASS_USER_INTERACTIVE);
+            set_thread_priority(false);
+            // SAFETY: `qos_class_self` queries only the calling thread's QoS class.
+            assert_eq!(unsafe { qos_class_self() }, QOS_CLASS_DEFAULT);
         })
         .join()
         .expect("thread");
