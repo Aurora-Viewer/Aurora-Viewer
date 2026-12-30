@@ -944,6 +944,41 @@ fn max_texture_resolution() -> u32 {
     MAX_TEXTURE_RESOLUTION
 }
 
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            draw_distance: 96.0,
+            lod_factor: 2.0,
+            tree_lod_factor: 0.5,
+            max_avatars: 16,
+            max_complexity: 350_000,
+            max_particles: 4096,
+            shadow_quality: 3,
+            projector_shadows: true,
+            projector_shadow_limit: 2,
+            ssao: 1,
+            ao_method: 0,
+            gtao_quality: 2,
+            water_reflections: 1,
+            mirrors: 1,
+            ssr: false,
+            reflection_probes: 3,
+            probe_count: 256,
+            antialiasing: 6,
+            blend_order: BLEND_ORDER_FULL,
+            anisotropy: 8,
+            sharpen: 0.4,
+            glow: true,
+            avatar_physics_detail: 1.0,
+            hdr_emissive: true,
+            pbr_enabled: true,
+            max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            local_light_count: ALL_LIGHTS,
+            effects: Effects::OFF,
+        }
+    }
+}
+
 impl Values {
     /// The values as the page's sliders show them: a setting moved back by
     /// hand to what its level shows reads as that level again, not custom

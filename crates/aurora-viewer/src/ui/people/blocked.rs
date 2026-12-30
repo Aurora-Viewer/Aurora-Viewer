@@ -3,6 +3,10 @@
 //   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/fspanelblocklist.cpp, newview/fspanelblocklist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
 //   newview/llblocklist.cpp, newview/llblocklist.h, newview/llmutelist.cpp,
 //   newview/llmutelist.h, newview/llpanelblockedlist.cpp,
 //   newview/llpanelblockedlist.h

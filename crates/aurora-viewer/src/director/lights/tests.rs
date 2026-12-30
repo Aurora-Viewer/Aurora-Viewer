@@ -138,6 +138,46 @@ fn a_second_change_starts_from_where_the_light_is() {
     close(level(&lights, 5.0), 1.0);
 }
 
+/// From a light to one that darkens and out again, by nothing at all half way:
+/// its colour goes with the light it gives, and what it takes has none.
+#[test]
+fn a_fade_goes_through_zero_to_a_light_that_darkens() {
+    let orange = PlacedLight {
+        tint: Tint::Rgb([255, 128, 0]),
+        brightness: 0.5,
+        ..light(0)
+    };
+    let changes = [
+        change(1.0, 2.0, &[strength(0, true, -0.5)]),
+        change(5.0, 2.0, &[strength(0, false, -0.5)]),
+    ];
+    let lights = track(&[orange], &changes);
+    for (time, expected) in [(1.0, 0.5), (2.0, 0.0), (3.0, -0.5), (7.0, 0.0)] {
+        close(level(&lights, time), expected);
+    }
+    // as even to the eye on one side as on the other
+    close(level(&lights, 1.5), -level(&lights, 2.5));
+    assert!(level(&lights, 1.5) > 0.01 && level(&lights, 6.0) < -0.05);
+    let color = |time: f64| Some(lights.frame_lights(Moment::At(time), &STAGE, 7, &|_| None).first()?.light.color);
+    for step in 0..=40 {
+        let time = 1.0 + f64::from(step) * 0.05;
+        let Some(color) = color(time) else {
+            assert!((time - 2.0).abs() < 0.25, "it shines at {time}");
+            continue;
+        };
+        assert!(color.is_finite(), "{time}: {color}");
+        if time < 2.0 {
+            assert!(color.x > color.y && color.y > color.z && color.z >= 0.0, "{time}: {color}");
+        } else {
+            assert!(color.x < 0.0 && color.x == color.y && color.y == color.z, "{time}: {color}");
+        }
+    }
+    same(color(3.0).expect("on"), Vec3::splat(-0.5 * 3.25));
+    let last = lights.at(Moment::At(8.0))[0].light;
+    assert_eq!((last.on, last.brightness), (false, -0.5));
+    assert!(color(8.0).is_none());
+}
+
 #[test]
 fn the_two_sides_fade_apart() {
     let start = PlacedLight { tint: RED, ..light(0) };
