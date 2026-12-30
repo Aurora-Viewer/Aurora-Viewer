@@ -997,6 +997,9 @@ impl App {
                 e.can_reset = info.is_some() && !target.object.is_nil();
                 if let Some(info) = info {
                     e.name = info.name;
+                    // The breadcrumb's container follows a rename of
+                    // the object or folder while the script is open.
+                    e.container = info.container;
                 }
             }
         }
