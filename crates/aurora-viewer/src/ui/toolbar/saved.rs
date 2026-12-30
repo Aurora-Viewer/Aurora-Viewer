@@ -909,6 +909,46 @@ mod tests {
         }
     }
 
+    /// The keyboard of a Quick Find button saved before it had its bolt is no
+    /// change of the user's: another account's version comes in at the first
+    /// login, whether the update added the button or the interface had it.
+    #[test]
+    fn the_quick_find_buttons_former_icon_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for added in [false, true] {
+            let mut library = Library::memory();
+            let before = if added {
+                text_without_command_search(Preset::Photographer)
+            } else {
+                text(Preset::Photographer)
+            };
+            let (studio, _) = library.put(None, "Studio", before);
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if added {
+                settings = from_an_earlier_version(&settings);
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            // as the version with the keyboard saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            let mut keyboards = 0;
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                for button in bottom.iter_mut().filter(|button| button.command == "command_search") {
+                    button.icon = "keyboard-filled".into();
+                    keyboards += 1;
+                }
+            }
+            assert_eq!(keyboards, if added { 1 } else { 2 }, "added by the update: {added}");
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "added by the update: {added}"
+            );
+        }
+    }
+
     /// `preset` as an interface saved without the Command Search button.
     fn text_without_command_search(preset: Preset) -> String {
         let layout = Layout::default();

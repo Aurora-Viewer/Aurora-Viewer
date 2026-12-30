@@ -30,27 +30,28 @@ pub struct Pack {
 /// (.github/workflows/media-plugins.yml) and published under the tag
 /// `media-plugins-<version>`, one archive per system. Each system moves to a
 /// new pack once it has been tried there.
-// Pack 5 is the first without LibVLC: the browser plays video and sound.
+// Pack 6 is the first where the browser plays video and sound on every
+// system, without LibVLC nor GStreamer; on Windows pack 5 already did.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub const PACK: Pack = Pack {
-    version: "5",
+    version: "6",
     size: 191_143_486,
-    sha256: "252e9a5d65e78df74a5df178564713a81711ea5a7c2b9704e07bee2017911204",
+    sha256: "01daa208d8476bdad7d1d6032cfee8bb465eee21ed5bfb796a6b733d96d38222",
 };
 // Pack 4 is the first whose browser starts Chromium's sandbox: with an older
 // one no web page shows (aurora-media's sandbox.rs).
 // Pack 5 is the first whose web pages know there is a mouse.
 #[cfg(target_os = "linux")]
 pub const PACK: Pack = Pack {
-    version: "5",
-    size: 190_512_273,
-    sha256: "0a913faf616d676252d96b5fdb2a7825ebf1e5076c13c17588b8981b406b5444",
+    version: "6",
+    size: 178_649_747,
+    sha256: "a816df12020f03c9c0152725e625321f37288cd7876add4ac447a83beaefe6c8",
 };
 #[cfg(target_os = "macos")]
 pub const PACK: Pack = Pack {
-    version: "5",
-    size: 334_919_423,
-    sha256: "0ec2618f343567720bd0f1c8f833d86ebf570e4fc5929df58aa8e65c89253da5",
+    version: "6",
+    size: 264_962_015,
+    sha256: "b853c4244f9cfa98d6bf365cf2c347c7a3347d34d790d3dcf76c22a5a114c301",
 };
 
 /// The system part of the archive's name.

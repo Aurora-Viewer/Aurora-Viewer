@@ -2311,6 +2311,13 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 struct Filter {
     words: Vec<String>,
     path: Vec<String>,
+    /// The other names of the commands being drawn ([`keyed`]), the row's
+    /// own last.
+    keywords: Vec<Vec<String>>,
+    /// Words one letter off find entries too: nothing was found as typed.
+    typos: bool,
+    /// The entries found as typed.
+    as_typed: usize,
     shown: Option<Vec<String>>,
     headed: std::collections::HashSet<Vec<String>>,
     matches: usize,
@@ -2452,6 +2459,9 @@ struct SearchState {
     selected_row: Option<RowKey>,
     /// Selectable rows drawn on the last frame.
     count: usize,
+    /// Entries found as typed on the last frame: none, and the query
+    /// unchanged, the next frame forgives a letter off.
+    as_typed: usize,
     /// The search field, whose focus the keys need.
     field: Option<Id>,
     /// Enter came with the key that changed the query: it clicks the row
@@ -2516,14 +2526,42 @@ fn names(words: &[String], label: &str) -> bool {
     query_words(label.trim_end_matches('…')) == words
 }
 
-/// Every word of the query is in the entry's label or in the name of one of
+/// How a query finds an entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Found {
+    No,
+    /// Every word as typed.
+    Exact,
+    /// A word only one letter off (typed, missing, extra or two swapped).
+    Typo,
+}
+
+/// Every word of the query is in the entry's label, in the name of one of
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
-/// map" the Map of World).
-fn entry_matches(words: &[String], path: &[String], label: &str) -> bool {
+/// map" the Map of World) or in the other names of the entry or of those
+/// sub-menus (`keywords`, folded: "parcel borders" finds Property
+/// lines). With `typos`, a word may be one letter off
+/// ([`super::search_words::near`]).
+fn entry_matches(words: &[String], path: &[String], label: &str, keywords: &[String], typos: bool) -> Found {
     let label = folded(label);
-    words
-        .iter()
-        .all(|w| label.contains(w.as_str()) || path.iter().any(|s| folded(s).contains(w.as_str())))
+    let path: Vec<std::rc::Rc<str>> = path.iter().map(|s| folded(s)).collect();
+    let texts = || {
+        std::iter::once(&*label)
+            .chain(path.iter().map(|s| &**s))
+            .chain(keywords.iter().map(String::as_str))
+    };
+    let mut found = Found::Exact;
+    for w in words {
+        if texts().any(|t| t.contains(w.as_str())) {
+            continue;
+        }
+        if typos && texts().any(|t| super::search_words::near(w, t)) {
+            found = Found::Typo;
+            continue;
+        }
+        return Found::No;
+    }
+    found
 }
 
 /// `fold`, kept from frame to frame: a search folds the name and the
@@ -2544,6 +2582,24 @@ fn folded(text: &str) -> std::rc::Rc<str> {
         kept.insert(text.to_owned(), found.clone());
         found
     })
+}
+
+/// Draws the row or sub-menu of the menu command `key`: while a search
+/// filters, its other names (`menu-keywords-<key>`,
+/// [`super::search_words::keywords`]) find it, and those of a sub-menu
+/// find its entries, as its name does.
+pub(crate) fn keyed<R>(key: &str, body: impl FnOnce() -> R) -> R {
+    if !filtering() {
+        return body();
+    }
+    let names: Vec<String> = super::search_words::keywords("menu-keywords", key)
+        .iter()
+        .map(|name| fold(name))
+        .collect();
+    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push(names)));
+    let result = body();
+    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.pop()));
+    result
 }
 
 /// What goes above an entry found by a search.
@@ -2584,8 +2640,11 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
         let Some(f) = f.as_mut() else {
             return Some(Above::Nothing);
         };
-        if !entry_matches(&f.words, &f.path, label) {
-            return None;
+        let keywords: Vec<String> = f.keywords.iter().flatten().cloned().collect();
+        match entry_matches(&f.words, &f.path, label, &keywords, f.typos) {
+            Found::No => return None,
+            Found::Exact => f.as_typed += 1,
+            Found::Typo => {}
         }
         f.matches += 1;
         #[cfg(test)]
@@ -2736,9 +2795,16 @@ pub(crate) fn searchable_with_toggle(
     LISTED.with_borrow_mut(Vec::clear);
     #[cfg(test)]
     LIT.set(None);
+    // forgiving a letter off only once nothing is found as typed keeps a
+    // near word from adding entries to those the query finds; never where
+    // Enter takes the best name (Quick Find): a guess is no best name
+    let typos = !prefer_exact && !query_changed && state.as_typed == 0;
     FILTER.set(Some(Filter {
         words,
         path: Vec::new(),
+        keywords: Vec::new(),
+        typos,
+        as_typed: 0,
         shown: None,
         headed: std::collections::HashSet::new(),
         matches: 0,
@@ -2791,9 +2857,13 @@ pub(crate) fn searchable_with_toggle(
         if !lost {
             state.selected_row = f.keys.get(&state.selected).cloned();
         }
+        state.as_typed = f.as_typed;
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
-    if !found {
+    if !found && !typos && !prefer_exact {
+        // the next frame looks again, a letter off forgiven
+        ui.ctx().request_repaint();
+    } else if !found {
         let text = aurora_i18n::tr!("ui-bars-menu-no-match", query = state.query.trim().to_string());
         info(ui, p, "search-filled", &text);
     }
@@ -2930,18 +3000,60 @@ mod tests {
     #[test]
     fn search_finds_every_entry_with_the_word() {
         let me = ["Me".to_owned()];
-        assert!(entry_matches(&words("home"), &me, "Go Home"));
-        assert!(entry_matches(&words("HOME"), &[], "Set Home to Here"));
-        assert!(!entry_matches(&words("home"), &me, "Sit on ground"));
+        assert!(matches(&words("home"), &me, "Go Home"));
+        assert!(matches(&words("HOME"), &[], "Set Home to Here"));
+        assert!(!matches(&words("home"), &me, "Sit on ground"));
+    }
+
+    /// As typed, without other names.
+    fn matches(words: &[String], path: &[String], label: &str) -> bool {
+        entry_matches(words, path, label, &[], false) == Found::Exact
     }
 
     #[test]
     fn search_needs_every_word_in_the_label_or_the_path() {
         let world = ["World".to_owned()];
-        assert!(entry_matches(&words("world map"), &world, "Map"));
-        assert!(!entry_matches(&words("world map"), &world, "Search"));
-        assert!(entry_matches(&words("  mini   map "), &world, "Mini-map"));
-        assert!(!entry_matches(&words("teleport home"), &[], "Go Home"));
+        assert!(matches(&words("world map"), &world, "Map"));
+        assert!(!matches(&words("world map"), &world, "Search"));
+        assert!(matches(&words("  mini   map "), &world, "Mini-map"));
+        assert!(!matches(&words("teleport home"), &[], "Go Home"));
+    }
+
+    #[test]
+    fn search_finds_an_entry_by_its_other_names() {
+        let path = ["World".to_owned(), "Show more".to_owned()];
+        let other = vec!["parcel borders".to_owned(), "land lines".to_owned()];
+        let find = |q: &str| entry_matches(&words(q), &path, "Property lines", &other, false);
+        assert_eq!(find("parcel borders"), Found::Exact);
+        assert_eq!(find("PARCEL"), Found::Exact);
+        // the words mix the label, the path and the other names
+        assert_eq!(find("world parcel"), Found::Exact);
+        assert_eq!(find("property land"), Found::Exact);
+        assert_eq!(find("parcel owners"), Found::No);
+    }
+
+    #[test]
+    fn search_forgives_a_letter_off_only_when_asked() {
+        let path = ["World".to_owned()];
+        let other = vec!["parcel borders".to_owned()];
+        let find = |q: &str, typos| entry_matches(&words(q), &path, "Property lines", &other, typos);
+        for q in ["proprty", "porperty", "propperty", "prozerty", "parcle borders", "envir propety"] {
+            assert_eq!(find(q, false), Found::No, "{q}");
+        }
+        assert_eq!(find("proprty", true), Found::Typo);
+        assert_eq!(find("porperty lines", true), Found::Typo);
+        assert_eq!(find("propperty", true), Found::Typo);
+        assert_eq!(find("prozerty", true), Found::Typo);
+        assert_eq!(find("parcle borders", true), Found::Typo);
+        // a word being typed: one letter off the start of a longer one
+        assert_eq!(find("proerp", true), Found::No);
+        assert_eq!(find("propr", true), Found::Typo);
+        // as typed stays exact, with typos forgiven or not
+        assert_eq!(find("property", true), Found::Exact);
+        // two letters off, or a short word, is not forgiven
+        assert_eq!(find("prpeorty", true), Found::No);
+        assert_eq!(find("lnes", true), Found::No);
+        assert_eq!(find("envir propety", true), Found::No);
     }
 
     /// The search folds accents and case on both sides, as the Preferences
@@ -2949,17 +3061,17 @@ mod tests {
     /// the other way round.
     #[test]
     fn search_ignores_accents() {
-        assert!(entry_matches(&words("preferences"), &[], "Préférences"));
-        assert!(entry_matches(&words("PRÉFÉRENCES"), &[], "Preferences"));
-        assert!(entry_matches(&words("reperes"), &["Monde".to_owned()], "Repères"));
-        assert!(entry_matches(&words("parametres"), &["Paramètres".to_owned()], "Graphiques"));
-        assert!(entry_matches(&words("l'eau"), &[], "Marcher sur l’eau"));
-        assert!(!entry_matches(&words("preferences"), &[], "Profil"));
+        assert!(matches(&words("preferences"), &[], "Préférences"));
+        assert!(matches(&words("PRÉFÉRENCES"), &[], "Preferences"));
+        assert!(matches(&words("reperes"), &["Monde".to_owned()], "Repères"));
+        assert!(matches(&words("parametres"), &["Paramètres".to_owned()], "Graphiques"));
+        assert!(matches(&words("l'eau"), &[], "Marcher sur l’eau"));
+        assert!(!matches(&words("preferences"), &[], "Profil"));
         // the same letters decomposed, typed or in a label; another script's
         // marks are its letters
-        assert!(entry_matches(&words("pre\u{301}fe\u{301}rences"), &[], "Préférences"));
-        assert!(entry_matches(&words("preferences"), &[], "Pre\u{301}fe\u{301}rences"));
-        assert!(!entry_matches(&words("и\u{306}"), &[], "и"));
+        assert!(matches(&words("pre\u{301}fe\u{301}rences"), &[], "Préférences"));
+        assert!(matches(&words("preferences"), &[], "Pre\u{301}fe\u{301}rences"));
+        assert!(!matches(&words("и\u{306}"), &[], "и"));
     }
 
     #[test]
@@ -3099,6 +3211,39 @@ mod tests {
         assert_eq!(run("avatars"), ["Avatars"]);
         // no exact name: the first row that switches nothing off
         assert_eq!(run("sky"), ["Sky presets"]);
+    }
+
+    /// The menu's search forgives a letter off on its second look; Command
+    /// Search, where Enter runs the best name, never guesses.
+    #[test]
+    fn a_letter_off_is_forgiven_in_a_menu_but_not_in_command_search() {
+        let p = crate::theme::Theme::default().palette();
+        let ran = |query: &str, command_search: bool| {
+            let ctx = egui::Context::default();
+            let key = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut ran = false;
+            for events in [vec![], vec![egui::Event::Text(query.to_owned())], vec![], vec![], vec![key]] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    searchable_with_prompt(ui, &p, "", command_search, |ui| {
+                        ran |= row(ui, &p, "", "Property lines", true, End::None, false).clicked();
+                    });
+                }));
+            }
+            ran
+        };
+        assert!(ran("property", false) && ran("property", true));
+        assert!(ran("proprty", false));
+        assert!(!ran("proprty", true));
     }
 
     /// Only switches found: none is lit until the arrows light one, and
