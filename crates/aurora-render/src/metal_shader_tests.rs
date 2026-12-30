@@ -477,6 +477,8 @@ pub(crate) fn check_split_pair(specialize: fn(String) -> Option<String>, constan
     values.insert("BLEND_EARLY_DISCARD".into(), 1.);
     for part in [1., 2.] {
         values.insert("BLEND_SPLIT".into(), part);
+        // (the solid texels write their depth, the fainter ones none)
+        values.insert("BLEND_WRITES_DEPTH".into(), 2. - part);
         let msl = entry_to_msl(&module, &info, naga::ShaderStage::Fragment, "fs_blend", MSL_VERSION, &values).unwrap();
         assert!(msl.contains("fs_blend"));
     }

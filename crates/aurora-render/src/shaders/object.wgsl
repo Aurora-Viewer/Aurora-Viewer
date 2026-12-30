@@ -1581,11 +1581,18 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
         let solid = textureLoad(solid_depth, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
         if (in.clip.z < solid) { discard; }
     }
+    // 1 where the texel is a whole surface's. (Tested once, after: under
+    // `!fiber`, AMD's compiler would remove the fibres too, see
+    // BLEND_WRITES_DEPTH)
+    var whole = 0.0;
     if (!fiber) {
-        if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
-        let alpha = receiver_coverage(rec, in.uv, raw);
-        if (alpha >= SCREEN_SOLID_ALPHA || room_mask_share(alpha, texture_mean * rec.base_color.a, 0.0) >= 1.0) { discard; }
+        whole = 1.0;
+        if (!(raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) {
+            let alpha = receiver_coverage(rec, in.uv, raw);
+            whole = select(0.0, 1.0, alpha >= SCREEN_SOLID_ALPHA || room_mask_share(alpha, texture_mean * rec.base_color.a, 0.0) >= 1.0);
+        }
     }
+    if (whole > 0.5) { discard; }
     let n = normalize(select(-in.normal, in.normal, front));
     // The GI uses the smooth normal. The visibility rays start off the
     // actual triangle, including on the back of a double-sided face.
@@ -3861,16 +3868,21 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
         discard;
     }
     let m = eval_material(in, facing);
-    if (m.color.a < 0.004 && !legacy_may_glare(rec, m, in.world_pos, in.clip.xy)) {
-        discard;
+    // (one way out after the material, as fs_blend: BLEND_WRITES_DEPTH)
+    var c = vec4<f32>(0.0);
+    var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
+    if (shows && m.color.a < 0.004) {
+        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
-    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
-        discard;
+    if (shows) {
+        c = shade_material(in, m).color;
+        c.a = c.a * rez_alpha(rec, in);
     }
-    var c = shade_material(in, m).color;
-    c.a = c.a * rez_alpha(rec, in);
     if (c.a < 0.004) {
-        discard;
+        if (BLEND_WRITES_DEPTH) {
+            discard;
+        }
+        return vec4<f32>(0.0);
     }
     // premultiplied alpha
     return vec4<f32>(c.rgb * c.a, c.a);
@@ -3888,6 +3900,22 @@ override BLEND_EARLY_DISCARD: bool = true;
 // covered (writing their depth as they are drawn), 2 only the fainter ones
 // (depth tested, nothing written); 0, every other use, draws them all.
 override BLEND_SPLIT: u32 = 0u;
+
+// Whether a blended pass writes the depth of what it draws (its pipeline's
+// `depth_write`). A fragment that turns out to show nothing after its
+// material then leaves by the one `discard` at the end of its shader; where
+// no depth is written it returns zero, which the premultiplied blend leaves
+// without effect.
+//
+// Never a `discard` under a test that comes after others have parted the
+// fragments (`if (empty && !legacy_may_glare(…)) { discard; }`): AMD's
+// compiler takes the inner condition as it was worked out for all of them,
+// and removes every fragment of the wave it holds for, not only those that
+// came to the `discard` (LLVM, SIWholeQuadMode::lowerKillI1: the lanes to
+// kill are not limited to the active ones). One empty texel then took the
+// 8 x 8 pixels around it: hair and leaves in squares on a Radeon (#6891,
+// #7017, #6964).
+override BLEND_WRITES_DEPTH: bool = true;
 
 @fragment
 fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -3917,21 +3945,26 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         }
     }
     let m = eval_material(in, front);
-    // a legacy material's empty texels may still glare (materialF.glsl has
-    // no early test): lit first, their alpha is known after shade_material
-    if (BLEND_EARLY_DISCARD && m.color.a < 0.004 && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
-        discard;
-    }
+    let rec = records[in.record];
+    var c = vec4<f32>(0.0);
     // Blended and alpha-tested: the hair, eyelashes and skirt of a system
     // avatar (LLDrawPoolAvatar::beginPostDeferredPass, minimum alpha).
-    let rec = records[in.record];
-    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
-        discard;
+    var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
+    // a legacy material's empty texels may still glare (materialF.glsl has
+    // no early test): lit first, their alpha is known after shade_material
+    if (BLEND_EARLY_DISCARD && shows && m.color.a < 0.004) {
+        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
-    var c = shade_material(in, m).color;
-    c.a = c.a * rez_alpha(rec, in);
+    if (shows) {
+        c = shade_material(in, m).color;
+        c.a = c.a * rez_alpha(rec, in);
+    }
     if (c.a < 0.004) {
-        discard;
+        // (the only way out from here on: BLEND_WRITES_DEPTH)
+        if (BLEND_WRITES_DEPTH) {
+            discard;
+        }
+        return vec4<f32>(0.0);
     }
     // premultiplied alpha, behind the distant rain's veil in front of it
     return vec4<f32>(rain_veiled(c.rgb, in.world_pos, false) * c.a, c.a);
@@ -6350,17 +6383,19 @@ fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @
         discard;
     }
     let m = eval_material(in, front);
-    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+    // (one `discard` after the material, as fs_blend: BLEND_WRITES_DEPTH)
+    var c = vec4<f32>(0.0);
+    var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
+    if (shows && m.color.a < IMPOSTOR_SOLID_ALPHA) {
+        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+    }
+    if (shows) {
+        c = shade_material(in, m).color;
+    }
+    if (c.a < IMPOSTOR_SOLID_ALPHA) {
         discard;
     }
-    if (m.color.a < IMPOSTOR_SOLID_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
-        discard;
-    }
-    let s = shade_material(in, m);
-    if (s.color.a < IMPOSTOR_SOLID_ALPHA) {
-        discard;
-    }
-    return vec4<f32>(s.color.rgb, 1.0);
+    return vec4<f32>(c.rgb, 1.0);
 }
 
 // Their fainter texels (thin and layered hair, lace), drawn after the solid
@@ -6380,20 +6415,22 @@ fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @
         discard;
     }
     let m = eval_material(in, front);
-    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
-        discard;
-    }
     // (the lighting only raises an alpha: a solid texel stays the other
     // pass's, an empty one stays empty unless it may glare)
-    if (m.color.a >= IMPOSTOR_SOLID_ALPHA ||
-        (m.color.a < IMPOSTOR_MIN_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy))) {
-        discard;
+    var c = vec4<f32>(0.0);
+    var shows = ((rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w)) && !(m.color.a >= IMPOSTOR_SOLID_ALPHA);
+    if (shows && m.color.a < IMPOSTOR_MIN_ALPHA) {
+        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
-    let s = shade_material(in, m);
-    if (s.color.a < IMPOSTOR_MIN_ALPHA || s.color.a >= IMPOSTOR_SOLID_ALPHA) {
-        discard;
+    if (shows) {
+        c = shade_material(in, m).color;
     }
-    return vec4<f32>(s.color.rgb * s.color.a, s.color.a);
+    if (c.a < IMPOSTOR_MIN_ALPHA || c.a >= IMPOSTOR_SOLID_ALPHA) {
+        // (no depth is written here, and the blend adds nothing of a zero:
+        // BLEND_WRITES_DEPTH says why not `discard`)
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(c.rgb * c.a, c.a);
 }
 
 // ------------------------------------------------------ the shade-once pass

@@ -19922,9 +19922,10 @@ What the inventory must show with these scenarios:
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the
   wet and shine layers of mesh bodies, #1420). `0` turns the glare off: the
   texture alpha only, and the empty texels discarded before the lighting,
-  as before #3259. For a tester whose card shows squares on blended leaves
-  or streaks in hair: the same place with and without it tells whether the
-  glare is the cause.
+  as before #3259. It tells whether the glare is the cause of a fault. It
+  never told anything of the squares on the leaves and in the hair of AMD
+  cards: those came from their shader compiler (object.wgsl
+  `BLEND_WRITES_DEPTH`).
 - **`AURORA_BLEND_FACE_RANK=0`**: a blended face of an object that is
   neither rigged nor a HUD takes the layer rank of its face number
   (`stacked_layer_rank`, scene/mod.rs), so that blended faces given the
