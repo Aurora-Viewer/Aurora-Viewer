@@ -8813,7 +8813,6 @@ world-teleport-invites-rating-blocked = Однак цей регіон міст�
 world-teleport-invites-resident-cannot-visit = Мешканець не може відвідати цей регіон.
 world-teleport-invites-request-received = { $name }{ " просить телепорт до вашого місця. " }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000AКлацніть, щоб скопіювати SLURL або ввести пункт призначення" }
-ui-bars-place-menu-tip = SLURL, пункт призначення, права, історія
 ui-bars-copy = Копіювати
 ui-bars-parcel-rights = Права на ділянці
 ui-bars-recent-places = Нещодавні

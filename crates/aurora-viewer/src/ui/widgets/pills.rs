@@ -636,6 +636,17 @@ pub fn field_frame(ui: &egui::Ui, p: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(9, 4))
 }
 
+/// Paint the shared field face into a fixed-height rectangle, leaving adjacent
+/// action buttons outside the field.
+pub fn paint_field_face(ui: &egui::Ui, p: &Palette, rect: Rect) {
+    let face = field_frame(ui, p);
+    ui.painter().rect_filled(rect, face.corner_radius, face.fill);
+    let stroke = super::border_stroke(p, face.stroke);
+    if stroke.width > 0.0 {
+        ui.painter().rect_stroke(rect, face.corner_radius, stroke, egui::StrokeKind::Inside);
+    }
+}
+
 /// What an `icon_field_inner` is.
 #[derive(Clone, Copy, PartialEq)]
 enum Field {

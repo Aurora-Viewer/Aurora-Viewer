@@ -8882,7 +8882,6 @@ world-teleport-invites-rating-blocked = В этом регионе есть ко
 world-teleport-invites-resident-cannot-visit = Житель не может посетить этот регион.
 world-teleport-invites-request-received = { $name }{ " просит телепортировать к вам. " }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000AЩёлкните, чтобы скопировать SLURL или ввести место назначения" }
-ui-bars-place-menu-tip = SLURL, место назначения, права и история
 ui-bars-copy = Копировать
 ui-bars-parcel-rights = Права на участке
 ui-bars-recent-places = Недавние места

@@ -99,7 +99,7 @@ pub fn choose(w: &Widths, room: f32, names: bool) -> Detail {
     levels.iter().copied().find(|d| w.natural(*d) <= room).unwrap_or(Detail::Bare)
 }
 
-/// The visible rights are icons only, whatever room the location leaves.
+/// Base width of the compact permission icon group, before the live health label.
 fn rights_group_width(count: usize) -> f32 {
     if count == 0 {
         0.0
@@ -107,6 +107,35 @@ fn rights_group_width(count: usize) -> f32 {
         RIGHTS_PAD * 2.0 + SLOT_WIDTH * count as f32 + RIGHT_GAP * count.saturating_sub(1) as f32
     }
 }
+/// Only the live damage/health label stays on the bar; permission names live in the popup.
+fn health_label(icon: &crate::ui::parcel_icons::ParcelIcon) -> Option<&str> {
+    if icon.icon == "heart-filled" && !icon.ok {
+        icon.label.as_deref()
+    } else {
+        None
+    }
+}
+
+fn health_font() -> FontId {
+    FontId::proportional(11.5)
+}
+
+fn rights_width(ui: &egui::Ui, items: &[crate::ui::parcel_icons::ParcelIcon]) -> f32 {
+    rights_group_width(items.len())
+        + items
+            .iter()
+            .filter_map(health_label)
+            .map(|label| {
+                RIGHT_GAP
+                    + ui.painter()
+                        .layout_no_wrap(label.to_owned(), health_font(), Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                        .ceil()
+            })
+            .sum::<f32>()
+}
+
 fn parcel_font(ctx: &egui::Context) -> FontId {
     FontId::new(13.0, crate::ui::fonts::semibold(ctx))
 }
@@ -198,7 +227,7 @@ fn measure(ui: &egui::Ui, st: &StatusInfo) -> Widths {
     };
     let buttons = PAD + SLOT * 3.0 + favorites + SLOT + GAP * 4.0 + PAD;
     let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + BEFORE_RIGHTS + LOC_RIGHT;
-    let icons = rights_group_width(st.parcel_icons.len());
+    let icons = rights_width(ui, &st.parcel_icons);
     let rights_gap = if st.parcel_icons.is_empty() { 0.0 } else { LOC_GAP };
     Widths {
         fixed: buttons + place + icons + rights_gap,
@@ -408,7 +437,7 @@ fn place(
         return super::location_field(&mut field, p, panels, st, &st.slurl, (rect.width() - LOC_LEFT * 2.0).max(1.0));
     }
     let mut action = None;
-    let rights_w = rights_group_width(st.parcel_icons.len());
+    let rights_w = rights_width(ui, &st.parcel_icons);
     let rights_left = rect.right() - LOC_RIGHT - rights_w;
     let location_rect = Rect::from_min_max(rect.min, Pos2::new((rights_left - BEFORE_RIGHTS).max(rect.left()), rect.bottom()));
     let resp = ui.interact(location_rect, Id::unique("bars_place_location"), Sense::click());
@@ -482,7 +511,7 @@ fn place(
     }
 
     // One target for the entire permission group, including gaps and padding.
-    // The bar keeps icons only; their labels live in the popup.
+    // Permission names live in the popup; live health stays on the bar.
     if let Some(work) = crate::ui::shader_notice::in_bar(ui.ctx()) {
         let size = Vec2::new(crate::ui::shader_notice::BAR_WIDTH, SLOT_HEIGHT);
         let slot = Rect::from_min_size(Pos2::new(rights_left - RIGHT_GAP - size.x, cy - SLOT_HEIGHT / 2.0), size);
@@ -492,23 +521,31 @@ fn place(
         let group_rect = Rect::from_min_size(Pos2::new(rights_left, cy - SLOT / 2.0), Vec2::new(rights_w, SLOT));
         let group = ui.interact(group_rect, Id::unique("bars_place_rights_group"), Sense::click());
         let opened = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&group));
-        let hot = group.hovered() || opened;
+        let hot = group.hovered() || group.has_focus() || opened;
         let fill = if hot { p.raised.lerp_to_gamma(p.ink, 0.12) } else { p.raised };
-        ui.painter()
-            .rect_filled(group_rect, ui.visuals().widgets.inactive.corner_radius, fill);
+        crate::ui::widgets::paint_action_face(ui, p, group_rect, fill, hot, 1.0, true);
         if group.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mut rx = rights_left + RIGHTS_PAD;
         for it in &st.parcel_icons {
             let slot = Rect::from_min_size(Pos2::new(rx, cy - SLOT_HEIGHT / 2.0), Vec2::new(SLOT_WIDTH, SLOT_HEIGHT));
-            rx += SLOT_WIDTH + RIGHT_GAP;
+            rx += SLOT_WIDTH;
             let col = if it.ok { p.muted_dim } else { p.danger };
             let glyph = crate::ui::parcel_icons::glyph_rect(slot);
             paint_icon(ui, icons, it.icon, glyph, GLYPH, col);
             if it.strike {
                 crate::ui::parcel_icons::paint_strike(ui.painter(), glyph, fill, col);
             }
+            if let Some(label) = health_label(it) {
+                rx += RIGHT_GAP;
+                let galley = ui.painter().layout_no_wrap(label.to_owned(), health_font(), col);
+                let label_width = galley.size().x.ceil();
+                let baseline = crate::ui::widgets::centered_baseline(ui.painter(), health_font(), cy);
+                crate::ui::widgets::paint_on_baseline(ui.painter(), galley, rx, baseline, col);
+                rx += label_width;
+            }
+            rx += RIGHT_GAP;
         }
         let group = group.on_hover_text(aurora_i18n::tr!("ui-bars-parcel-rights"));
         menu::dropdown_placed(
@@ -553,7 +590,7 @@ fn place(
             }
         },
     );
-    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-bars-place-menu-tip"));
+    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-bars-place-information-edit-tip"));
     place_options(&resp, p, st, &mut action);
     action
 }
@@ -566,12 +603,17 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)
-    let width = MENU_WIDTH.min((ui.ctx().content_rect().width() - 24.0).max(240.0));
+    let width = place_menu_width(crate::ui::bar_scale::screen(ui.ctx()).width());
     menu::fixed_width(ui, width, |ui| place_menu_content(ui, p, icons, panels, st, width))
 }
 
 /// Wide information menu, with About Land and the read-only SLURL side by side.
 const MENU_WIDTH: f32 = 680.0;
+
+/// Reserve room for the popup frame in the same points as its scaled contents.
+fn place_menu_width(available: f32) -> f32 {
+    MENU_WIDTH.min((available - 24.0).max(1.0))
+}
 
 fn place_menu_content(
     ui: &mut egui::Ui,
@@ -653,7 +695,7 @@ fn place_menu_content(
     ui.horizontal(|ui| {
         let address_width = (width - copy_width - gap).max(1.0);
         let (rect, response) = ui.allocate_exact_size(Vec2::new(address_width, ROW_H), Sense::hover());
-        ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.bar);
+        crate::ui::widgets::pills::paint_field_face(ui, p, rect);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(Vec2::new(9.0, 0.0)))
@@ -793,6 +835,51 @@ mod address_tests {
             }])
             .is_none()
         );
+    }
+
+    #[test]
+    fn damage_health_reserves_space_but_optional_permission_names_do_not() {
+        let mut frames = super::super::super::widgets::elide_tests::Frames::new();
+        frames.run(vec![], |ui| {
+            let mut item = crate::ui::parcel_icons::ParcelIcon {
+                icon: "heart-filled",
+                ok: false,
+                strike: false,
+                label: Some("72%".into()),
+                tip: "Damage allowed".into(),
+                name: "Damage",
+            };
+            let base = rights_group_width(1);
+            let damage = rights_width(ui, std::slice::from_ref(&item));
+            assert!(damage > base + RIGHT_GAP);
+            assert_eq!(health_label(&item), Some("72%"));
+            item.ok = true;
+            assert_eq!(rights_width(ui, std::slice::from_ref(&item)), base);
+            item.ok = false;
+            item.icon = "plane";
+            assert_eq!(rights_width(ui, std::slice::from_ref(&item)), base);
+        });
+    }
+
+    #[test]
+    fn scaled_menu_fits_in_a_narrow_viewport() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                ..Default::default()
+            },
+            |_| {
+                crate::ui::bar_scale::set_ratio(&ctx, 1.5);
+                crate::ui::bar_scale::scope(&ctx, || {
+                    let local = crate::ui::bar_scale::screen(&ctx).width();
+                    assert!((local - 1000.0 / 1.5).abs() < 1.0);
+                    assert!((place_menu_width(local) + 24.0) * 1.5 <= 1000.1);
+                    assert!(place_menu_width(local) < MENU_WIDTH);
+                });
+            },
+        );
+        output.textures_delta.clear();
     }
 
     #[test]

@@ -8693,7 +8693,6 @@ world-teleport-invites-rating-blocked = Ancak bu bölge yalnızca yetişkinlerin
 world-teleport-invites-resident-cannot-visit = Sakin bu bölgeyi ziyaret edemiyor.
 world-teleport-invites-request-received = { $name }{ " konumunuza ışınlanmak istiyor. " }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000ASLURL'yi kopyalamak veya bir hedef girmek için tıklayın" }
-ui-bars-place-menu-tip = SLURL, hedef, haklar, geçmiş
 ui-bars-copy = Kopyala
 ui-bars-parcel-rights = Parsel hakları
 ui-bars-recent-places = Son yerler

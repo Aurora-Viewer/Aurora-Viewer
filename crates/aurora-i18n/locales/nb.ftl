@@ -8681,7 +8681,6 @@ world-teleport-invites-rating-blocked = Denne regionen har imidlertid innhold so
 world-teleport-invites-resident-cannot-visit = Beboeren kan ikke besøke denne regionen.
 world-teleport-invites-request-received = { $name }{ " ber om å bli teleportert til der du er. " }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000AKlikk for å kopiere SLURL-en eller skrive inn et mål" }
-ui-bars-place-menu-tip = SLURL, mål, rettigheter, historikk
 ui-bars-copy = Kopier
 ui-bars-parcel-rights = Rettigheter på parsellen
 ui-bars-recent-places = Nylige

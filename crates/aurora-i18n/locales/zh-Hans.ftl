@@ -8665,7 +8665,6 @@ world-teleport-invites-rating-blocked = 但是，此区域包含仅成人可访�
 world-teleport-invites-resident-cannot-visit = 该居民无法访问此区域。
 world-teleport-invites-request-received = { $name }{ " 请求瞬间传送到您的位置。" }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000A单击可复制 SLURL 或输入目的地" }
-ui-bars-place-menu-tip = SLURL、目的地、权限、历史
 ui-bars-copy = 复制
 ui-bars-parcel-rights = 地块权限
 ui-bars-recent-places = 最近

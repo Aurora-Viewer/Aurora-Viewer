@@ -8820,7 +8820,6 @@ world-teleport-invites-rating-blocked = Jednak ten region zawiera treści dostę
 world-teleport-invites-resident-cannot-visit = Ten rezydent nie może odwiedzić tego regionu.
 world-teleport-invites-request-received = { $name }{ " prosi o teleport do bieżącej lokalizacji. " }{ $message }
 ui-bars-click-to-copy-the-slurl-or-enter-a-destination = { $loc }{ "\u000AKliknij, aby skopiować SLURL lub wpisać cel" }
-ui-bars-place-menu-tip = SLURL, cel, prawa, historia
 ui-bars-copy = Kopiuj
 ui-bars-parcel-rights = Prawa działki
 ui-bars-recent-places = Ostatnie
