@@ -188,7 +188,7 @@ pub fn group_fee_line(fee: i32) -> String {
 /// The binary bucket of a group invitation (invite_bucket_t,
 /// process_improved_im in indra/newview/llimprocessing.cpp, originally
 /// LGPL 2.1): the membership fee, a big-endian S32, then the role id.
-/// None when it is not that size.
+/// None when it is not that size: the invitation is dropped then.
 pub fn group_invite_fee(bucket: &[u8]) -> Option<i32> {
     if bucket.len() != 20 {
         return None;
@@ -361,6 +361,10 @@ pub enum Data {
         ready: bool,
         blocked: bool,
     },
+    /// Ray tracing is paused for want of video memory (app/busy_pause.rs):
+    /// its button opens Preferences on the first setting its text names; no
+    /// button with none.
+    GraphicsRoom(Option<crate::room_setting::RoomSetting>),
     /// Our avatar complexity, and how many people around may not see us
     /// fully (AgentComplexity / AgentComplexityWithVisibility, notifytips
     /// with no log): a toast only, for ShowMyComplexityChanges seconds
@@ -513,7 +517,7 @@ impl Notification {
     /// it was about can be opened).
     pub fn history_entry(&self, outcome: Outcome) -> Entry {
         let follow = match &self.data {
-            Data::None | Data::GroupNotice { .. } | Data::RegionMessage { .. } => Follow::Restore,
+            Data::None | Data::GroupNotice { .. } | Data::RegionMessage { .. } | Data::GraphicsRoom(_) => Follow::Restore,
             Data::Message { session, .. } => Follow::Conversation(*session),
             Data::Lure { from, .. } => place_link(&self.body).map_or(Follow::Conversation(*from), Follow::Place),
             Data::TeleportRequest { from, .. } | Data::Friend { from, .. } | Data::CallingCard { from, .. } => Follow::Conversation(*from),
@@ -533,13 +537,22 @@ impl Notification {
             follow,
             // (`Notifications::take_departures` knows)
             named: false,
+            room: match self.data {
+                Data::GraphicsRoom(setting) => setting,
+                _ => None,
+            },
         }
     }
 
     /// Needs an answer (stays until answered).
     pub fn interactive(&self) -> bool {
         match &self.data {
-            Data::None | Data::Presence { .. } | Data::Message { .. } | Data::Delivery { .. } | Data::RegionMessage { .. } => false,
+            Data::None
+            | Data::Presence { .. }
+            | Data::Message { .. }
+            | Data::Delivery { .. }
+            | Data::GraphicsRoom(_)
+            | Data::RegionMessage { .. } => false,
             Data::GroupNotice { .. } => self.offered_attachment().is_some(),
             _ => true,
         }
@@ -637,6 +650,7 @@ impl Notification {
             | Data::RegionMessage { .. }
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
+            | Data::GraphicsRoom(_)
             | Data::Delivery { .. } => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment
@@ -1132,7 +1146,8 @@ impl Notifications {
 
     /// Put an entry of the history back in the list ("Put back in To do").
     pub fn restore(&mut self, e: &Entry) -> u64 {
-        let id = self.push(Kind::of_look(e.look), e.title.clone(), e.body.clone(), Data::None);
+        let data = e.room.map_or(Data::None, |setting| Data::GraphicsRoom(Some(setting)));
+        let id = self.push(Kind::of_look(e.look), e.title.clone(), e.body.clone(), data);
         if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
             n.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.time);
             n.name_links = e.name_links.clone();
@@ -1959,6 +1974,33 @@ mod tests {
         let outcome = |title: &str| gone.iter().find(|e| e.title.starts_with(title)).map(|e| e.outcome);
         assert_eq!(outcome("Join"), Some(Outcome::Ignored));
         assert_eq!(outcome("Lune"), Some(Outcome::Read));
+    }
+
+    /// The notice that ray tracing is paused keeps its button when it is put
+    /// back in "To do", also from a history file; one without a button, and
+    /// one an older viewer wrote, come back without.
+    #[test]
+    fn a_notice_put_back_keeps_the_setting_its_button_opens() {
+        use crate::room_setting::RoomSetting;
+        for setting in [None, Some(RoomSetting::RenderScale), Some(RoomSetting::DlssMode)] {
+            let mut n = Notifications::default();
+            n.push(Kind::Alert, "Paused", "Lower it.", Data::GraphicsRoom(setting));
+            n.take_departures();
+            n.clear_info();
+            let gone = n.take_departures();
+            assert_eq!(gone.len(), 1);
+            let saved = serde_json::to_value(&gone[0]).expect("json");
+            assert_eq!(saved.get("room").is_some(), setting.is_some(), "written only where there is one");
+            let read: Entry = serde_json::from_value(saved).expect("entry");
+            let back = n.restore(&read);
+            let data = n.list.iter().find(|x| x.id == back).map(|x| &x.data);
+            match setting {
+                Some(s) => assert!(matches!(data, Some(Data::GraphicsRoom(Some(r))) if *r == s), "{data:?}"),
+                None => assert!(matches!(data, Some(Data::None)), "{data:?}"),
+            }
+        }
+        let older: Entry = serde_json::from_str(r#"{"time":1,"title":"Paused","follow":"restore"}"#).expect("entry");
+        assert_eq!(older.room, None);
     }
 
     /// What leaves the list goes to the history with its outcome; a

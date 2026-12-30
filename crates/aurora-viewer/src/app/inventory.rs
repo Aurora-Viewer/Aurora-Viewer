@@ -926,8 +926,8 @@ impl App {
                     self.gesture_action(crate::ui::gestures::Action::Open(id));
                     return;
                 }
-                if let Some(f) = self.world.inventory.folders.get_mut(&id) {
-                    f.state = crate::world::inventory::FetchState::Unknown;
+                if self.world.inventory.folders.contains_key(&id) {
+                    self.world.inventory.mark_unread([id]);
                     self.world.inventory.request(id);
                 } else if let Some(it) = self.world.inventory.items.get(&id).cloned() {
                     if Some(it.id) == crate::shape_editor::worn_shape(&self.world) {
@@ -1252,9 +1252,7 @@ impl App {
                 // A multi-operation request can partially succeed. Re-read parents
                 // before another mutation instead of restoring speculative state.
                 for id in &self.inventory_ui.pending_refresh {
-                    if let Some(f) = self.world.inventory.folders.get_mut(id) {
-                        f.state = crate::world::inventory::FetchState::Unknown;
-                    }
+                    self.world.inventory.mark_unread([*id]);
                     self.world.inventory.request(*id);
                 }
             }
@@ -1615,7 +1613,12 @@ impl App {
                 attachment.point = self.world.rlva_rez_point(attachment.item_id, attachment.point);
             }
         }
-        match crate::world::appearance::plan(&self.world.inventory, action, &self.world.outfit_attachment_points()) {
+        match crate::world::appearance::plan_limited(
+            &self.world.inventory,
+            action,
+            &self.world.outfit_attachment_points(),
+            self.world.attachment_limit(),
+        ) {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));

@@ -7,15 +7,22 @@ use crate::ui::{bar_scale, scroll_area::ScrollArea};
 use egui::{Align, Id, IntoAtoms, Key, LayerId, PopupCloseBehavior, Rect, Response, Ui, UiBuilder, style::ScrollAnimation};
 
 /// A drop-down list whose entries are drawn with `choice_value`,
-/// `choice_label` or `reveal_choice`.
-pub trait ChoiceList {
+/// `choice_label`, `choice_entry` or `reveal_choice`.
+pub trait ChoiceList: Sized {
     /// `ComboBox::show_ui`, in a scroll area of our own when the entries do
     /// not all fit. egui lays an opening list out once unseen; its own area
     /// takes a scroll asked for there as an animation, one layout late: the
     /// first frame seen would show the list where it was before. Without
     /// animation the list is in place when that layout ends. (A height or a
     /// close behaviour given to the `ComboBox` has no effect.)
-    fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
+    fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+        let height = ui.spacing().combo_height;
+        self.show_choices_within(ui, height, choices)
+    }
+
+    /// `show_choices` for a list of another height than egui's usual one: up
+    /// to `height` points, as `ComboBox::height`.
+    fn show_choices_within<R>(self, ui: &mut Ui, height: f32, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
 }
 
 /// The open list, its last frame.
@@ -47,8 +54,7 @@ fn no_entry_has_keyboard(ui: &Ui, list: LayerId) -> bool {
 }
 
 impl ChoiceList for egui::ComboBox<'_> {
-    fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
-        let height = ui.spacing().combo_height;
+    fn show_choices_within<R>(self, ui: &mut Ui, height: f32, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         let last = ui.data(|d| d.get_temp::<Open>(open_list()));
         // a click on the bar (its arrow buttons, its track) scrolls, only
         // elsewhere does it close the list
@@ -126,24 +132,27 @@ fn all_in_view<R>(ui: &mut Ui, room: f32, choices: impl FnOnce(&mut Ui) -> R) ->
 pub fn choice_value<'a, T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, label: impl IntoAtoms<'a>) -> Response {
     let current = *value == choice;
     let entry = ui.selectable_value(value, choice, label);
-    reveal_choice(ui, &entry, current);
-    if current {
-        arrows_from(ui, &entry);
-    }
+    choice_entry(ui, &entry, current);
     entry
 }
 
 /// `Ui::selectable_label` for an entry of a drop-down list.
 pub fn choice_label<'a>(ui: &mut Ui, current: bool, label: impl IntoAtoms<'a>) -> Response {
     let entry = ui.selectable_label(current, label);
-    reveal_choice(ui, &entry, current);
-    if current {
-        arrows_from(ui, &entry);
-    }
+    choice_entry(ui, &entry, current);
     entry
 }
 
-/// For an entry drawn another way. The scroll to the current choice is asked
+/// For an entry drawn another way: what the two above add to it.
+pub fn choice_entry(ui: &Ui, entry: &Response, current: bool) {
+    reveal_choice(ui, entry, current);
+    if current {
+        arrows_from(ui, entry);
+    }
+}
+
+/// `choice_entry` without the arrows starting from the current choice, for a
+/// row that holds more than its entry. The scroll to the current choice is asked
 /// for once: in the unseen layout of an opening list (its sizing pass), or
 /// when the choice is found later. It never moves a list the user is
 /// scrolling.

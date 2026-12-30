@@ -617,15 +617,17 @@ mod platform {
     /// Runs zenity until it is answered ([`zenity_outcome`]) or `gone`; no
     /// zenity is a box that was not shown.
     fn zenity(kind: &str, title: &str, body: &str, gone: &dyn Fn() -> bool) -> Shown {
-        let mut child = match Command::new("zenity")
+        let mut command = Command::new("zenity");
+        command
             .args(["--no-markup", kind, "--title", title, "--text", body])
             .env("ZENITY_CANCEL", ZENITY_NO.to_string())
             .env("ZENITY_ESC", ZENITY_NO.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+            .stderr(Stdio::null());
+        // (with the card at a standstill a program started directly would
+        // wait for it, the box never shown)
+        let mut child = match aurora_child::spawn(&mut command) {
             Ok(child) => child,
             Err(e) => {
                 log::warn!("graphics card notice not shown (zenity): {e}");

@@ -713,6 +713,8 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "environment_selector" | "personal_lighting" => "sun-filled",
         "perf" | "performance" => "gauge-filled",
         "photo" | "photo_classic" => "camera-filled",
+        // the button of the Avatar Studio's bar
+        "studio_lights" => "bulb-filled",
         "controls" | "camera_controls" | "camera_controls_small" => "video-filled",
         "director" => "movie",
         "second_camera" => "device-cctv-filled",

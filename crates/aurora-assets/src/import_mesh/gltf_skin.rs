@@ -3,6 +3,8 @@
 //   newview/gltf/llgltfloader.cpp, newview/gltf/llgltfloader.h
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Gaia Clary (the rotation of collision volumes in a
+//     glTF file's skin)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -153,8 +155,13 @@ pub(super) fn read(
             let translation = (parent.inverse() * basis * globals[node]).w_axis.truncate();
             let local = Mat4::from_translation(translation);
             rests[index] = parent_rest * local;
+            // A collision volume takes the file's translation but the
+            // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix,
+            // #5639), turned in the skeleton's own mayaQ XYZ order as the
+            // Default release does since 26.5.1 (#6470). 26.4 turned about X,
+            // then Y, then Z, which left the two hand volumes 0.52 degrees off.
             let rest = if joint.is_collision_volume {
-                support_rest * local * Mat4::from_scale(joint.scale)
+                support_rest * Mat4::from_scale_rotation_translation(joint.scale, maya_q_xyz(joint.rot_euler_deg), translation)
             } else {
                 rests[index]
             };
