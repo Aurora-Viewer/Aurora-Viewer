@@ -207,6 +207,27 @@ fn the_lines_keep_right_of_the_touch_stick() {
     assert_eq!(centred.right_of(STICK).column(screen, 700.0), (STICK, true));
 }
 
+/// Where the stick leaves less room than the lines' width, they wrap in it
+/// instead of leaving the screen on the right.
+#[test]
+fn the_lines_wrap_in_the_room_beside_the_touch_stick() {
+    const STICK: f32 = 150.0;
+    let phone = Rect::from_min_size(Pos2::ZERO, Vec2::new(568.0, 320.0));
+    let lines = super::LinesPlace::above(280.0);
+    assert_eq!(lines.width(phone, 470.0), 470.0);
+    let beside = lines.right_of(STICK);
+    let width = beside.width(phone, 470.0);
+    assert_eq!(width, 410.0);
+    let (left, _) = beside.column(phone, width);
+    assert_eq!((left, left + width), (STICK, phone.right() - 8.0));
+    // enough room: their own width
+    let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    assert_eq!(beside.width(wide, 470.0), 470.0);
+    // hardly any: never less than a word
+    let sliver = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 320.0));
+    assert_eq!(beside.width(sliver, 470.0), super::LinesPlace::NARROWEST);
+}
+
 /// Lines hung under a chat bar start under it; when they reach the bottom
 /// bar, the newest stay over it and the oldest go under the chat bar's
 /// edge, cut there.

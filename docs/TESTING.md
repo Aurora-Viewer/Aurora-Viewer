@@ -1700,7 +1700,7 @@ when unfocused") is ignored during a screenshot.
     and `spread-out` zoom, `pan` moves two fingers together, `reset` taps
     with two fingers (the view comes back behind the avatar);
   - `hold,x,y` on the world opens the menu of what is there (`menu true`
-    at frame 720, or a capture at frame 715); on a text field it opens Cut,
+    at frame 780, or a capture at frame 775); on a text field it opens Cut,
     Copy and Paste, on an inventory row its menu;
   - `stick` pushes the movement stick forward, to its rim (a run), then
     sideways; `stick-hold` leaves the thumb on it, for a capture;
@@ -1717,8 +1717,8 @@ when unfocused") is ignored during a screenshot.
   `fly`, `mouselook`, `tour`) need the controls shown from the start:
   `AURORA_DEVICE=tablet` or `AURORA_TOUCH=1`. Without them the log says
   `the Fly button is not shown`. The gestures run on the clock and the
-  scripts count frames: the 120 frames of `hold` are a long press (0.5 s)
-  up to 240 frames per second; set `AURORA_FPS_LIMIT=60` on a faster
+  scripts count frames: the 180 frames of `hold` are a long press (0.5 s)
+  up to 360 frames per second; set `AURORA_FPS_LIMIT=60` on a faster
   screen. The touch buttons answer the mouse too:
   `AURORA_DEMO_POINTER="x,y,l"` on one clicks it.
 

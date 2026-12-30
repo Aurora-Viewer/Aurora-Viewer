@@ -93,6 +93,9 @@ pub(super) struct MouseRelease {
     pub(super) command: bool,
 }
 
+/// The `pass` of a [`Held::UiTurn`] that waits for no pass: it has ended.
+const NO_PASS: u64 = 0;
+
 /// What follows a click that waits for its depth, kept in order.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Held {
@@ -755,6 +758,20 @@ impl App {
             mods: [self.alt, self.ctrl, self.shift],
         };
         self.clicks.hold(turn);
+    }
+
+    /// A press made by a finger while a click before it waits for its
+    /// depth: run where the finger was, the cursor being elsewhere by then
+    /// (on a screen with no mouse, nowhere).
+    pub(super) fn press_in_place(&mut self) {
+        // (the studio takes the press itself: nothing would follow the turn)
+        if self.clicks.waiting() && !self.avatar_studio.active && !self.studio_transition.busy() {
+            self.clicks.hold(Held::UiTurn {
+                pass: NO_PASS,
+                cursor: self.cursor_pos,
+                mods: [self.alt, self.ctrl, self.shift],
+            });
+        }
     }
 
     /// Run what is held, in order, until a click waits for its depth again
@@ -1462,6 +1479,31 @@ mod tests {
             assert_eq!(h.seen, [(release(), None), (press(), Some(((10.0, 20.0), [false, false, true])))]);
             assert!(!h.clicks.waiting());
         }
+    }
+
+    /// Two quick taps while the first waits for its depth: the second runs
+    /// where its finger was, as soon as the first is done.
+    #[test]
+    fn a_tap_behind_a_waiting_click_keeps_its_own_place() {
+        let mut h = ReplayHarness::default();
+        h.clicks.pending = Some(pending_pick());
+        h.clicks.hold(release());
+        h.clicks.hold(Held::UiTurn {
+            pass: NO_PASS,
+            cursor: (30.0, 40.0),
+            mods: [false; 3],
+        });
+        h.clicks.hold(press());
+        h.clicks.hold(release());
+        h.drain(8);
+        assert!(h.seen.is_empty(), "the first tap's depth first");
+        h.clicks.forget_pending();
+        h.drain(8);
+        assert_eq!(
+            h.seen,
+            [(release(), None), (press(), Some(((30.0, 40.0), [false; 3]))), (release(), None)]
+        );
+        assert!(!h.clicks.waiting());
     }
 
     #[test]
