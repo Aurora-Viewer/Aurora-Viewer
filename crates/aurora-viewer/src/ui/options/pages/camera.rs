@@ -103,7 +103,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             });
             cx.group(tr!("common-camera-movement"), |cx| {
                 let p = cx.p;
-                cx.row(
+                let edited = cx.row(
                     tr!("ui-options-camera-viewing-angle"),
                     tr!("ui-options-camera-vertical-field-of-view-60-by-default-as-with"),
                     &field!(camera.fov),
@@ -133,6 +133,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         ch
                     },
                 );
+                cx.r.viewing_angle_edited |= edited;
                 cx.slider(
                     tr!("common-distance"),
                     tr!("ui-options-camera-camera-distance-behind-avatar-1-by-default"),

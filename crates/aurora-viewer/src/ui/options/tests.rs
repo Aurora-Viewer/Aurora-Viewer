@@ -1674,6 +1674,31 @@ fn slider_rails(frames: &Frames, shapes: &[egui::Shape]) -> Vec<egui::Rect> {
 }
 
 #[test]
+fn only_the_viewing_angle_slider_reports_a_lens_edit_in_camera_preferences() {
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let view = (Page::Camera, 0, 900.0);
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = preference_shapes(&mut frames, &mut s, &mut st, &mut r, view, Vec::new());
+    }
+    assert!(!r.viewing_angle_edited, "opening Preferences must keep the Controls zoom");
+    let rails = slider_rails(&frames, &shapes);
+    // The first two sliders are the viewing angle and camera distance.
+    let (angle, distance) = (s.camera.fov, s.camera.offset_scale);
+    for events in click(rails[1].center()) {
+        preference_shapes(&mut frames, &mut s, &mut st, &mut r, view, events);
+    }
+    assert_ne!(s.camera.offset_scale, distance);
+    assert!(!r.viewing_angle_edited);
+    for events in click(rails[0].center()) {
+        preference_shapes(&mut frames, &mut s, &mut st, &mut r, view, events);
+    }
+    assert_ne!(s.camera.fov, angle);
+    assert!(r.viewing_angle_edited);
+}
+
+#[test]
 fn preference_slider_rails_stay_in_place_when_values_change() {
     for width in [420.0, 700.0, 900.0] {
         for (page, tab) in [

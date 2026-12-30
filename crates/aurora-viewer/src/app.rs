@@ -22120,6 +22120,11 @@ impl App {
         }
         self.sync_appearance_camera();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before_camera);
+        // Only the viewing-angle row supersedes the temporary Controls zoom.
+        // Restoring an already saved default is an edit too.
+        if res.viewing_angle_edited {
+            self.camera.clear_free_lens();
+        }
         self.settings.take_back_lens(lens);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
