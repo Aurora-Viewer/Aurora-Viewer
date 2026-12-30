@@ -7148,7 +7148,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked`, `,creased`, `,slats` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked; `creased`: a crease round each thigh and two lamps behind it; `slats`: a roof of boards over it that hides half the sky |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
-| `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
+| `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field`, `worn` or `trousers` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears; `trousers`: they wear trousers with two stripes laid over the cloth, every other avatar as uploaded |
 | `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
@@ -7765,6 +7765,13 @@ both open states and the selection count. Capture at frame 620.
   stands 3 to 18 m away: the knots must look the same with
   `AURORA_LOD_HIGH_BANDS=0` and without, the counts of the log moving to
   the lighter versions.
+  `trousers` dresses them in black trousers with two white stripes on each
+  side, a second layer 0.3 mm over the cloth; every other avatar wears a
+  copy drawn as uploaded. The stripes must be as whole on one as on the
+  other from 2.5 m on: black teeth in the white mean that the cloth comes
+  out through the layer laid on it (`mesh_lod/layers.rs`). From
+  `AURORA_DEMO_POS=138.5,135.6` the crowd is seen from the side, 4 m away
+  and more.
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a

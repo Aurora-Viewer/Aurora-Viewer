@@ -115,6 +115,7 @@ const RELIEF: f32 = 10.0;
 fn options(max_error: f32) -> LodOptions {
     LodOptions {
         normal_detail: if max_error.is_finite() { max_error.max(0.0) * RELIEF } else { 0.0 },
+        layers: true,
         ..LodOptions::default()
     }
 }

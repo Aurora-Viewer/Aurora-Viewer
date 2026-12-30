@@ -19,8 +19,8 @@
 //! - **Every vertex of a level is a vertex of the source** (a collapse moves
 //!   a vertex onto a neighbour). Skin weights, normals and texture
 //!   coordinates are never blended, so a rigged mesh keeps valid weights.
-//!   (The normals alone are averaged first when a width of detail is given,
-//!   see below.)
+//!   (The normals are averaged first when a width of detail is given, and
+//!   the vertices of two layers may be moved apart: see below.)
 //! - **Texture seams and material boundaries are costs, not locks.** A
 //!   position shared by several texture islands or faces holds one quadric
 //!   per island; a collapse pairs each island with the one of the target
@@ -51,6 +51,9 @@
 //! - **Faces weld across their boundaries**, including the small gaps the
 //!   16-bit positions of two faces leave between them, so that no crack
 //!   opens between materials.
+//! - **Layers stay in their order** (`layers`): a stripe laid on a pair of
+//!   trousers, closer to the cloth than the error of the level, is put back
+//!   over it once the level is made (`LodOptions::layers`).
 //! - **Double-sided shells** (the same triangles a second time, reversed)
 //!   follow their front side instead of locking the mesh.
 //! - **All the levels come from one run**: the error of a level is measured
@@ -59,6 +62,7 @@
 use crate::MeshFace;
 
 pub mod deviation;
+mod layers;
 pub mod repair;
 
 /// The limits of one generated level.
@@ -89,6 +93,9 @@ pub struct LodOptions {
     /// normals are averaged over it, for the error and in the levels. 0
     /// keeps the normals of the source.
     pub normal_detail: f32,
+    /// Two surfaces laid one on the other stay in their order (`layers`):
+    /// without it, the lower one can come out through the other.
+    pub layers: bool,
 }
 
 impl Default for LodOptions {
@@ -99,6 +106,7 @@ impl Default for LodOptions {
             border_weight: 4.0,
             normal_weight: 0.04,
             normal_detail: 0.0,
+            layers: false,
         }
     }
 }
@@ -132,7 +140,12 @@ impl LodLevel {
 /// with any change that makes other levels, so that the levels the viewer
 /// kept in its cache are made again. 2 was a trial that left triangles
 /// out of the levels, dropped since: its number is not used again.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
+
+/// No vertex of a level moves farther than this on an axis (`layers`), in the
+/// coordinates of its face, where an uploaded mesh fills a box of side 1. It
+/// matters along the thin side of a flat mesh only.
+pub const FARTHEST: f32 = 0.5;
 
 /// Simplify `faces` down to each target in turn; targets go from the finest
 /// to the coarsest. Never fails: a mesh it cannot reduce comes back as it is.
@@ -637,6 +650,8 @@ struct Work<'a> {
 
     // per position
     pos: Vec<Pos>,
+    /// A length of `pos` in the coordinates of the faces, for each axis.
+    unit: V3,
     /// Zero when every edge at the position is used once each way (no open edge).
     p_open: Vec<u32>,
     /// Positions with more islands than a collapse may look through.
@@ -673,6 +688,8 @@ struct Work<'a> {
     /// (a ring too long, an edge that more than two triangles share):
     /// refused again as long as nothing around them changes (`stale`).
     stuck: Vec<bool>,
+    /// The triangles of the source, for the order of its layers.
+    source: Vec<[u32; 3]>,
     /// The skin at each position when it affects the choice of edge.
     /// No collapse changes the first vertex of the first island.
     p_skin: Vec<Skin>,
@@ -820,6 +837,7 @@ impl<'a> Work<'a> {
             a_live: Vec::new(),
             quad: Vec::new(),
             pos,
+            unit: scale.map(|s| extent / s),
             p_open: Vec::new(),
             heavy: Vec::new(),
             pmap: Vec::new(),
@@ -846,6 +864,7 @@ impl<'a> Work<'a> {
             best: Vec::new(),
             stale: Vec::new(),
             stuck: Vec::new(),
+            source: Vec::new(),
             p_skin: Vec::new(),
         };
         w.triangles_from_faces();
@@ -860,6 +879,9 @@ impl<'a> Work<'a> {
         if w.weld_borders(&face_eps) {
             w.reset_positions();
             w.rebuild_adjacency();
+        }
+        if options.layers {
+            w.source = w.tri_p.clone();
         }
         w.islands();
         w.quadrics();
@@ -2284,6 +2306,7 @@ impl<'a> Work<'a> {
             triangles: self.triangles(),
             error: self.max_err.sqrt(),
         };
+        let moves = layers::moves(&self.pos, &self.source, &self.tri_p, level.error);
         // Both streams stay in face order: compaction is stable and a
         // collapse maps a vertex only to one in its own material. Consume
         // the two runs directly, including empty slots and the back sides.
@@ -2315,6 +2338,15 @@ impl<'a> Work<'a> {
             }
             let count = source.positions.len();
             face.positions = order.iter().map(|&i| source.positions[i as usize]).collect();
+            if !moves.is_empty() {
+                for (p, &i) in face.positions.iter_mut().zip(&order) {
+                    let by = moves[self.vp[(base + i) as usize] as usize];
+                    // (untouched to the bit where nothing moves)
+                    for k in (0..3).filter(|&k| by[k] != 0.0) {
+                        p[k] += (by[k] * self.unit[k]).clamp(-FARTHEST, FARTHEST);
+                    }
+                }
+            }
             if source.normals.len() == count {
                 face.normals = if self.smooth.is_empty() {
                     order.iter().map(|&i| source.normals[i as usize]).collect()
@@ -3153,6 +3185,7 @@ mod tests {
             border_weight: -3.0,
             normal_weight: f32::NAN,
             normal_detail: f32::NAN,
+            layers: true,
         };
         let levels = simplify(&[ragged], &targets, &wild);
         assert_eq!(levels.len(), 2);

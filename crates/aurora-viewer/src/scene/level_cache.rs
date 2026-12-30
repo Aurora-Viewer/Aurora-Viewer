@@ -6,11 +6,12 @@
 //! levels as uploaded.
 //!
 //! Each generated level uses vertices of the level it came from. Usually
-//! the file lists their source numbers, any changes to their normals and
-//! the triangles. A small variant or repair made from the high level can
-//! carry its own vertices instead. On a return visit this saves decoding
-//! the high level for the job. Both forms restore even the normals bit for
-//! bit, so the tangents computed on the first visit still apply.
+//! the file lists their source numbers, any changes to their positions (the
+//! layers of `mesh_lod`) and normals, and the triangles. A small variant or
+//! repair made from the high level can carry its own vertices instead. On a
+//! return visit this saves decoding the high level for the job. Both forms
+//! restore the positions and normals bit for bit, so the tangents computed on
+//! the first visit still apply.
 //!
 //! One record per level in the store's pack of meshes (`mesh_pack.rs`), beside
 //! the asset; without a pack, one sealed file, subject to the same size
@@ -27,7 +28,7 @@ use aurora_assets::MeshFace;
 mod direct;
 
 const MAGIC: &[u8; 4] = b"AULV";
-const FORMAT: u16 = 3;
+const FORMAT: u16 = 4;
 /// A level made within a finer error than asked is taken back, down to
 /// this share of the error asked (a window a little taller since): it is
 /// as right, a little heavier. Finer still, or coarser, it is made again.
@@ -149,6 +150,10 @@ const UVS: u8 = 2;
 const SKIN: u8 = 4;
 const SCALE: u8 = 8;
 const ORIGINAL_NORMALS: u8 = 16;
+const MOVED: u8 = 32;
+/// No level moves a vertex this far on an axis: past it, the source number
+/// is not the vertex's. (The rounding of the two positions comes on top.)
+const FARTHEST: f32 = aurora_assets::mesh_lod::FARTHEST * 1.001;
 
 fn finite(values: &[f32]) -> bool {
     values.iter().fold(true, |valid, x| valid & x.is_finite())
@@ -219,15 +224,16 @@ fn write_numbers(out: &mut Vec<u8>, values: impl ExactSizeIterator<Item = u16>, 
 }
 
 /// Keep each byte of a float alongside the same byte of the other
-/// components. Smoothing usually changes only the low bits.
-fn write_normals(out: &mut Vec<u8>, f: &MeshFace, src: &MeshFace, numbers: &[u32]) {
+/// components. Smoothing usually changes only the low bits of a normal, and
+/// few positions move.
+fn write_changes(out: &mut Vec<u8>, made: &[[f32; 3]], src: &[[f32; 3]], numbers: &[u32]) {
     let stride = numbers.len() * 3;
     let offset = out.len();
     out.resize(offset + 4 * stride, 0);
-    for (i, (&index, normal)) in numbers.iter().zip(&f.normals).enumerate() {
-        let original = src.normals[index as usize];
+    for (i, (&index, value)) in numbers.iter().zip(made).enumerate() {
+        let original = src[index as usize];
         for k in 0..3 {
-            let change = normal[k].to_bits() ^ original[k].to_bits();
+            let change = value[k].to_bits() ^ original[k].to_bits();
             for (j, b) in change.to_le_bytes().into_iter().enumerate() {
                 out[offset + j * stride + 3 * i + k] = b;
             }
@@ -261,7 +267,11 @@ fn check_face(f: &MeshFace, src: &MeshFace, numbers: &[u32]) -> Option<u8> {
     let mut same = bits & NORMALS != 0;
     for (i, &number) in numbers.iter().enumerate() {
         let j = number as usize;
-        if f.positions[i].map(f32::to_bits) != src.positions.get(j)?.map(f32::to_bits)
+        let (at, from) = (f.positions[i], *src.positions.get(j)?);
+        if at.map(f32::to_bits) != from.map(f32::to_bits) {
+            bits |= MOVED;
+        }
+        if at.iter().zip(&from).any(|(a, b)| (a - b).abs() > FARTHEST)
             || (bits & UVS != 0 && f.uvs[i].map(f32::to_bits) != src.uvs[j].map(f32::to_bits))
             || (bits & SKIN != 0 && (f.joints[i] != src.joints[j] || f.weights[i].map(f32::to_bits) != src.weights[j].map(f32::to_bits)))
         {
@@ -349,8 +359,11 @@ fn prepare(max_error: f32, made: Option<(Source, &[MeshFace], &Origin<'_>)>, hig
     for ((f, src), numbers) in rows.clone() {
         let bits = check_face(f, src, numbers)?;
         // Counts and flags, source numbers, triangle indices, then the
-        // normal residuals only when smoothing changed a normal.
+        // residuals of the positions and normals only when one changed.
         size += 9 + 2 * f.positions.len() + 2 * f.indices.len();
+        if bits & MOVED != 0 {
+            size += 12 * f.positions.len();
+        }
         if bits & (NORMALS | ORIGINAL_NORMALS) == NORMALS {
             size += 12 * f.normals.len();
         }
@@ -382,13 +395,16 @@ fn prepare(max_error: f32, made: Option<(Source, &[MeshFace], &Origin<'_>)>, hig
         raw.extend_from_slice(&(f.positions.len() as u32).to_le_bytes());
         raw.extend_from_slice(&(f.indices.len() as u32).to_le_bytes());
         if direct {
-            raw.push(bits & !ORIGINAL_NORMALS);
+            raw.push(bits & !(ORIGINAL_NORMALS | MOVED));
             direct::write(&mut raw, f, bits);
         } else {
             raw.push(bits);
             write_numbers(&mut raw, numbers.iter().map(|&i| i as u16), true);
+            if bits & MOVED != 0 {
+                write_changes(&mut raw, &f.positions, &src.positions, numbers);
+            }
             if bits & (NORMALS | ORIGINAL_NORMALS) == NORMALS {
-                write_normals(&mut raw, f, src, numbers);
+                write_changes(&mut raw, &f.normals, &src.normals, numbers);
             }
         }
         write_numbers(&mut raw, f.indices.iter().copied(), false);
@@ -451,10 +467,31 @@ impl<'a> Cursor<'a> {
         Some(values)
     }
 
+    /// The values of `write_changes`.
+    fn changed(&mut self, src: &[[f32; 3]], numbers: &[u16]) -> Option<Vec<[f32; 3]>> {
+        let n = numbers.len();
+        let bytes = self.take(12 * n)?.as_chunks::<3>().0;
+        let (lo, rest) = bytes.split_at(n);
+        let (mid, rest) = rest.split_at(n);
+        let (hi, top) = rest.split_at(n);
+        let values: Vec<[f32; 3]> = numbers
+            .iter()
+            .enumerate()
+            .map(|(i, &index)| {
+                let original = src[usize::from(index)];
+                std::array::from_fn(|k| {
+                    let change = u32::from_le_bytes([lo[i][k], mid[i][k], hi[i][k], top[i][k]]);
+                    f32::from_bits(original[k].to_bits() ^ change)
+                })
+            })
+            .collect();
+        finite(values.as_flattened()).then_some(values)
+    }
+
     fn gather(&mut self, src: &MeshFace, n: usize, bits: u8) -> Option<MeshFace> {
         let source = flags(src)?;
         if n > src.positions.len()
-            || bits & !(source | ORIGINAL_NORMALS) != 0
+            || bits & !(source | ORIGINAL_NORMALS | MOVED) != 0
             || (bits & ORIGINAL_NORMALS != 0 && bits & NORMALS == 0)
             || (n > 0 && (bits ^ source) & (UVS | SKIN) != 0)
             || (bits ^ source) & SCALE != 0
@@ -464,7 +501,11 @@ impl<'a> Cursor<'a> {
         let numbers = self.numbers(n, src.positions.len(), true)?;
         let each = || numbers.iter().map(|&i| usize::from(i));
         let mut f = MeshFace {
-            positions: each().map(|i| src.positions[i]).collect(),
+            positions: if bits & MOVED != 0 {
+                self.changed(&src.positions, &numbers)?
+            } else {
+                each().map(|i| src.positions[i]).collect()
+            },
             normalized_scale: src.normalized_scale,
             ..MeshFace::default()
         };
@@ -478,23 +519,7 @@ impl<'a> Cursor<'a> {
         if bits & ORIGINAL_NORMALS != 0 {
             f.normals = each().map(|i| src.normals[i]).collect();
         } else if bits & NORMALS != 0 {
-            let bytes = self.take(12 * n)?.as_chunks::<3>().0;
-            let (lo, rest) = bytes.split_at(n);
-            let (mid, rest) = rest.split_at(n);
-            let (hi, top) = rest.split_at(n);
-            f.normals = each()
-                .enumerate()
-                .map(|(i, index)| {
-                    let original = src.normals[index];
-                    std::array::from_fn(|k| {
-                        let change = u32::from_le_bytes([lo[i][k], mid[i][k], hi[i][k], top[i][k]]);
-                        f32::from_bits(original[k].to_bits() ^ change)
-                    })
-                })
-                .collect();
-            if !finite(f.normals.as_flattened()) {
-                return None;
-            }
+            f.normals = self.changed(&src.normals, &numbers)?;
         }
         Some(f)
     }
@@ -780,6 +805,38 @@ mod tests {
         assert_eq!(decode(uploaded, 7).unwrap().kind, Kind::Uploaded);
     }
 
+    /// A layer put back over the one it covers (`mesh_lod::layers`).
+    #[test]
+    fn moved_vertices_come_back_where_they_were_put() {
+        for (n, high) in [
+            (12, None),
+            (
+                12,
+                Some(High {
+                    bytes: 1 << 20,
+                    worn: None,
+                }),
+            ),
+            (300, None),
+        ] {
+            let from = [source(n, true), source(n, false)];
+            let mut made = [level(&from[0]), level(&from[1])];
+            made[1].positions[2][1] += 0.0004;
+            made[1].positions[3][0] -= 0.0013;
+            made[1].positions[1][2] += aurora_assets::mesh_lod::FARTHEST;
+            let bytes = encode(0.002, Some((Source::Level, &made, &origin(&from))), high, 7).expect("encoded");
+            let file = decode(bytes, 7).unwrap();
+            assert_eq!(file.kind == Kind::Ready(Source::Level), high.is_some());
+            let faces = file.faces(high.is_none().then_some(&from[..])).expect("read");
+            for (a, b) in faces.iter().zip(&made) {
+                for (x, y) in a.positions.iter().chain(&a.normals).zip(b.positions.iter().chain(&b.normals)) {
+                    assert_eq!(x.map(f32::to_bits), y.map(f32::to_bits));
+                }
+                assert_eq!((&a.uvs, &a.indices, &a.weights), (&b.uvs, &b.indices, &b.weights));
+            }
+        }
+    }
+
     #[test]
     fn old_decisions_still_work_but_old_geometry_is_replaced() {
         let mut bytes = encode(0.002, None, None, 7).expect("decision");
@@ -971,7 +1028,7 @@ mod tests {
     fn a_damaged_or_foreign_level_is_refused() {
         let from = [source(12, true)];
         let mut foreign = level(&from[0]);
-        foreign.positions[1][0] += 0.5;
+        foreign.positions[1][0] += 2.0 * aurora_assets::mesh_lod::FARTHEST;
         assert!(cached(0.002, Source::Level, &[foreign], &origin(&from)).is_none());
         let bytes = cached(0.002, Source::Level, &[level(&from[0])], &origin(&from)).expect("encoded");
         for cut in 0..bytes.len() {
