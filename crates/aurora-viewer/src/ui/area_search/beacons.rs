@@ -1,5 +1,19 @@
-//! Session-only markers for filtered Area Search objects. Reuses the viewer's
-//! existing homogeneous clipping and viewport edge directions.
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsareasearch.cpp
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+// Firestorm's changes to this source: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Independent Rust implementation by the Aurora Viewer
+// contributors, distributed under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Session-only markers for filtered Area Search objects.
+//! Inspired by the beacon concept in FSAreaSearch::draw (Firestorm,
+//! indra/newview/fsareasearch.cpp, originally LGPL 2.1 only); no Firestorm
+//! code was copied or ported for these markers. Reuses Aurora's own
+//! homogeneous clipping, viewport edge directions and semantic palette,
+//! not Firestorm's AreaSearchBeaconColor or debug-beacon settings.
 use crate::theme::Palette;
 use crate::ui::{hud, minimap};
 use egui::{FontId, Rect, Stroke, vec2};

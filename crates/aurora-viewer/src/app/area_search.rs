@@ -453,8 +453,12 @@ impl App {
         }
     }
 
-    /// Only locally received, currently searchable world objects; no tracking
-    /// requests, no resident locations, and no screen-space HUD markers.
+    /// Inspired by Firestorm's FSAreaSearch::draw (indra/newview/fsareasearch.cpp),
+    /// which marks all results with their descriptions. Aurora independently
+    /// resolves live world positions, labels names and distances, and indicates
+    /// off-screen directions. The normal mode caps eligible markers at the
+    /// nearest 64 for readability and bounded overlay work; explicit selections
+    /// remain uncapped. No tracking requests, resident locations or HUD markers.
     pub(super) fn draw_area_search_beacons(&self, ctx: &egui::Context, p: &crate::theme::Palette, projector: &ui::hud::Projector) {
         let world = &self.world;
         if !self.panels.area_search
