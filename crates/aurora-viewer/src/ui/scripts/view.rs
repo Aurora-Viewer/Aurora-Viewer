@@ -1400,9 +1400,10 @@ const PATH_SEP_W: f32 = 10.0;
 /// (the top-level function enclosing it for SLua), outermost first —
 /// plus, at the right end, the Source/Preprocessed switch and the
 /// read-only lock. The right controls are measured first; the path is
-/// then planned against the width they leave, keeping the name
-/// (truncated last, with the innermost blocks) and folding dropped
-/// outer blocks into a "…" dropdown. The row has no face of its own:
+/// then planned against the width they leave: dropped outer blocks
+/// fold into a "…" dropdown in the middle, and when even that is not
+/// enough the container, the innermost block and finally the name
+/// shrink (middle-elided) until the path fits the width left. The row has no face of its own:
 /// it sits on the editor's background under a faint edge-to-edge rule
 /// and reserves its height out of the editor and minimap above it.
 fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
@@ -1486,33 +1487,94 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let right_w = right_total(switch_w);
     let path_avail = (row.width() - left_pad - edge_pad - right_w - if right_w > 0.0 { gap_x } else { 0.0 }).max(0.0);
 
-    // Plan the path against what the right end left: the innermost
-    // blocks that fit whole, the dropped outer ones under the "…"
-    // chip, and the name truncated last (to no less than 48pt of text
-    // while anything else shares the row).
-    let name_text_w = measure(ui, &e.name);
-    let name_step_w = |text_w: f32| 2.0 * PATH_PAD + 12.0 + 4.0 + text_w;
-    // The container step, when the script's home is known: it always
-    // shows (only the script name truncates), ahead of the name.
-    let container_text_w = measure(ui, &e.container);
-    let container_w = if e.container.is_empty() {
-        0.0
-    } else {
-        name_step_w(container_text_w)
+    // Middle-elide a text to `max_w`: keep both ends around an
+    // ellipsis, so a long name or header still reads from both sides.
+    let middle_elide = |ui: &mut egui::Ui, text: &str, max_w: f32| -> String {
+        if measure(ui, text) <= max_w {
+            return text.to_owned();
+        }
+        let ell_w = measure(ui, "…");
+        if max_w <= ell_w {
+            return "…".to_owned();
+        }
+        let avail = max_w - ell_w;
+        let head_budget = avail / 2.0;
+        let tail_budget = avail - head_budget;
+        let chars: Vec<char> = text.chars().collect();
+        let fits_prefix = |ui: &mut egui::Ui, count: usize, budget: f32| {
+            let s: String = chars[..count].iter().collect();
+            measure(ui, &s) <= budget
+        };
+        let mut head = 0;
+        let mut hi = chars.len();
+        while head < hi {
+            let mid = (head + hi).div_ceil(2);
+            if fits_prefix(ui, mid, head_budget) {
+                head = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let mut tail = 0;
+        let mut hi = chars.len() - head;
+        while tail < hi {
+            let mid = (tail + hi).div_ceil(2);
+            let s: String = chars[chars.len() - mid..].iter().collect();
+            if measure(ui, &s) <= tail_budget {
+                tail = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        format!(
+            "{}…{}",
+            chars[..head].iter().collect::<String>(),
+            chars[chars.len() - tail..].iter().collect::<String>()
+        )
     };
+
+    // Plan the path against what the right end left, shrinking in
+    // stages until it fits: fold outer blocks under the "…" chip,
+    // drop the name to its floor, shrink the container, shrink the
+    // innermost block, and only then let the name go below its floor
+    // (or the container go entirely). The plan always fits
+    // `path_avail`: whatever remains is middle-elided at its width.
+    let name_full_w = measure(ui, &e.name);
+    let name_step_w = |text_w: f32| 2.0 * PATH_PAD + 12.0 + 4.0 + text_w;
+    let has_container = !e.container.is_empty();
+    let container_full_w = if has_container { measure(ui, &e.container) } else { 0.0 };
     let step_text_ws: Vec<f32> = steps.iter().map(|step| measure(ui, &step.text)).collect();
     let chip_w = 2.0 * PATH_PAD + measure(ui, "…");
-    let plan_total = |keep_from: usize, chip: bool, name_tw: f32| -> f32 {
-        let elements = usize::from(!e.container.is_empty()) + 1 + usize::from(chip) + (steps.len() - keep_from);
-        let kept: f32 = step_text_ws[keep_from..].iter().map(|w| 2.0 * PATH_PAD + w).sum();
-        container_w + name_step_w(name_tw) + kept + if chip { chip_w } else { 0.0 } + PATH_SEP_W * elements.saturating_sub(1) as f32
+    const MIN_NAME_TW: f32 = 48.0;
+    const MIN_CONTAINER_TW: f32 = 24.0;
+    const MIN_LAST_TW: f32 = 16.0;
+    let plan_total = |keep_from: usize, chip: bool, name_tw: f32, container_tw: f32, last_tw: Option<f32>| -> f32 {
+        let elements = usize::from(has_container) + 1 + usize::from(chip) + (steps.len() - keep_from);
+        let kept: f32 = (keep_from..steps.len())
+            .map(|i| {
+                let tw = if i + 1 == steps.len() {
+                    last_tw.unwrap_or(step_text_ws[i])
+                } else {
+                    step_text_ws[i]
+                };
+                2.0 * PATH_PAD + tw
+            })
+            .sum();
+        let container = if has_container { name_step_w(container_tw) } else { 0.0 };
+        container + name_step_w(name_tw) + kept + if chip { chip_w } else { 0.0 } + PATH_SEP_W * elements.saturating_sub(1) as f32
     };
-    let mut planned: Option<(usize, bool, f32)> = None;
-    for name_tw in [name_text_w, 48.0] {
-        for keep_from in 0..=steps.len() {
+    let fits = |total: f32| total <= path_avail + 0.5;
+    // (keep_from, chip, name text width, container text width, innermost text width)
+    let mut planned: Option<(usize, bool, f32, f32, Option<f32>)> = None;
+    // Every stage keeps at least the innermost step: folding all of
+    // them into the chip hides where the caret is, which shrinking
+    // the container or the innermost step avoids.
+    let last_keep_from = steps.len().saturating_sub(1);
+    for name_tw in [name_full_w, MIN_NAME_TW] {
+        for keep_from in 0..=last_keep_from {
             let chip = keep_from > 0;
-            if plan_total(keep_from, chip, name_tw) <= path_avail + 0.5 {
-                planned = Some((keep_from, chip, name_tw));
+            if fits(plan_total(keep_from, chip, name_tw, container_full_w, None)) {
+                planned = Some((keep_from, chip, name_tw, container_full_w, None));
                 break;
             }
         }
@@ -1520,46 +1582,121 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             break;
         }
     }
-    let (keep_from, chip_shown, name_text_w) = planned.unwrap_or_else(|| {
-        // Even the name at its least room and the chip do not fit:
-        // the container (if any) and the name alone, cut to what
-        // there is.
-        let room =
-            (path_avail - container_w - if e.container.is_empty() { 0.0 } else { PATH_SEP_W } - (2.0 * PATH_PAD + 12.0 + 4.0)).max(0.0);
-        (steps.len(), false, room.min(48.0))
+    if planned.is_none() && has_container {
+        // The name at its floor and the container shrunk to the room
+        // left (down to its own floor), keeping the most blocks.
+        for keep_from in 0..=last_keep_from {
+            let chip = keep_from > 0;
+            let without_container_text = plan_total(keep_from, chip, MIN_NAME_TW, 0.0, None) - name_step_w(0.0) - PATH_SEP_W;
+            let container_tw = path_avail - without_container_text - name_step_w(0.0);
+            if (MIN_CONTAINER_TW..container_full_w).contains(&container_tw) {
+                planned = Some((keep_from, chip, MIN_NAME_TW, container_tw, None));
+                break;
+            }
+        }
+    }
+    if planned.is_none() && !steps.is_empty() {
+        // Only the innermost block left, shrunk to the room the
+        // name's floor, the chip and a floored container leave.
+        let keep_from = steps.len() - 1;
+        let chip = keep_from > 0;
+        let container_tw = if has_container { MIN_CONTAINER_TW } else { 0.0 };
+        let without_last = plan_total(keep_from, chip, MIN_NAME_TW, container_tw, Some(0.0)) - 2.0 * PATH_PAD;
+        let last_tw = path_avail - without_last;
+        if last_tw >= MIN_LAST_TW {
+            planned = Some((
+                keep_from,
+                chip,
+                MIN_NAME_TW,
+                container_tw,
+                Some(last_tw.min(step_text_ws[step_text_ws.len() - 1])),
+            ));
+        }
+    }
+    let (keep_from, chip_shown, name_text_w, container_tw, last_tw) = planned.unwrap_or_else(|| {
+        // Last resort: the container (shrunk, or dropped when there
+        // is no room for even a sliver of it) and the name alone,
+        // cut to what there is — still fitting `path_avail`.
+        if has_container {
+            let room = path_avail - name_step_w(MIN_NAME_TW) - PATH_SEP_W - name_step_w(0.0);
+            if room >= 8.0 {
+                (steps.len(), false, MIN_NAME_TW, room.min(container_full_w), None)
+            } else {
+                (steps.len(), false, (path_avail - name_step_w(0.0)).max(0.0), 0.0, None)
+            }
+        } else {
+            (steps.len(), false, (path_avail - name_step_w(0.0)).max(0.0), 0.0, None)
+        }
     });
+    let container_shown = has_container && container_tw > 0.0;
 
     // What is drawn, left to right: the container and the name (never
     // jump targets), the folded chip holding the dropped outer blocks,
     // then each kept block. The innermost block reads lit, the rest
-    // muted.
+    // muted. A shrunk text is middle-elided and offers its full text
+    // on hover.
     enum Crumb {
         Container,
         Name,
         Chip,
         Block,
     }
-    let mut crumbs: Vec<(Crumb, f32, String, egui::Color32, Option<usize>)> = Vec::new();
+    let mut crumbs: Vec<(Crumb, f32, String, egui::Color32, Option<usize>, Option<String>)> = Vec::new();
     let container_icon = if e.target.object.is_nil() { "folder-filled" } else { "cube" };
     let name_icon = if lua { "Inv_Script_Luau_Link" } else { "Inv_Script_Link" };
     let name_tint = if e.running == Some(true) { p.teal } else { p.muted };
     let name_color = if steps.is_empty() { p.ink } else { p.muted };
-    if !e.container.is_empty() {
-        crumbs.push((Crumb::Container, container_w, e.container.clone(), p.muted, None));
+    if container_shown {
+        let shrunk = container_tw < container_full_w - 0.5;
+        crumbs.push((
+            Crumb::Container,
+            name_step_w(container_tw),
+            if shrunk {
+                middle_elide(ui, &e.container, container_tw)
+            } else {
+                e.container.clone()
+            },
+            p.muted,
+            None,
+            shrunk.then(|| e.container.clone()),
+        ));
     }
-    crumbs.push((Crumb::Name, name_step_w(name_text_w), e.name.clone(), name_color, None));
+    let name_shrunk = name_text_w < name_full_w - 0.5;
+    crumbs.push((
+        Crumb::Name,
+        name_step_w(name_text_w),
+        if name_shrunk {
+            middle_elide(ui, &e.name, name_text_w)
+        } else {
+            e.name.clone()
+        },
+        name_color,
+        None,
+        name_shrunk.then(|| e.name.clone()),
+    ));
     if chip_shown {
-        crumbs.push((Crumb::Chip, chip_w, "…".to_string(), p.muted, None));
+        crumbs.push((Crumb::Chip, chip_w, "…".to_string(), p.muted, None, None));
     }
     for index in keep_from..steps.len() {
         let step = &steps[index];
         let color = if index + 1 == steps.len() { p.ink } else { p.muted };
+        let tw = if index + 1 == steps.len() {
+            last_tw.unwrap_or(step_text_ws[index])
+        } else {
+            step_text_ws[index]
+        };
+        let shrunk = tw < step_text_ws[index] - 0.5;
         crumbs.push((
             Crumb::Block,
-            2.0 * PATH_PAD + step_text_ws[index],
-            step.text.clone(),
+            2.0 * PATH_PAD + tw,
+            if shrunk {
+                middle_elide(ui, &step.text, tw)
+            } else {
+                step.text.clone()
+            },
             color,
             Some(step.line),
+            shrunk.then(|| step.text.clone()),
         ));
     }
 
@@ -1568,7 +1705,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let mut x = row.left();
     let cy = row.center().y;
     let crumbs_len = crumbs.len();
-    for (at, (crumb, width, text, color, line)) in crumbs.into_iter().enumerate() {
+    for (at, (crumb, width, text, color, line, hover)) in crumbs.into_iter().enumerate() {
         let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(width, PATH_ROW_H));
         let clickable = line.is_some() || matches!(crumb, Crumb::Chip);
         let resp = ui.interact(
@@ -1620,9 +1757,9 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         if let Some((icon, tint)) = crumb_icon {
             crate::ui::sheet::icon_at(ui, icon, egui::pos2(text_from + 6.0, cy), 12.0, tint);
             text_from += 16.0;
-            if matches!(crumb, Crumb::Name) && name_text_w < measure(ui, &e.name) - 0.5 {
-                resp.clone().on_hover_text(text.clone());
-            }
+        }
+        if let Some(hover) = &hover {
+            resp.clone().on_hover_text(hover.clone());
         }
         let text_room = (rect.right() - text_from - PATH_PAD).max(0.0);
         let galley = egui::WidgetText::from(RichText::new(text.as_str()).color(color)).into_galley(
@@ -6707,6 +6844,74 @@ mod tests {
         let (container_pos, _) = path_text(&output.shapes, "Front Door", row).expect("the container shows");
         let (name_pos, _) = path_text(&output.shapes, "Door script", row).expect("the script name shows");
         assert!(container_pos.x < name_pos.x, "the container leads the path");
+    }
+
+    #[test]
+    fn path_row_shrinks_the_middle_instead_of_overflowing_a_narrow_pane() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "default {\n    touch_start(integer touched_number_of_prims) {\n        if (touched_number_of_prims > some_other_long_named_value_here) {\n            llSay(0, \"hi\");\n        }\n    }\n}\n";
+        let mut e = path_editor(
+            "AVeryLongScriptNameForTheFrontDoor",
+            source,
+            aurora_net::scripts::CompileTarget::Mono,
+        );
+        e.container = "A Very Long Object Name Holding This Script".into();
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_elide");
+        let size = Vec2::new(430.0, 520.0);
+        let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        warmup.textures_delta.clear();
+        let caret = line_start(source, 3) + 10;
+        editing::select(&ctx, id, caret..caret, true);
+        let mut output = None;
+        for _ in 0..3 {
+            let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.expect("frames");
+        let row = e.tools.path_rect.expect("the path row shows");
+        // Nothing painted in the row crosses its right edge.
+        fn row_texts(shapes: &[egui::Shape], row: egui::Rect, out: &mut Vec<(String, f32)>) {
+            for shape in shapes {
+                match shape {
+                    egui::Shape::Text(t) if row.contains(t.pos + Vec2::new(1.0, 1.0)) => {
+                        out.push((t.galley.job.text.clone(), t.pos.x + t.galley.size().x));
+                    }
+                    egui::Shape::Vec(inner) => row_texts(inner, row, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        let top: Vec<egui::Shape> = output.shapes.iter().map(|s| s.shape.clone()).collect();
+        row_texts(&top, row, &mut texts);
+        assert!(!texts.is_empty(), "the path row paints text");
+        for (text, right) in &texts {
+            assert!(
+                *right <= row.right() + 1.0,
+                "{text:?} ends at {right}, past the row's right edge {}",
+                row.right()
+            );
+        }
+        // The middle folded into the chip, and the innermost step is
+        // still there, middle-elided rather than dropped.
+        assert!(path_text(&output.shapes, "…", row).is_some(), "the folded middle shows as the chip");
+        let innermost = texts
+            .iter()
+            .find(|(text, _)| text.starts_with("if (touched") && text.contains('…'))
+            .expect("the innermost header shows middle-elided");
+        assert!(
+            innermost.0.ends_with("here)"),
+            "the elided innermost keeps its tail: {}",
+            innermost.0
+        );
     }
 
     #[test]
