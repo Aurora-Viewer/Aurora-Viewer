@@ -143,7 +143,9 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
                 let away = push(-dir, ra, share);
                 let mut place = within_reach(a, off[i] + away, o);
                 let mut wanted = place;
-                if away.y.abs() >= away.x.abs() && (a.talks() || b.talks()) {
+                let mut under = 0.0;
+                let talks = a.talks() || b.talks();
+                if away.y.abs() >= away.x.abs() && talks {
                     // chat text can be taller than the reach, and is to be
                     // read: the near one makes the room that is missing
                     wanted.y = off[i].y + away.y;
@@ -152,14 +154,24 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
                     // no room left beside the near one: over or under it
                     let side = if dir.y < 0.0 { 1.0 } else { -1.0 };
                     let step = (h * share * 0.5).min(w * SPRING);
-                    place = within_reach(a, place + Vec2::new(0.0, side * step), o);
+                    let over = Vec2::new(0.0, side * step);
+                    place = within_reach(a, place + over, o);
                     wanted = place;
+                    if talks {
+                        // what the reach takes off these two moves is left
+                        // to the near one, up or down: that uncovers a wide
+                        // tag sooner than sideways
+                        under = side * (off[i] + away + over - place).length().min(step);
+                    }
                 }
                 off[i] = inside_screen(a, place, screen, o);
                 // the part the screen's edge does not let it go is left to
                 // the near one
                 let left = |wanted: f32, now: f32, away: f32| (wanted - now).clamp(away.min(0.0), away.max(0.0));
-                let rest = Vec2::new(left(wanted.x, off[i].x, away.x), left(wanted.y, off[i].y, away.y));
+                let mut rest = Vec2::new(left(wanted.x, off[i].x, away.x), left(wanted.y, off[i].y, away.y));
+                if talks {
+                    rest.y += under;
+                }
                 off[j] = settle(b, off[j] + push(dir, rb, 1.0 - share) - rest, screen, o);
             }
         }
@@ -565,6 +577,35 @@ mod tests {
         // nobody talks: the near one of a deep pile stays, whatever is covered
         let pile: Vec<Item> = (0..12).map(|n| tag(n, pos2(500.0, 400.0 + n as f32), NAME)).collect();
         assert_eq!(solve(&pile, SCREEN, &OPTIONS)[11], Vec2::ZERO);
+    }
+
+    #[test]
+    fn chat_text_beside_a_nearer_tag_is_uncovered_too() {
+        // the near one's avatar more to the side than up or down, a point at
+        // a time
+        for (far, near) in [(120.0, 30.0), (150.0, 30.0), (120.0, 60.0)] {
+            for y in -24..=24 {
+                let mut last: Option<Vec<Vec2>> = None;
+                for x in 10..=40 {
+                    let talking = |n, aside, height| Item {
+                        height: NAME.y,
+                        ..tag(n, pos2(500.0, 400.0) + aside, vec2(NAME.x, height))
+                    };
+                    let aside = vec2(x as f32, y as f32);
+                    let items = [talking(1, Vec2::ZERO, far), talking(2, aside, near)];
+                    let off = solve(&items, SCREEN, &OPTIONS);
+                    let r = placed(&items, &off);
+                    let at = format!("{far}, {near}, {aside:?}: {off:?}");
+                    assert!(cover(r[0], r[1]) < 1.0, "{at}");
+                    // the far one's own room comes first
+                    let used = off[0].length() / (REACH * NAME.y);
+                    assert!(off[1] == Vec2::ZERO || used > 0.95, "{at}");
+                    let step = |last: Vec<Vec2>| last.iter().zip(&off).all(|(a, b)| (*a - *b).length() < 10.0);
+                    assert!(last.is_none_or(step), "a jump: {at}");
+                    last = Some(off);
+                }
+            }
+        }
     }
 
     #[test]
