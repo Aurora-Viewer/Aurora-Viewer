@@ -11223,6 +11223,7 @@ script-tab-close = タブを閉じる
 script-tab-close-others = 他のタブを閉じる
 script-tab-close-all = すべてのタブを閉じる
 script-tab-detach = 新しいウィンドウに切り離す
+script-tab-split-right = タブを右側に分割
 script-tab-kind-lua = Lua
 script-tab-kind-lsl = LSL
 script-tab-kind-name = { $name } · { $kind }

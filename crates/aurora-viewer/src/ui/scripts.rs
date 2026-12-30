@@ -2880,6 +2880,7 @@ impl Editors {
                     Some(view::TabPick::CloseOthers(picked)) => self.request_close_others(picked),
                     Some(view::TabPick::CloseAll) => self.request_close_all(wi),
                     Some(view::TabPick::Detach(picked)) => self.detach_tab(ctx, picked, None),
+                    Some(view::TabPick::SplitRight(picked)) => self.load_into_right_pane(wi, picked),
                     None => {}
                 }
                 self.apply_console_pick(ctx, console_pick);
@@ -6968,6 +6969,62 @@ print(\"bye\")"
         let mut found = Vec::new();
         output.shapes.iter().for_each(|s| collect(&s.shape, label, &mut found));
         *found.last().unwrap_or_else(|| panic!("missing text {label:?}"))
+    }
+
+    #[test]
+    fn split_tab_menu_splits_a_tab_to_the_right_unless_it_is_active() {
+        fn has_text(output: &egui::FullOutput, label: &str) -> bool {
+            fn find(shape: &egui::Shape, label: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => true,
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, label)),
+                    _ => false,
+                }
+            }
+            output.shapes.iter().any(|s| find(&s.shape, label))
+        }
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(96);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(97),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(98),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        // Beta is not the active tab: its menu offers the split.
+        let beta_tab = editors.windows[0].tabs_state.rects[&beta].center();
+        right_click_at(&ctx, &mut editors, &mut settings, beta_tab);
+        let out = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        click_at(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            text_center(&out, aurora_i18n::tr!("script-tab-split-right")),
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].tabs, [alpha, gamma], "Beta left the left list");
+        let split = editors.windows[0].split.as_ref().expect("the menu split the window");
+        assert_eq!(split.tabs, [beta], "Beta holds the right list");
+        assert_eq!(split.right, beta, "Beta is shown on the right");
+        assert!(split.right_active, "the right pane became active");
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
+        // Beta is now the active tab: its own menu offers no split.
+        let beta_right = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&beta].center();
+        right_click_at(&ctx, &mut editors, &mut settings, beta_right);
+        let out = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        assert!(
+            !has_text(&out, aurora_i18n::tr!("script-tab-split-right")),
+            "the active tab offers no split entry"
+        );
     }
 
     #[test]

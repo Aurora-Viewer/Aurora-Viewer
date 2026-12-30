@@ -11366,6 +11366,7 @@ script-tab-close = Close tab
 script-tab-close-others = Close other tabs
 script-tab-close-all = Close all tabs
 script-tab-detach = Detach to new window
+script-tab-split-right = Split tab to the right
 script-tab-kind-lua = Lua
 script-tab-kind-lsl = LSL
 script-tab-kind-name = { $name } · { $kind }

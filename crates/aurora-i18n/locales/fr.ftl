@@ -11371,6 +11371,7 @@ script-tab-close = Fermer l’onglet
 script-tab-close-others = Fermer les autres onglets
 script-tab-close-all = Fermer tous les onglets
 script-tab-detach = Détacher dans une nouvelle fenêtre
+script-tab-split-right = Diviser l’onglet à droite
 script-tab-kind-lua = Lua
 script-tab-kind-lsl = LSL
 script-tab-kind-name = { $name } · { $kind }

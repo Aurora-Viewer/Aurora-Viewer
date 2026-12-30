@@ -763,17 +763,28 @@ pub(super) fn body(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                if let Some(picked) = document_tabs(ui, p, tabs, selected, tabs_state, drag, group, panel_fill, false) {
+                let active_tab = if split_state.right_active {
+                    Some(split_state.right)
+                } else {
+                    *selected
+                };
+                if let Some(picked) = document_tabs(ui, p, tabs, selected, active_tab, tabs_state, drag, group, panel_fill, false) {
                     pick = Some(picked);
                 }
             });
             ui.add_space(DIVIDER_W);
             ui.allocate_ui_with_layout(Vec2::new(avail - left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                let active_tab = if split_state.right_active {
+                    Some(split_state.right)
+                } else {
+                    *selected
+                };
                 if let Some(picked) = document_tabs(
                     ui,
                     p,
                     &split_state.tab_infos,
                     &right_selected,
+                    active_tab,
                     &mut split_state.tabs_state,
                     drag,
                     group,
@@ -813,6 +824,7 @@ pub(super) fn body(
                     p,
                     &split_state.tab_infos,
                     &active_selected,
+                    Some(e.target),
                     &mut split_state.tabs_state,
                     drag,
                     group,
@@ -822,7 +834,18 @@ pub(super) fn body(
             }
             _ => {
                 let active_selected = if split.is_some() { Some(e.target) } else { *selected };
-                document_tabs(ui, p, tabs, &active_selected, tabs_state, drag, group, panel_fill, false)
+                document_tabs(
+                    ui,
+                    p,
+                    tabs,
+                    &active_selected,
+                    Some(e.target),
+                    tabs_state,
+                    drag,
+                    group,
+                    panel_fill,
+                    false,
+                )
             }
         }
     };
@@ -2030,6 +2053,8 @@ pub(super) enum TabPick {
     CloseAll,
     /// Detach this tab into a window of its own.
     Detach(aurora_net::scripts::ScriptTarget),
+    /// Split this tab to the window's right pane (shown there).
+    SplitRight(aurora_net::scripts::ScriptTarget),
 }
 
 /// A tab being dragged (kept by the editors, across windows): where
@@ -2258,6 +2283,9 @@ pub(super) fn document_tabs(
     p: &Palette,
     tabs: &[TabInfo],
     selected: &Option<aurora_net::scripts::ScriptTarget>,
+    // The window's active tab (the active pane's shown document),
+    // for hiding its redundant "split to the right" menu entry.
+    active_tab: Option<aurora_net::scripts::ScriptTarget>,
     state: &mut TabBarState,
     drag: &mut Option<TabDrag>,
     group: usize,
@@ -2468,6 +2496,12 @@ pub(super) fn document_tabs(
             menu::context_menu(&resp, p, |ui| {
                 if menu::item(ui, p, "x", aurora_i18n::tr!("script-tab-close")) && pick.is_none() {
                     pick = Some(TabPick::Close(e.target));
+                }
+                if active_tab != Some(e.target)
+                    && menu::item(ui, p, "columns-2", aurora_i18n::tr!("script-tab-split-right"))
+                    && pick.is_none()
+                {
+                    pick = Some(TabPick::SplitRight(e.target));
                 }
                 if menu::item_if(ui, p, "files", aurora_i18n::tr!("script-tab-close-others"), tabs.len() > 1) && pick.is_none() {
                     pick = Some(TabPick::CloseOthers(e.target));
