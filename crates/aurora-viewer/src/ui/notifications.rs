@@ -142,6 +142,44 @@ pub(crate) fn top_window_layer(ctx: &egui::Context) -> Option<egui::LayerId> {
     })
 }
 
+/// The bar islands share the windows' layer too, and one can stand where the
+/// cards unroll (the conversations' thumbnails, at the top right of a narrow
+/// window): the cards shown on `cards` go over it, and stay under the windows
+/// that are over them.
+pub(crate) fn keep_over_islands(ctx: &egui::Context, cards: egui::LayerId) {
+    let islands = super::bars::islands::layers(ctx);
+    let over: Vec<egui::LayerId> = ctx.memory(|m| {
+        // (cards that show since this frame come to the front by themselves)
+        if !m.areas().visible_last_frame(&cards) {
+            return Vec::new();
+        }
+        m.layer_ids()
+            .skip_while(|layer| *layer != cards)
+            .skip(1)
+            .filter(|layer| layer.order == cards.order && m.areas().visible_last_frame(layer))
+            .collect()
+    });
+    let on_screen = |layer: &egui::LayerId| {
+        let rect = ctx.memory(|m| m.area_rect(layer.id))?;
+        Some(ctx.layer_transform_to_global(*layer).map_or(rect, |to| to * rect))
+    };
+    let Some(rect) = on_screen(&cards) else {
+        return;
+    };
+    if !over
+        .iter()
+        .any(|layer| islands.contains(layer) && on_screen(layer).is_some_and(|island| island.intersects(rect)))
+    {
+        return;
+    }
+    // egui keeps the order among the layers raised together
+    ctx.move_to_top(cards);
+    for layer in over.into_iter().filter(|layer| !islands.contains(layer)) {
+        ctx.move_to_top(layer);
+    }
+    ctx.request_repaint();
+}
+
 /// Show the Conversations window for a clicked card: opened if closed,
 /// expanded if minimized (#269), brought to the front. Its tab follows
 /// `Social::focus_im`, set by `World::open_from_notification`.
@@ -1437,6 +1475,8 @@ pub fn show(
         // (egui raises an area only when it appears or is clicked)
         if arrived {
             ctx.move_to_top(area.response.layer_id);
+        } else {
+            keep_over_islands(ctx, area.response.layer_id);
         }
         // keep toasts expiring without input
         ctx.request_repaint_after(std::time::Duration::from_millis(500));

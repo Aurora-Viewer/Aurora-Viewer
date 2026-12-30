@@ -21,6 +21,8 @@ struct Room {
     /// Seconds from one frame to the next.
     step: f64,
     window: Option<Rect>,
+    /// An island of the bars.
+    island: Option<Rect>,
 }
 
 impl Room {
@@ -37,6 +39,7 @@ impl Room {
             // apart enough that two clicks are never a double click
             step: 0.5,
             window: None,
+            island: None,
         }
     }
 
@@ -59,6 +62,11 @@ impl Room {
                     .show(ui.ctx(), |ui| {
                         ui.allocate_exact_size(rect.size(), egui::Sense::click());
                     });
+            }
+            if let Some(rect) = self.island {
+                crate::ui::bars::islands::area(ui.ctx(), &p, "test", rect, |ui| {
+                    ui.allocate_exact_size(rect.size(), egui::Sense::click());
+                });
             }
             self.notif.bell = Some(Rect::from_min_size(Pos2::new(1236.0, 8.0), Vec2::splat(36.0)));
             let mut env = ToastEnv {
@@ -182,6 +190,44 @@ fn a_clicked_window_covers_the_cards_until_another_arrives() {
         room.window = Some(drawn);
         room.settle();
         assert_eq!(room.front(drawn.center()), list, "legacy {legacy}");
+    }
+}
+
+/// An island of the bars that comes up where the cards are (the
+/// conversations' thumbnails in a narrow window) goes under them, and a
+/// window clicked over them stays over them.
+#[test]
+fn the_cards_stay_over_the_islands_and_under_the_window_clicked() {
+    for legacy in [false, true] {
+        let mut room = Room::new(legacy);
+        let window = Id::unique("test window");
+        room.window = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(50.0)));
+        room.settle();
+        room.script_asks();
+        let cards = room.cards();
+        let on_island = Pos2::new(cards.right() - 20.0, cards.top() + 4.0);
+        room.island = Some(Rect::from_min_size(
+            cards.min + Vec2::new(cards.width() - 60.0, -10.0),
+            Vec2::new(60.0, 30.0),
+        ));
+        room.settle();
+        let area = room.cards_area();
+        assert_eq!(room.front(on_island), area, "legacy {legacy}");
+
+        // a window over them, then an island that comes up anew
+        room.window = Some(Rect::from_min_max(
+            Pos2::new(cards.left() - 200.0, cards.top()),
+            Pos2::new(cards.center().x, cards.bottom() + 150.0),
+        ));
+        room.settle();
+        let shared = Pos2::new(cards.left() + 4.0, cards.bottom() - 2.0);
+        room.click(Pos2::new(cards.left() - 100.0, cards.top() + 40.0));
+        let island = room.island.take();
+        room.settle();
+        room.island = island;
+        room.settle();
+        assert_eq!(room.front(on_island), area, "legacy {legacy}");
+        assert_eq!(room.front(shared), window, "legacy {legacy}: the window stays over the cards");
     }
 }
 

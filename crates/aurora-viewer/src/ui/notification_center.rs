@@ -523,8 +523,12 @@ pub fn show(
             }
         });
     // (egui raises an area only when it appears or is clicked)
-    if nui.center.arrived && !nui.open {
-        ctx.move_to_top(area.response.layer_id);
+    if !nui.open {
+        if nui.center.arrived {
+            ctx.move_to_top(area.response.layer_id);
+        } else {
+            super::notifications::keep_over_islands(ctx, area.response.layer_id);
+        }
     }
     nui.center.panel = Some(area.response.rect);
     if unroll >= 1.0 {
