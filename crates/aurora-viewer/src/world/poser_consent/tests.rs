@@ -99,6 +99,16 @@ fn listed(world: &mut World, handle: u64, here: &[Uuid]) {
         positions: here.iter().map(|id| (*id, glam::Vec3::splat(200.0))).collect(),
     });
 }
+/// The region stops sending their avatar, as it does one far away.
+fn unload(world: &mut World, peer: Uuid) {
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    let local_id = world.objects.get(index).unwrap().key.local_id;
+    world.apply(NetEvent::ObjectsKilled {
+        handle: 1,
+        local_ids: vec![local_id],
+    });
+    assert!(world.objects.index_of_uuid(&peer).is_none());
+}
 #[test]
 fn a_consent_outlives_an_unloaded_avatar_until_they_leave_the_region() {
     let (mut world, peer, mut state, id) = accepted();
@@ -106,8 +116,7 @@ fn a_consent_outlives_an_unloaded_avatar_until_they_leave_the_region() {
     let agent = world.agent_id;
     listed(&mut world, 1, &[agent, peer]);
     // too far to be sent, still in the region: kept, though not posable
-    let index = world.objects.index_of_uuid(&peer).unwrap();
-    world.objects.remove_idx(index);
+    unload(&mut world, peer);
     state.sync(&world, now);
     assert!(matches!(state.status(peer), Status::Accepted));
     assert!(!state.can_pose(&world, peer), "nothing to pose while away");
@@ -121,8 +130,7 @@ fn a_consent_outlives_an_unloaded_avatar_until_they_leave_the_region() {
     assert!(state.can_pose(&world, peer));
     assert!(sent(&mut state).is_empty());
     // away again, then gone: another region's list does not count
-    let index = world.objects.index_of_uuid(&peer).unwrap();
-    world.objects.remove_idx(index);
+    unload(&mut world, peer);
     listed(&mut world, 1, &[agent]);
     listed(&mut world, 2, &[peer]);
     state.sync(&world, now);
@@ -134,8 +142,7 @@ fn a_consent_outlives_an_unloaded_avatar_until_they_leave_the_region() {
 fn a_neighbour_region_ends_a_consent_before_the_list_is_updated() {
     let (mut world, peer, mut state, _) = accepted();
     listed(&mut world, 1, &[peer]);
-    let index = world.objects.index_of_uuid(&peer).unwrap();
-    world.objects.remove_idx(index);
+    unload(&mut world, peer);
     world.apply(NetEvent::ObjectUpdates {
         handle: 2,
         objects: vec![demo::poser::peer()],
@@ -149,8 +156,7 @@ fn stop_and_mute_end_a_consent_while_the_avatar_is_unloaded() {
         let (mut world, peer, mut state, id) = accepted();
         let now = Instant::now();
         listed(&mut world, 1, &[peer]);
-        let index = world.objects.index_of_uuid(&peer).unwrap();
-        world.objects.remove_idx(index);
+        unload(&mut world, peer);
         state.sync(&world, now);
         assert!(matches!(state.status(peer), Status::Accepted));
         if mute {

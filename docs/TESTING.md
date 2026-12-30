@@ -5387,9 +5387,9 @@ That ignored test creates and removes its own isolated profile.
   silent, failed, taken off), plus Repair for `silent` and `failed`. With
   `AURORA_DEMO_SNAPSHOT=viewfinder`, `consent-withdraw` shows the ended
   notice over the full-frame photo mode, above the poser window.
-  `consent-away`: Nova accepts, goes out of view at 520 and is back at 580
-  (#7588): capture 550 shows no one nearby and no ended notice, capture 620
-  shows her Accepted again without a new request.
+  `consent-away`: the resident accepts, goes out of view at 520 and is back
+  at 580 (#7588): capture 550 shows no one nearby and no ended notice,
+  capture 620 shows them Accepted again without a new request.
   `consent-reply` asks nothing by itself: whoever the user
   asks from the subject menu accepts two seconds later (with
   `AURORA_DEMO_SNAPSHOT=viewfinder`, an Ask made in the photo mode).

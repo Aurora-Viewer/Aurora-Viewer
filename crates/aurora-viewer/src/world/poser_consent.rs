@@ -7,7 +7,7 @@
 //! data of our own in shared places"). The pose itself is drawn on our
 //! screen only (`ik_edit::poser`). A consent holds while both stay in the
 //! region, their avatar loaded or not ([`in_region`]): it ends when either
-//! leaves, when they stop it, when we mute them, or when we cancel.
+//! leaves, when they stop it, when we mute them, or when we teleport.
 use super::World;
 use aurora_net::{
     NetCommand,

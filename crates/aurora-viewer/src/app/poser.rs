@@ -276,13 +276,13 @@ impl App {
                 .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
         }
     }
-    /// `consent-away`: Nova, who accepted at 480, goes out of view at 520
-    /// (her avatar is unloaded, the region still lists her) and is back at
-    /// 580, still accepted.
+    /// `consent-away`: the resident, who accepted at 480, goes out of view at
+    /// 520 (their avatar is unloaded, the region still lists them) and is back
+    /// at 580, still accepted.
     fn poser_away_demo(&mut self) {
         let peer = crate::demo::poser::PEER;
         let Some(handle) = self.world.main_region else { return };
-        // each frame: the demo's own list, which does not know her, comes
+        // each frame: the demo's own list, which does not know them, comes
         // again in the meantime
         if (520..580).contains(&self.frame_count) {
             let here = self.world.coarse.entry(handle).or_default();
@@ -298,14 +298,14 @@ impl App {
                 .and_then(|i| self.world.objects.get(i))
                 .map(|o| o.key)
         {
-            log::info!("demo poser: Nova goes out of view");
+            log::info!("demo poser: the resident goes out of view");
             self.world.apply(aurora_net::NetEvent::ObjectsKilled {
                 handle: key.region,
                 local_ids: vec![key.local_id],
             });
         }
         if self.frame_count == 580 {
-            log::info!("demo poser: Nova is back");
+            log::info!("demo poser: the resident is back");
             self.world.apply(aurora_net::NetEvent::ObjectUpdates {
                 handle,
                 objects: vec![crate::demo::poser::peer()],

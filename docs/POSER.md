@@ -364,9 +364,9 @@ own in shared places"). The answers come from the resident's own avatar key
 the worn bridge root, owner and region before reading the private owner-say
 tag, and needs the matching request ID and peer. No answer after 60 seconds
 expires the request; refusal and timeout impose a 10-minute cooldown. Muted
-residents cannot be asked. Their Stop, our Cancel, a mute, either leaving the
-region, a teleport or a logout end the consent; the bridge forgets every
-consent on a region change too. A resident who only goes far away or out of
+residents cannot be asked. Their Stop, a mute, either leaving the region, a
+teleport of ours (inside the region too) or a logout end the consent; the
+bridge forgets every consent on our teleports and region changes too. A resident who only goes far away or out of
 view keeps it: the region's coarse locations (the mini-map's list) say that
 they are still there. They can be posed again, without a new request, once
 they are back within 50 m, and their Stop button works from the whole region.
