@@ -304,6 +304,7 @@ impl LongList<'_> {
         let keys = FILTER.with_borrow_mut(|f| {
             let f = f.as_mut()?;
             f.matches += count;
+            f.as_typed += count;
             f.shown = Some(self.path(rows, last.folders));
             #[cfg(test)]
             LISTED.with_borrow_mut(|listed| {

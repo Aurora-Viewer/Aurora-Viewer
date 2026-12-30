@@ -109,7 +109,7 @@ match it too (Hyprland: `class:^(aurora-viewer)$`; KDE: window class
 ## Web pages and video
 
 The first time a web page or a video needs them, the viewer asks before it
-downloads the media plugins (about 200 MB), once; "Not now" leaves a
+downloads the media plugins (about 180 MB), once; "Not now" leaves a
 Download button in Preferences › Sound and voice › Media and where the page
 would show, and the same row shows the progress. They go to
 `~/.local/share/auroraviewer/media-plugins`.
