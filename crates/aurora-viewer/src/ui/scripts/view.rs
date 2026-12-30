@@ -348,6 +348,8 @@ pub(super) struct Tools {
     /// The changed-line region computed this frame, for the minimap.
     changed_now: Option<std::ops::Range<usize>>,
     pill_cache: super::arg_pills::TagCache,
+    /// Shaped pill faces by (name, font-and-scale key).
+    pill_glyphs: std::collections::HashMap<(String, u64), std::sync::Arc<egui::Galley>>,
     /// Lexed/scanned snapshot of one source text, shared by brackets,
     /// candidates and hover; rebuilt only when its key changes.
     doc_cache: Option<(String, bool, u64, super::completion::Document)>,
@@ -4853,7 +4855,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             } else {
                                                 fresh_tags
                                             };
-                                            super::arg_pills::paint_tags(ui, p, text, &output, tags, &e.highlighter.colors, &font);
+                                            super::arg_pills::paint_tags(ui, p, text, &output, tags, &e.highlighter.colors, &font, &mut e.tools.pill_glyphs);
                                         }
                                         // The script highlighter already paints every result a subtle amber.
                                         // Make only the active Find result prominent, even while the Find

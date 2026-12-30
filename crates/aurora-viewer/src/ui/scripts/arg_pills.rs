@@ -1111,11 +1111,23 @@ pub(super) fn paint_tags(
     tags: &[Tag],
     colors: &[ColorLiteral],
     editor_font: &egui::FontId,
+    glyphs: &mut std::collections::HashMap<(String, u64), std::sync::Arc<egui::Galley>>,
 ) {
     if output.galley.job.text.as_str() != text || tags.is_empty() {
         return;
     }
     let small = pill_font(editor_font);
+    // Shaped pill faces repeat every frame; reuse them per name.
+    if glyphs.len() > 1024 {
+        glyphs.clear();
+    }
+    let font_key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        small.hash(&mut hasher);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+        hasher.finish()
+    };
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let fill = p.raised.gamma_multiply(0.22);
@@ -1155,7 +1167,10 @@ pub(super) fn paint_tags(
             continue;
         }
         painter.rect_filled(rect, radius, fill);
-        let glyph = painter.layout_no_wrap(tag.name.to_string(), small.clone(), p.muted);
+        let glyph = glyphs
+            .entry((tag.name.to_string(), font_key))
+            .or_insert_with(|| painter.layout_no_wrap(tag.name.to_string(), small.clone(), p.muted))
+            .clone();
         // Centred by its ink on the pill's centre, which is the code
         // row's centre: the pill text rides the same baseline metric
         // as the code around it instead of the galley's box.
