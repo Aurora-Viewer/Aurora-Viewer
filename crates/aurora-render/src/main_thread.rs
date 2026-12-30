@@ -1052,7 +1052,8 @@ impl Renderer {
         // little video memory (no Resizable BAR), which the large pool would
         // fill alone (#2171)
         let mappable_mb = crate::vram::mappable_mb(&adapter);
-        let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
+        let pool_size =
+            crate::upload::PoolSize::choose_for(info.integrated, crate::vram::unified_memory(&adapter), info.vram_mb, mappable_mb);
         let uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
             "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",

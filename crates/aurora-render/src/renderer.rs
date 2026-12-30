@@ -6921,7 +6921,9 @@ impl Impostors {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                // Only cleared and discarded within the single capture pass:
+                // stays memoryless in tile memory on Apple Silicon TBDR.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -11261,6 +11263,10 @@ impl Backend {
     ) -> (Targets, bool) {
         let (w, h) = (width.max(1), height.max(1));
         let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        // Attachments cleared and discarded within a single pass stay
+        // memoryless in tile memory on Apple Silicon TBDR (and lazily
+        // allocated on Vulkan TBDR).
+        let transient = att | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
         let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         // (AURORA_GPU_OOM_TARGETS)
         let hdr_usage = if refuse {
@@ -11310,7 +11316,7 @@ impl Backend {
         // (of the format the pipelines in use were compiled for)
         let gbuffer = |format: wgpu::TextureFormat| {
             (
-                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, att).1),
+                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, transient).1),
                 Some(make_view(device, "gbuffer", w, h, format, 1, sampled).1),
             )
         };
@@ -11341,7 +11347,7 @@ impl Backend {
                     };
                 (
                     gbuf.is_none().then(|| gbuffer(GBUF_STANDARD)),
-                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, att).1),
+                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, transient).1),
                     Some(make_view(device, "albedo", w, h, ALBEDO_FORMAT, 1, sampled).1),
                     Some(RrInputs {
                         depth: make_view(device, "dlss rr depth", w, h, DEPTH_FORMAT, 1, copied),
@@ -11388,7 +11394,16 @@ impl Backend {
                 let rh = ((h as f32 * scale.min(1.0)) as u32).max(16);
                 ReflTarget {
                     color: make_view(device, label, rw, rh, HDR_FORMAT, 1, sampled).1,
-                    depth: make_view(device, label, rw, rh, DEPTH_FORMAT, 1, if sample_depth { sampled } else { att }).1,
+                    depth: make_view(
+                        device,
+                        label,
+                        rw,
+                        rh,
+                        DEPTH_FORMAT,
+                        1,
+                        if sample_depth { sampled } else { transient },
+                    )
+                    .1,
                     width: rw,
                     height: rh,
                 }
