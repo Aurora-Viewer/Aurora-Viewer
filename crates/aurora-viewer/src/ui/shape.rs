@@ -736,7 +736,8 @@ mod tests {
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(text) if text.galley.text() == aurora_i18n::text(key) => {
-                            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                            // (laid out from the right: the text ends at its position)
+                            let rect = text.galley.rect.translate(text.pos.to_vec2());
                             assert!(shape.clip_rect.contains_rect(rect), "control stays visible");
                             Some(rect.center())
                         }

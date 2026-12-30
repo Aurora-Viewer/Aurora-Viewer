@@ -1495,7 +1495,9 @@ impl App {
             return;
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
-        self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
+        let (quiet, batch) = (job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
+        let untraced = !quiet && self.ray_tracing_aside.picture(batch);
+        self.picture_drawn(quiet, batch, untraced);
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -2151,9 +2153,7 @@ impl App {
     /// interface or the HUDs (`photo_overlays`).
     fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
-        let dof = self
-            .photo_dof_max_coc(size, renderer.size())
-            .map_or(0, aurora_render::dof_tile_reach);
+        let dof = self.photo_dof_reach(size, renderer.size());
         let scale = snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent);
         let contact = aurora_render::contact_tile_reach(self.settings.contact_shadows, scale);
         let soft = aurora_render::soft_shadow_tile_reach(self.settings.soft_shadows);
@@ -2616,7 +2616,6 @@ impl App {
                 log::warn!("photo: upload failed: {e}");
                 self.snapshots.reel.done(None, None);
                 let text = match e {
-                    upload::Error::PriceChanged(Some(cost)) => aurora_i18n::tr!("photo-upload-price-changed", cost = cost).to_owned(),
                     upload::Error::Unknown | upload::Error::Uncertain(_) | upload::Error::Verification => {
                         aurora_i18n::tr!("photo-upload-unknown").to_owned()
                     }
@@ -3592,7 +3591,10 @@ LUT_3D_SIZE {n}
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
             let edit = self.snapshots.edit.keeps_full_frame(editing);
-            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // (a menu or a dialog over the picture, the region restart's for
+            // one, is drawn after this: the press closes it alone)
+            let menu = crate::ui::menu::menu_or_dialog_open(ctx);
+            if !inventory && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -4511,9 +4513,10 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
-                // dof[:<f-number>[:<largest blur>[:<quality>]]]
+                // dof[:<f-number>[:<largest blur>[:<quality>[:<bokeh>]]]]
                 dof: (kind.ends_with("dof") && kind != "prefs-dof").then(|| {
                     let mut lens = mode.split(':').skip(1).map(|v| v.trim().parse::<f32>().ok());
+                    let bokeh = mode.split(':').nth(4).map_or_else(Default::default, super::dof::parse_bokeh);
                     let mut dof = crate::dof::PhotoDof {
                         enabled: true,
                         f_number: lens.next().flatten().unwrap_or(1.4),
@@ -4521,6 +4524,7 @@ LUT_3D_SIZE {n}
                         distance: 3.3,
                         max_coc: lens.next().flatten(),
                         quality: lens.next().flatten(),
+                        bokeh,
                     };
                     dof.sanitize();
                     dof

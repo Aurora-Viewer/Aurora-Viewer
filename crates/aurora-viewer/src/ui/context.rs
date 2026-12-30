@@ -29,7 +29,9 @@
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, ban from all groups and group
-//     pinning) and Kitty Barnett (SL:KB, parcel and estate actions)
+//     pinning), Kitty Barnett (SL:KB, parcel and estate actions; RLVa:KB,
+//     @share checks) and Ansariel Hiller (FS:Ansariel, no Share under
+//     @showinv)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
@@ -582,6 +584,9 @@ pub enum CtxAction {
     /// "Invite to group" (LLAvatarActions::inviteToGroup): the groups where
     /// we may invite, then the chosen group's invitation window.
     InviteToGroup(Uuid),
+    /// "Share" (LLAvatarActions::share): the conversation with a resident
+    /// and the inventory, to drag onto the first what to give them.
+    Share(Uuid),
     /// "Give calling card" (LLAvatarGiveCard: OfferCallingCard).
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
@@ -824,6 +829,39 @@ pub fn contact_set_submenu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &
             request(ui.ctx(), CtxAction::NewContactSet(ids.to_vec()));
         }
     });
+}
+
+/// Clicks the row `label` of the menu `body` draws: what it asked.
+#[cfg(test)]
+pub(crate) fn click_row(label: &str, body: &mut dyn FnMut(&mut egui::Ui)) -> Vec<CtxAction> {
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+    let mut frames = Frames::new();
+    frames.run(Vec::new(), &mut *body);
+    let texts = frames.run(Vec::new(), &mut *body);
+    let at = painted(&texts, label).rect.center();
+    let _ = take_requests(&frames.ctx);
+    frames.click(at, &mut *body);
+    take_requests(&frames.ctx)
+}
+
+/// The demo's region with the avatar of `id` drawn near us, who stand.
+#[cfg(test)]
+pub(crate) fn world_with_avatar(id: Uuid) -> World {
+    let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events() {
+        world.apply(event);
+    }
+    let mut avatar = crate::demo::action_avatar(false);
+    avatar.local_id = 9100;
+    avatar.full_id = id;
+    let handle = world.main_region.expect("the demo's region");
+    world.apply(aurora_net::NetEvent::ObjectUpdates {
+        handle,
+        objects: vec![avatar],
+    });
+    assert!(crate::autopilot::avatar_position(&world, id).is_some(), "drawn");
+    assert!(!world.agent.is_sitting(), "standing");
+    world
 }
 
 /// egui temp data: actions chosen in menus this frame.
@@ -1185,6 +1223,40 @@ pub fn can_pay_resident(world: &World) -> bool {
     world.rlva_can_pay()
 }
 
+/// "Share" of a resident's menus is greyed where LLAvatarActions::share
+/// (indra/newview/llavataractions.cpp) refuses after the click: a resident
+/// RLVa's `@share` keeps us from giving to, its exceptions left out
+/// (RlvActions::canGiveInventory), and everyone while `@showinv` keeps the
+/// inventory closed (FIRE-8804).
+pub fn can_share_with(world: &World, id: Uuid) -> bool {
+    world.rlva.allows("share", &id.to_string()) && !world.rlva.has("showinv")
+}
+
+/// We can walk to a resident: their avatar is drawn around us and we are
+/// not sitting.
+pub(crate) fn can_walk_to(world: &World, id: Uuid) -> bool {
+    !world.agent.is_sitting() && crate::autopilot::avatar_position(world, id).is_some()
+}
+
+/// "Follow" a resident, or "Stop following" the one we follow.
+pub(crate) fn follow_row(ui: &mut egui::Ui, p: &Palette, id: Uuid, travel: bool, following: bool) {
+    let label = if following {
+        aurora_i18n::tr!("ui-context-stop-following")
+    } else {
+        aurora_i18n::tr!("common-follow")
+    };
+    if menu::item_if(ui, p, "current-location-filled", label, travel || following) {
+        request(
+            ui.ctx(),
+            if following {
+                CtxAction::StopFollowing
+            } else {
+                CtxAction::FollowAvatar(id)
+            },
+        );
+    }
+}
+
 /// @showworldmap greys the buttons and entries that open the world map on a
 /// resident or a place (LLPanelProfileSecondLife::updateButtons and
 /// onEnableMenu, LLPanelPlaces::updateVerbs, LLLandmarksPanel::isActionEnabled,
@@ -1226,7 +1298,7 @@ fn avatar_menu_reporting(
     let blocked = world.is_avatar_blocked(&id);
     let here = avatar_position(world, &id).is_some();
     let mappable = world.can_locate_avatar(id);
-    let travel = !world.agent.is_sitting() && crate::autopilot::avatar_position(world, id).is_some();
+    let travel = can_walk_to(world, id);
     let following = world.following_avatar == Some(id);
     let online = friend.as_ref().is_none_or(|f| f.online);
     // A list of people known besides the world names its resident, and its
@@ -1314,17 +1386,12 @@ fn avatar_menu_reporting(
         if menu::item_if(ui, p, "walk", aurora_i18n::tr!("ui-context-go-to-avatar"), travel) {
             act(CtxAction::GoToAvatar(id));
         }
-        let label = if following {
-            aurora_i18n::tr!("ui-context-stop-following")
-        } else {
-            aurora_i18n::tr!("common-follow")
-        };
-        if menu::item_if(ui, p, "current-location-filled", label, travel || following) {
-            act(if following {
-                CtxAction::StopFollowing
-            } else {
-                CtxAction::FollowAvatar(id)
-            });
+        follow_row(ui, p, id, travel, following);
+    };
+    // Avatar.Share of menu_fs_radar.xml and menu_fs_avatar_search.xml
+    let share = |ui: &mut egui::Ui| {
+        if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), can_share_with(world, id)) {
+            act(CtxAction::Share(id));
         }
     };
     let block = |ui: &mut egui::Ui| {
@@ -1417,7 +1484,7 @@ fn avatar_menu_reporting(
             }
             // menu_fs_radar.xml's MarkAvatar, before Share
             crate::ui::avatar_marks::submenu(ui, p, world, &[id], kind);
-            menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+            share(ui);
             if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), can_pay_resident(world)) {
                 act(CtxAction::PayResident(id));
             }
@@ -1556,7 +1623,7 @@ fn avatar_menu_reporting(
             ) {
                 act(CtxAction::Call(id));
             }
-            menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+            share(ui);
             if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), can_pay_resident(world)) {
                 act(CtxAction::PayResident(id));
             }
@@ -2680,6 +2747,32 @@ mod tests {
                 let actions = take_requests(&frames.ctx);
                 assert_eq!(actions.len(), usize::from(!restricted), "{kind:?}, restricted {restricted}");
                 assert!(actions.iter().all(|a| matches!(a, CtxAction::PayResident(i) if *i == id)));
+            }
+        }
+    }
+
+    /// "Share" of the radar's, the mini-map's and the search's menus:
+    /// greyed for a resident `@share` forbids, its exceptions left out, and
+    /// for everyone under `@showinv`.
+    #[test]
+    fn share_of_a_residents_list_menu_follows_rlva() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        world.rlva_configure(true);
+        let except = format!("@share:{id}=add");
+        for (command, allowed) in [("", true), ("@share=n", false), (&except, true), ("@showinv=n", false)] {
+            if !command.is_empty() {
+                world.rlva_console_input(command);
+            }
+            assert_eq!(can_share_with(&world, id), allowed, "after {command:?}");
+            for kind in [AvatarList::Nearby, AvatarList::MiniMap, AvatarList::Search] {
+                let asked = click_row(aurora_i18n::text("common-share"), &mut |ui| {
+                    avatar_list_menu(ui, &p, &world, id, kind)
+                });
+                assert_eq!(asked.len(), usize::from(allowed), "{kind:?} after {command:?}");
+                assert!(asked.iter().all(|a| matches!(a, CtxAction::Share(i) if *i == id)), "{asked:?}");
             }
         }
     }

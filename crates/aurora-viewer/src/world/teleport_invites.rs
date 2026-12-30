@@ -1042,8 +1042,11 @@ mod tests {
         w.on_im(im(im::LURE_ACCEPTED, "", b""));
         let s = &w.social.ims[0];
         let line = s.lines.back().unwrap();
+        // (the name's place in the sentence is the language's)
         assert!(
-            line.kind == ChatKind::System && line.text.starts_with(&agent_link(JANE)),
+            line.kind == ChatKind::System
+                && line.text.contains(&agent_link(JANE))
+                && line.text == aurora_i18n::tr!("world-mod-accepted-your-teleport-offer", from = agent_link(JANE)),
             "{}",
             line.text
         );

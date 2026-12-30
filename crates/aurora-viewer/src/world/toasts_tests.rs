@@ -479,7 +479,8 @@ fn an_offer_is_told_to_the_system_as_one_and_an_alert_notice_or_answer_as_a_noti
             message: "Subject|Text".into(),
             offline: false,
             from_group: group,
-            binary_bucket: vec![7],
+            // an invitation shows only with its invite_bucket_t
+            binary_bucket: if dialog == d::GROUP_INVITATION { vec![0; 20] } else { vec![7] },
             timestamp: 0,
         }));
         let causes: Vec<_> = w.attention.iter().map(|a| a.cause).collect();

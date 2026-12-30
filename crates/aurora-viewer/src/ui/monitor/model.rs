@@ -197,8 +197,8 @@ pub struct MediaProcess {
     /// What it shows (a parcel's media, a face's page, a profile's web
     /// page).
     pub label: String,
-    /// A video or audio player (libvlc) rather than a web browser.
-    pub video: bool,
+    /// What runs in it: the web browser (CEF).
+    pub engine: &'static str,
 }
 
 /// Video memory now (bytes).
@@ -735,12 +735,12 @@ mod tests {
             MediaProcess {
                 pid: 77,
                 label: "page".into(),
-                video: false,
+                engine: "CEF",
             },
             MediaProcess {
                 pid: 78,
                 label: "ended".into(),
-                video: true,
+                engine: "CEF",
             },
         ];
         let a = attribute(&Inputs {

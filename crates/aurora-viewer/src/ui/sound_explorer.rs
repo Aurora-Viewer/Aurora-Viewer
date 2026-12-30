@@ -220,7 +220,11 @@ impl SoundExplorer {
                     }
                 }
             });
-            let height = (ui.available_height() - 110.0).max(50.0);
+            // The list leaves the lines of buttons their room, measured last
+            // frame: how many they take follows their words.
+            let below = ui.scope_id().with("below_the_list");
+            let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below)).unwrap_or(0.0).max(110.0);
+            let height = (ui.available_height() - reserved).max(50.0);
             let out = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("sound_rows")
                 .max_height(height)
@@ -280,6 +284,7 @@ impl SoundExplorer {
                     }
                 });
             widgets::remember_scroll_bar(ui, ui.scope_id().with("sound_rows"), &out);
+            let list_bottom = out.inner_rect.bottom();
             let selected = !self.selected.is_empty();
             ui.horizontal_wrapped(|ui| {
                 for (label, enabled, act) in [
@@ -298,7 +303,7 @@ impl SoundExplorer {
                     }
                 }
             });
-            ui.horizontal_wrapped(|ui| {
+            let last = ui.horizontal_wrapped(|ui| {
                 for (label, flag) in [
                     (aurora_i18n::tr!("sound-explorer-block-worn"), 1),
                     (aurora_i18n::tr!("sound-explorer-block-rezzed"), 2),
@@ -312,6 +317,15 @@ impl SoundExplorer {
                     action = Some(Action::BlacklistWindow);
                 }
             });
+            // (the window's own rectangle reaches down to its edge whatever they take)
+            let taken = last.response.rect.bottom() - list_bottom;
+            if (taken.max(110.0) - reserved).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(below, taken));
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("sound-explorer-below-the-list"), taken));
         });
         action
     }
