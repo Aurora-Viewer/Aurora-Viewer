@@ -16,7 +16,10 @@
 //! asset id: they name no texture, mesh, animation nor any creator's work,
 //! so the creators' permission rule (AGENTS.md) has nothing to hide in them
 //! and they are kept, the export of a track then plays as it was laid. An
-//! inventory item id (an animation a keyframe plays) is no asset id either.
+//! inventory item id (an animation a keyframe plays, the texture a studio
+//! light projects) is no asset id either: it is nothing to who does not have
+//! the item. The studio lights say where they are in the world, as the camera
+//! does.
 
 use crate::camera::track::{self, TrackFile};
 use serde::{Deserialize, Serialize};
@@ -32,7 +35,9 @@ pub const BUNDLE_KIND: &str = "aurora-director-montage";
 pub const BUNDLE_VERSION: u32 = 1;
 /// A montage holds this many shots at most.
 pub const MAX_SHOTS: usize = 100;
-/// A track's file is never larger than this (200 keyframes take ~80 kB).
+/// A track's file is never larger than this. 200 keyframes take ~80 kB, and
+/// 200 light changes of eight lights each still fit (a test of
+/// `director::lights` saves the fullest track there can be).
 pub const MAX_TRACK_BYTES: u64 = 1024 * 1024;
 /// A montage exported with its tracks: at most `MAX_SHOTS` tracks.
 pub const MAX_BUNDLE_BYTES: u64 = 24 * 1024 * 1024;
@@ -124,7 +129,8 @@ pub fn check_track(file: &TrackFile) -> Result<(), Refused> {
             return Err(Refused::Invalid("keyframe view angle"));
         }
     }
-    Ok(())
+    // (their values are put right as the track is loaded: `TrackLights::mended`)
+    file.lights.too_many().map_or(Ok(()), |what| Err(Refused::Invalid(what)))
 }
 
 /// A montage's file read as data from outside.

@@ -78,6 +78,9 @@ struct Saved {
     /// base material's (`texture::pbr_maps_shown`); `None` while unknown.
     /// `original` keeps the override alone, which is what Cancel restores.
     map_shown: Option<Uuid>,
+    /// The face's Blinn-Phong material was not loaded when the picker took
+    /// the face: `original` is not known yet, and nothing can be previewed.
+    material_loading: bool,
 }
 
 pub(super) struct Session {
@@ -127,6 +130,8 @@ impl Session {
         for s in super::texture::selected(tool, world) {
             let Some(object) = world.objects.get(s.idx) else { continue };
             let mut map_shown = None;
+            let legacy = matches!(target, PickTarget::Normal | PickTarget::Specular);
+            let material_loading = legacy && tool.material_loading(env.scene, world, s.idx, s.face, &s.te);
             let original = match target {
                 PickTarget::Diffuse => {
                     let (mode_picture, had_alpha) = tool.mode_picture(world, env.scene, s.idx, s.face, s.te.texture);
@@ -160,6 +165,7 @@ impl Session {
                 original,
                 local: object.local_appearance(if target == PickTarget::LightTexture { 0 } else { s.face as usize }),
                 map_shown,
+                material_loading,
             });
             // Object parameters, unlike texture entries, affect one prim.
             if matches!(target, PickTarget::Sculpt | PickTarget::LightTexture) {
@@ -340,6 +346,14 @@ impl BuildTool {
 
     fn preview_texture(&mut self, world: &mut World, env: &mut Env, id: Uuid) {
         let Some(mut session) = self.ui.texture_edit.take() else { return };
+        self.save_loaded_materials(world, env, &mut session);
+        if session.last_preview != Some(id) {
+            let sel = session.resolve(self, world);
+            if self.picture_must_wait(env.scene, world, session.target, id, &sel) {
+                self.ui.texture_edit = Some(session);
+                return;
+            }
+        }
         // OK after a preview confirms it without sending it a second time.
         if session.last_preview != Some(id) {
             let sel = session.resolve(self, world);
@@ -381,6 +395,39 @@ impl BuildTool {
         self.ui.texture_edit = Some(session);
     }
 
+    /// A Normal or Specular picture for a face whose material is loading.
+    /// Asked before `admit_item` takes the picture out of the inventory. One
+    /// from the disk changes no material.
+    pub(super) fn picture_must_wait(
+        &mut self,
+        scene: &crate::scene::Scene,
+        world: &World,
+        target: PickTarget,
+        id: Uuid,
+        sel: &[Sel],
+    ) -> bool {
+        matches!(target, PickTarget::Normal | PickTarget::Specular)
+            && !world.local_assets.contains_key(&id)
+            && self.edit_must_wait(scene, world, sel)
+    }
+
+    /// The materials that have arrived since the picker took the faces.
+    fn save_loaded_materials(&mut self, world: &World, env: &Env, session: &mut Session) {
+        for saved in session.saved.iter_mut().filter(|saved| saved.material_loading) {
+            let Some(idx) = world.objects.index_of_uuid(&saved.object) else {
+                continue;
+            };
+            let te = world.objects.get(idx).and_then(|o| o.te.as_ref());
+            let Some(te) = te.and_then(|te| te.faces.get(saved.face as usize)).copied() else {
+                continue;
+            };
+            if !self.material_loading(env.scene, world, idx, saved.face, &te) {
+                saved.original = Original::Legacy(self.face_legacy(env, world, idx, saved.face, &te));
+                saved.material_loading = false;
+            }
+        }
+    }
+
     /// A picker choice (OK, or a live one) with the inventory item behind it:
     /// the item's rules first, once per choice. The picker's own filter
     /// (`texture_drop::picker_takes`), checked again here: a greyed-out row
@@ -393,6 +440,9 @@ impl BuildTool {
         {
             let target = session.target;
             let sel = session.resolve(self, world);
+            if self.picture_must_wait(env.scene, world, target, id, &sel) {
+                return;
+            }
             if !super::texture::texture_drop::picker_takes(world, &sel, target, item) {
                 world.system_notice(
                     aurora_i18n::tr!("build-ui-texture-drop-restricted"),
@@ -529,6 +579,13 @@ impl BuildTool {
             match &saved.original {
                 Original::Diffuse { .. } => {}
                 Original::Legacy(original) => {
+                    if saved.material_loading {
+                        continue;
+                    }
+                    if self.material_loading(env.scene, world, idx, saved.face, &te) {
+                        self.say_material_left();
+                        continue;
+                    }
                     let current = self.face_legacy(env, world, idx, saved.face, &te);
                     let default = super::texture::default_legacy(env, &te);
                     let mut material = current.clone().unwrap_or_else(|| default.clone());
@@ -2637,6 +2694,338 @@ mod tests {
             assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(7.0));
             assert_eq!(tool.face_legacy(env, world, prims[1], 0, &other), others_own);
         });
+    }
+
+    /// What the region is asked to store since the last call.
+    fn materials_sent(tool: &mut BuildTool) -> Vec<Option<LegacyMaterial>> {
+        tool.out
+            .drain(..)
+            .filter_map(|command| match command {
+                NetCommand::Build(BuildCmd::Cap { cap, body, .. }) if cap == "RenderMaterials" => {
+                    crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary())
+                }
+                _ => None,
+            })
+            .flat_map(|body| body.get("FullMaterialsPerFace").as_array().to_vec())
+            .map(|face| {
+                let material = face.get("Material");
+                material.as_map().map(|_| LegacyMaterial::from_llsd(material))
+            })
+            .collect()
+    }
+
+    /// A material told apart by the repeat of its normal map.
+    fn repeated(repeats: f32) -> LegacyMaterial {
+        LegacyMaterial {
+            normal_map: Uuid::from_u128(860),
+            normal_st: [repeats, 1.0, 0.0, 0.0],
+            specular_map: Uuid::from_u128(861),
+            specular_exp: 90,
+            ..Default::default()
+        }
+    }
+
+    /// The region gives face 0 another material.
+    fn material_changed(world: &mut World, idx: usize, id: Uuid) {
+        let o = world.objects.get_mut(idx).unwrap();
+        Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = id;
+    }
+
+    /// The region's answer to the materials of face 0: their new ids.
+    fn stored_as(world: &World, idx: usize, id: Uuid) -> Result<aurora_llsd::Llsd, String> {
+        let mut face = aurora_llsd::Llsd::new_map();
+        face.insert("Face", 0);
+        face.insert("ID", world.objects.get(idx).unwrap().key.local_id as i32);
+        face.insert("MaterialID", aurora_llsd::Llsd::Binary(id.as_bytes().to_vec()));
+        let list = aurora_llsd::Llsd::Array(vec![face]);
+        let mut answer = aurora_llsd::Llsd::new_map();
+        answer.insert("Zipped", aurora_llsd::Llsd::Binary(crate::scene::legacy_mat::zip_llsd(&list)));
+        Ok(answer)
+    }
+
+    const ELSEWHERE: Uuid = Uuid::from_u128(750);
+
+    /// Face 0 of the first prim, the only one selected, has a material that
+    /// is not loaded yet; an older edit made here was refused, or not.
+    fn loading(world: &mut World, tool: &mut BuildTool, env: &mut Env, prims: &[usize], refused: bool) {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        store_modes(world, env, prims, &[NONE, NONE]);
+        tool.selection.truncate(1);
+        let mut tags = Vec::new();
+        if refused {
+            tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+            tags = material_requests(tool);
+        }
+        material_changed(world, prims[0], ELSEWHERE);
+        for tag in tags {
+            tool.on_cap_reply(world, tag, Err("refused".into()));
+        }
+        tool.status.clear();
+    }
+
+    /// Every control of the panel goes through `edit_legacy`: nothing is sent
+    /// while the face's material is loading, and the user is told. Once it is
+    /// there, its other values stay.
+    #[test]
+    fn an_edit_is_not_made_before_the_faces_material_is_loaded() {
+        for refused in [false, true] {
+            fixture(|world, tool, env, prims| {
+                loading(world, tool, env, prims, refused);
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                assert_eq!(materials_sent(tool), [], "refused: {refused}");
+                assert!(!tool.status.is_empty(), "refused: {refused}");
+                env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(7.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "refused: {refused}");
+            });
+        }
+    }
+
+    /// One face still loading holds the edit of all the selected ones: none
+    /// is changed without the others.
+    #[test]
+    fn an_edit_of_several_faces_waits_for_all_of_them() {
+        fixture(|world, tool, env, prims| {
+            let both = tool.selection.clone();
+            loading(world, tool, env, prims, false);
+            tool.selection = both;
+            let sel = super::super::texture::selected(tool, world);
+            assert_eq!(sel.len(), 2);
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool), []);
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool).len(), 2);
+        });
+    }
+
+    /// The region does not know the material: there is nothing to keep, and
+    /// the face can be given a new one.
+    #[test]
+    fn a_material_the_region_does_not_know_does_not_block_the_face() {
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            env.scene.legacy_mats.unknown_to_the_region(ELSEWHERE);
+            let sel = super::super::texture::selected(tool, world);
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool).len(), 1);
+        });
+    }
+
+    #[test]
+    fn copy_waits_for_the_material_and_keeps_what_was_copied_before() {
+        use super::super::texture::{copy_to_clipboard, selected};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let both = std::mem::take(&mut tool.selection);
+            tool.selection = vec![world.objects.get(prims[1]).unwrap().key];
+            let sel = selected(tool, world);
+            copy_to_clipboard(tool, env, world, &sel);
+            let repeats = |tool: &BuildTool| {
+                let clip = tool.ui.face_clipboard.as_ref().unwrap();
+                clip[0].legacy.as_ref().map(|m| m.normal_st[0])
+            };
+            assert_eq!(repeats(tool), Some(3.0));
+            tool.selection = both;
+            let sel = selected(tool, world);
+            copy_to_clipboard(tool, env, world, &sel);
+            assert_eq!(repeats(tool), Some(3.0), "the face still loading is not copied");
+            assert!(!tool.status.is_empty());
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            copy_to_clipboard(tool, env, world, &sel);
+            assert_eq!(repeats(tool), Some(7.0));
+        });
+    }
+
+    /// A map that may not be copied stays the target's: Paste has to know it.
+    #[test]
+    fn paste_waits_when_it_keeps_a_map_of_the_face() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let sel = selected(tool, world);
+            for kept in [true, false] {
+                let mut clip = copy_faces(tool, env, world, &sel);
+                clip[0].legacy = Some(LegacyMaterial {
+                    normal_map: Uuid::nil(),
+                    ..repeated(4.0)
+                });
+                (clip[0].normal_kept, clip[0].specular_kept) = (kept, false);
+                clip[0].face.glow = 0.5;
+                clip[0].image.full = true;
+                tool.ui.face_clipboard = Some(clip);
+                let glow = |world: &World| world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0).glow;
+                let before = glow(world);
+                paste_faces(tool, world, env, &sel);
+                if kept {
+                    assert_eq!(materials_sent(tool), []);
+                    assert_eq!(glow(world), before, "nothing of the paste is applied");
+                    env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                    paste_faces(tool, world, env, &sel);
+                    let pasted = materials_sent(tool);
+                    assert_eq!(pasted[0].as_ref().unwrap().normal_map, repeated(7.0).normal_map);
+                    assert_eq!(pasted[0].as_ref().unwrap().normal_st[0], 4.0);
+                    // the next round pastes everything on a face still loading
+                    material_changed(world, prims[0], Uuid::from_u128(751));
+                } else {
+                    let whole = materials_sent(tool);
+                    assert_eq!(whole.len(), 1, "a whole material needs nothing of the face's own");
+                }
+            }
+        });
+    }
+
+    /// The picker opened, or turned to the face, before its material was
+    /// loaded: Cancel puts back the map the material has.
+    #[test]
+    fn cancel_in_a_picker_opened_too_early_keeps_the_faces_own_map() {
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            open(tool, world, env, PickTarget::Normal);
+            tool.preview_texture(world, env, Uuid::from_u128(870));
+            assert_eq!(materials_sent(tool), []);
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.preview_texture(world, env, Uuid::from_u128(870));
+            let previewed = LegacyMaterial {
+                normal_map: Uuid::from_u128(870),
+                ..repeated(7.0)
+            };
+            assert_eq!(materials_sent(tool), [Some(previewed)]);
+            tool.cancel_texture_picker(world, env);
+            assert_eq!(materials_sent(tool), [Some(repeated(7.0))]);
+        });
+    }
+
+    /// A no-copy picture stays in the inventory while the face's material is
+    /// loading, and goes into the object once it can be put on the face.
+    #[test]
+    fn a_picture_is_not_taken_from_the_inventory_while_the_material_loads() {
+        use crate::world::inventory::actions;
+        fixture(|world, tool, env, prims| {
+            let (picture, owner_mask) = (Uuid::from_u128(400), actions::MODIFY | actions::TRANSFER);
+            let item = pbr_map_faces(world, tool, prims, owner_mask);
+            tool.selection = vec![world.objects.get(prims[0]).unwrap().key];
+            loading(world, tool, env, prims, false);
+            open(tool, world, env, PickTarget::Normal);
+            tool.apply_choice(world, env, picture, Some(item));
+            assert!(world.inventory.items.contains_key(&item));
+            assert_eq!(materials_sent(tool), []);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-wait"));
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.apply_choice(world, env, picture, Some(item));
+            let sent = materials_sent(tool);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].as_ref().unwrap().normal_map, picture);
+        });
+    }
+
+    /// "Align planar faces" is not ticked without aligning anything, and a
+    /// resize says that it left the repeats of the maps.
+    #[test]
+    fn align_and_a_resize_say_that_the_material_is_loading() {
+        use super::super::texture::{selected, set_planar_align};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let sel = selected(tool, world);
+            set_planar_align(tool, world, env, &sel, true);
+            assert!(!tool.ui.planar_align);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-wait"));
+            tool.status.clear();
+            tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+            assert_eq!(materials_sent(tool), []);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            set_planar_align(tool, world, env, &sel, true);
+            assert!(tool.ui.planar_align);
+        });
+    }
+
+    /// A resize does not send a material the face had before: one sent from
+    /// here is only a guess at what the face has once its id has changed.
+    #[test]
+    fn a_resize_does_not_bring_back_a_material_sent_before() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for unknown in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+                let tag = material_requests(tool)[0];
+                tool.on_cap_reply(world, tag, Ok(aurora_llsd::Llsd::Undef));
+                material_changed(world, prims[0], ELSEWHERE);
+                if unknown {
+                    env.scene.legacy_mats.unknown_to_the_region(ELSEWHERE);
+                }
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                assert_eq!(materials_sent(tool), [], "unknown: {unknown}");
+                if unknown {
+                    assert!(tool.status.is_empty(), "nothing is loading");
+                } else {
+                    assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+                }
+                let own = LegacyMaterial {
+                    specular_exp: 33,
+                    ..repeated(7.0)
+                };
+                env.scene.legacy_mats.insert(ELSEWHERE, own.clone());
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let resized = LegacyMaterial {
+                    normal_st: [te.scale_s, te.scale_t, 0.0, 0.0],
+                    specular_st: [te.scale_s, te.scale_t, own.specular_st[2], own.specular_st[3]],
+                    ..own
+                };
+                assert_eq!(materials_sent(tool), [Some(resized)], "unknown: {unknown}");
+            });
+        }
+    }
+
+    /// The user's own edit does not block the next one: the material the
+    /// region gives the face for it counts as known before it is loaded.
+    #[test]
+    fn an_own_edit_does_not_block_the_next_one() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        // the object's update before the region's answer, and after it, with
+        // and without the material's id in the answer
+        for (update_first, named) in [(true, true), (false, true), (true, false), (false, false)] {
+            let case = format!("update first: {update_first}, named: {named}");
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+                let tag = material_requests(tool)[0];
+                let id = Uuid::from_u128(761);
+                let edit = |tool: &mut BuildTool, world: &World, env: &Env, cutoff: u8| {
+                    let sel = super::super::texture::selected(tool, world);
+                    tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = cutoff);
+                };
+                if update_first {
+                    material_changed(world, prims[0], id);
+                    edit(tool, world, env, 98);
+                    assert_eq!(materials_sent(tool).len(), 1, "{case}");
+                }
+                let answer = if named {
+                    stored_as(world, prims[0], id)
+                } else {
+                    Ok(aurora_llsd::Llsd::Undef)
+                };
+                tool.on_cap_reply(world, tag, answer);
+                material_changed(world, prims[0], id);
+                edit(tool, world, env, 99);
+                let sent = materials_sent(tool);
+                assert_eq!(sent.len(), 1, "{case}");
+                assert_eq!(
+                    sent[0].as_ref().map(|m| (m.normal_st[0], m.alpha_cutoff)),
+                    Some((5.0, 99)),
+                    "{case}"
+                );
+            });
+        }
     }
 
     /// The picture with holes, dropped on the face or confirmed in the picker.

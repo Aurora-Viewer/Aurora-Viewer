@@ -25,6 +25,7 @@ mod presets;
 mod quick_menu;
 pub(super) mod side_panel;
 pub(super) use controls::segmented;
+pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
 pub use dock::DockTool;
 pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
@@ -2197,9 +2198,10 @@ fn hint(ctx: &egui::Context, p: &Palette, screen: Rect, bottom: f32, pad_hint: b
         });
 }
 
-/// A line at the top (an error in its colour). One line, never wrapped: the
-/// area keeps the size of the last message, and a longer one wrapped into
-/// it would stand as a column of syllables.
+/// A line at the top (an error in its colour), on more rows only when the
+/// window is too narrow for it. It is laid out here, not by its label: the
+/// area keeps the size of the last message, and a longer one wrapped into it
+/// would stand as a column of syllables.
 fn message(ctx: &egui::Context, p: &Palette, screen: Rect, text: &str, error: bool) {
     egui::Area::new(Id::unique("vf_message"))
         .order(Order::Foreground)
@@ -2210,7 +2212,9 @@ fn message(ctx: &egui::Context, p: &Palette, screen: Rect, text: &str, error: bo
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::symmetric(16, 8), |ui| {
                 let color = if error { p.danger } else { p.ink };
-                ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(color)).extend());
+                let font = egui::FontId::proportional(13.0);
+                let galley = ui.painter().layout(text.to_owned(), font, color, screen.width() - 64.0);
+                ui.add(egui::Label::new(galley));
             });
         });
 }

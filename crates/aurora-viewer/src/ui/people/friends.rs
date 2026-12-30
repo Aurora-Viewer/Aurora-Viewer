@@ -1715,7 +1715,7 @@ mod tests {
         };
         let groups = aurora_i18n::tr!("common-groups");
         let hint = aurora_i18n::tr!("people-groups-filter");
-        for (width, one_line) in [(800.0, true), (380.0, false)] {
+        for (width, one_line) in [(800.0, true), (300.0, false)] {
             let (mut texts, mut rects) = (Vec::new(), Vec::new());
             for _ in 0..3 {
                 (texts, rects) = pane_frame(&mut frames, &world, width, Vec::new(), &mut settings, &mut st);

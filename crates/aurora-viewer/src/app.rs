@@ -180,6 +180,9 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/lltoolgrab.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1402,7 +1405,7 @@ pub struct App {
     music_error_said: std::collections::HashSet<String>,
     /// Stations played under a failed certificate, told this session.
     music_certificate_said: std::collections::HashSet<String>,
-    /// Parcel media and media on a prim (web / video plugins).
+    /// Parcel media and media on a prim (web pages, video, sound).
     media: crate::media::MediaManager,
     /// Textures the renderer could not stage, waiting to be sent again.
     lost_textures: lost_textures::LostTextures,
@@ -1453,6 +1456,7 @@ pub struct App {
     busy_pause: busy_pause::BusyPause,
     /// Photos and films in the Standard order (app/picture_order.rs).
     picture_order: picture_order::PictureOrder,
+    ray_tracing_aside: busy_pause::AsideNotice,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -3046,6 +3050,7 @@ impl App {
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             picture_order: Default::default(),
+            ray_tracing_aside: Default::default(),
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -4820,6 +4825,7 @@ impl App {
         self.scene.forget_login();
         self.world.reset();
         self.notif_ui.session_ended();
+        self.ray_tracing_aside = Default::default();
         self.friend_moment.session_ended();
         self.gift_moment.session_ended();
         self.previews.clear();
@@ -5137,6 +5143,10 @@ impl App {
                 self.resource_material_saved(request, result);
                 return;
             }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_saved(request, result);
+                return;
+            }
             if self.env_editor.saving == Some(request) {
                 self.env_editor_saved(result);
                 return;
@@ -5183,6 +5193,10 @@ impl App {
         if let NetEvent::InventoryItemCopied { request, result } = ev {
             if self.texture_library.material_save_pending(request) {
                 self.resource_material_copied(request, result);
+                return;
+            }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_copied(request, result);
                 return;
             }
             self.wear_copied(request, result);
@@ -5449,6 +5463,11 @@ impl App {
                         }
                     }
                     Err(reason) => {
+                        // (a change of the user's own says nothing of the
+                        // forced wears on their way)
+                        if !actor.is_nil() {
+                            self.world.rlva_force_failed();
+                        }
                         self.appearance_ui.attachments.clear();
                         self.inventory_ui.message.clone_from(&reason);
                         self.appearance_ui.message = reason;
@@ -5750,6 +5769,9 @@ impl App {
                 if !self.demo {
                     self.world.inventory.trash_origins = crate::world::inventory::trash_origins::TrashOrigins::load(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
+                    );
+                    self.world.inventory.material_variants = crate::world::inventory::material_variants::MaterialVariants::load(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::material_variants::FILE),
                     );
                 }
                 // the environments saved for parcels, on the grid of the
@@ -7495,13 +7517,15 @@ impl App {
             // Alt+click (LLToolCamera): lock the camera on the clicked point
             // (our avatar too, to look at a part of it closely); keep holding
             // to zoom, Ctrl to orbit, Ctrl+Shift to pan
-            if let (Some(p), Some(ray)) = (hit, ray) {
-                let idx = match picked.drawn.blend.or(picked.drawn.opaque) {
+            let invisible = self.transparent_focus(&picked);
+            if let (Some(p), Some(ray)) = (invisible.map(|(p, _)| p).or(hit), ray) {
+                let idx = match (invisible, picked.drawn.blend.or(picked.drawn.opaque)) {
+                    (Some((_, idx)), _) => Some(idx),
                     // Terrain has no object: do not bind the camera to an
                     // invisible prim whose box happens to enclose its point.
-                    Some(d) => self.scene.record_object(d.record).map(|(idx, _)| idx),
-                    None if on_avatar => own_idx,
-                    None => self.scene.interaction_at(&self.world, p, now, self.build.open),
+                    (None, Some(d)) => self.scene.record_object(d.record).map(|(idx, _)| idx),
+                    (None, None) if on_avatar => own_idx,
+                    (None, None) => self.scene.interaction_at(&self.world, p, now, self.build.open),
                 };
                 let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
                 let (s, joint) = self.own_follow_joint();
@@ -8047,6 +8071,7 @@ impl App {
         // (in front in any of the viewer's windows: Conversations may be
         // in one outside)
         let in_front = self.in_front();
+        let drawn = self.windows_drawn();
         let w = &mut self.world;
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
@@ -8073,9 +8098,10 @@ impl App {
         };
         // a conversation in sight: its tab shown in the Conversations window
         // or its own window (FSFloaterIM visible), whether or not the viewer
-        // has the focus
+        // has the focus; none of them while the photo mode hides the windows,
+        // where a message to a conversation left open is news
         let minimized = crate::ui::widgets::floater_minimized(&self.egui_ctx, "conversations");
-        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, self.panels.chat);
+        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, self.panels.chat, drawn);
         // the Conversations button goes out once the window is shown
         // (FSFloaterIMContainer::setVisible), or with its preference off
         let flash = &mut self.chat_ui.button_flash;
@@ -8093,7 +8119,9 @@ impl App {
         }
         let now = self.egui_ctx.input(|i| i.time);
         for m in std::mem::take(&mut w.im_messages) {
-            let front = in_front && ((self.panels.chat && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
+            let front = in_front
+                && drawn
+                && ((self.panels.chat && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
             if !dnd && let Some(s) = ui.im_sound(m, front) {
                 w.ui_sounds.push(s);
             }
@@ -10295,6 +10323,10 @@ impl App {
         if let Some((id, m)) = crate::demo::material_arrival_due() {
             self.scene.legacy_mats.insert(id, m);
         }
+        // AURORA_DEMO_BUILD_TAB=texture:bp-loading: the edited object's material
+        if let Some((id, m)) = crate::build::demo::late_material_due() {
+            self.scene.legacy_mats.insert(id, m);
+        }
         // AURORA_DEMO_HOVER=1: the cursor swept over the scene, then still
         if let Some(g) = &self.gfx
             && let Some(cursor) = crate::demo::hover_sweep(self.frame_count, g.renderer.size())
@@ -10667,7 +10699,7 @@ impl App {
             let ray = surface_ray.unwrap_or(ray);
             match (self.build.tool, self.build.edit_mode, target) {
                 (crate::build::Tool::Edit, crate::build::EditMode::Face, Some(i)) => self.scene.edit_touch_surface(&self.world, i, ray),
-                (crate::build::Tool::Edit | crate::build::Tool::Grab, _, Some(i)) => self.scene.left_touch_surface(&self.world, i, ray),
+                (crate::build::Tool::Edit | crate::build::Tool::Grab, _, Some(i)) => self.scene.build_touch_surface(&self.world, i, ray),
                 _ => None,
             }
         };
@@ -10685,6 +10717,14 @@ impl App {
             self.flush_build();
             return true;
         }
+        // one line per build press: what it landed on, and whether the
+        // invisible faces counted (Select invisible objects, #6696)
+        log::info!(
+            "build: press with {:?} on {:?}, invisible faces {}",
+            self.build.tool,
+            target.and_then(|i| self.world.objects.get(i)).map(|o| o.key.local_id),
+            if self.scene.pick_transparent() { "taken" } else { "skipped" },
+        );
         // the second press of a double click (BuildSettings::double_click_linked)
         self.build.double_press = self.double_press;
         let used = self.build.mouse_down(
@@ -10726,6 +10766,38 @@ impl App {
         })
     }
 
+    /// The camera focus (LLToolCamera) while every pick takes invisible
+    /// faces (`Scene::transparent_picks`: Build open with Select invisible
+    /// objects on, as LLViewerWindow::pickAsync forces `pick_transparent`):
+    /// the first face along the ray in front of the drawn depth, a clear one
+    /// included. None otherwise, or when the search meets no object (a
+    /// rigged mesh, the terrain): the drawn pick stands. None too when the
+    /// surface drawn under the cursor is nearer than the face found: the
+    /// search skips rigged meshes, and a rigged blended face (hair) writes no
+    /// depth, so the search would reach a wall behind the hair the user
+    /// clicked. Objects set to Ignore are met only while Build is open
+    /// (LLVOVolume::lineSegmentIntersect).
+    fn transparent_focus(&self, picked: &click_pick::Picked) -> Option<(Vec3, usize)> {
+        if !self.scene.transparent_picks() {
+            return None;
+        }
+        let (point, idx) = self.scene.selection_pick(
+            &self.world,
+            picked.ray,
+            picked.depth,
+            self.build.open,
+            false,
+            self.settings.draw_distance,
+        );
+        let (point, idx) = (point?, idx?);
+        if let (Some((origin, dir)), Some(visible)) = (picked.ray, picked.visible_point())
+            && nearer_along(origin, dir, visible, point)
+        {
+            return None;
+        }
+        Some((point, idx))
+    }
+
     /// Focus tool press (LLToolCamera): focus on the clicked point, then
     /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
     fn focus_tool_down(&mut self) -> bool {
@@ -10733,13 +10805,15 @@ impl App {
             return false;
         };
         let (x, y) = self.cursor_pos;
-        let hit = picked.visible_point();
+        let invisible = self.transparent_focus(&picked);
+        let hit = invisible.map(|(p, _)| p).or_else(|| picked.visible_point());
         let ray = picked.ray.unwrap_or_else(|| self.build.cam.ray(x, y));
         let now = Instant::now();
         if let Some(p) = hit {
-            let idx = match picked.drawn.blend.or(picked.drawn.opaque) {
-                Some(d) => self.scene.record_object(d.record).map(|(idx, _)| idx),
-                None => self.scene.pick_at(&self.world, p, now),
+            let idx = match (invisible, picked.drawn.blend.or(picked.drawn.opaque)) {
+                (Some((_, idx)), _) => Some(idx),
+                (None, Some(d)) => self.scene.record_object(d.record).map(|(idx, _)| idx),
+                (None, None) => self.scene.pick_at(&self.world, p, now),
             };
             let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             let (s, joint) = self.own_follow_joint();
@@ -13349,6 +13423,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.material_variants.poll();
         self.net_profile.events_left(self.net.events.len());
         // an unfinished host bake follows its avatar to another simulator even
         // when nothing rebuilds its faces (a rebake held back, an appearance
@@ -14345,6 +14420,7 @@ impl App {
                 _ => None,
             };
             self.scene.set_debug_alpha(&mut self.world, debug_alpha);
+            self.refresh_pick_policy();
             self.scene.set_pass_view(&mut self.world, self.settings.debug.pass_view);
             // finished jobs only leave cheap work to the main thread (their
             // data is staged for the GPU by the jobs): a short budget is
@@ -15025,6 +15101,8 @@ impl App {
                         .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
                     self.scene.creation_preview.candidates = candidates;
                     let anchor_mesh = (anchor_armed && !self.build.open).then(|| self.anchor_mesh()).flatten();
+                    // (nothing is created on an attachment: no hologram there)
+                    let surface = surface.filter(|&(_, target)| !crate::build::place::on_attachment(&self.world, target));
                     surface.and_then(|(point, target)| {
                         let hit = crate::build::place::creation_hit(&self.world, &self.scene, settings, ray, point, target);
                         let placement = crate::scene::creation_preview::Placement::new(&self.world, settings, hit)?;
@@ -15764,8 +15842,9 @@ impl App {
                 }
             }
         }
-        let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
-        self.far_drawn = far_terrain
+        let far = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        self.far_drawn = far
+            .frame
             .as_ref()
             .zip(self.world.main_origin())
             .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
@@ -16038,7 +16117,9 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
-            far_terrain,
+            far_terrain: far.frame,
+            survey: far.survey,
+            surveying: far.surveying,
             look: None,
             look_thumbs: None,
             gift_lights: self.gift_lights(),
@@ -16232,6 +16313,7 @@ impl App {
                         || v.starts_with("delete-")
                         || v.starts_with("aurora-delete-")
                         || v.starts_with("aurora-menu-")
+                        || v.ends_with("folder-colors-menu")
                         || v.starts_with("bulk-")
                 }))
         {
@@ -17205,6 +17287,10 @@ impl App {
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
+        gfx.renderer.ray_tracing_held = self.director.recording.is_some();
+        if self.ray_tracing_aside_frame(gfx.renderer.textures.page_bytes()) {
+            gfx.renderer.ray_tracing_sooner();
+        }
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
@@ -18994,6 +19080,7 @@ impl App {
                         self.build.edit_mode = m;
                         crate::build::demo::apply_tab(&mut self.build);
                         crate::build::demo::alpha_pictures(&mut self.world);
+                        crate::build::demo::late_material(&mut self.world, &v);
                         crate::build::demo::apply_handle_size(&mut self.settings.build);
                         crate::build::demo::apply_object_snap(&mut self.settings.build);
                         self.settings.build.land_action = land;
@@ -21964,6 +22051,9 @@ impl App {
         }
         if res.clear_cache {
             self.disk_cache.clear();
+            // (now, not only while it clears: a small cache is cleared
+            // before the next frame)
+            self.far_cache_cleared();
             self.net.send(NetCommand::ClearObjectCache);
         }
         #[cfg(any(windows, target_os = "linux"))]
@@ -22542,6 +22632,9 @@ impl App {
                     // behind the photo mode), and the reminder that someone
                     // may pose us stays in sight
                     self.poser_consent_ui(&ctx, &p, true);
+                    // the region's restart cannot wait for the end of the
+                    // shoot: its countdown, whatever the display
+                    self.show_region_restart(&ctx, &p);
                     // Phototools stays over it too, as Personal Lighting does
                     self.phototools_over_photo(&ctx, &p);
                     // Personal Lighting, opened from the light panel, stays
@@ -22557,6 +22650,8 @@ impl App {
                     self.build_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    // the restart's countdown above the window it stands on
+                    ui::region_restart::keep_over_windows(&ctx, &mut self.region_restart.ui);
                     // (the windows outside the viewer's stay as they are, and
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
@@ -23275,7 +23370,8 @@ impl App {
                 let synthetic_toolbar = demo_toolbar.is_some();
                 // a web page, a media face or the Director with the keyboard
                 // got the native keys: their history, not the interface's
-                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_keys();
+                let stepped = self.director.stepped();
+                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_undo() && !stepped;
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
@@ -24947,7 +25043,11 @@ impl App {
                 // sight needs no toast (LLOfferHandler: a toast only when the
                 // IM floater is closed; or its own window, `popout.rs`)
                 let mut open: Vec<uuid::Uuid> = self.chat_ui.selected.filter(|_| self.panels.chat).into_iter().collect();
-                open.extend(ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false).into_iter().flatten());
+                open.extend(
+                    ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false, true)
+                        .into_iter()
+                        .flatten(),
+                );
                 if !open.is_empty() {
                     let seen: Vec<u64> = self
                         .world
@@ -25029,6 +25129,9 @@ impl App {
                     classic_bars,
                     toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
                 };
+                // a conversation shown again at this very frame, as the photo
+                // mode ends, is read: its message starts no card
+                self.world.acknowledge_read_messages();
                 // the cards read the world for their links' names (#898): the
                 // lists leave it while they are drawn, then come back
                 let mut list = std::mem::take(&mut self.world.notifications);
@@ -25094,6 +25197,10 @@ impl App {
                         })
                     {
                         self.show_delivery(id, object);
+                        continue;
+                    }
+                    if matches!(r, crate::world::notifications::Response::Open) && self.open_room_setting(id) {
+                        let _ = self.world.respond_notification(id, r);
                         continue;
                     }
                     if matches!(r, crate::world::notifications::Response::Open) {
@@ -25533,19 +25640,8 @@ impl App {
                             self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(items, vec![to]));
                             self.inventory_ui.share_in_session = None;
                         }
-                        // shown and in front, as the conversation's "Give an
-                        // inventory item…"; RLVa @share refuses it first
-                        // (LLAvatarActions::share)
-                        ui::profile::ProfileAction::Share(id) => {
-                            if self.world.rlva.allows("share", &id.to_string()) {
-                                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
-                                self.egui_ctx
-                                    .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
-                            } else {
-                                self.world
-                                    .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
-                            }
-                        }
+                        // the profile takes the drop itself
+                        ui::profile::ProfileAction::Share(id) => self.share_with(id, false),
                         ui::profile::ProfileAction::Save { target, data } => {
                             let cmd = self.world.save_profile(target, data);
                             self.send(cmd);
@@ -27649,6 +27745,13 @@ impl ApplicationHandler for App {
                         .split(',')
                         .find_map(|word| word.trim().strip_prefix("zoom:")?.parse::<f32>().ok());
                     self.minimap_ui.demo_zoom = zoom;
+                    // mini,show-menu[:no-objects]: the Show rows open
+                    // beside the mini-map, "Objects" on or off
+                    self.minimap_ui.demo_show = scenario.split(',').find_map(|word| match word.trim() {
+                        "show-menu" => Some(true),
+                        "show-menu:no-objects" => Some(false),
+                        _ => None,
+                    });
                     self.people_map_ui.demo_zoom = zoom;
                 }
                 self.panels.perf = false;
@@ -28630,7 +28733,9 @@ impl ApplicationHandler for App {
                         | "aurora-smart"
                         | "aurora-smart-wide"
                         | "folder-colors"
+                        | "folder-colors-menu"
                         | "aurora-folder-colors"
+                        | "aurora-folder-colors-menu"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
                         | "aurora-folder-colors-subfolders"
@@ -31384,16 +31489,39 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
     dlss_wanted && matches!(update, DlssUpdate::Done | DlssUpdate::Licence | DlssUpdate::Failed(_))
 }
 
+/// Whether `a` lies nearer than `b` along the ray from `origin` towards
+/// `dir`, by more than a millimetre: the same face found by both searches
+/// counts as one.
+fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
+    let dir = dir.normalize_or_zero();
+    (a - origin).dot(dir) + 0.001 < (b - origin).dot(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
+        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
         restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    /// Select invisible objects' camera focus: visible rigged hair in front
+    /// of a wall keeps the focus on the hair; the wall found through a clear
+    /// face in front of the drawn surface, or the same face, keeps the
+    /// search's point.
+    #[test]
+    fn a_visible_surface_nearer_than_the_search_keeps_the_focus() {
+        use glam::Vec3;
+        let (eye, dir) = (Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+        let hair = Vec3::new(0.0, 1.0, 0.0);
+        let wall = Vec3::new(0.0, 5.0, 0.0);
+        assert!(nearer_along(eye, dir, hair, wall));
+        assert!(!nearer_along(eye, dir, wall, hair));
+        assert!(!nearer_along(eye, dir, wall, wall + Vec3::new(0.0, 0.0005, 0.0)));
+    }
 
     /// A sound suppressed while its object's ancestry was unresolved
     /// (a parent not arrived yet, matching worn-only and rezzed-only

@@ -1216,6 +1216,8 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    /// The folder color sub-menu of the right-click menu.
+    folder_color_menu: folder_colors::Submenu,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,
@@ -6086,7 +6088,8 @@ mod tests {
         inv.created_folders(vec![InvFolder {
             id: folder,
             parent: root,
-            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            // a full-width Z comes after the names of every script
+            name: format!("Ｚ Copied object {}", "W".repeat(100)),
             type_default: -1,
             ..Default::default()
         }]);
@@ -10497,7 +10500,14 @@ mod tests {
         };
         st.view
             .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
-        assert_eq!(st.view.results.len(), 1500);
+        // and the other demo names that hold the word, in some languages
+        let word = st.search.to_lowercase();
+        let others = inv
+            .items
+            .values()
+            .filter(|it| !(10_000..11_500).contains(&it.id.as_u128()) && it.name.to_lowercase().contains(&word))
+            .count();
+        assert_eq!(st.view.results.len(), 1500 + others);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
         for offset in [0.0, 100_000.0, 100_000.0] {

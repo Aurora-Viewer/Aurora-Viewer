@@ -1521,6 +1521,24 @@ mod tests {
         assert!(listings.confirm.is_none(), "refusal must not leave a deletion for later approval");
     }
 
+    /// The texture library's Delete (a material variant, a texture): an item
+    /// of a listed listing asks first, one of a draft or outside the listings
+    /// does not (LLInventoryAction::doToSelected).
+    #[test]
+    fn a_delete_from_an_items_own_window_asks_the_listing_question() {
+        let inv = demo_inventory();
+        let mut listings = merchant(&inv);
+        let mut ask = |id: Uuid| {
+            listings.confirm = None;
+            let change = rules::patch(&inv, id, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
+            let deletion = super::super::inventory::DeleteRequest::from_elsewhere(&inv, &Default::default(), id, change);
+            let passed = listings.guard_inventory_delete(&inv, deletion).is_some();
+            (passed, listings.confirm.as_ref().map(Confirm::prompt))
+        };
+        assert_eq!(ask(Uuid::from_u128(8_400_102)), (false, Some(Prompt::ActiveChange)));
+        assert_eq!(ask(Uuid::from_u128(8_400_110)), (true, None), "outside the listings");
+    }
+
     #[test]
     fn a_listed_listing_and_its_version_folder_stay_in_place_like_the_legacy_viewer() {
         let mut inv = demo_inventory();

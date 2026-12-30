@@ -49,7 +49,11 @@ pub(super) enum Command {
     Rename(Uuid),
     Image(Uuid),
     Protect(Vec<Uuid>),
-    FolderColor(Vec<Uuid>),
+    /// "Custom color…": the palette window on these folders, "Also color
+    /// subfolders" on in the sub-menu or not. Also what the sub-menu is made for.
+    FolderColor(Vec<Uuid>, bool),
+    /// A color of the folder color sub-menu, or its "Restore default".
+    ColorFolders(Vec<Uuid>, Option<[u8; 3]>),
     Reload(Uuid),
     /// "Show in a new window": the folder's tree alone.
     ShowWindow(Uuid),
@@ -98,6 +102,16 @@ impl Catalog {
             kind: Kind::Action(index),
             slot: None,
         });
+    }
+    /// An entry opening a sub-menu of its own content (`Kind::Panel`), drawn
+    /// for `command`.
+    fn panel(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, command: Command) {
+        self.add(id, zone, icon, label, enabled, command);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+            && let Kind::Action(index) = entry.kind
+        {
+            entry.kind = Kind::Panel(index);
+        }
     }
     fn group(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, direction: Direction, open: bool) -> String {
         if self.editing && self.entries.iter().any(|e| e.id == id) {
@@ -363,7 +377,10 @@ pub(super) fn editing_entries(live: &[Entry], facts: &Facts) -> Vec<Entry> {
         if let Some(current) = live.iter().find(|current| current.id == entry.id) {
             entry.enabled = current.enabled;
             entry.checked = current.checked;
-            if matches!(entry.kind, Kind::Action(_)) && matches!(current.kind, Kind::Action(_)) {
+            if matches!(
+                (&entry.kind, &current.kind),
+                (Kind::Action(_), Kind::Action(_)) | (Kind::Panel(_), Kind::Panel(_))
+            ) {
                 entry.kind = current.kind.clone();
             }
         }
@@ -737,16 +754,23 @@ fn build_mode(
             }
         }
         if folder.is_some() || all {
-            let content = crate::world::appearance::wearable_contents(inv, id);
-            if !all && single && content.is_err() && !rules::library(inv, id) {
+            let (known, wearable, holds_worn) = {
+                let mut cache = st.context_folders.borrow_mut();
+                let content = cache.wearables(inv, id);
+                (
+                    content.is_some(),
+                    content.is_some_and(|targets| !targets.is_empty()),
+                    content.is_some_and(|targets| facts.worn.iter().any(|id| targets.contains(id))),
+                )
+            };
+            if !all && single && !known && !rules::library(inv, id) {
                 c.prepare_outfit = Some(id);
             }
-            let content = content.unwrap_or_default();
             // Several folders selected: Remove from current outfit takes
             // off each one, as LLFolderBridge::performAction runs
             // "removefromoutfit" (takeOffOutfit) on every selected folder.
             let several = several_folders(inv, &ids, st, facts);
-            if !content.is_empty() || c.prepare_outfit.is_some() || several.is_some() || all {
+            if wearable || c.prepare_outfit.is_some() || several.is_some() || all {
                 let zone = c.group(
                     "attachments",
                     TEXT,
@@ -756,7 +780,7 @@ fn build_mode(
                     Direction::Vertical,
                     true,
                 );
-                let can_wear = single && !facts.appearance_busy && !content.is_empty() && !rules::library(inv, id);
+                let can_wear = single && !facts.appearance_busy && wearable && !rules::library(inv, id);
                 for (key, icon, label, mode) in [
                     (
                         "replace-outfit",
@@ -803,7 +827,7 @@ fn build_mode(
                         "circle-x-filled",
                         aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
                         // getCanRemoveFromCOF: and its remove lock this one.
-                        ready && can_wear && facts.rlva.folder_allows(id, false) && content.iter().any(|l| facts.worn.contains(&l.target)),
+                        ready && can_wear && facts.rlva.folder_allows(id, false) && holds_worn,
                         InvAction::Appearance(Wear::RemoveOutfit(id)),
                     ),
                 }
@@ -882,13 +906,13 @@ fn build_mode(
         }
         if prefs.folder_colors_enabled && (all || folder.is_some()) {
             let folders = super::folder_colors::folders(inv, &ids);
-            c.add(
+            c.panel(
                 "folder-color",
                 TEXT,
                 "palette-filled",
-                aurora_i18n::tr!("inventory-folder-color"),
+                aurora_i18n::tr!("inventory-folder-color-title"),
                 !folders.is_empty(),
-                Command::FolderColor(folders),
+                Command::FolderColor(folders, false),
             );
         }
     }
@@ -1511,7 +1535,11 @@ pub(super) fn execute(
                 }
             }
         }
-        Command::FolderColor(ids) => st.folder_color = Some(super::folder_colors::Picker::new(prefs, ids)),
+        Command::FolderColor(ids, subfolders) => {
+            let selected = super::folder_colors::folders(inv, &st.selection);
+            st.folder_color = Some(super::folder_colors::Picker::from_submenu(prefs, ids, subfolders, selected));
+        }
+        Command::ColorFolders(ids, color) => super::folder_colors::set(prefs, &ids, color),
         Command::Reload(id) => {
             st.message.clear();
             actions.push(InvAction::Preview(id, Some(clipboard::focus_id(st))));
@@ -1685,6 +1713,99 @@ mod tests {
             .any(|command| matches!(command, Some(Command::Invoke(InvAction::Appearance(Wear::RemoveOutfits(_))))));
         assert!(!several, "a folder holds nothing to wear");
         assert!(c.entries.iter().filter(|e| e.id == "remove-outfit").all(|e| !e.enabled));
+    }
+    /// The menu of a folder of thousands made its list of what can be worn
+    /// again at every frame it was open. It is kept between frames, and made
+    /// again as soon as something in the inventory changes; what is worn and
+    /// an outfit change under way are asked at every frame.
+    #[test]
+    fn a_folders_wearables_are_kept_between_frames_and_follow_the_inventory() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut inv = inventory();
+        let [folder, inner, other] = [9_520, 9_521, 9_522].map(Uuid::from_u128);
+        let [hat, ring] = [9_530, 9_531].map(Uuid::from_u128);
+        let named = |id, parent| InvFolder {
+            id,
+            parent,
+            name: "Closet".into(),
+            type_default: -1,
+            ..Default::default()
+        };
+        let object = |id, parent| InvItem {
+            id,
+            parent,
+            name: "Object".into(),
+            inv_type: 6,
+            asset_type: 6,
+            ..Default::default()
+        };
+        inv.created_folders(vec![named(folder, inv.root), named(inner, folder), named(other, inv.root)]);
+        let st = InventoryUi::default();
+        let prefs = InventoryPreferences::default();
+        // whether each entry shows, and is enabled; the folder still to load
+        let menu = |inv: &Inventory, id: Uuid, facts: &Facts| {
+            let c = build(inv, id, &st, &prefs, facts);
+            let entry = |key: &str| c.entries.iter().find(|e| e.id == key).map(|e| e.enabled);
+            (entry("append-outfit"), entry("remove-outfit"), c.prepare_outfit)
+        };
+        let mut facts = facts();
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "nothing to wear");
+
+        // an object arrives in a subfolder while the menu is open
+        inv.add_items(vec![object(hat, inner)]);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None));
+
+        // worn, taken off, and an outfit change: the inventory stays the same
+        let generation = inv.generation;
+        facts.worn.insert(hat);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(true), None), "put on");
+        facts.appearance_busy = true;
+        assert_eq!(menu(&inv, folder, &facts), (Some(false), Some(false), None), "outfit changing");
+        facts.appearance_busy = false;
+        facts.worn.clear();
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None), "taken off");
+        assert_eq!(inv.generation, generation);
+
+        // another folder's menu holds its own
+        assert_eq!(menu(&inv, other, &facts), (None, None, None));
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None));
+
+        // moved out, and moved in
+        inv.add_items(vec![object(hat, other)]);
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "moved away");
+        assert_eq!(menu(&inv, other, &facts), (Some(true), Some(false), None), "moved there");
+
+        // a subfolder to be read again: greyed until it has loaded
+        inv.add_items(vec![object(ring, inner)]);
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true));
+        inv.mark_unread([inner]);
+        assert_eq!(
+            menu(&inv, folder, &facts),
+            (Some(false), Some(false), Some(folder)),
+            "still loading"
+        );
+        inv.apply(vec![aurora_net::inventory::FolderContents {
+            folder_id: inner,
+            owner_id: inv.owner,
+            version: 2,
+            folders: Vec::new(),
+            items: vec![object(ring, inner)],
+        }]);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None), "loaded");
+
+        // deleted
+        inv.remove(&[ring]);
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "deleted");
+
+        // between two frames without a change, the folder is not walked
+        // again: a record written behind the inventory's back goes unseen
+        // until the inventory says that it changed
+        inv.add_items(vec![object(ring, inner)]);
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true));
+        inv.items.get_mut(&ring).expect("ring").asset_type = 7;
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true), "kept");
+        inv.generation += 1;
+        assert_eq!(menu(&inv, folder, &facts).0, None, "made again");
     }
     #[test]
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
