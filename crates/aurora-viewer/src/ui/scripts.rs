@@ -1689,7 +1689,6 @@ impl Editors {
         }
         self.repair_selection();
         for e in &mut self.documents {
-            e.output_pending.clear();
             e.colors.cancel(&mut e.source);
             e.loading = None;
             e.experience.loading = None;
@@ -1711,6 +1710,11 @@ impl Editors {
             e.close_prompt = false;
             e.close_after_save = false;
             e.fail(aurora_i18n::tr!("script-disconnected"));
+        }
+        // Pending rows go too, including the disconnect word just
+        // queued above: the next session starts with a clean console.
+        for e in &mut self.documents {
+            e.output_pending.clear();
         }
     }
 
@@ -7114,6 +7118,39 @@ print(\"bye\")"
     }
 
     #[test]
+    fn detaching_at_the_right_edge_lands_at_the_cursor() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(321);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(322),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Let Beta go near the right edge: the new window lands
+        // there (title grip showing), not clamped fully inside.
+        let screen = ctx.content_rect();
+        let want = egui::pos2(screen.right() - 100.0, screen.top() + 80.0);
+        editors.detach_tab(&ctx, beta, Some(want));
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let id = editors.windows.last().expect("detached window").id.clone();
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(&id)))
+            .expect("the detached window is shown");
+        assert!(
+            rect.min.x > screen.right() - rect.width(),
+            "the window stands past the fully-inside clamp: {rect:?} in {screen:?}"
+        );
+        assert!(
+            rect.min.x <= screen.right() - 95.0,
+            "but its title grip stays in reach: {rect:?} in {screen:?}"
+        );
+    }
+
+    #[test]
     fn clicking_the_inactive_panes_minimap_keeps_it_active() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
@@ -8185,6 +8222,95 @@ print(\"bye\")"
         assert_eq!(second.object, other);
         assert!(second.error, "a run-time error");
         assert_eq!(second.target, None, "no open script of that object");
+    }
+
+    #[test]
+    fn console_from_keeps_lines_stamped_at_the_same_time() {
+        let mut editors = Editors::default();
+        let now = std::time::SystemTime::now();
+        let line = |text: &str| crate::world::ChatLine {
+            time: now,
+            from: "Door".into(),
+            text: text.into(),
+            kind: crate::world::ChatKind::Object(aurora_net::ChatType::OwnerSay),
+            source: Uuid::from_u128(77),
+            origin: crate::world::Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
+        };
+        let mut lines = std::collections::VecDeque::new();
+        lines.push_back((1, line("one")));
+        lines.push_back((2, line("two")));
+        editors.console_from(&lines);
+        editors.console_from(&lines);
+        assert_eq!(
+            editors.console_lines.len(),
+            2,
+            "both same-stamp lines kept, each read once: {:?}",
+            editors.console_lines.iter().map(|e| e.text.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn disconnected_clears_console_history_and_pending_rows() {
+        let mut editors = Editors::default();
+        let alpha = target(331);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        doc_mut(&mut editors, alpha).source.push_str("// draft\n");
+        let now = std::time::SystemTime::now();
+        doc_mut(&mut editors, alpha)
+            .output_pending
+            .push((now, "pending".into(), false, None, 0, false));
+        editors.push_console(ConsoleEntry {
+            time: now,
+            from: "Alpha".into(),
+            text: "spoken".into(),
+            error: false,
+            target: Some(alpha),
+            line: None,
+            column: 0,
+            processed: false,
+            object: alpha.object,
+        });
+        editors.console_seen = Some(7);
+        editors.disconnected();
+        assert!(editors.console_lines.is_empty(), "the console history went with the session");
+        assert_eq!(editors.console_seen, None, "the ingestion cursor reset for the next login");
+        assert!(doc(&editors, alpha).output_pending.is_empty(), "pending rows cleared");
+        assert!(
+            editors.documents.iter().any(|e| e.target == alpha),
+            "the dirty draft itself is kept"
+        );
+    }
+
+    #[test]
+    fn a_world_object_message_reaches_the_editor_console() {
+        // The in-world feed: a message routed into the script-debug
+        // console buffer, then ingested the way show_scripts does.
+        let agent = Uuid::from_u128(1);
+        let object = Uuid::from_u128(2);
+        let mut messages = crate::world::script_debug::Messages::default();
+        let message = aurora_net::ChatMessage {
+            from_name: "Object".into(),
+            source_id: object,
+            owner_id: agent,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "hello owner".into(),
+        };
+        messages.route(&message, agent, std::time::Instant::now());
+        assert_eq!(messages.console.len(), 1, "the line is kept for the console");
+        let mut editors = Editors::default();
+        editors.console_from(&messages.console);
+        assert_eq!(editors.console_lines.len(), 1);
+        let entry = &editors.console_lines[0];
+        assert_eq!(entry.text, "hello owner");
+        assert_eq!(entry.object, object);
+        assert_eq!(entry.target, None, "object-only output is not navigable");
     }
 
     #[test]
