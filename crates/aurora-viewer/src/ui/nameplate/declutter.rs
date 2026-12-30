@@ -69,6 +69,19 @@ pub struct Item {
     pub height: f32,
 }
 
+impl Item {
+    /// Whether a chat bubble makes it taller than its tag.
+    fn talks(&self) -> bool {
+        self.rect.height() > self.height + SAME
+    }
+
+    /// Whether the point its avatar puts it on is in view: only then it is
+    /// kept inside the screen.
+    fn in_view(&self, screen: Rect) -> bool {
+        screen.contains(self.rect.center_bottom())
+    }
+}
+
 /// How far a tag may slide, in its own heights (Aurora's limit: Firestorm's
 /// push has none).
 pub const REACH: f32 = 2.0;
@@ -129,17 +142,24 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
                 };
                 let away = push(-dir, ra, share);
                 let mut place = within_reach(a, off[i] + away, o);
+                let mut wanted = place;
+                if away.y.abs() >= away.x.abs() && (a.talks() || b.talks()) {
+                    // chat text can be taller than the reach, and is to be
+                    // read: the near one makes the room that is missing
+                    wanted.y = off[i].y + away.y;
+                }
                 if away.x.abs() > away.y.abs() && place != off[i] + away {
                     // no room left beside the near one: over or under it
                     let side = if dir.y < 0.0 { 1.0 } else { -1.0 };
                     let step = (h * share * 0.5).min(w * SPRING);
                     place = within_reach(a, place + Vec2::new(0.0, side * step), o);
+                    wanted = place;
                 }
                 off[i] = inside_screen(a, place, screen, o);
                 // the part the screen's edge does not let it go is left to
                 // the near one
-                let left = |place: f32, now: f32, away: f32| (place - now).clamp(away.min(0.0), away.max(0.0));
-                let rest = Vec2::new(left(place.x, off[i].x, away.x), left(place.y, off[i].y, away.y));
+                let left = |wanted: f32, now: f32, away: f32| (wanted - now).clamp(away.min(0.0), away.max(0.0));
+                let rest = Vec2::new(left(wanted.x, off[i].x, away.x), left(wanted.y, off[i].y, away.y));
                 off[j] = settle(b, off[j] + push(dir, rb, 1.0 - share) - rest, screen, o);
             }
         }
@@ -180,7 +200,7 @@ fn within_reach(it: &Item, offset: Vec2, o: &Options) -> Vec2 {
 /// `offset` moved so that its tag is inside the screen, when its avatar is
 /// in view: the screen comes before the reach.
 fn inside_screen(it: &Item, mut offset: Vec2, screen: Rect, o: &Options) -> Vec2 {
-    if o.keep_on_screen && screen.contains(it.rect.center_bottom()) {
+    if o.keep_on_screen && it.in_view(screen) {
         let r = it.rect.translate(offset);
         let inside = |lo: f32, hi: f32, min: f32, max: f32| {
             if hi - lo >= max - min {
@@ -255,12 +275,11 @@ impl Declutter {
             })
             .partition(|(id, ..)| rank.contains_key(id));
         sorted.sort_by_key(|(id, ..)| rank[id]);
-        // each passes the ones it is clearly nearer than, one place at a time
+        // each goes before the first one it is clearly farther than, also past
+        // someone between the two who is about as far away as either
         for n in 1..sorted.len() {
-            let mut at = n;
-            while at > 0 && sorted[at].1 > sorted[at - 1].1 + HOLD {
-                sorted.swap(at, at - 1);
-                at -= 1;
+            if let Some(at) = sorted[..n].iter().position(|before| sorted[n].1 > before.1 + HOLD) {
+                sorted[at..=n].rotate_right(1);
             }
         }
         // someone new has no place to keep
@@ -277,7 +296,13 @@ impl Declutter {
     /// would give the same places every frame.
     fn places(&mut self, items: &[Item], screen: Rect, o: &Options) -> &[Vec2] {
         let same = |s: &Solved| {
-            s.screen == screen && s.options == *o && s.items.len() == items.len() && s.items.iter().zip(items).all(|(a, b)| a.same(b))
+            s.screen == screen
+                && s.options == *o
+                && s.items.len() == items.len()
+                && s.items
+                    .iter()
+                    .zip(items)
+                    .all(|(a, b)| a.same(b) && a.in_view(screen) == b.in_view(screen))
         };
         let solved = self.solved.take().filter(same).unwrap_or_else(|| Solved {
             items: items.to_vec(),
@@ -516,6 +541,33 @@ mod tests {
     }
 
     #[test]
+    fn chat_text_taller_than_the_reach_is_uncovered_too() {
+        let talking = |n, centre, height| Item {
+            height: NAME.y,
+            ..tag(n, centre, vec2(NAME.x, height))
+        };
+        let at = pos2(500.0, 400.0);
+        // the far one talks, the near one, both: 60 points of reach are not
+        // enough, and the near one goes no farther than what is missing
+        for (far, near) in [(150.0, 30.0), (30.0, 150.0), (120.0, 90.0)] {
+            let items = [talking(1, at, far), talking(2, at, near)];
+            let off = solve(&items, SCREEN, &OPTIONS);
+            let r = placed(&items, &off);
+            assert!(cover(r[0], r[1]) < 1.0, "{far}, {near}: {r:?}");
+            assert!((off[0].length() - REACH * NAME.y).abs() < 1.0, "{far}, {near}: {off:?}");
+        }
+        // room enough: the near one stays
+        let items = [talking(1, at, 60.0), talking(2, at + vec2(0.0, 15.0), 30.0)];
+        let off = solve(&items, SCREEN, &OPTIONS);
+        let r = placed(&items, &off);
+        assert!(cover(r[0], r[1]) < 1.0, "{r:?}");
+        assert_eq!(off[1], Vec2::ZERO);
+        // nobody talks: the near one of a deep pile stays, whatever is covered
+        let pile: Vec<Item> = (0..12).map(|n| tag(n, pos2(500.0, 400.0 + n as f32), NAME)).collect();
+        assert_eq!(solve(&pile, SCREEN, &OPTIONS)[11], Vec2::ZERO);
+    }
+
+    #[test]
     fn a_tag_begins_to_give_way_without_a_jump() {
         // the nearest one comes down on a pair, half a point at a time: the
         // middle one stays, then moves
@@ -574,6 +626,30 @@ mod tests {
     }
 
     #[test]
+    fn someone_between_two_people_does_not_hold_their_order() {
+        let sorted = |d: &mut Declutter, metres: [f32; 3]| {
+            let mut tags: Vec<_> = (1u128..).map(Uuid::from_u128).zip(metres).collect();
+            d.far_first(&mut tags, |t| *t);
+            tags.iter().map(|t| t.0.as_u128()).collect::<Vec<_>>()
+        };
+        let mut d = Declutter::default();
+        assert_eq!(sorted(&mut d, [3.5, 3.25, 3.0]), [1, 2, 3]);
+        let mut orders = Vec::new();
+        for step in 0..=50 {
+            let gone = step as f32 * 0.01;
+            orders.push(sorted(&mut d, [3.5 - gone, 3.25, 3.0 + gone]));
+        }
+        // the third is half a metre farther than the first now
+        let order = orders.last().unwrap().clone();
+        let place = |n| order.iter().position(|id| *id == n);
+        assert!(place(3) < place(1), "{order:?}");
+        // changed once on the way, and still there: it stays so
+        orders.dedup();
+        assert_eq!(orders.len(), 2, "{orders:?}");
+        assert_eq!(sorted(&mut d, [3.0, 3.25, 3.5]), order);
+    }
+
+    #[test]
     fn a_still_crowd_is_worked_out_once() {
         let items = [
             tag(1, pos2(500.0, 400.0), NAME),
@@ -626,6 +702,18 @@ mod tests {
             ..OPTIONS
         };
         assert!(!kept(&items, SCREEN, &o));
+    }
+
+    #[test]
+    fn a_kept_place_ends_as_the_avatar_leaves_the_view() {
+        // the point under the tag goes over the top edge by less than `SAME`
+        let at = |bottom: f32| [tag(1, pos2(500.0, bottom - 15.0), NAME)];
+        let mut d = Declutter::default();
+        for bottom in [0.02, -0.02, 0.02] {
+            let expected = solve(&at(bottom), SCREEN, &OPTIONS);
+            assert_eq!(expected[0].y > 0.0, bottom > 0.0);
+            assert_eq!(d.places(&at(bottom), SCREEN, &OPTIONS), expected, "{bottom}");
+        }
     }
 
     #[test]
