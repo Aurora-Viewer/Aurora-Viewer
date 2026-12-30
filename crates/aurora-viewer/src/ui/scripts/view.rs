@@ -930,6 +930,27 @@ pub(super) fn body(
     // Down to 36pt in a tiny window: below the dragged minimum,
     // but the panel giving way beats the window growing to fit it.
     let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 2.0 - 48.0 - 2.0).max(36.0);
+    // Apply last frame's splitter travel now, before the heights
+    // below are reserved: the source then shrinks in the same frame
+    // the panel grows, so the window's total never exceeds its
+    // rect. Applied inside the panel instead, the panel grew
+    // against a source sized for the old height for one frame, and
+    // a resizable window that was not full-height kept that excess
+    // (egui's Resize only ever grows), extending at the bottom on
+    // every drag frame instead of trading source for console.
+    if console.open {
+        let delta = std::mem::take(&mut console.pending_height_delta);
+        if delta != 0.0 {
+            let hi = max_console.clamp(36.0, 480.0);
+            let resized = (settings.console_height_px() - delta).clamp(36.0, hi).round() as u16;
+            if settings.console_height != resized {
+                settings.console_height = resized;
+                actions.push(Action::SettingsChanged);
+            }
+        }
+    } else {
+        console.pending_height_delta = 0.0;
+    }
     let console_reserved = if console.open {
         settings.console_height_px().min(max_console) + 2.0
     } else {
@@ -1072,7 +1093,7 @@ pub(super) fn body(
     top_strip(ui, p, e, id, actions);
     let mut console_pick = None;
     if console.open {
-        console_pick = console_panel(ui, p, e, id, settings, actions, console, console_lines, max_console);
+        console_pick = console_panel(ui, p, e, id, settings, console, console_lines, max_console);
     }
     if console.open {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2094,6 +2115,12 @@ pub(super) struct ConsolePanelState {
     /// the filter.
     pub(super) filter_open: bool,
     pub(super) rect: Option<egui::Rect>,
+    /// Pointer travel accumulated by the splitter drag this frame,
+    /// applied to the stored height at the next frame's start (see
+    /// `body`): applying it in the panel's own frame would grow the
+    /// panel against a source sized for the old height, and the
+    /// window would keep the excess for good.
+    pub(super) pending_height_delta: f32,
 }
 
 impl Default for ConsolePanelState {
@@ -2105,6 +2132,7 @@ impl Default for ConsolePanelState {
             filter: String::new(),
             filter_open: false,
             rect: None,
+            pending_height_delta: 0.0,
         }
     }
 }
@@ -3272,9 +3300,10 @@ pub(super) fn surface_stroke(p: &Palette) -> egui::Stroke {
     egui::Stroke::new(1.0, if p.high_contrast { p.muted_dim } else { p.raised })
 }
 
-/// Space between groups in the status bar.
-fn bar_group_gap(ui: &mut egui::Ui) {
-    ui.add_space(1.0);
+/// A hairline between the status bar's fixed slots.
+fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.40));
 }
 
 /// Consume a key press only when its modifiers are exactly `modifiers`
@@ -3529,7 +3558,7 @@ fn status_bar(
                         settings.single_window = !settings.single_window;
                         actions.push(Action::SettingsChanged);
                     }
-                    bar_group_gap(ui);
+                    bar_separator(ui, p);
                     ui.label(
                         RichText::new(aurora_i18n::tr!(
                             "script-position",
@@ -3543,7 +3572,7 @@ fn status_bar(
                     // the minimap and word-wrap toggles at the far end,
                     // right of whether it runs with its dot, then the
                     // runtime picker to its left, then the zoom unit.
-                    // Space between the groups; one size and one
+                    // Hairlines between the groups; one size and one
                     // colour for everything the bar says.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // The output console's toggle, far right with
@@ -3561,7 +3590,7 @@ fn status_bar(
                             *console_open = !*console_open;
                         }
                         // Whether a running state (or its Retry) is drawn:
-                        // its spacing against the toggles and the picker.
+                        // its hairlines against the toggles and the picker.
                         let has_state =
                             e.running.is_some() || e.requested_running.is_some() || (!e.target.object.is_nil() && e.loaded && e.can_read);
                         if bare_icon_button(
@@ -3588,12 +3617,12 @@ fn status_bar(
                             settings.word_wrap = !settings.word_wrap;
                             actions.push(Action::SettingsChanged);
                         }
-                        // The space left of the wrap toggle,
+                        // The hairline left of the wrap toggle,
                         // always drawn (the state group may be absent).
-                        bar_group_gap(ui);
+                        bar_separator(ui, p);
                         // Whether it runs, right of the runtime picker:
                         // placed before it here (right to left), with a
-                        // space between them when either is drawn.
+                        // hairline between them when either is drawn.
                         // An unconfirmed run or stop request reads as
                         // requested (amber), not as the state it replaces.
                         let state = match e.requested_running {
@@ -3641,7 +3670,7 @@ fn status_bar(
                             }
                         }
                         if has_state {
-                            bar_group_gap(ui);
+                            bar_separator(ui, p);
                         }
                         if e.compile_failed && e.can_edit && e.saving.is_none() {
                             let mut resume_running = e.resume_running;
@@ -3659,7 +3688,7 @@ fn status_bar(
                         )
                         .response
                         .on_hover_text(aurora_i18n::tr!("script-target-hint"));
-                        bar_group_gap(ui);
+                        bar_separator(ui, p);
                         zoom_unit(ui, p, settings, actions);
                     });
                 },
@@ -3684,7 +3713,6 @@ fn console_panel(
     e: &mut Editor,
     id: Id,
     settings: &mut ScriptSettings,
-    actions: &mut Vec<Action>,
     state: &mut ConsolePanelState,
     lines: &std::collections::VecDeque<super::ConsoleEntry>,
     max_h: f32,
@@ -3692,9 +3720,9 @@ fn console_panel(
     // The drag handle row on the panel's top edge: a thin strip
     // between the source and the panel, dragged by the pointer's
     // per-frame movement. The panel hangs below the handle, so
-    // moving up grows it (height - delta, clamped to what fits
-    // above the footer): the stored height changes a settings
-    // change each frame it moves.
+    // moving up grows it: the travel accumulates here and `body`
+    // applies it (clamped to what fits above the footer) at the
+    // next frame's start, as a settings change each frame it moves.
     let row_h = CONSOLE_HANDLE_H;
     // No layout spacing around the handle row or the panel: the
     // console starts right under the source (the source's height
@@ -3712,14 +3740,12 @@ fn console_panel(
     let grip = egui::Rect::from_center_size(row.center(), Vec2::new(48.0, 2.0));
     ui.painter()
         .rect_filled(grip, ui.visuals().widgets.inactive.corner_radius, grip_color);
+    // Accumulate only: `body` applies the travel at the next
+    // frame's start, clamped to that frame's room, before the
+    // source height is reserved (see `pending_height_delta`).
     let delta = ui.input(|input| input.pointer.delta().y);
     if handle_resp.dragged() && delta != 0.0 {
-        let hi = max_h.clamp(36.0, 480.0);
-        let resized = (settings.console_height_px() - delta).clamp(36.0, hi).round() as u16;
-        if settings.console_height != resized {
-            settings.console_height = resized;
-            actions.push(Action::SettingsChanged);
-        }
+        state.pending_height_delta += delta;
     }
     handle_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
 
