@@ -1079,9 +1079,13 @@ impl App {
             Action::Debug => self.script_editors.open_debug(),
             Action::SelectObject(object) => {
                 // The breadcrumb container's click: select the object
-                // and open it in the Edit tool, contents showing.
-                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
-                    self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+                // and open it in the Edit tool, contents showing —
+                // only once the selection actually took (Replace or
+                // an RLVa-kept object refuses it, leaving the
+                // previous selection in Edit).
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false)
+                {
                     self.build.open_build(crate::build::Tool::Edit);
                     self.build.tab = 4;
                     self.build.request_contents(&self.world, idx, true);

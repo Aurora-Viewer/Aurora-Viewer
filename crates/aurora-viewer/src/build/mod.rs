@@ -1122,6 +1122,29 @@ mod hud_tests {
     }
 
     #[test]
+    fn click_select_reports_refusal_while_replacement_holds_the_selection() {
+        let mut world = world();
+        let idx = world.objects.iter().find(|(i, _)| selectable(&world, *i)).map(|(i, _)| i).unwrap();
+        let mut tool = BuildTool::default();
+        assert!(
+            tool.click_select(&mut world, &BuildSettings::default(), Some(idx), false),
+            "a plain click selects"
+        );
+        let selected = tool.selection.clone();
+        tool.replacement.draft = Some(crate::build::replace::Draft {
+            target: uuid::Uuid::nil(),
+            number: 0,
+            source: None,
+            picking: false,
+        });
+        assert!(
+            !tool.click_select(&mut world, &BuildSettings::default(), Some(idx), false),
+            "while Replace is active the click is refused"
+        );
+        assert_eq!(tool.selection, selected, "the refused click leaves the selection");
+    }
+
+    #[test]
     fn shift_face_selection_does_not_mix_hud_and_world_coordinates() {
         let mut world = world();
         let hud = world.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
@@ -2145,10 +2168,14 @@ impl BuildTool {
     }
 
     /// Click on an object (lltoolselect): replace the selection, or with
-    /// Shift / Ctrl add it or take it out.
-    pub fn click_select(&mut self, world: &mut World, s: &BuildSettings, idx: Option<usize>, extend: bool) {
+    /// Shift / Ctrl add it or take it out. Returns whether the click
+    /// took effect (the named object is selected now): false while
+    /// Replace holds the selection, when RLVa keeps the object from
+    /// edits, or when nothing selectable was clicked — callers that
+    /// act on the clicked object must not proceed then.
+    pub fn click_select(&mut self, world: &mut World, s: &BuildSettings, idx: Option<usize>, extend: bool) -> bool {
         if self.replacement_active() {
-            return;
+            return false;
         }
         if self.selection_linked != s.edit_linked && !self.selection.is_empty() {
             self.deselect_all(world);
@@ -2161,10 +2188,12 @@ impl BuildTool {
             && !world.rlva_can_edit(i)
             && selectable_kind(world, i)
         {
-            return;
+            return false;
         }
         let unit = idx.and_then(|i| Self::unit_of(world, i, s.edit_linked));
+        let took = unit.is_some();
         self.click_select_unit(world, s, idx, unit, extend);
+        took
     }
 
     fn click_select_unit(&mut self, world: &mut World, s: &BuildSettings, idx: Option<usize>, unit: Option<ObjKey>, extend: bool) {
@@ -3852,7 +3881,9 @@ impl BuildTool {
                     let pick = pick.and_then(|key| world.objects.index_of(&key));
                     match (pick, self.press_face.take()) {
                         (Some(idx), Some((face, click))) => self.face_pick_click(world, s, idx, face, click),
-                        _ => self.click_select(world, s, pick, extend),
+                        _ => {
+                            self.click_select(world, s, pick, extend);
+                        }
                     }
                 }
                 None => self.rect_select(world, s, scene, a, b, rect_deselect(mods)),
