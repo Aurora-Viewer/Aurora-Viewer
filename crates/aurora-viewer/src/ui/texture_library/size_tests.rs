@@ -472,3 +472,121 @@ fn a_texture_preview_keeps_its_size_with_its_messages() {
         },
     );
 }
+
+fn variants_fixture() -> Fixture {
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut f = Fixture::new(avatars, Preferences::default());
+    // 114 and 116 are variants of 113
+    f.world.inventory.material_variants.link(Uuid::from_u128(114), Uuid::from_u128(113));
+    f.world.inventory.material_variants.link(Uuid::from_u128(116), Uuid::from_u128(113));
+    f
+}
+fn draft(f: &mut Fixture, index: usize) -> &mut aurora_assets::PbrMaterial {
+    Arc::make_mut(&mut f.resources.windows[index].editor.as_mut().expect("editor").draft)
+}
+fn shown(f: &Fixture) -> Vec<Uuid> {
+    f.resources.windows.iter().map(|w| w.id).collect()
+}
+
+#[test]
+fn a_new_variant_opens_only_in_the_window_that_asked_for_it() {
+    let id = Uuid::from_u128;
+    let mut f = variants_fixture();
+    f.open(113);
+    f.open(114);
+    let request = f
+        .resources
+        .begin_material_variant(id(114), id(114), id(113), "Copy".into(), None)
+        .expect("started");
+    assert_eq!(
+        f.resources.material_variant_answered(request, Ok(id(116))),
+        Some((id(116), id(113)))
+    );
+    f.settle();
+    assert_eq!(shown(&f), [id(113), id(116)], "not in the original's window, drawn first");
+}
+
+#[test]
+fn a_new_variant_never_replaces_edits_it_does_not_hold() {
+    let id = Uuid::from_u128;
+    let mut f = variants_fixture();
+    f.open(113);
+    draft(&mut f, 0).metallic_factor = 0.2;
+    // New copies the original as saved: the draft stays in its window
+    let request = f
+        .resources
+        .begin_material_variant(id(113), id(113), id(113), "New".into(), None)
+        .expect("started");
+    f.resources.material_variant_answered(request, Ok(id(114)));
+    f.settle();
+    assert_eq!(shown(&f), [id(113)]);
+    assert_eq!(draft(&mut f, 0).metallic_factor, 0.2);
+    // Duplicate holds the draft, so the copy opens, unless it was edited since
+    for (edited, opened) in [(true, id(113)), (false, id(114))] {
+        let copied = draft(&mut f, 0).clone();
+        let request = f
+            .resources
+            .begin_material_variant(id(113), id(113), id(113), "Copy".into(), Some(copied))
+            .expect("started");
+        if edited {
+            draft(&mut f, 0).roughness_factor = 0.3;
+        }
+        f.resources.material_variant_answered(request, Ok(id(114)));
+        f.settle();
+        assert_eq!(shown(&f), [opened], "edited meanwhile: {edited}");
+    }
+}
+
+#[test]
+fn one_window_per_variant_and_one_key_per_window() {
+    let id = Uuid::from_u128;
+    let mut f = variants_fixture();
+    f.open(113);
+    f.open(114);
+    let switch = |f: &mut Fixture, index: usize, to: Uuid| {
+        f.resources.windows[index].editor.as_mut().expect("editor").switch_to = Some(to);
+        f.resources.switch_variants(&f.ctx, &f.world);
+    };
+    // already open: its own window comes to the front, no second editor
+    switch(&mut f, 0, id(114));
+    assert_eq!(shown(&f), [id(113), id(114)]);
+    assert_eq!(f.resources.focus_preview, Some(id(114)));
+    // the original's window moves on; the original opened again has its own
+    switch(&mut f, 0, id(116));
+    f.settle();
+    f.open(113);
+    assert_eq!(shown(&f), [id(116), id(114), id(113)]);
+    let keys: HashSet<Uuid> = f.resources.windows.iter().map(|w| w.key).collect();
+    assert_eq!(keys.len(), 3, "each window its own place and focus");
+}
+
+#[test]
+fn a_discarded_texture_closes_once_it_is_in_the_trash() {
+    let mut f = variants_fixture();
+    let (item, trash) = (Uuid::from_u128(110), Uuid::from_u128(14));
+    f.world.inventory.folders.insert(
+        trash,
+        crate::world::inventory::Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: trash,
+                type_default: 14,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Fetched,
+            library: false,
+        },
+    );
+    f.open(110);
+    f.resources.discard_texture(item);
+    f.settle();
+    assert_eq!(shown(&f), [item], "the question open, cancelled, or the move refused");
+    let trashed = aurora_net::inventory::InvItem {
+        parent: trash,
+        ..f.world.inventory.items[&item].clone()
+    };
+    f.world.inventory.add_items(vec![trashed]);
+    f.settle();
+    assert!(shown(&f).is_empty());
+}

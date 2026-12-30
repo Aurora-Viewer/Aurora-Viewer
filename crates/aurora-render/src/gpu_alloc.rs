@@ -229,6 +229,27 @@ fn blas_refused() -> bool {
     window.is_some_and(|w| w.active(Instant::now()))
 }
 
+/// `AURORA_GPU_OOM_RT=<seconds>[,<after seconds>]`: for that long after
+/// ray tracing's render targets are first asked for (or after that delay),
+/// they come back invalid as if video memory were full (testing): made with
+/// no usage, as for `AURORA_GPU_OOM_TARGETS`, so whatever set they are part
+/// of is refused, and one without them is not. The [`scoped`] they are made
+/// in is told it was the memory: wgpu's own words for them are those of a bug
+/// ([`memory_refused`]).
+pub fn rt_targets_refused() -> bool {
+    static WINDOW: OnceLock<Option<InjectedOom>> = OnceLock::new();
+    let window = *WINDOW.get_or_init(|| {
+        std::env::var("AURORA_GPU_OOM_RT")
+            .ok()
+            .and_then(|v| parse_blas_oom(&v, Instant::now()))
+    });
+    let refused = window.is_some_and(|w| w.active(Instant::now()));
+    if refused && let Some(scope) = enclosing() {
+        scope.oom.store(true, Ordering::Relaxed);
+    }
+    refused
+}
+
 /// `<seconds>[,<after seconds>]` of `AURORA_GPU_OOM_BLAS`, from `now`: the
 /// window of [`parse_oom`], for every size.
 fn parse_blas_oom(value: &str, now: Instant) -> Option<InjectedOom> {
@@ -690,6 +711,33 @@ pub fn first_use_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// `AURORA_GPU_OOM_NEEDED=<times>[,<after seconds>]`: that many targets a
+/// frame cannot go without (`Refusals::first_use`) count as refused by a full
+/// video memory, one after the other, from the first one asked for or that
+/// long after it (testing): once, as beside targets that are about to give
+/// their room back; twice, as on a card without room for both. The target is
+/// made all the same, so the frame that finds it is drawn, not lost as on a
+/// full card. A remade TAA history counts too.
+pub fn needed_refused() -> bool {
+    static LEFT: OnceLock<Option<(std::sync::atomic::AtomicU32, Instant)>> = OnceLock::new();
+    let left = LEFT.get_or_init(|| {
+        let (times, after) = std::env::var("AURORA_GPU_OOM_NEEDED").ok().and_then(|v| parse_needed(&v))?;
+        Some((times.into(), Instant::now() + after))
+    });
+    left.as_ref().is_some_and(|(left, from)| {
+        Instant::now() >= *from
+            && left
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+                .is_ok()
+    })
+}
+
+/// `<times>[,<after seconds>]` of `AURORA_GPU_OOM_NEEDED`.
+fn parse_needed(value: &str) -> Option<(u32, Duration)> {
+    let (times, after) = value.split_once(',').unwrap_or((value, "0"));
+    Some((times.trim().parse().ok()?, Duration::from_secs(after.trim().parse().ok()?)))
+}
+
 /// Whether the device refuses even a small buffer mapped at its creation,
 /// as egui-wgpu's `Renderer::new` makes its own through wgpu's
 /// `create_buffer_init`, which panics on one refused (#3867). Asked in
@@ -865,6 +913,17 @@ pub struct Refusals {
     /// once a frame goes through ([`Self::settle`]), not when the render
     /// targets are remade, since a required target can refuse right after.
     said: bool,
+    /// What stopped the world last is a required target made on first use, in
+    /// a frame whose render targets were there: what they hold may be what
+    /// left it no room (`Backend::rebuild_targets`).
+    pub first_use_refused: bool,
+    /// A photo or a 360° picture was drawn since the window's last own frame
+    /// ([`Self::picture_over`]).
+    picture: bool,
+    /// The render targets before these were let go first and the frames sent
+    /// waited for (`Backend::let_targets_go`), and no frame went through
+    /// since: a required target refused now has no room ([`Self::remake`]).
+    pub alone: bool,
     extras: Backoff,
     /// The water's scene copy (`Targets::water_copy`), an extra with a wait
     /// of its own: a full-size texture, tried before the others in a
@@ -938,14 +997,53 @@ impl Refusals {
         let first = !self.said;
         self.said = true;
         self.targets = true;
+        self.first_use_refused = true;
         self.targets_backoff.failed_try(now);
         first
+    }
+
+    /// A picture of its own size is drawn, `id` its `SnapshotSpec::id`: 0 for
+    /// a preview.
+    pub fn picture_drawn(&mut self, id: u32) {
+        self.picture |= id != 0;
+    }
+
+    /// The window's first own frame after pictures: its render targets,
+    /// refused as a photo or a 360° picture ended, are tried at once, not
+    /// after the wait of a refused set: they were asked for while the
+    /// picture's still held their room. Returns whether they are. Not after
+    /// previews alone, drawn again every second or sooner: each would cost a
+    /// refused set. (The Photo window draws one right after its photo.) Nor
+    /// while the renderer waits for its `remake`, which makes them all.
+    pub fn picture_over(&mut self, remake: bool) -> bool {
+        let retry = std::mem::take(&mut self.picture) && self.targets && !remake;
+        self.first_use_refused |= retry;
+        retry
+    }
+
+    /// The render targets are about to be made again. `beside`: a required
+    /// target was refused beside a set with ray tracing's targets. Returns
+    /// whether ray tracing gives way to it. Not the first time: a set is made
+    /// while the frames sent still hold the one before it, whose room comes
+    /// back a moment later, so what fits may be refused. The same set is made
+    /// once more with that one gone (`Backend::let_targets_go`), and only what
+    /// is refused then has no room. Both are tried at once and leave no wait
+    /// behind: refused without ray tracing too, the next try is due as after a
+    /// first refusal.
+    pub fn remake(&mut self, beside: bool) -> bool {
+        if beside {
+            self.targets_backoff.succeeded();
+        }
+        // (beside one, the targets before are let go: never a second time)
+        std::mem::replace(&mut self.alone, beside) && beside
     }
 
     /// The end of a frame that went through (`Backoff::settle`); true the
     /// first time after a stop of the world (to say it is back).
     pub fn settle(&mut self) -> bool {
         self.targets_backoff.settle();
+        // (a frame that found one refused comes here too, and is lost)
+        self.alone &= self.targets;
         let back = self.said && !self.targets;
         if back {
             self.said = false;
@@ -1475,6 +1573,101 @@ pub(crate) mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    /// #7166: the world was gone for 2 s after a photo on a full card.
+    #[test]
+    fn the_window_refused_as_a_photo_ends_is_tried_at_once() {
+        let t0 = Instant::now();
+        // (the Photo window's preview comes right after its photo)
+        for pictures in [&[7][..], &[7, 0]] {
+            let drawn = |r: &mut Refusals| pictures.iter().for_each(|&id| r.picture_drawn(id));
+            let mut r = Refusals::default();
+            drawn(&mut r);
+            assert!(!r.picture_over(false) && !r.first_use_refused, "a photo with room");
+            drawn(&mut r);
+            r.targets_failed(t0);
+            assert!(!r.targets_due(t0), "the wait of a refused set");
+            assert!(r.picture_over(false));
+            // the same set with the photo's gone, then without ray tracing
+            // (`Backend::rebuild_targets`)
+            let beside = std::mem::take(&mut r.first_use_refused);
+            assert!(beside && !r.remake(beside), "the photo's may still have held the room");
+            assert!(!r.picture_over(false) && !r.first_use_refused, "once");
+        }
+    }
+
+    /// #7166: an outfit's preview is drawn every second: tried at once after
+    /// each, a full card spent its frames on refused sets. A renderer waiting
+    /// for its remake makes no targets: asked for, they were at every frame.
+    #[test]
+    fn the_window_refused_after_a_preview_or_before_a_remake_keeps_its_wait() {
+        for (id, remake) in [(0, false), (7, true)] {
+            let t0 = Instant::now();
+            let mut r = Refusals::default();
+            r.picture_drawn(id);
+            r.targets_failed(t0);
+            assert!(!r.picture_over(remake) && !r.first_use_refused);
+            assert!(!r.targets_due(t0) && r.targets_due(t0 + Duration::from_secs(2)));
+        }
+    }
+
+    #[test]
+    fn ray_tracing_gives_way_only_to_what_is_refused_with_the_old_targets_gone() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // ray tracing comes back: its set is made beside the one before it
+        assert!(!r.remake(false));
+        r.targets_made();
+        // RLVa's spheres refused beside both: the same set once more, with
+        // that one let go
+        r.first_use(true, t0);
+        assert!(!r.settle(), "the frame that found it is lost");
+        assert!(!r.remake(true), "the targets before may still hold the room");
+        r.targets_made();
+        // made this time: the frame goes through, and ray tracing stays
+        assert!(!r.first_use(false, t0));
+        assert!(r.settle());
+        // the same at a later resize: again one try of the same set, no more
+        assert!(!r.remake(false));
+        r.targets_made();
+        r.first_use(true, t0 + s(60));
+        assert!(!r.settle());
+        assert!(!r.remake(true));
+        r.targets_made();
+        r.first_use(true, t0 + s(60));
+        assert!(!r.settle());
+        assert!(r.remake(true), "refused with the targets before gone");
+        r.targets_made();
+        // no room without ray tracing either: due after 2 s, as after a first
+        // refusal
+        r.first_use(true, t0 + s(60));
+        assert!(!r.targets_due(t0 + s(61)));
+        assert!(r.targets_due(t0 + s(62)));
+        // the set itself was refused and made with the one before gone
+        // (`Backend::make_room`): nothing more would come back
+        let mut r = Refusals::default();
+        assert!(!r.remake(false));
+        r.alone = true;
+        r.targets_made();
+        r.first_use(true, t0);
+        assert!(!r.settle());
+        assert!(r.remake(true));
+        // a set made since beside another one says nothing of it
+        r.alone = true;
+        r.targets_made();
+        assert!(!r.remake(false));
+        r.first_use(true, t0);
+        assert!(!r.remake(true));
+    }
+
+    #[test]
+    fn the_needed_targets_refused_are_counted() {
+        assert_eq!(parse_needed("1"), Some((1, Duration::ZERO)));
+        assert_eq!(parse_needed(" 2 , 20 "), Some((2, Duration::from_secs(20))));
+        assert_eq!(parse_needed(""), None);
+        assert_eq!(parse_needed("2,soon"), None);
     }
 
     #[test]

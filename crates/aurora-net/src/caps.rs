@@ -36,8 +36,9 @@
 //   [Second Life viewer] newview/llfloaterperms.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Second Life viewer] llcorehttp/_httpinternal.h
-//     Copyright (C) 2012-2013, Linden Research, Inc.
+//   [Second Life viewer] llcorehttp/_httpinternal.h,
+//   llcorehttp/_httppolicy.cpp, llcorehttp/httpcommon.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.
@@ -609,6 +610,52 @@ pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// A GET answered in LLSD XML within [`REPLY_TIMEOUT`].
 pub(crate) fn get_xml(http: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
     http.get(url).header("Accept", "application/llsd+xml").timeout(REPLY_TIMEOUT)
+}
+
+/// [`get_xml`], asked again as llcorehttp does for every request made through
+/// HttpCoroutineAdapter::getAndSuspend (HttpPolicy::retryOp,
+/// HttpStatus::isRetryable: Second Life viewer, indra/llcorehttp/
+/// _httppolicy.cpp and httpcommon.cpp, originally LGPL 2.1): a transport
+/// failure or a 499 to 599 status, after the server's `Retry-After` or a
+/// doubling wait. For a read only, which can be sent twice. `name` is the
+/// capability's, for the log: its URL is a secret.
+pub(crate) async fn get_xml_retried(
+    http: &reqwest::Client,
+    url: &str,
+    name: &str,
+    policy: crate::fetch::RetryPolicy,
+) -> Result<Llsd, CapsError> {
+    use crate::fetch::{describe_transport_error, status_retryable, transport_retryable};
+    let mut retry = 0;
+    loop {
+        let (error, retryable, retry_after) = match get_xml(http, url).send().await {
+            Ok(response) if response.status().is_success() => match http_body::read(response, http_body::CAPABILITY_REPLY).await {
+                Ok(bytes) => return Ok(aurora_llsd::from_xml(&bytes)?),
+                Err(e) => (
+                    CapsError::Http(e.to_string()),
+                    matches!(e, http_body::BodyError::Transport(_)),
+                    None,
+                ),
+            },
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse().ok());
+                (CapsError::Status(status), status_retryable(status), retry_after)
+            }
+            Err(e) => (CapsError::Http(describe_transport_error(&e)), transport_retryable(&e), None),
+        };
+        if !retryable || retry >= policy.retries {
+            return Err(error);
+        }
+        let wait = policy.delay(retry, retry_after);
+        retry += 1;
+        log::info!("{name}: {error}; retry {retry} of {} in {} s", policy.retries, wait.as_secs());
+        tokio::time::sleep(wait).await;
+    }
 }
 
 pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result<Llsd, CapsError> {
@@ -1696,6 +1743,26 @@ mod tests {
         assert!(features["AvatarHoverHeightEnabled"].as_bool());
         assert_eq!(features["VoiceServerType"].as_str(), "webrtc");
         assert_eq!(server.await.expect("feature server"), 4);
+    }
+
+    #[tokio::test]
+    async fn a_read_is_retried_on_the_statuses_of_a_busy_server_only() {
+        let policy = crate::fetch::RetryPolicy {
+            retries: 2,
+            backoff_min: Duration::from_millis(1),
+            backoff_max: Duration::from_millis(2),
+        };
+        for (statuses, last) in [(&[503, 502, 503][..], 503), (&[503, 404][..], 404), (&[403][..], 403)] {
+            let (url, server) = features_server(statuses.iter().map(|&s| (s, Vec::new())).collect()).await;
+            let answer = get_xml_retried(&client(), &url, "Test", policy).await;
+            assert!(matches!(answer, Err(CapsError::Status(s)) if s == last), "{answer:?}");
+            assert_eq!(server.await.expect("server"), statuses.len());
+        }
+        // an answer that is not LLSD is no reason to ask again
+        let (url, server) = features_server(vec![(200, b"not XML".to_vec())]).await;
+        let answer = get_xml_retried(&client(), &url, "Test", policy).await;
+        assert!(matches!(answer, Err(CapsError::Llsd(_))), "{answer:?}");
+        assert_eq!(server.await.expect("server"), 1);
     }
 
     #[tokio::test]

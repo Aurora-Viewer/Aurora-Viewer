@@ -96,6 +96,56 @@ fn the_light_settings_open_on_the_nearby_lights() {
     assert_eq!(st.reveal, Some((page, tab, aurora_i18n::tr!("ui-options-max-nearby-lights"))));
 }
 
+/// The button of the notice that ray tracing is paused finds its row, also
+/// when the upscaler changed between DLSS and FSR since the notice came: a
+/// name no row has kept Preferences on that page.
+#[test]
+fn the_room_setting_is_found_after_the_upscaler_changed() {
+    use crate::room_setting::RoomSetting as Room;
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    for (setting, antialiasing, dlss) in [
+        (Room::DlssMode, 7, true),
+        (Room::DlssMode, 7, false),
+        (Room::FsrMode, 7, true),
+        (Room::FsrMode, 7, false),
+        // another anti-aliasing: its row is greyed, under FSR's name
+        (Room::DlssMode, 1, true),
+        (Room::RenderScale, 7, true),
+        (Room::TextureMemory, 1, false),
+    ] {
+        let ctx = egui::Context::default();
+        theme.apply(&ctx, 1.0);
+        let icons = Icons::load(&ctx, None);
+        let mut settings = Settings {
+            antialiasing,
+            dlss,
+            ..Settings::default()
+        };
+        let mut st = OptionsUi {
+            dlss: aurora_render::DlssSupport::Ready,
+            ..Default::default()
+        };
+        st.open_room_setting(setting, &settings);
+        let (page, tab, _) = st.reveal.expect("asked");
+        assert_eq!((st.page, st.tab), (page, tab));
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut true);
+            }));
+        }
+        assert_eq!(
+            st.reveal, None,
+            "{setting:?}, anti-aliasing {antialiasing}, DLSS {dlss}: no such row"
+        );
+        assert!(st.flash.is_some(), "{setting:?}: lit");
+    }
+}
+
 #[test]
 fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
     let ctx = egui::Context::default();
