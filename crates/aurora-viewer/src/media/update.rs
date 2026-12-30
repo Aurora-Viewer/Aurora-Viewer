@@ -740,16 +740,14 @@ impl MediaManager {
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
                         m.nav_pending = true;
-                        log::info!(
-                            "media: {}{} for {} ({})",
-                            host.plugin,
-                            if host.player { " (player)" } else { "" },
-                            sanitize(&m.url),
-                            m.mime
-                        );
+                        let does = match host {
+                            aurora_media::MediaHost::Browser => "opens",
+                            aurora_media::MediaHost::Player => "plays",
+                        };
+                        log::info!("media: the browser {does} {} ({})", sanitize(&m.url), m.mime);
                     }
                     Err(e) => {
-                        log::warn!("media: cannot start {}: {e}", host.plugin);
+                        log::warn!("media: cannot start the browser: {e}");
                         let stop = page_stop(&e);
                         no_pages = stop.or(no_pages);
                         m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));

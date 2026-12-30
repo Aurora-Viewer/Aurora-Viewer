@@ -396,6 +396,15 @@ impl Default for DrawRecord {
 }
 
 impl DrawRecord {
+    /// Facts baked into the split colour pipelines. Only the reserved
+    /// constant maps qualify, even while a real texture is still loading.
+    pub(crate) fn blend_color_only(&self) -> bool {
+        use flags::*;
+        let excluded = PBR | LEGACY_MAT | EMISSIVE_MASK | PORTAL_EFFECT | ALPHA_MASK | TERRAIN;
+        self.flags[0] & (SKINNED | ALPHA_BLEND | excluded) == (SKINNED | ALPHA_BLEND)
+            && self.tex[1..] == [crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE]
+    }
+
     /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
@@ -824,6 +833,9 @@ pub struct DrawLists {
     /// Filled at packet submission from this frame's draw records, in
     /// the order of the rigged prefix. Missing entries keep every face.
     pub blend_coverage: Vec<RiggedCoverage>,
+    /// Colour-only material eligibility in the submitted rigged prefix.
+    /// Empty outside the two split passes and before packet submission.
+    pub blend_color_only: Vec<bool>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
@@ -847,6 +859,10 @@ pub struct DrawLists {
     pub blend_glow: Vec<bool>,
     /// Per `blend` entry: select the unculled twin only for double-sided faces.
     pub blend_double_sided: Vec<bool>,
+    /// Per `blend` entry: the avatar it belongs to is marked with water or
+    /// snow. Filled as the frame is handed over, with the marks its palettes
+    /// went out with; empty where nobody is.
+    pub blend_weather: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
     pub shadow_casters: Vec<ShadowCaster>,
@@ -995,6 +1011,19 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// An Exact view can temporarily arrive sorted while short of memory.
+    pub(crate) fn split_materials(&self) -> bool {
+        !self.blend_exact_held && matches!(self.blend_depth_mode, RiggedBlendDepth::Split | RiggedBlendDepth::Layers)
+    }
+
+    /// Keep a mixed or incomplete indirect draw on the full shader. Never
+    /// turn alternating materials into extra commands to switch pipelines.
+    pub(crate) fn color_only_run(&self, run: std::ops::Range<u32>) -> bool {
+        self.blend_color_only
+            .get(run.start as usize..run.end as usize)
+            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&plain| plain))
+    }
+
     /// Remove build object decorations from a photo while retaining HUD
     /// attachments and the other lists used by photo tools.
     pub(crate) fn clear_object_highlights(&mut self) {
@@ -1058,9 +1087,12 @@ impl DrawLists {
         self.blend_under_water.clone_from(&src.blend_under_water);
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
+        self.blend_weather.clone_from(&src.blend_weather);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
+        // Classification belongs to the submitted records of this packet.
+        self.blend_color_only.clear();
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_exact_held = src.blend_exact_held;
         self.blend_precision = src.blend_precision;
@@ -1138,6 +1170,7 @@ impl DrawLists {
         self.blend_under_water.clear();
         self.blend_depth = 0;
         self.blend_coverage.clear();
+        self.blend_color_only.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_exact_held = false;
         self.blend_precision = BlendPrecision::default();
@@ -1163,6 +1196,7 @@ impl DrawLists {
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
+        self.blend_weather.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
         self.lens_lights.clear();
@@ -1279,6 +1313,14 @@ pub struct PointLight {
     /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
     /// which stay where they are.
     pub source_id: u32,
+}
+
+impl PointLight {
+    /// Whether it takes light away instead of giving it: its colour is below
+    /// zero, a studio light's that darkens.
+    pub fn takes_light(&self) -> bool {
+        self.color.min_element() < 0.0
+    }
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
@@ -2065,6 +2107,9 @@ pub struct RenderSettings {
     /// The precision of the normals they read.
     pub normal_precision: NormalPrecision,
     pub ray_tracing: RayTracing,
+    /// Set by the renderer alone (rt_aside.rs): `ray_tracing` is what the user
+    /// asks, and nothing is traced while the video memory has no room for it.
+    pub ray_tracing_aside: bool,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
     /// The reflection probes' irradiance captures keep the cloud cover's
@@ -2182,6 +2227,7 @@ impl Default for RenderSettings {
             ssr: false,
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
+            ray_tracing_aside: false,
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
@@ -3015,6 +3061,12 @@ pub struct FrameParams {
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,
+    /// A square of the land around to draw from above with this frame
+    /// (far_survey.rs), for the far terrain or the maps.
+    pub survey: Option<std::sync::Arc<crate::far_survey::Survey>>,
+    /// Whether squares are surveyed at all: the surveyor stays, its pictures
+    /// still on their way are delivered. Off, it is dropped.
+    pub surveying: bool,
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -3450,8 +3502,9 @@ pub struct RenderStats {
     pub blend_early_discard: bool,
     /// The frame lit each pixel of its solid faces once (shade_once.rs).
     pub shade_once: bool,
-    /// Triangles of the solid faces in view and not hidden (a frame or two
-    /// late), which that choice follows.
+    /// Triangles of the solid faces in view and not hidden, without those
+    /// drawn apart for the water or snow on them (a frame or two late), which
+    /// that choice follows.
     pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
@@ -3563,6 +3616,9 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// Ray tracing is put aside: the video memory has room for the world but
+    /// not for its targets, and it is tried again (rt_aside.rs).
+    pub ray_tracing_aside: bool,
     /// wgpu refused to show the window again after DLSS frame generation,
     /// try after try (renderer.rs `configure_first`): nothing more can be
     /// drawn to it, the viewer closes.
@@ -3732,6 +3788,64 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_rigged_blends_with_reserved_maps_qualify() {
+        use super::{DrawRecord, flags::*};
+        let mut r = DrawRecord::default();
+        r.flags[0] = SKINNED | ALPHA_BLEND;
+        r.tex[0] = 18;
+        assert!(r.blend_color_only());
+        let ordinary = r;
+        for flag in [
+            PBR,
+            LEGACY_MAT,
+            EMISSIVE_MASK,
+            PORTAL_EFFECT,
+            ALPHA_MASK,
+            TERRAIN,
+            SKINNED,
+            ALPHA_BLEND,
+        ] {
+            r = ordinary;
+            r.flags[0] ^= flag;
+            assert!(!r.blend_color_only(), "flag {flag}");
+        }
+        for map in 1..=3 {
+            r = ordinary;
+            r.tex[map] = 23;
+            assert!(!r.blend_color_only(), "texture {map}");
+        }
+        r = ordinary;
+        r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | PORTAL_CLIP;
+        r.emissive[3] = 0.1;
+        assert!(r.blend_color_only());
+    }
+
+    #[test]
+    fn split_materials_are_local_to_a_complete_draw_and_a_single_packet() {
+        use super::{DrawLists, RiggedBlendDepth::*};
+        let mut packet = DrawLists::default();
+        for order in [Write, HalfCovered, Layered, Runs, Split, Layers, Exact] {
+            packet.blend_depth_mode = order;
+            packet.blend_exact_held = false;
+            assert_eq!(packet.split_materials(), matches!(order, Split | Layers));
+            packet.blend_exact_held = true;
+            assert!(!packet.split_materials());
+        }
+        packet.blend_color_only.extend([false, true, true, false, true]);
+        assert!(packet.color_only_run(1..3));
+        assert!(packet.color_only_run(4..5));
+        for range in [0..3, 1..4, 2..5, 4..6, 1..1] {
+            assert!(!packet.color_only_run(range));
+        }
+        let mut other = DrawLists::default();
+        other.blend_color_only.push(true);
+        packet.copy_from(&other);
+        assert!(packet.blend_color_only.is_empty());
+        other.clear();
+        assert!(other.blend_color_only.is_empty());
+    }
+
     #[test]
     fn a_projector_size_is_read_in_metres_edge_to_edge() {
         use super::radius_of_size;
@@ -4067,6 +4181,7 @@ mod tests {
         scene.blend_under_double_sided.push(true);
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
+        scene.blend_weather.extend([false, true, true]);
         scene.blend_depth = 1;
         scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
@@ -4141,6 +4256,7 @@ mod tests {
         assert_eq!(packet.blend_under_double_sided, [true]);
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
+        assert_eq!(packet.blend_weather, [false, true, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));

@@ -168,6 +168,25 @@ pub(crate) struct SurfaceState {
     pub minimised: bool,
 }
 
+/// What the avatars of a scene may show, from the marks in their palettes
+/// (types.rs `AVATAR_SNOW_MARK`): the code of each effect is left out of
+/// what draws a scene without it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct AvatarMarks {
+    /// Enhanced water: a water line, or a wet memory.
+    pub water: bool,
+    pub snow: bool,
+}
+
+impl AvatarMarks {
+    pub const DRY: Self = Self { water: false, snow: false };
+    pub const BOTH: Self = Self { water: true, snow: true };
+
+    pub fn any(self) -> bool {
+        self.water || self.snow
+    }
+}
+
 /// The scene's data on the GPU for one frame: handles (reference counted)
 /// taken when the frame is handed over.
 #[derive(Clone)]
@@ -175,8 +194,8 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
-    /// No skeleton in these palettes has a wet or snowy surface.
-    pub dry_avatars: bool,
+    /// What some skeleton of these palettes is marked with.
+    pub avatar_marks: AvatarMarks,
     pub skin_binds: wgpu::Buffer,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
@@ -251,6 +270,14 @@ pub(crate) struct FramePacket {
     /// Reconstruction refused for one is tried again by (dlss.rs
     /// `snapshot_begins`).
     pub memory_free: Option<(i64, std::time::Instant)>,
+    /// The same by the budget the driver reports now
+    /// (`VideoMemoryProbe::free_reported`), with ray tracing asked: put aside,
+    /// it comes back by it (rt_aside.rs).
+    pub memory_reported: Option<(i64, std::time::Instant)>,
+    /// The user made room for ray tracing (`Renderer::ray_tracing_sooner`).
+    pub rt_sooner: bool,
+    /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).
+    pub rt_held: bool,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,

@@ -106,22 +106,26 @@ function Get-Anchor([string]$heading, [hashtable]$seen) {
 # Cuts a split guide into parts, one per "##" heading, and notes in $headingAt
 # where each heading went. The first part is what comes before them. A section
 # longer than $maxPart goes on in a next part, cut at a heading, a list item or
-# a paragraph.
+# a paragraph. A name already taken gets the next number, so that no page
+# replaces another (two sections of the same title).
 function Split-Guide($page, [string[]]$lines) {
     $parts = New-Object Collections.Generic.List[object]
     $title = $page.Title
     $part = @{ Page = $page.Page; Title = $title; Lines = New-Object Collections.Generic.List[string]; Seen = @{} }
     $parts.Add($part)
-    $all = @{}; $size = 0; $fenced = $false; $number = 1; $previous = ''
+    $all = @{}; $used = @{}; $size = 0; $fenced = $false; $previous = ''
     foreach ($line in $lines) {
         if ($line -match '^\s*```') { $fenced = -not $fenced }
         $heading = if (-not $fenced -and $line -match '^(#{1,6}) +(.+?)\s*$') { $Matches[2] } else { $null }
         $opens = $heading -and $Matches[1] -eq '##'
         if ($opens -or ($parts.Count -gt 1 -and $size -gt $maxPart -and -not $fenced -and ($heading -or $line -match '^[-*] ' -or (-not $previous -and $line -match '^[^\s|]')))) {
-            if ($opens) { $number = 1; $title = $heading -replace '`', '' } else { $number++ }
+            if ($opens) { $title = $heading -replace '`', '' }
             $name = $page.Page + '-' + (($title -replace '[^\p{L}\p{N}]+', '-').Trim('-'))
+            $number = 1; $file = $name
+            while ($used.ContainsKey($file)) { $number++; $file = "$name-$number" }
+            $used[$file] = $true
             $part = @{
-                Page  = if ($number -gt 1) { "$name-$number" } else { $name }
+                Page  = $file
                 Title = if ($number -gt 1) { "$title ($number)" } else { $title }
                 Lines = New-Object Collections.Generic.List[string]; Seen = @{}
             }

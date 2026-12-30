@@ -14,8 +14,16 @@ only official downloads are there and in this repository's
 > testing; [what is not there yet](FEATURES.md#not-there-yet).
 
 **No account yet, or just curious?** The offline demo simulates a server on your
-own computer, with no connection:
-[how to start it](BUILDING.md#demo-mode-and-test-switches).
+own computer, with no connection and no account:
+
+- **Windows**: in the folder of the viewer, open PowerShell (Shift + right-click,
+  then **Open PowerShell window here** or **Open in Terminal**) and run
+  `$env:AURORA_DEMO = "1"; .\aurora-viewer.exe`
+- **Linux**: `AURORA_DEMO=1 ./aurora-viewer`, in the folder of the viewer.
+- **macOS**: `AURORA_DEMO=1 "/Applications/Aurora Viewer.app/Contents/MacOS/aurora-viewer"`,
+  in the Terminal.
+
+The next start without that variable is the ordinary viewer again.
 
 ## Accounts and login
 
@@ -35,6 +43,27 @@ never wait.
 authorization, remove an account, or drag the rows to reorder the cards. Each
 account and grid keeps its own password (a hash in Windows Credential
 Manager) and, when you tick it, a 30-day MFA authorization.
+
+### Grids and encrypted logins
+
+An OpenSim grid usually gives one login URI, `http://<host>:8002/`. It works,
+but it is not encrypted: anyone who can see your network traffic (public
+Wi-Fi, a shared network) can read your user name and your password hash, and
+the hash is enough to log in as you. The viewer asks once per grid before it
+sends a login that way.
+
+Some grids also offer an encrypted address, such as `https://<host>/`,
+usually without a port. Use it exactly as the grid gives it:
+
+- `https://` with the plain port (`https://<host>:8002/`) never works: that
+  port does not speak https. When it answers without encryption, the viewer
+  stops and says so, and nothing is sent. When the grid publishes an `http://`
+  login on that same host and port, Retrieve puts it back; if "Grid address" has
+  the same `https://` mistake, correct it to `http://` first, or Retrieve cannot
+  reach the grid.
+- An `https://` login URI you typed yourself, on the grid's own host, stays
+  when you retrieve that grid's details again, even if it publishes only its
+  `http://` one (Firestorm takes the published one).
 
 ## Language
 

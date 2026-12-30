@@ -178,11 +178,54 @@ pub fn unzip_llsd(data: &[u8]) -> Option<Llsd> {
     aurora_llsd::from_binary(body).ok().map(|(v, _)| v)
 }
 
-/// Parse a `RenderMaterials` answer into (id, material) pairs.
+/// Why an answer does not tell which materials the region does not know.
+enum Unread {
+    /// There is no answer, or it cannot be read.
+    Answer(String),
+    /// Some of its entries cannot be read. The others are here: one bad entry
+    /// must not hold them back at each new request.
+    Entries(Vec<(Uuid, LegacyMaterial)>),
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Unread::Answer(why)
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(why: &str) -> Self {
+        Unread::Answer(why.into())
+    }
+}
+
+/// The (id, material) pairs of a `RenderMaterials` answer. One that cannot be
+/// read is an error, not an empty list: it does not say that the region does
+/// not know the materials it was asked for (LLMaterialMgr::onGetResponse leaves
+/// them pending too). A list the region put nothing in counts as empty, also
+/// when it is undefined, as an LLSD list is before its first entry.
+fn read_answer(xml: &[u8]) -> Result<Vec<(Uuid, LegacyMaterial)>, Unread> {
+    let resp = aurora_llsd::from_xml(xml).map_err(|e| e.to_string())?;
+    match unzip_llsd(resp.get("Zipped").as_binary()) {
+        Some(list) if list.is_array() || list.is_undef() => {
+            let read = materials_of(&list);
+            if read.len() == list.as_array().len() {
+                Ok(read)
+            } else {
+                Err(Unread::Entries(read))
+            }
+        }
+        Some(_) => Err("the answer is not a list of materials".into()),
+        None => Err("the answer cannot be unzipped".into()),
+    }
+}
+
+#[cfg(test)]
 pub fn parse_response(resp: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
-    let Some(list) = unzip_llsd(resp.get("Zipped").as_binary()) else {
-        return Vec::new();
-    };
+    read_answer(&aurora_llsd::to_xml(resp)).unwrap_or_default()
+}
+
+fn materials_of(list: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
     list.as_array()
         .iter()
         .filter_map(|e| {
@@ -190,6 +233,21 @@ pub fn parse_response(resp: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
             let m = e.get("Material");
             m.as_map()?;
             Some((id, LegacyMaterial::from_llsd(m)))
+        })
+        .collect()
+}
+
+/// The answer to a PUT (`put_body`): the new material id of each (local id,
+/// face), nil without a material (LLMaterialMgr::onPutResponse, which only
+/// checks it). A face the answer does not name is left out.
+pub fn stored_ids(resp: &Llsd) -> HashMap<(u32, u8), Uuid> {
+    let list = unzip_llsd(resp.get("Zipped").as_binary()).unwrap_or(Llsd::Undef);
+    list.as_array()
+        .iter()
+        .filter(|e| e.has("MaterialID") && e.has("ID"))
+        .filter_map(|e| {
+            let face = u8::try_from(e.get("Face").as_i32()).ok()?;
+            Some(((e.get("ID").as_i32() as u32, face), e.get("MaterialID").as_uuid()))
         })
         .collect()
 }
@@ -267,6 +325,8 @@ enum State {
     /// Forgotten at `retry_at` (the next `get` asks again).
     Failed {
         retry_at: Instant,
+        /// The region answered without it: it does not know the material.
+        unknown: bool,
     },
 }
 
@@ -295,7 +355,7 @@ struct Request {
     ids: Option<Vec<Uuid>>,
 }
 
-type Answer = (Request, Result<Vec<(Uuid, LegacyMaterial)>, String>);
+type Answer = (Request, Result<Vec<(Uuid, LegacyMaterial)>, Unread>);
 
 pub struct LegacyMaterials {
     entries: HashMap<Uuid, State>,
@@ -348,6 +408,16 @@ impl LegacyMaterials {
     pub fn insert(&mut self, id: Uuid, m: LegacyMaterial) {
         self.entries.insert(id, State::Ready(Arc::new(m)));
         self.changed.push(id);
+    }
+
+    /// The region was asked for the material and does not know it.
+    pub fn is_unknown(&self, id: &Uuid) -> bool {
+        matches!(self.entries.get(id), Some(State::Failed { unknown: true, .. }))
+    }
+
+    #[cfg(test)]
+    pub fn unknown_to_the_region(&mut self, id: Uuid) {
+        Self::fail(&mut self.entries, &mut self.next_expiry, id, Instant::now() + UNKNOWN_RETRY, true);
     }
 
     /// The materials that arrived since the last call (mat_changes.rs).
@@ -416,8 +486,9 @@ impl LegacyMaterials {
         let get_all = req.ids.is_none();
         let asked = req.ids.unwrap_or_default();
         let q = self.regions.get_mut(&req.cap);
+        let whole = result.is_ok();
         match result {
-            Ok(list) => {
+            Ok(list) | Err(Unread::Entries(list)) => {
                 if get_all {
                     log::info!("RenderMaterials: {} materials from the region (GET all)", list.len());
                 }
@@ -426,10 +497,18 @@ impl LegacyMaterials {
                     self.changed.push(id);
                     arrived = true;
                 }
-                // asked but not in the answer: unknown to this region
+                if !whole {
+                    self.errors_logged += 1;
+                    if self.errors_logged <= 10 {
+                        log::warn!("RenderMaterials: an answer with entries that cannot be read");
+                    }
+                }
+                // asked but not in the answer: unknown to this region, unless
+                // it can be in an entry that was not read
+                let retry_at = now + if whole { UNKNOWN_RETRY } else { FAILED_RETRY };
                 for id in asked {
                     if matches!(self.entries.get(&id), Some(State::Fetching)) {
-                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + UNKNOWN_RETRY);
+                        Self::fail(&mut self.entries, &mut self.next_expiry, id, retry_at, whole);
                     }
                 }
                 if let Some(q) = q
@@ -441,7 +520,7 @@ impl LegacyMaterials {
                     q.next_request = now + q.limits.interval();
                 }
             }
-            Err(e) => {
+            Err(Unread::Answer(e)) => {
                 self.errors_logged += 1;
                 if self.errors_logged <= 10 {
                     log::warn!(
@@ -452,7 +531,7 @@ impl LegacyMaterials {
                 }
                 for id in asked {
                     if matches!(self.entries.get(&id), Some(State::Fetching)) {
-                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + FAILED_RETRY);
+                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + FAILED_RETRY, false);
                     }
                 }
                 if let Some(q) = q {
@@ -468,8 +547,8 @@ impl LegacyMaterials {
 
     /// A material the region did not give: asked again once `retry_at` has
     /// come.
-    fn fail(entries: &mut HashMap<Uuid, State>, next_expiry: &mut Option<Instant>, id: Uuid, retry_at: Instant) {
-        entries.insert(id, State::Failed { retry_at });
+    fn fail(entries: &mut HashMap<Uuid, State>, next_expiry: &mut Option<Instant>, id: Uuid, retry_at: Instant, unknown: bool) {
+        entries.insert(id, State::Failed { retry_at, unknown });
         *next_expiry = Some(next_expiry.map_or(retry_at, |t| t.min(retry_at)));
     }
 
@@ -481,8 +560,8 @@ impl LegacyMaterials {
         if self.next_expiry.is_some_and(|t| now >= t) {
             let mut next = None;
             self.entries.retain(|_, s| match s {
-                State::Failed { retry_at } if now >= *retry_at => false,
-                State::Failed { retry_at } => {
+                State::Failed { retry_at, .. } if now >= *retry_at => false,
+                State::Failed { retry_at, .. } => {
                     next = Some(next.map_or(*retry_at, |t: Instant| t.min(*retry_at)));
                     true
                 }
@@ -523,7 +602,7 @@ impl LegacyMaterials {
 }
 
 /// GET-all (`ids: None`) or POST of a batch of ids.
-async fn fetch(http: &reqwest::Client, req: &Request) -> Result<Vec<(Uuid, LegacyMaterial)>, String> {
+async fn fetch(http: &reqwest::Client, req: &Request) -> Result<Vec<(Uuid, LegacyMaterial)>, Unread> {
     let builder = match &req.ids {
         None => http.get(&req.cap),
         Some(ids) => http
@@ -538,13 +617,12 @@ async fn fetch(http: &reqwest::Client, req: &Request) -> Result<Vec<(Uuid, Legac
         .await
         .map_err(|e| e.without_url().to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
+        return Err(format!("HTTP {}", resp.status()).into());
     }
     let bytes = aurora_net::http_body::read(resp, aurora_net::http_body::CAPABILITY_REPLY)
         .await
         .map_err(|e| e.to_string())?;
-    let llsd = aurora_llsd::from_xml(&bytes).map_err(|e| e.to_string())?;
-    Ok(parse_response(&llsd))
+    read_answer(&bytes)
 }
 
 #[cfg(test)]
@@ -602,6 +680,127 @@ mod tests {
         let body = request_body(&[id]);
         let ids = unzip_llsd(body.get("Zipped").as_binary()).expect("unzip");
         assert_eq!(ids.as_array()[0].as_binary(), id.as_bytes());
+    }
+
+    /// Only an answer that was read says that the region does not know a
+    /// material; one that cannot be read is asked for again, like a request
+    /// that failed.
+    #[test]
+    fn an_answer_that_cannot_be_read_does_not_make_a_material_unknown() {
+        let id = Uuid::from_u128(0x1234);
+        let answer = |zipped: Option<Llsd>| {
+            let mut resp = Llsd::new_map();
+            if let Some(zipped) = zipped {
+                resp.insert("Zipped", zipped);
+            }
+            aurora_llsd::to_xml(&resp)
+        };
+        let zip = |v: &Llsd| Some(Llsd::Binary(zip_llsd(v)));
+        let empty = Llsd::new_array();
+        let mut cut = zip_llsd(&request_body(&[id]));
+        cut.truncate(cut.len() / 2);
+        // what an OpenSim region answers when it has none of them
+        let none = [91, 0, 0, 0, 0, 93];
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&none).unwrap();
+        let cases = [
+            ("no list at all", answer(None), false),
+            ("not binary", answer(Some(Llsd::String("none".into()))), false),
+            ("nothing zipped", answer(Some(Llsd::Binary(Vec::new()))), false),
+            ("not zipped", answer(Some(Llsd::Binary(vec![1, 2, 3]))), false),
+            ("cut off", answer(Some(Llsd::Binary(cut))), false),
+            ("not a list", answer(zip(&Llsd::new_map())), false),
+            ("an empty list", answer(zip(&empty)), true),
+            ("an empty list of OpenSim", answer(Some(Llsd::Binary(enc.finish().unwrap()))), true),
+            ("a list nothing was put in", answer(zip(&Llsd::Undef)), true),
+        ];
+        for (case, xml, unknown) in cases {
+            let mut mats = LegacyMaterials::default();
+            mats.get(&id, Some(region("a")));
+            let t0 = Instant::now();
+            let all = mats.plan(t0);
+            mats.receive((all[0].clone(), Ok(Vec::new())), t0);
+            let t1 = t0 + Duration::from_secs(1);
+            let batch = mats.plan(t1);
+            assert_eq!(batch[0].ids, Some(vec![id]), "{case}");
+            assert!(!mats.receive((batch[0].clone(), read_answer(&xml)), t1), "{case}");
+            assert_eq!(mats.is_unknown(&id), unknown, "{case}");
+            let retry = if unknown { UNKNOWN_RETRY } else { FAILED_RETRY };
+            assert_eq!(mats.next_expiry, Some(t1 + retry), "{case}");
+        }
+    }
+
+    /// An entry that cannot be read can be any of the materials asked for:
+    /// those missing are asked for again, not taken as unknown. The others of
+    /// the answer are used.
+    #[test]
+    fn an_entry_that_cannot_be_read_does_not_make_the_missing_materials_unknown() {
+        let (good, missing) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let binary = |id: Uuid| Llsd::Binary(id.as_bytes().to_vec());
+        let entry = |id: Option<Llsd>, material: Option<Llsd>| {
+            let mut e = Llsd::new_map();
+            if let Some(id) = id {
+                e.insert("ID", id);
+            }
+            if let Some(material) = material {
+                e.insert("Material", material);
+            }
+            e
+        };
+        let material = || Some(LegacyMaterial::default().to_llsd());
+        let cases = [
+            ("no id", Some(entry(None, material()))),
+            ("a short id", Some(entry(Some(Llsd::Binary(vec![2; 5])), material()))),
+            ("no material", Some(entry(Some(binary(missing)), None))),
+            (
+                "a material that is not a map",
+                Some(entry(Some(binary(missing)), Some(Llsd::String("none".into())))),
+            ),
+            ("not a map", Some(Llsd::Integer(3))),
+            ("only good entries", None),
+        ];
+        for (case, bad) in cases {
+            let unknown = bad.is_none();
+            // the bad entry before and after the good one
+            for bad_first in [true, false] {
+                let mut list: Vec<Llsd> = bad.iter().cloned().collect();
+                list.insert(if bad_first { list.len() } else { 0 }, entry(Some(binary(good)), material()));
+                let mut resp = Llsd::new_map();
+                resp.insert("Zipped", Llsd::Binary(zip_llsd(&Llsd::Array(list))));
+                let xml = aurora_llsd::to_xml(&resp);
+
+                let mut mats = LegacyMaterials::default();
+                mats.get(&good, Some(region("a")));
+                mats.get(&missing, Some(region("a")));
+                let t0 = Instant::now();
+                let all = mats.plan(t0);
+                mats.receive((all[0].clone(), Ok(Vec::new())), t0);
+                let t1 = t0 + Duration::from_secs(1);
+                let batch = mats.plan(t1);
+                assert_eq!(batch[0].ids, Some(vec![good, missing]), "{case}");
+                assert!(mats.receive((batch[0].clone(), read_answer(&xml)), t1), "{case}");
+                assert_eq!(mats.peek(&good).as_deref(), Some(&LegacyMaterial::default()), "{case}");
+                assert_eq!(mats.is_unknown(&missing), unknown, "{case}");
+                let retry = if unknown { UNKNOWN_RETRY } else { FAILED_RETRY };
+                assert_eq!(mats.next_expiry, Some(t1 + retry), "{case}");
+                assert!(mats.plan(t1 + retry).is_empty(), "{case}");
+                mats.get(&missing, Some(region("a")));
+                assert_eq!(mats.plan(t1 + retry)[0].ids, Some(vec![missing]), "{case}: asked again");
+
+                // the answer with every material of the region: what is
+                // missing goes in the first batch, without a pause
+                let mut mats = LegacyMaterials::default();
+                mats.get(&good, Some(region("a")));
+                mats.get(&missing, Some(region("a")));
+                let t0 = Instant::now();
+                let all = mats.plan(t0);
+                assert_eq!(all[0].ids, None, "{case}");
+                assert!(mats.receive((all[0].clone(), read_answer(&xml)), t0), "{case}");
+                assert!(mats.peek(&good).is_some() && !mats.is_unknown(&missing), "{case}");
+                let batch = mats.plan(t0 + Duration::from_secs(1));
+                assert_eq!(batch[0].ids, Some(vec![missing]), "{case}");
+            }
+        }
     }
 
     #[test]

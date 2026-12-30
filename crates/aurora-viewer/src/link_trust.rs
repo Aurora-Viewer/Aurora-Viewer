@@ -155,8 +155,11 @@ const TRUSTED: &[&str] = &[
     // viewers
     "firestormviewer.org",
     "phoenixviewer.com",
-    // the project's official domain; the former auroraviewer.com is no
-    // longer trusted (once released, anyone could own it)
+    // the project's own domains, both held by the team: the website and the
+    // Hub are on the first; the second, the former address of the website,
+    // redirects there and holds the feedback board. A domain the team gives
+    // up leaves this list: anyone could own it then
+    "auroraviewer.com",
     "aurora-viewer.org",
     // OpenSimulator
     "opensimulator.org",
@@ -650,6 +653,10 @@ mod tests {
             // Linden Lab's short links (#7128)
             "https://second.life/",
             "https://second.life/scripted-agents",
+            // the project's two domains
+            "https://auroraviewer.com",
+            "https://www.auroraviewer.com/privacy/",
+            "https://hub.auroraviewer.com/problems",
             "https://aurora-viewer.org",
             "https://www.aurora-viewer.org/downloads",
             "https://github.com/Aurora-Viewer/Aurora-Viewer/pulls",
@@ -712,7 +719,11 @@ mod tests {
             "https://my-second.life",
             "https://second-life.example",
             "https://firestorm-viewer.download",
-            "https://auroraviewer.com",
+            // look-alikes of the project's own domains
+            "https://auroraviewer.com.evil.example",
+            "https://auroraviewer.com@evil.example/x",
+            "https://my-auroraviewer.com",
+            "https://auroraviewer.example",
             "https://aurora-viewer.org.evil.example",
             "https://aurora-viewer-login.example",
             "https://youtube.com.evil.example/watch",

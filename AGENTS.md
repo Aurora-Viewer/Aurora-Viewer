@@ -302,7 +302,7 @@ choose the best implementation for Aurora.
     only with your human's decision, a comment included.
 - **The website lists the same people.** A new author, project, library,
   asset or licence in [NOTICE.md](NOTICE.md) also goes on the Attributions
-  page of aurora-viewer.org (repository Aurora-Viewer/Aurora-Viewer-Website),
+  page of auroraviewer.com (repository Aurora-Viewer/Aurora-Viewer-Website),
   in its own PR there, once the viewer's PR is merged. Tell your human if you
   cannot open it.
 - **Credit the authors of what you port, in the same PR.** Open the header
@@ -1598,15 +1598,17 @@ token: if it says so, give your human `gh auth refresh -s project`, to run
 once in their terminal (it opens GitHub to grant the right; never ask for a
 token). Run it alone, with no `cd` or `;`, like the `gh issue` commands.
 
-**The `Triage` Status** is the QA's sorting list. Two built-in workflows
+**The `Triage` Status** is the QA's sorting list. Three built-in workflows
 of the board fill it: "Auto-add to project" adds every new issue of the
-repository, and "Item added to project" sets its Status to `Triage`. The
-QA (and the project manager) sort it: type, areas and Priority, then
-`Todo`, or a reasoned close (duplicate, out of scope). There is no
-`triage` label.
+repository, "Item added to project" sets its Status to `Triage`, and "Item
+reopened" puts a reopened issue back in it. The QA (and the project
+manager) sort it: type, areas and Priority, then `Todo`, or a reasoned
+close (duplicate, out of scope). There is no `triage` label.
 
 - **Never move an issue out of `Triage` on your own**, and never set a
-  Priority to get it out: the list is the QA's.
+  Priority to get it out: the list is the QA's. The one exception is an
+  issue you have just reopened yourself: give it the Status its reply calls
+  for (`Waiting for user response` when you ask something back).
 - An issue in `Triage` can still be read, typed, labelled and answered
   (the rules above). Do not propose it as the next work; when your human
   asks you to work on it directly, take it as usual (`In progress`).
@@ -1697,6 +1699,16 @@ both are done:
   the "Claude permissions" choice of `aurora-tools.cmd`, which allows it
   once and for all. Run it alone, with no `cd` or `;`.
 
+- **Before you close anything**, an issue or someone's pull request, read
+  more than the item itself:
+  - all its comments, and the last ones of the issues and pull requests it
+    is linked to: an author may say there that they are still on it. Someone
+    else's draft is closed as stopped only with your human's agreement;
+  - before you answer "not a bug", what the reference viewer of that part
+    does (section 2), in its code: a report in a few words can describe a
+    real difference.
+
+  An item closed by mistake is reopened, with a comment that says so.
 - **Resolved**: close only when the solution covers the whole issue, has
   been verified (human validation if needed, or its fix released: next
   point) and, if it requires a change to
@@ -1733,12 +1745,32 @@ both are done:
   hypothesis is not enough to close it. If new evidence
   invalidates the resolution, reopen it (`gh issue reopen`), explain why and
   resume the triage.
+- **A reply on a closed issue**: the Issue reopen workflow reopens an issue
+  closed `not planned` when its reporter comments, once per issue
+  ([HUMANS.md](HUMANS.md), "Issue reopen"). The rest is yours to read and to
+  reopen when the reply calls for it: an issue closed `completed`, one closed
+  a second time, a comment from someone else. The board puts the reopened
+  issue back in `Triage` (above).
 - **No reply for a week**: when the last comment is the team's question or
   request to the reporter and nobody answered for more than 7 days, close
   the issue with `--reason "not planned"`. The comment says that we asked
   and did not hear back, and that a reply on the issue reopens it. Not when
   the last comment is from another user the team has not answered, nor
   when an open PR names the issue.
+- **Too old to tell**: a bug report last seen two releases or more before
+  the current one (0.9.13 or older once 0.9.15 is out), which nobody has
+  confirmed since, can be closed with `--reason "not planned"`, once your
+  human has agreed to the list.
+  - The comment thanks the reporter, says sorry if nobody had answered,
+    names what changed since in that part of the viewer, and says that a
+    reply reopens the issue if it still happens on the current version.
+  - **Ask instead of closing** when it was seen on a later version, or when
+    the report is good enough to be checked again (pictures side by side, a
+    measurement, a precise case): a question on the current version, Status
+    `Waiting for user response`, and the issue stays open.
+  - Not when an open PR names the issue, when its cause is known and not
+    fixed, for an epic, nor for a request (Feature, Task). Crash reports
+    have their own rule, next.
 - **Old crash reports** (sent from the crash window, the
   `<!-- aurora-crash v1 -->` marker): a report from a version older than
   0.9.4 lacks the details that tell its cause apart (the settings that were

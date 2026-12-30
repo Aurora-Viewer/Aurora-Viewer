@@ -12,6 +12,9 @@
 //   newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -268,6 +271,11 @@ pub struct Object {
     asked_again: Option<Instant>,
     pub update_flags: u32,
     pub owner_id: Uuid,
+    /// The owner an AttachedSound packet named for this object's sound, kept
+    /// apart from `owner_id`: it tells whose sound it is and nothing else
+    /// (not who may edit the object, nor whose prompts it sends). Read it
+    /// through [`Object::sound_owner`].
+    pub packet_sound_owner: Uuid,
     pub tree_species: Option<u8>,
     pub render: RenderState,
     /// Shape / texture changed since last scene sync.
@@ -455,6 +463,7 @@ impl Object {
             asked_again: None,
             update_flags: u.update_flags,
             owner_id: u.owner_id,
+            packet_sound_owner: Uuid::nil(),
             tree_species: u.tree_species,
             render: RenderState {
                 needs_records: true,
@@ -603,8 +612,20 @@ impl Object {
         }
         self.update_flags = u.update_flags;
         self.owner_id = u.owner_id;
+        // (this update's sound replaced the packet's)
+        self.packet_sound_owner = Uuid::nil();
         self.tree_species = u.tree_species;
         self.render.needs_records = true;
+    }
+
+    /// Whose sound this object's sound is, for the sound checks only: the
+    /// object's owner, else the one its AttachedSound packet named.
+    pub fn sound_owner(&self) -> Uuid {
+        if self.owner_id.is_nil() {
+            self.packet_sound_owner
+        } else {
+            self.owner_id
+        }
     }
 
     /// Write the frame of a rate-0 texture animation into the texture entry,
@@ -1064,6 +1085,12 @@ pub struct ObjectStore {
     free: Vec<usize>,
     by_key: FastMap<ObjKey, usize>,
     by_uuid: FastMap<Uuid, usize>,
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none). A J3 / L3
+    /// line can still name them after they left the region and the name
+    /// cache forgot them (#5837); kept until logout.
+    seen_avatars: HashMap<Uuid, String>,
+    seen_revision: u64,
     /// Local BP display choices for this region visit; not saved in caches.
     blinn_phong_previews: HashSet<Uuid>,
     /// parent key -> child indices
@@ -1832,6 +1859,9 @@ impl ObjectStore {
         if (pose_active || o.scale_correction.is_some()) && !self.correcting.contains(&idx) {
             self.correcting.push(idx);
         }
+        if let Some((id, name)) = self.get(idx).filter(|o| o.is_avatar()).map(|o| (o.full_id, o.display_name())) {
+            self.note_avatar(id, name);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -2114,6 +2144,46 @@ impl ObjectStore {
     /// The objects with a hover text (llSetText) that are not avatars.
     pub fn texted(&self) -> impl Iterator<Item = (usize, &Object)> {
         self.labelled(&self.texted_slots, |o| !o.is_avatar() && !o.text.is_empty())
+    }
+
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none), and a
+    /// revision that changes when a resident joins or a name arrives.
+    pub fn seen_avatars(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
+        self.seen_avatars.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
+    pub fn seen_revision(&self) -> u64 {
+        self.seen_revision
+    }
+
+    /// Note an avatar of an object update or a coarse location: a warning
+    /// can still name them after they leave the region.
+    fn note_avatar(&mut self, id: Uuid, name: Option<String>) {
+        if id.is_nil() {
+            return;
+        }
+        let name = name.unwrap_or_default();
+        match self.seen_avatars.get_mut(&id) {
+            Some(old) => {
+                if !name.is_empty() && *old != name {
+                    *old = name;
+                    self.seen_revision = self.seen_revision.wrapping_add(1);
+                }
+            }
+            None => {
+                self.seen_avatars.insert(id, name);
+                self.seen_revision = self.seen_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    /// The ids of the coarse locations a region sent (CoarseLocations):
+    /// avatars further away than the loaded objects.
+    pub fn note_coarse_avatars(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        for id in ids {
+            self.note_avatar(id, None);
+        }
     }
 
     pub fn index_of(&self, key: &ObjKey) -> Option<usize> {
@@ -2559,6 +2629,10 @@ impl ObjectStore {
         let key = obj.key;
         if obj.motion_time.is_nan() {
             obj.motion_time = self.motion_time(key.region);
+        }
+        if obj.is_avatar() {
+            let (id, name) = (obj.full_id, obj.display_name());
+            self.note_avatar(id, name);
         }
         let idx = match self.free.pop() {
             Some(i) => i,

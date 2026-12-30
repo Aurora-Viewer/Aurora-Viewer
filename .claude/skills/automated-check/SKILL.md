@@ -303,7 +303,7 @@ or reuses someone's asset or its id.
   published release, never work it has not released (for Alchemy, its
   newest release, prereleases included: AGENTS.md section 2).
 - **A7 Website**: a new author, project, library, asset or licence in
-  NOTICE.md is ⚠️ "Attributions page of aurora-viewer.org to update after the
+  NOTICE.md is ⚠️ "Attributions page of auroraviewer.com to update after the
   merge"; ➖ otherwise.
 
 **Quality**
