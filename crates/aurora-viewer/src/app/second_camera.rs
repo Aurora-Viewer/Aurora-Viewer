@@ -107,7 +107,8 @@ impl App {
         log::info!("second camera demo: {framing:?} {size:?}");
     }
 
-    pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+    /// `preparing`: the renderer is still making what draws the picture.
+    pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette, preparing: bool) {
         self.second_camera_demo();
         if !self.panels.second_camera {
             // the framing saved, for the next opening
@@ -116,9 +117,14 @@ impl App {
             return;
         }
         let unavailable = self.second_camera_unavailable();
-        self.second_camera_picture =
-            self.second_camera_ui
-                .show(ctx, p, &mut self.panels.second_camera, &mut self.second_camera, unavailable);
+        self.second_camera_picture = self.second_camera_ui.show(
+            ctx,
+            p,
+            &mut self.panels.second_camera,
+            &mut self.second_camera,
+            unavailable,
+            preparing,
+        );
         if std::mem::take(&mut self.second_camera_ui.framing_changed) {
             self.settings.second_camera_framing = self.second_camera.framing;
             self.settings.save();

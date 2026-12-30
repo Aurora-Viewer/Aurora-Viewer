@@ -1716,9 +1716,16 @@ when unfocused") is ignored during a screenshot.
   inside their tile; red for shallow water, the land ahead and a collision
   course.
 - **`AURORA_DEMO_SECOND_CAMERA=face|body|back`**: at frame 300, the second
-  camera's window (View › Second camera) opens on that framing, the main
+  camera's window (World › Second camera) opens on that framing, the main
   camera staying behind our avatar (`second camera demo: Face` in the log,
-  then `second camera: renderer made (… ms)` with the first picture). Look
+  then `second camera: its renderer is made on a worker`, and `second
+  camera: renderer made (… ms)` with the first picture). While it is made the
+  window says "Preparing the preview…", the 3D view goes on, no `slow
+  frame:` line comes with `AURORA_PROFILE=1`, and `AURORA_CAPTURE` waits.
+  To see it for long, `AURORA_RT_SHADOWS=1` with empty shader caches: the
+  second camera's pipelines are not the window's then. Closed meanwhile,
+  the log says `second camera: renderer not wanted any more` about two
+  seconds later. Look
   for the face, the whole body or the back in the window, with the colours
   of the 3D view, its own shadows, and the hair's blended faces in front of
   the face; hovered, the window shows its three framings over the bottom of

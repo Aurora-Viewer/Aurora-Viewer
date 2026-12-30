@@ -102,15 +102,14 @@ const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A frame this slow on this thread (`Backend::last_frame_ms`) means the
-/// GPU is already struggling: a whole renderer made on this thread (the
-/// second camera's first one, a remake) compiles every pipeline in a batch,
-/// and that batch is what hung the driver in #6856. Such builds wait for a
-/// frame under this, which the request retries next frame anyway.
+/// GPU is already struggling: a whole renderer made again on this thread
+/// (`remake_refused`) compiles every pipeline in a batch, and holds the
+/// frame for as long. Such a build waits for a frame under this.
 const SLOW_FRAME_MS: f32 = 50.0;
 
 /// A frame this slow on the render thread means the GPU is already
-/// struggling, so a whole renderer made now (its pipeline batch) waits
-/// for a frame under `SLOW_FRAME_MS` (#6856).
+/// struggling, so a whole renderer made again now (its pipeline batch)
+/// waits for a frame under `SLOW_FRAME_MS` (#6856).
 fn frame_is_slow(last_frame_ms: f32) -> bool {
     last_frame_ms > SLOW_FRAME_MS
 }
@@ -1512,7 +1511,7 @@ impl RenderError {
 /// `gpu_alloc::buffer_init` no longer panics there). Nothing fails on its
 /// own: a lost device takes every call without a word. As in `Backend`'s
 /// `Drop` (#1650), the surface is left to the process.
-fn lost_at_start(lost: &crate::device_lost::DeviceLost, surface: &Arc<wgpu::Surface<'static>>) -> Result<(), RenderError> {
+fn lost_at_start(lost: &crate::device_lost::DeviceLost, surface: &WindowSurface) -> Result<(), RenderError> {
     if !lost.get() {
         return Ok(());
     }
@@ -3460,7 +3459,8 @@ pub(crate) struct Backend {
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// Destroyed by hand in `Drop`, unless the device is lost.
-    surface: std::mem::ManuallyDrop<Arc<wgpu::Surface<'static>>>,
+    /// None only in a renderer a worker still makes (`start_second_build`).
+    surface: std::mem::ManuallyDrop<WindowSurface>,
     /// What the window's surface is made again from, for DLSS frame
     /// generation (`renew_surface`); None off Wayland and for an external
     /// renderer.
@@ -3480,16 +3480,22 @@ pub(crate) struct Backend {
     second_seed: Option<Box<BackendInit>>,
     /// The second camera's renderer and picture, while its window is open.
     second: Option<Box<SecondView>>,
+    /// The same while a worker makes it, one given up included until its
+    /// worker is through (`second_view::Making`).
+    second_build: Option<crate::second_view::Making<Result<Backend, RenderError>>>,
+    /// When to make it again after the video memory refused it.
+    second_backoff: crate::gpu_alloc::Backoff,
+    /// Frames since the last one that asked for the second camera's view.
+    second_idle: u32,
     /// What the video memory lets the second camera's picture have
     /// (`second_view::Budget`): kept through a remake, given back once the
     /// view has idled (window closed or paused).
     second_budget: crate::second_view::Budget,
     /// How long the last `render_frame` took on this thread, in ms: the
-    /// renderer's own work, not the GPU's. A whole renderer made on this
-    /// thread (the second camera's first one, a remake) compiles every
-    /// pipeline in a batch; made while frames already run slow, that batch
-    /// is what hung the driver in #6856. `frame_slow` defers those builds
-    /// until a frame comes back under `SLOW_FRAME_MS`.
+    /// renderer's own work, not the GPU's. A whole renderer made again on
+    /// this thread (`remake_refused`) compiles every pipeline in a batch:
+    /// `frame_slow` defers it until a frame comes back under
+    /// `SLOW_FRAME_MS`.
     last_frame_ms: f32,
     /// The world's largest resources already let go for a remake
     /// (`shed_world`): a deferred remake keeps them reduced until it runs,
@@ -4177,7 +4183,12 @@ impl Drop for Backend {
         self.present_gate.release();
         self.pipeline_build = None;
         self.st_build = None;
+        if let Some(build) = &mut self.second_build {
+            build.withdraw();
+        }
         self.wait_pipeline_workers();
+        // (what its worker had made by then goes here)
+        self.second_build = None;
         // Windows: frame generation asked off and DLSS's feature let go
         // (`Dlss::retire`: off without its memory, then freed) before the
         // swapchain Streamline's proxy holds goes with the surface
@@ -4236,6 +4247,17 @@ impl std::ops::DerefMut for EguiSlot {
     }
 }
 
+/// What a frame's second view asks for (`Backend::ask_second_view`).
+enum SecondAsked {
+    /// No second view in this frame.
+    Not,
+    /// Its renderer is not there yet; `preparing`: a worker makes it.
+    Waits { preparing: bool },
+    /// Drawn after the window's frame; `first`: its renderer has just come,
+    /// so the window's frame shows no picture of it yet.
+    Draws { packet: Box<FramePacket>, first: bool },
+}
+
 /// The second camera's renderer (second_view.rs): an external backend, as
 /// an eye of VR, and the texture egui shows its picture from.
 struct SecondView {
@@ -4244,8 +4266,6 @@ struct SecondView {
     /// When to try the picture's texture again at a size it refused (a
     /// smaller size is tried at once).
     target_backoff: crate::gpu_alloc::Backoff,
-    /// Frames since the last one that asked for the view.
-    idle: u32,
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -4282,6 +4302,17 @@ fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
     (left.0.min(right.0), left.1.max(right.1))
 }
 
+/// The window's surface, shared with the renderers that draw beside the
+/// window's own (VR's eyes, the second camera).
+type WindowSurface = Option<Arc<wgpu::Surface<'static>>>;
+
+/// The surface a renderer has from the moment it draws. Only one that a
+/// worker still makes has none: the surface is made from the window's raw
+/// handles, and nothing keeps the window for a worker that outlives it.
+fn surface_of(surface: &WindowSurface) -> &Arc<wgpu::Surface<'static>> {
+    surface.as_ref().expect("a renderer has its surface before it draws")
+}
+
 /// What the main thread's `Renderer` creates the backend from.
 #[derive(Clone)]
 pub(crate) struct BackendInit {
@@ -4291,8 +4322,11 @@ pub(crate) struct BackendInit {
     pub lost_fixed_alpha: Arc<AtomicBool>,
     /// None in a kept seed (`Backend::seed_of`): the window's surface of
     /// the moment is put in when a renderer is made from it, since
-    /// `renew_surface` can replace it.
-    pub surface: Option<Arc<wgpu::Surface<'static>>>,
+    /// `renew_surface` can replace it. None too for a renderer made on a
+    /// worker, which gets it once it is there (`take_second_build`).
+    pub surface: WindowSurface,
+    /// What that surface can do, for a renderer made without it.
+    pub surface_caps: Option<Arc<wgpu::SurfaceCapabilities>>,
     pub window: Option<crate::present::WindowHandles>,
     pub external: bool,
     pub vr: Arc<crate::vr_control::Control>,
@@ -7453,16 +7487,18 @@ impl Backend {
     /// leaves the renderer showing the interface alone, with the "Video
     /// memory full" notice, until `remake_refused` can make it whole.
     pub fn new(init: BackendInit) -> Result<Backend, RenderError> {
-        Self::new_with(init, false)
+        Self::new_with(init, false, pipeline_batch::Schedule::Immediate)
     }
 
     /// `egui_later`: made without egui's renderer, which the backend this
-    /// one replaces hands over once it has come through whole.
-    fn new_with(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
+    /// one replaces hands over once it has come through whole. `schedule`:
+    /// how its pipelines are compiled; given up meanwhile, it is an error
+    /// nobody reads.
+    fn new_with(init: BackendInit, egui_later: bool, schedule: pipeline_batch::Schedule<'_>) -> Result<Backend, RenderError> {
         let seed = Self::seed_of(&init);
         let device = init.device.clone();
         let lost = init.lost.clone();
-        let (made, oom, invalid) = crate::gpu_alloc::scoped_apart(&device, || Self::make(init, egui_later));
+        let (made, oom, invalid) = crate::gpu_alloc::scoped_apart(&device, || Self::make(init, egui_later, schedule));
         let mut backend = made?;
         // (AURORA_GPU_OOM_START's own refusal is a usage error, which the
         // scope does not read as memory)
@@ -7513,7 +7549,7 @@ impl Backend {
         }
     }
 
-    fn make(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
+    fn make(init: BackendInit, egui_later: bool, schedule: pipeline_batch::Schedule<'_>) -> Result<Backend, RenderError> {
         // (before any module: a reload that lands meanwhile is made again)
         let reload_seen = crate::shader_reload::promoted();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -7524,6 +7560,7 @@ impl Backend {
             queue,
             lost_fixed_alpha,
             surface,
+            surface_caps,
             window,
             external,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -7550,9 +7587,12 @@ impl Backend {
             gpu_frames,
             small_mappable,
         } = init;
-        let surface = surface.ok_or_else(|| RenderError::Surface("no window surface given".into()))?;
         let scene = scene.ok_or_else(|| RenderError::Surface("no scene given".into()))?;
-        let caps = surface.get_capabilities(&adapter);
+        let caps = surface
+            .as_ref()
+            .map(|s| Arc::new(s.get_capabilities(&adapter)))
+            .or(surface_caps)
+            .ok_or_else(|| RenderError::Surface("no window surface given".into()))?;
         let format = output_format
             .or_else(|| {
                 caps.formats
@@ -7623,7 +7663,7 @@ impl Backend {
         // device-lost callback, not to the error scope) and is met later in
         // the start, as before; a refusal that came with one returns the
         // loss here (`lost_at_start`).
-        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+        if !external && let Err(why) = crate::present::try_configure_main(surface_of(&surface), &device, &lost, &config) {
             lost_at_start(&lost, &surface)?;
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
@@ -8371,12 +8411,12 @@ impl Backend {
                 gbuf_drawn(gbuf_pipelines, rr),
                 rr,
                 paths,
-                pipeline_batch::Schedule::Immediate,
+                schedule,
             )
-            .expect("immediate pipelines cannot be cancelled")
+            .ok_or_else(|| RenderError::Device("the renderer is not wanted any more".into()))
         };
         let failed_before = pipelines_failed();
-        let (mut pipelines, mut impostor_pipelines) = make(shader_paths);
+        let (mut pipelines, mut impostor_pipelines) = make(shader_paths)?;
         // (as a set that fails later, `apply_settings`)
         let keep_all = shader_paths != ShaderPaths::ALL && pipelines_failed() != failed_before && !lost.get();
         if keep_all {
@@ -8385,7 +8425,7 @@ impl Backend {
                 shader_paths.names()
             );
             shader_paths = ShaderPaths::ALL;
-            (pipelines, impostor_pipelines) = make(shader_paths);
+            (pipelines, impostor_pipelines) = make(shader_paths)?;
         }
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
@@ -8541,6 +8581,9 @@ impl Backend {
             closes_ngx: !external,
             second_seed,
             second: None,
+            second_build: None,
+            second_backoff: Default::default(),
+            second_idle: 0,
             second_budget: Default::default(),
             last_frame_ms: 0.0,
             world_shed: false,
@@ -8971,7 +9014,7 @@ impl Backend {
         log::info!("oit stochastic: making the pipelines for {samples} sample(s) on a worker");
         let spawned = std::thread::Builder::new().name("aurora-st-pipelines".into()).spawn(move || {
             let schedule = pipeline_batch::Schedule::Settings(&waiting);
-            schedule.set_priority();
+            let _lowered = schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex] = &layouts;
             // (a pipeline the device refuses voids every frame drawn with it)
@@ -13325,7 +13368,7 @@ impl Backend {
         let waiting = Arc::downgrade(&ticket);
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
             let schedule = pipeline_batch::Schedule::Settings(&waiting);
-            schedule.set_priority();
+            let _lowered = schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
             let failed_before = pipelines_failed();
@@ -14426,7 +14469,7 @@ impl Backend {
         if self.xr_world.is_some() {
             return Err("a VR session holds the window");
         }
-        if Arc::strong_count(&self.surface) != 1 {
+        if Arc::strong_count(surface_of(&self.surface)) != 1 {
             return Err(SURFACE_SHARED);
         }
         // (its swapchain may still hold the window: `fg_presenter_left`)
@@ -14465,7 +14508,7 @@ impl Backend {
         // SAFETY: this is the window's renderer (`window` is None for any
         // other), and the host keeps the window until it is dropped.
         match unsafe { window.surface() } {
-            Ok(surface) => self.surface = std::mem::ManuallyDrop::new(Arc::new(surface)),
+            Ok(surface) => self.surface = std::mem::ManuallyDrop::new(Some(Arc::new(surface))),
             Err(e) => {
                 // A Vulkan surface on a live window fails only for want of
                 // memory; with the old one gone there is nothing to present
@@ -14505,7 +14548,7 @@ impl Backend {
             world.mirror.window_reconfigured();
         }
         if self.first_configuration.configured() {
-            crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+            crate::present::configure_main(surface_of(&self.surface), &self.device, &self.lost, &self.config);
         } else {
             self.configure_first();
         }
@@ -14524,7 +14567,7 @@ impl Backend {
         }
         let mut config = self.config.clone();
         crate::present::refuse_for_test(&mut config);
-        let taken = crate::present::try_configure_main(&self.surface, &self.device, &self.lost, &config);
+        let taken = crate::present::try_configure_main(surface_of(&self.surface), &self.device, &self.lost, &config);
         if self.lost.get() {
             return false;
         }
@@ -14598,7 +14641,7 @@ impl Backend {
             "frame generation presents the prototype's way"
         };
         // (the second camera's hold on the surface ends: tried again)
-        if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(&self.surface) == 1) {
+        if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(surface_of(&self.surface)) == 1) {
             self.fg_present_refused = None;
         }
         if !want {
@@ -14640,7 +14683,13 @@ impl Backend {
             log::info!("DLSS: sl-ngx's presenter cannot have the window ({why}): {fallback}");
             return;
         }
-        match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config, self.present_gate.share()) {
+        match crate::dlss::Presenter::new(
+            &self.device,
+            &self.lost,
+            surface_of(&self.surface),
+            &self.config,
+            self.present_gate.share(),
+        ) {
             Ok(presenter) => {
                 if alone {
                     log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
@@ -15825,7 +15874,7 @@ impl Backend {
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
                 let mut init = (**seed).clone();
-                init.surface = Some(Arc::clone(&self.surface));
+                init.surface = Option::clone(&self.surface);
                 init.external = true;
                 init.xr = None;
                 init.width = session.width;
@@ -16056,7 +16105,7 @@ impl Backend {
         first.stats.presented = world.mirror.present(
             &self.device,
             &self.queue,
-            &self.surface,
+            surface_of(&self.surface),
             &sources[0],
             (mirror_size.0, mirror_size.1),
             &mut self.egui,
@@ -16202,26 +16251,26 @@ impl Backend {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let packet = if !self.lost.get() && self.xr_seed.is_some() && (self.vr.wanted() || self.xr_world.is_some()) {
             match self.render_xr(packet) {
-                Ok(result) => return result,
+                Ok(result) => {
+                    // (the headset draws no second camera)
+                    self.withdraw_second_build();
+                    return result;
+                }
                 Err(packet) => *packet,
             }
         } else {
             packet
         };
         let mut packet = packet;
-        let second = self.second_view_packet(&mut packet);
-        let result = self.render_view(packet);
+        let second = self.ask_second_view(&mut packet);
+        let mut result = self.render_view(packet);
         // (a frame the headset skipped between those it draws: its session
         // goes on, and the probes are still placed for its eyes)
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let result = match &self.xr_world {
-            Some(world) if world.drew => FrameResult {
-                stats: with_eye_probes(result.stats, &world.backends),
-                ..result
-            },
-            _ => result,
-        };
-        self.render_second_view(second);
+        if let Some(world) = self.xr_world.as_ref().filter(|world| world.drew) {
+            result.stats = with_eye_probes(result.stats, &world.backends);
+        }
+        result.stats.second_view_preparing = self.render_second_view(second);
         result
     }
 
@@ -16233,7 +16282,7 @@ impl Backend {
     /// The second camera's copy of this frame (second_view.rs), when the
     /// viewer asks for it. A photo, a film or a 360° face drawn offscreen,
     /// and a frame drawn into a caller's texture, draw none.
-    fn second_view_packet(&mut self, packet: &mut FramePacket) -> Option<FramePacket> {
+    fn second_view_job(&mut self, packet: &mut FramePacket) -> Option<crate::second_view::SecondViewJob> {
         let job = packet.second_view.take()?;
         let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(..)));
         // (nor while the window's own targets are refused or its renderer
@@ -16244,11 +16293,10 @@ impl Backend {
             return None;
         }
         // (within what the video memory let the second view have)
-        let job = crate::second_view::SecondViewJob {
+        Some(crate::second_view::SecondViewJob {
             size: self.second_budget.within(job.size),
             ..job
-        };
-        Some(crate::second_view::packet(packet, &job))
+        })
     }
 
     /// The video memory refused the second view (`what`) at `size`: its
@@ -16264,86 +16312,223 @@ impl Backend {
         }
     }
 
-    /// Draw the second camera's view after the window's frame, into its
-    /// texture: the renderer is made the first time (as VR's eyes are, on
-    /// this thread), and let go once the view is no longer asked for.
     /// The last frame took too long on this thread to make a whole renderer
-    /// now: its pipeline batch is what hung the driver in #6856, made while
-    /// frames already ran slow.
+    /// again now, its pipeline batch included (`remake_refused`).
     fn frame_slow(&self) -> bool {
         frame_is_slow(self.last_frame_ms)
     }
 
-    fn render_second_view(&mut self, packet: Option<FramePacket>) {
-        let Some(mut packet) = packet else {
-            if let Some(second) = &mut self.second {
-                second.idle += 1;
-                if second.idle >= crate::second_view::IDLE_FRAMES {
+    /// What the frame's second view asks for, looked at before the window's
+    /// frame is drawn: its packet once its renderer is there, that renderer
+    /// on a worker the first time while the frames go on.
+    fn ask_second_view(&mut self, packet: &mut FramePacket) -> SecondAsked {
+        if self.lost.get() {
+            self.withdraw_second_build();
+            return SecondAsked::Not;
+        }
+        // (the window's frame shows the picture drawn before it: with the
+        // renderer just come, there is none yet)
+        let waited = self.second_build.is_some();
+        self.take_second_build();
+        let Some(job) = self.second_view_job(packet) else {
+            return SecondAsked::Not;
+        };
+        self.second_idle = 0;
+        if self.second.is_none() {
+            // (one given up is waited for first: never two at once)
+            if self.second_build.is_none() && self.second_backoff.ready(Instant::now()) {
+                let settings = crate::second_view::picture_settings(packet.settings);
+                self.start_second_build(job.size, settings, packet.scene.clone());
+            }
+            // (the lists are copied and sorted for a frame that draws them)
+            return SecondAsked::Waits {
+                preparing: self.second_build.is_some(),
+            };
+        }
+        SecondAsked::Draws {
+            packet: Box::new(crate::second_view::packet(packet, &job)),
+            first: waited,
+        }
+    }
+
+    /// Draw the second camera's view after the window's frame, into its
+    /// texture, or let its renderer go once the view is no longer asked
+    /// for. Returns whether the window waits for its first picture.
+    fn render_second_view(&mut self, asked: SecondAsked) -> bool {
+        // (lost by the window's own frame: nothing more is drawn or made on
+        // the device)
+        if self.lost.get() {
+            self.withdraw_second_build();
+            return false;
+        }
+        let (packet, first) = match asked {
+            SecondAsked::Waits { preparing } => return preparing,
+            SecondAsked::Draws { packet, first } => (*packet, first),
+            SecondAsked::Not => {
+                self.second_idle = self.second_idle.saturating_add(1);
+                if self.second_idle == crate::second_view::IDLE_FRAMES {
                     self.drop_second_view();
                     // (closed or paused: the next picture tries the whole
                     // budget again, the memory may have been given back
                     // since; not when it idled because the window's own
-                    // targets were refused, `second_view_packet`)
+                    // targets were refused, `second_view_job`)
                     if !(self.remake || self.oom.targets) {
                         self.second_budget = Default::default();
+                        self.second_backoff = Default::default();
                     }
                 }
+                return false;
             }
+        };
+        let size = [packet.surface.width, packet.surface.height];
+        self.draw_second_view(packet);
+        // (its first settings refused by the video memory: made again on a
+        // worker too, never by itself on this thread, `remake_refused`)
+        if self.second.as_ref().is_some_and(|s| s.backend.remake) {
+            self.drop_second_view();
+            self.second_backoff.failed_try(Instant::now());
+            self.second_view_refused("the renderer", size);
+        } else {
+            self.second_backoff.settle();
+        }
+        first
+    }
+
+    /// Starts the second camera's renderer on a worker, for a picture of
+    /// `size` with `settings`. Its pipelines are compiled for those, not for
+    /// what the window started with: a set for settings changed since would
+    /// only be followed by the right one.
+    fn start_second_build(&mut self, size: [u32; 2], settings: RenderSettings, scene: SceneGpu) {
+        let Some(seed) = self.second_seed.as_ref() else {
             return;
         };
-        if self.second.is_none() {
-            // (the first one compiles every pipeline on this thread: made
-            // while frames already run slow, that batch hung the driver in
-            // #6856. The picture is asked for again next frame.)
-            if self.frame_slow() {
-                log::debug!(
-                    "second camera: renderer not made yet, the last frame took {:.0} ms",
-                    self.last_frame_ms
-                );
-                return;
-            }
-            let Some(seed) = self.second_seed.as_ref() else {
-                return;
-            };
-            let mut init = (**seed).clone();
-            init.surface = Some(Arc::clone(&self.surface));
-            init.external = true;
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            {
-                init.xr = None;
-            }
-            init.width = packet.surface.width;
-            init.height = packet.surface.height;
-            init.output_format = Some(self.config.format);
-            init.scene = Some(packet.scene.clone());
-            let started = Instant::now();
-            match Backend::new(init) {
-                Ok(backend) => {
-                    log::info!("second camera: renderer made ({} ms)", started.elapsed().as_millis());
-                    let refused = backend.oom.targets || backend.remake;
-                    self.second = Some(Box::new(SecondView {
-                        backend,
-                        target: None,
-                        target_backoff: Default::default(),
-                        idle: 0,
-                    }));
-                    if refused {
-                        let size = [packet.surface.width, packet.surface.height];
-                        self.second_view_refused("the renderer's targets", size);
-                    }
+        let mut init = (**seed).clone();
+        // (not the window's surface: `surface_of`)
+        init.surface_caps = Some(Arc::new(surface_of(&self.surface).get_capabilities(&init.adapter)));
+        init.external = true;
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            init.xr = None;
+        }
+        [init.width, init.height] = size;
+        init.output_format = Some(self.config.format);
+        init.start = settings;
+        // (the buffers of now: those the scene has when the renderer is
+        // there are bound by its first frame, as any frame's are)
+        init.scene = Some(scene);
+        // this renderer's cache, as for its own sets (`start_pipeline_build`)
+        let cache = crate::pipeline_cache::capture(&self.device);
+        let make = move |waiting: &std::sync::Weak<()>| {
+            // (never below normal priority: this thread makes the
+            // renderer's textures and buffers under locks the frames take
+            // too, and a busy PC would keep them waiting for it)
+            let schedule = pipeline_batch::Schedule::SecondCamera(waiting);
+            let _cache = crate::pipeline_cache::enter(&cache);
+            // (wgpu panics on some objects of a device lost meanwhile)
+            crate::device_lost::start_guarded(|| {
+                let mut backend = Backend::new_with(init, false, schedule)?;
+                // (its atlas, probes and targets, made for the defaults, are
+                // made again for the settings: here too, not by its first
+                // frame. Not with an upscaler of the card's maker, which is
+                // only ever asked from the render thread)
+                let upscaler = crate::dlss::wanted(settings.dlss) || crate::metalfx::wanted(settings.metalfx);
+                if !upscaler && !backend.remake && !schedule.cancelled() {
+                    backend.apply_frame_settings(settings);
                 }
-                Err(e) => {
-                    // (not tried again every frame: the window stays empty)
-                    log::warn!("second camera: renderer could not be made: {e}");
-                    self.second_seed = None;
-                    return;
-                }
+                Ok(backend)
+            })
+            .unwrap_or(Err(RenderError::DeviceLost))
+        };
+        let unwanted = |made: Result<Backend, RenderError>| {
+            if let Ok(backend) = made {
+                crate::render_thread::drop_backend(backend);
+            }
+        };
+        match crate::second_view::Making::start(crate::render_thread::RENDER_STACK, make, unwanted) {
+            Ok((build, worker)) => {
+                log::info!("second camera: its renderer is made on a worker");
+                self.second_build = Some(build);
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.push(worker);
+            }
+            Err(e) => {
+                log::warn!("second camera: cannot start its worker: {e}");
+                self.second_backoff.failed_try(Instant::now());
             }
         }
+    }
+
+    /// What the worker making the second camera's renderer hands over, once
+    /// it is through.
+    fn take_second_build(&mut self) {
+        use crate::second_view::Made;
+        let Some(build) = &mut self.second_build else {
+            return;
+        };
+        let made = match build.take() {
+            Made::NotYet => return,
+            Made::Ready(made) => Some(made),
+            Made::Nothing => None,
+        };
+        let (withdrawn, took) = (build.withdrawn(), build.started.elapsed().as_millis());
+        self.second_build = None;
+        match made {
+            Some(Ok(mut backend)) if withdrawn || backend.remake => {
+                let size = [backend.config.width, backend.config.height];
+                self.adopt_pipeline_workers(&mut backend);
+                crate::render_thread::drop_backend(backend);
+                if withdrawn {
+                    log::info!("second camera: renderer not wanted any more, let go");
+                } else {
+                    self.second_backoff.failed_try(Instant::now());
+                    self.second_view_refused("the renderer", size);
+                }
+            }
+            Some(Ok(mut backend)) => {
+                log::info!("second camera: renderer made ({took} ms)");
+                backend.surface = std::mem::ManuallyDrop::new(Option::clone(&self.surface));
+                // (its first picture can still be refused, `render_second_view`)
+                self.second_backoff.made();
+                let refused = backend.oom.targets;
+                let size = [backend.config.width, backend.config.height];
+                self.second = Some(Box::new(SecondView {
+                    backend,
+                    target: None,
+                    target_backoff: Default::default(),
+                }));
+                if refused {
+                    self.second_view_refused("the renderer's targets", size);
+                }
+            }
+            _ if withdrawn => log::info!("second camera: renderer not wanted any more"),
+            // (not even the interface's first buffers)
+            Some(Err(RenderError::VideoMemoryFull)) => self.second_backoff.failed_try(Instant::now()),
+            // (not tried again every frame: the window stays empty)
+            Some(Err(e)) => {
+                log::warn!("second camera: renderer could not be made: {e}");
+                self.second_seed = None;
+            }
+            None => {
+                log::error!("second camera: the worker making its renderer stopped");
+                self.second_seed = None;
+            }
+        }
+    }
+
+    /// The second camera's renderer is not waited for any more; one its
+    /// worker had finished is let go.
+    fn withdraw_second_build(&mut self) {
+        if let Some(build) = &mut self.second_build {
+            build.withdraw();
+            self.take_second_build();
+        }
+    }
+
+    /// The second camera's picture of `packet`, by its renderer.
+    fn draw_second_view(&mut self, mut packet: FramePacket) {
         let Some(second) = self.second.as_mut() else {
             return;
         };
-        second.idle = 0;
         let size = [packet.surface.width, packet.surface.height];
         let now = Instant::now();
         if second.target.as_ref().is_none_or(|t| t.size != size) {
@@ -16390,8 +16575,10 @@ impl Backend {
         }
     }
 
-    /// The second camera's renderer let go, with its picture.
+    /// The second camera's renderer let go, with its picture; one being
+    /// made is given up.
     fn drop_second_view(&mut self) {
+        self.withdraw_second_build();
         if let Some(mut second) = self.second.take() {
             if let Some(target) = second.target.take() {
                 self.egui.free_texture(&target.id);
@@ -16414,7 +16601,7 @@ impl Backend {
             return;
         };
         let mut init = (**seed).clone();
-        init.surface = Some(Arc::clone(&self.surface));
+        init.surface = Option::clone(&self.surface);
         init.width = self.config.width;
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
@@ -16448,7 +16635,7 @@ impl Backend {
         // (the new one configures the window's swapchain: an image the
         // present gate kept goes first)
         self.present_gate.release();
-        let made = Backend::new_with(init, true).map(|mut fresh| {
+        let made = Backend::new_with(init, true, pipeline_batch::Schedule::Immediate).map(|mut fresh| {
             // the settings the frame asks for, as part of the remake: the
             // atlases they make again could still be refused
             if !fresh.remake {
@@ -16471,6 +16658,8 @@ impl Backend {
                 // (the memory was full: the second camera's picture stays
                 // within what it was let have)
                 fresh.second_budget = self.second_budget.clone();
+                // (one given up, until its worker is through)
+                fresh.second_build = self.second_build.take();
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
@@ -16552,8 +16741,7 @@ impl Backend {
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
-        // included: while frames already run slow it waits, as the second
-        // camera's first one does, #6856)
+        // included: while frames already run slow it waits, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             let settings = RenderSettings {
                 ray_tracing_aside: self.rt_aside.on(),
@@ -17101,7 +17289,7 @@ impl Backend {
             if !self.external && !surface.minimised && crate::present::take_main_outdated() {
                 self.quiet_fsr_fg();
                 self.present_gate.release();
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+                crate::present::configure_main(surface_of(&self.surface), &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
                 // (AMD's with TAA or FSR: DLSS has its own frame
@@ -17143,8 +17331,16 @@ impl Backend {
         }
         .as_mut()
         .filter(|_| !self.external)
-        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.lost, &self.surface, &self.config, index))
-        {
+        .and_then(|fg| {
+            fg.present_target(
+                &self.device,
+                &self.queue,
+                &self.lost,
+                surface_of(&self.surface),
+                &self.config,
+                index,
+            )
+        }) {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
             Some(FrameTarget::Offscreen(target))
@@ -17156,7 +17352,7 @@ impl Backend {
             // recovery makes a new window.
             None
         } else {
-            match crate::outside::image(self.surface.get_current_texture()) {
+            match crate::outside::image(surface_of(&self.surface).get_current_texture()) {
                 Ok(t) => Some(FrameTarget::Surface(t)),
                 Err(why) => {
                     crate::present::main_no_image(why);
@@ -25361,7 +25557,7 @@ impl Backend {
             self.present_gate.untracked();
             if fg_generated {
                 prof.mark("fg present");
-                let second = self.surface.get_current_texture();
+                let second = surface_of(&self.surface).get_current_texture();
                 prof.mark("fg acquire");
                 match crate::outside::image(second) {
                     Ok(t) => {

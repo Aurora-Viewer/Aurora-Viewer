@@ -18093,18 +18093,22 @@ impl App {
                 // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
                 && !gfx.renderer.order_pending()
+                // (nor a second camera's window still without its picture)
+                && !gfx.renderer.second_view_preparing()
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
             // the picture of the earliest pending capture (its own frame may
-            // have been the first to want the stochastic order: then dropped
-            // here, and asked again above once the order is drawn)
+            // have been the first to want the stochastic order, or the second
+            // camera's picture: then dropped here, and asked again above once
+            // that is drawn)
             let picture = gfx.renderer.captured.take();
             if picture.is_some() {
                 self.inventory_images.auto_capture_pending = false;
             }
-            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
+            if let Some((w, h, px)) =
+                picture.filter(|_| !gfx.renderer.captured_order_pending() && !gfx.renderer.captured_second_preparing())
                 && !files.is_empty()
             {
                 let (at, file) = files.remove(0);
@@ -25360,7 +25364,7 @@ impl App {
                 self.camera_position_window(&ctx, &p);
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
-                self.second_camera_window(&ctx, &p);
+                self.second_camera_window(&ctx, &p, renderer.second_view_preparing());
                 // (over the Avatar Studio's stage, `studio_overlay` draws them)
                 if !self.avatar_studio.active {
                     self.studio_lights(&ctx, projector);
