@@ -90,11 +90,15 @@ pub(super) fn items(ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut
             // the conversation item's rows the name's menu does not have
             // (buildParticipantMenuOptions)
             menu::separator(ui, p);
-            menu::todo(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group"));
+            if menu::item(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group")) {
+                act(CtxAction::InviteToGroup(id));
+            }
             if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), world.can_locate_avatar(id)) {
                 act(CtxAction::ShowOnMap(id));
             }
-            menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+            if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), context::can_share_with(world, id)) {
+                act(CtxAction::Share(id));
+            }
             if menu::item_if(
                 ui,
                 p,
@@ -211,5 +215,31 @@ pub(super) fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
             pressed: frame == 701,
             modifiers: Default::default(),
         }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// can_invite and can_share of a conversation with one resident.
+    #[test]
+    fn a_private_conversation_invites_to_a_group_and_shares() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        let click = |world: &World, key: &'static str| {
+            context::click_row(aurora_i18n::text(key), &mut |ui| {
+                items(ui, &p, world, &mut Vec::new(), Some(id));
+            })
+        };
+        let asked = click(&world, "ui-context-invite-to-group");
+        assert!(matches!(&asked[..], [CtxAction::InviteToGroup(i)] if *i == id), "{asked:?}");
+        let asked = click(&world, "common-share");
+        assert!(matches!(&asked[..], [CtxAction::Share(i)] if *i == id), "{asked:?}");
+        world.rlva_configure(true);
+        world.rlva_console_input("@share=n");
+        assert!(click(&world, "common-share").is_empty(), "greyed under @share");
     }
 }

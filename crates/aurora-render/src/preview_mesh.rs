@@ -184,7 +184,11 @@ impl Scratch {
                 .create_view(&Default::default())
         };
         Self {
-            msaa: view("Thumbnail MSAA", MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            msaa: view(
+                "Thumbnail MSAA",
+                MSAA,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            ),
             high: view(
                 "Thumbnail supersample",
                 1,

@@ -1043,7 +1043,7 @@ impl Target {
     /// What it draws to: the picture, the samples before it (with
     /// anti-aliasing), the depth.
     fn surfaces(device: &wgpu::Device, size: [u32; 2], samples: u32) -> (wgpu::TextureView, Option<wgpu::TextureView>, wgpu::TextureView) {
-        let target = |label, format, samples, copied: bool| {
+        let target = |label, format, samples, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -1056,21 +1056,28 @@ impl Target {
                     sample_count: samples,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    // (the picture is copied for its veil, preview_veil.rs)
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | if copied {
-                            wgpu::TextureUsages::COPY_SRC
-                        } else {
-                            wgpu::TextureUsages::empty()
-                        },
+                    usage,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
         };
-        let color = target("Preview color", wgpu::TextureFormat::Rgba8Unorm, 1, true);
-        let smooth = (samples > 1).then(|| target("Preview samples", wgpu::TextureFormat::Rgba8Unorm, samples, false));
-        let depth = target("Preview depth", wgpu::TextureFormat::Depth32Float, samples, false);
+        let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        // (the picture is copied for its veil, preview_veil.rs)
+        let color = target(
+            "Preview color",
+            wgpu::TextureFormat::Rgba8Unorm,
+            1,
+            sampled | wgpu::TextureUsages::COPY_SRC,
+        );
+        let smooth = (samples > 1).then(|| {
+            target(
+                "Preview samples",
+                wgpu::TextureFormat::Rgba8Unorm,
+                samples,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            )
+        });
+        let depth = target("Preview depth", wgpu::TextureFormat::Depth32Float, samples, sampled);
         (color, smooth, depth)
     }
 
