@@ -551,7 +551,7 @@ impl ToolbarSettings {
         let Some(bottom) = self.buttons.as_mut().filter(|_| due) else {
             return true;
         };
-        let button = crate::ui::bars::top::button(COMMAND_SEARCH, "keyboard-filled");
+        let button = crate::ui::bars::top::button(COMMAND_SEARCH, "bolt-filled");
         for bar in [&mut *bottom, &mut self.left, &mut self.right, &mut self.top] {
             if let Some(search) = bar.iter().position(|b| b.command == "search") {
                 bar.insert(search + 1, button);
@@ -577,11 +577,15 @@ impl ToolbarSettings {
     }
 
     /// Build - Edit and Build - Create took the build window's icons
-    /// (2026-11-24): a button saved with the former ones, on any bar or in
-    /// a drawer, takes the new ones; an icon the user chose is in its
-    /// appearance and stays.
+    /// (2026-11-24), and Quick Find a bolt for its keyboard (2026-12-30): a
+    /// button saved with the former ones, on any bar or in a drawer, takes
+    /// the new ones; an icon the user chose is in its appearance and stays.
     pub fn migrate_build_icons(&mut self) -> bool {
-        const FORMER: [(&str, &str); 2] = [("build_edit", "pencil-filled"), ("build_create", "circle-plus-filled")];
+        const FORMER: [(&str, &str); 3] = [
+            ("build_edit", "pencil-filled"),
+            ("build_create", "circle-plus-filled"),
+            (COMMAND_SEARCH, "keyboard-filled"),
+        ];
         let mut changed = false;
         let drawers = self.drawers.values_mut().flat_map(|drawer| drawer.buttons.iter_mut());
         let bars = self

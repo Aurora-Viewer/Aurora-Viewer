@@ -265,6 +265,38 @@ mod tests {
         }
     }
 
+    /// Settings and a saved interface from when the Quick Find button had a
+    /// keyboard: it takes its bolt in all of them, which is no edit.
+    #[test]
+    fn the_quick_find_buttons_new_icon_is_no_edit_of_an_interface() {
+        let layout = Layout::default();
+        let former = |toolbar: &mut ToolbarSettings| {
+            let buttons = toolbar.buttons.as_mut().expect("a bundled bottom bar");
+            let button = buttons.iter_mut().find(|b| b.command == "command_search").expect("Quick Find");
+            button.icon = "keyboard-filled".into();
+        };
+        let mut settings = crate::settings::Settings::default();
+        assert!(Preset::Light.apply(&mut settings, &layout));
+        former(settings.toolbar.as_mut().expect("layout"));
+        let selection = settings.toolbar_selection.as_mut().expect("selection");
+        former(&mut selection.baseline.toolbar);
+        settings.toolbar_previous = Some(selection.baseline.clone());
+        assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+        assert!(!settings.migrate_toolbar(Uuid::from_u128(1)), "once");
+        let selection = settings.toolbar_selection.as_ref().expect("selection");
+        let toolbar = settings.toolbar.as_ref().expect("layout");
+        let mut view = View::default();
+        view.refresh(toolbar, &layout, true);
+        assert!(!view.dirty(Some(selection)));
+        assert_eq!(settings.toolbar_previous.as_ref(), Some(&selection.baseline));
+
+        let mut saved = toolbar.clone();
+        former(&mut saved);
+        let text = profile::write(&saved, &layout, true).expect("interface");
+        assert!(text.contains("keyboard-filled"));
+        assert_eq!(profile::read(&text), Ok(profile::snapshot(toolbar, &layout, true)));
+    }
+
     #[test]
     fn a_selection_of_the_removed_builder_interface_loads_as_none() {
         let layout = Layout::default();
