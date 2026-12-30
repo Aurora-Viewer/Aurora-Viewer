@@ -109,7 +109,12 @@ impl Splash {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no splash input"))?
             .take_egui_input(&window);
-        let delay = self.card.draw(raw, [size.width as usize, size.height as usize]);
+        let (delay, platform_output) = self.card.draw(raw, [size.width as usize, size.height as usize]);
+        // as the crash window: AccessKit's tree lives in platform_output
+        self.input
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no splash input"))?
+            .handle_platform_output_with_event_loop(&window, event_loop, platform_output);
         let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("no splash surface"))?;
         surface.resize(width, height).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -141,7 +146,6 @@ impl Splash {
         if delay < Duration::from_secs(1) {
             self.next_repaint = Some(Instant::now() + delay.max(Duration::from_millis(16)));
         }
-        let _ = event_loop;
         Ok(())
     }
 }

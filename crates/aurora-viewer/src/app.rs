@@ -26248,6 +26248,10 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         };
         let route = crate::accesskit_events::route(window_event);
+        // a screen reader action is input: renew away. Enable / Disable are not.
+        if crate::accesskit_events::renews_away(&route) {
+            self.last_input = Instant::now();
+        }
         let ctx = self.egui_ctx.clone();
         let Some(gfx) = self.gfx.as_mut() else {
             return;

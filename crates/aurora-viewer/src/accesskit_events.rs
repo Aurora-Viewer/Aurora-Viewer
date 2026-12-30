@@ -43,6 +43,14 @@ pub(crate) fn route(event: AccessKitWindowEvent) -> Route {
     }
 }
 
+/// Whether this route counts as user input for the automatic away status.
+///
+/// Only a screen reader action (activate, focus, set value…) renews
+/// `last_input`. Turning the tree on or off is not interaction.
+pub(crate) fn renews_away(route: &Route) -> bool {
+    matches!(route, Route::Action(_))
+}
+
 /// Applies a route to the egui context and, for actions, to egui-winit's state.
 ///
 /// Returns whether the window should redraw.
@@ -156,6 +164,19 @@ mod tests {
             )),
             "ActionRequested must become an egui AccessKit action event"
         );
+    }
+
+    #[test]
+    fn only_an_action_renews_away() {
+        assert!(!renews_away(&Route::Enable));
+        assert!(!renews_away(&Route::Disable));
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: egui::Id::unique("accesskit-away-test").accesskit_id(),
+            data: None,
+        };
+        assert!(renews_away(&Route::Action(request)));
     }
 
     #[test]

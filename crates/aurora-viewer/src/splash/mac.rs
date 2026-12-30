@@ -272,7 +272,7 @@ fn draw(canvases: &Receiver<Canvas>) {
             next = Some(Instant::now());
         }
         if next.is_some_and(|t| Instant::now() >= t) {
-            let delay = card.draw(input(started.elapsed(), scale), size);
+            let (delay, _) = card.draw(input(started.elapsed(), scale), size);
             next = (delay < Duration::from_secs(1)).then(|| Instant::now() + delay);
             match picture(card.pixels(), size) {
                 Some(picture) => {
@@ -382,7 +382,7 @@ mod tests {
         for scale in [1.0, 2.0] {
             let mut card = Card::new();
             let size = [SIZE.x, SIZE.y].map(|points| (f64::from(points) * scale) as usize);
-            card.draw(input(Duration::ZERO, scale), size);
+            let _ = card.draw(input(Duration::ZERO, scale), size);
             let pixels = card.pixels();
             assert_eq!(pixels.len(), size[0] * size[1]);
             // the brand line along the top, from violet to teal, and the
