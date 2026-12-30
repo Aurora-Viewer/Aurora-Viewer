@@ -5836,6 +5836,12 @@ fn caps() -> std::collections::HashMap<String, String> {
         .chain(region::open_settings_caps())
         .chain(chatlog::service_caps())
         .collect();
+    // a region that bakes, to try `world/appearance_watch`
+    if cfg!(debug_assertions) && std::env::var_os("AURORA_DEBUG_DROP_APPEARANCE").is_some() {
+        for name in ["UpdateAvatarAppearance", "IncrementCOFVersion"] {
+            caps.insert(name.to_owned(), format!("demo://{name}"));
+        }
+    }
     if crate::world::inventory::demo::big().is_some_and(|big| big.fetch) {
         for (name, url) in [
             ("InventoryAPIv3", "demo://inventory"),

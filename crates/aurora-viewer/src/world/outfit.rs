@@ -157,6 +157,8 @@ pub struct OutfitRestore {
     /// and an IncrementCOFVersion request waiting for its answer.
     stepped_cof_version: i32,
     stepping: bool,
+    /// The version being stepped is to be baked at once (`repair_bake`).
+    repair: bool,
     /// The first login's outfit, until the app takes it.
     initial: Option<InitialOutfit>,
     pub commands: Vec<NetCommand>,
@@ -210,6 +212,7 @@ impl Default for OutfitRestore {
             bake_retries: 0,
             stepped_cof_version: -1,
             stepping: false,
+            repair: false,
             initial: None,
             commands: Vec::new(),
         }
@@ -882,6 +885,23 @@ impl OutfitRestore {
         }
     }
 
+    /// A bake the server really makes, for a look found broken: the version
+    /// is stepped and then asked for. A rebake asks for no bake, since the
+    /// stepped version counts as received (as in the reference viewers).
+    /// Needs the IncrementCOFVersion capability.
+    pub fn repair_bake(&mut self) {
+        if !self.stepping {
+            self.stepping = true;
+            self.repair = true;
+            self.bake_retries = 0;
+            self.commands.push(NetCommand::IncrementCofVersion);
+        }
+    }
+
+    pub fn is_stepping(&self) -> bool {
+        self.stepping
+    }
+
     /// The server answered the IncrementCOFVersion request: its version is
     /// the folder's and counts as received (the viewer's own tends to be
     /// ahead), then a bake is requested even when it failed, as
@@ -896,6 +916,12 @@ impl OutfitRestore {
             self.cof_version = v;
             self.stepped_cof_version = v;
             self.bake_requested = Some(v);
+        }
+        if std::mem::take(&mut self.repair)
+            && let Some(v) = version
+        {
+            self.commands.push(NetCommand::RequestServerAppearance { cof_version: v });
+            return;
         }
         self.request_bake(received);
     }
@@ -1598,6 +1624,17 @@ mod tests {
             },
         );
         inv
+    }
+
+    #[test]
+    fn a_repair_steps_the_cof_version_and_asks_for_its_bake() {
+        let mut inv = unfetched_cof();
+        let mut r = OutfitRestore::default();
+        r.repair_bake();
+        assert!(matches!(&r.commands[..], [NetCommand::IncrementCofVersion]));
+        r.commands.clear();
+        r.on_cof_stepped(Some(9), &mut inv, 8);
+        assert!(matches!(&r.commands[..], [NetCommand::RequestServerAppearance { cof_version: 9 }]));
     }
 
     #[test]

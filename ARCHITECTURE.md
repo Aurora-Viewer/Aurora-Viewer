@@ -552,6 +552,13 @@ step, so the scene rebuilds the skeleton and the morphs as for any new
 appearance. `demo_shape_morph.rs` (`AURORA_DEMO_SHAPE_MORPH`) changes the
 Wolf's and the crowd's shapes.
 
+`world/appearance_watch.rs` decides what is done about a look that is missing or
+broken (no visual parameters, or no head, upper or lower bake): another avatar's
+is asked for again (`avatartexturesrequest`) at 15, 45 and 105 s, then every
+2 minutes; our own is asked for, then baked again (IncrementCOFVersion, then
+UpdateAvatarAppearance), at most 3 times an hour. A bake left undefined keeps
+the one before.
+
 On each change of proportions, `Scene::skeleton_of` verifies the members
 of the attachment trees and the skin signature. Only the winning joint
 positions, accumulated scale locks and pelvis adjustment are independent

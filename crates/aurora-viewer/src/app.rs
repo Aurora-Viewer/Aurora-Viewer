@@ -3582,7 +3582,23 @@ impl App {
                     log::info!("demo touch_end: prim={local_id}, face={}", surface.face);
                     self.world.system_message(aurora_i18n::tr!("app-demo-touch-end-simulated"));
                 }
-                NetCommand::AvatarTexturesRequest(id) => log::info!("demo avatartexturesrequest: {id}"),
+                NetCommand::AvatarTexturesRequest(id) => {
+                    log::info!("demo avatartexturesrequest: {id}");
+                    // the appearance AURORA_DEBUG_DROP_APPEARANCE kept back
+                    #[cfg(debug_assertions)]
+                    if let Some(a) = self.world.appearance_watch.take_dropped(id) {
+                        let _ = self.world.apply(NetEvent::Appearance(a));
+                    }
+                }
+                #[cfg(debug_assertions)]
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}");
+                    let agent = self.world.agent_id;
+                    if let Some(mut a) = self.world.appearance_watch.take_dropped(&agent) {
+                        a.cof_version = *cof_version;
+                        let _ = self.world.apply(NetEvent::Appearance(a));
+                    }
+                }
                 NetCommand::IncrementCofVersion => {
                     // the server's answer: the folder's version, one step on
                     let version = self
@@ -13529,6 +13545,10 @@ impl App {
                     self.appearance_ui.pending = Some((*request, false));
                     self.appearance_ui.pending_keeps_worn = false;
                 }
+                self.send(command);
+            }
+            // looks missing or broken: asked for again, ours baked again
+            for command in self.world.watch_appearances(Instant::now()) {
                 self.send(command);
             }
             for cmd in std::mem::take(&mut self.world.outfit.commands) {

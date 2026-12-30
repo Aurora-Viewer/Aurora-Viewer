@@ -143,6 +143,7 @@
 pub mod animation_log;
 pub mod anti_spam;
 pub mod appearance;
+pub mod appearance_watch;
 pub mod appearance_xml;
 pub mod attachment_inventory;
 pub mod attention;
@@ -806,6 +807,8 @@ pub struct World {
     /// those checks. Read by the Dev Toolbox's J2 (world/worn_listed.rs) and
     /// the worn objects cache (world/avatar_cache).
     listed_worn: HashMap<Uuid, Vec<(Uuid, u8)>>,
+    /// Looks that are missing or broken, and what is done about them.
+    pub appearance_watch: appearance_watch::AppearanceWatch,
     appearance_counter: u64,
     /// Bakes the scene swapped in, by avatar (`refresh_bakes`).
     bake_refreshes: HashMap<Uuid, u64>,
@@ -1430,6 +1433,7 @@ impl World {
             reach: parked::OUT_OF_REACH,
             appearances: HashMap::new(),
             listed_worn: HashMap::new(),
+            appearance_watch: Default::default(),
             avatar_poses: HashMap::new(),
             avatar_models: HashMap::new(),
             avatar_shape_dz: HashMap::new(),
@@ -2028,6 +2032,7 @@ impl World {
             return false;
         }
         self.region_left = old;
+        self.appearance_watch.region_changed();
         // LLEnvironment::onRegionChange: experience environments do not
         // survive a teleport or a region crossing
         if old.is_some() {
@@ -3468,14 +3473,61 @@ impl World {
     /// Whether `avatar` stands within `range` of the agent (a seated one:
     /// its seat).
     fn near_agent(&self, avatar: &Uuid, range: f32) -> bool {
-        let Some(mut o) = self.objects.index_of_uuid(avatar).and_then(|i| self.objects.get(i)) else {
-            return false;
-        };
+        self.agent_distance(avatar).is_some_and(|d| d < range)
+    }
+
+    /// From the agent to `avatar`, or to the seat it sits on (m).
+    fn agent_distance(&self, avatar: &Uuid) -> Option<f32> {
+        let mut o = self.objects.index_of_uuid(avatar).and_then(|i| self.objects.get(i))?;
         if let Some(seat) = self.objects.parent_of(o).and_then(|p| self.objects.get(p)) {
             o = seat;
         }
         self.region_offset(o.key.region)
-            .is_some_and(|off| (o.position + off).distance(self.agent.position) < range)
+            .map(|off| (o.position + off).distance(self.agent.position))
+    }
+
+    /// Asks again for looks that are missing or broken and bakes our own
+    /// again (`appearance_watch`). Returns what goes to the simulator; the
+    /// bake's commands are left in `self.outfit.commands`.
+    pub fn watch_appearances(&mut self, now: Instant) -> Vec<aurora_net::NetCommand> {
+        if !self.appearance_watch.wants_look(now) {
+            return Vec::new();
+        }
+        let Some(region) = self.main() else {
+            return Vec::new();
+        };
+        let step = region.caps.contains_key("IncrementCOFVersion");
+        let bakes = region.caps.contains_key("UpdateAvatarAppearance");
+        let ask = bakes && self.movement_complete && !self.teleporting && !self.bakes_locally();
+        let gate = appearance_watch::Gate {
+            ask,
+            repair: ask && step && self.outfit.is_done() && !self.outfit.is_stepping() && self.preview_bakes.is_empty(),
+        };
+        let missing: Vec<(Uuid, f32)> = self
+            .objects
+            .avatars()
+            .filter(|(_, o)| ask && !o.is_client_preview())
+            .filter(|(_, o)| o.full_id != self.agent_id && !self.is_local_copy(&o.full_id))
+            .filter(|(_, o)| !self.appearances.get(&o.full_id).is_some_and(|(a, _)| appearance_watch::healthy(a)))
+            .filter_map(|(_, o)| self.agent_distance(&o.full_id).map(|d| (o.full_id, d)))
+            .collect();
+        let steps = self.appearance_watch.tick(now, self.agent_id, gate, &missing);
+        let mut commands = Vec::new();
+        for todo in steps {
+            match todo {
+                appearance_watch::Step::Ask(id) => commands.push(aurora_net::NetCommand::AvatarTexturesRequest(id)),
+                appearance_watch::Step::RepairOwn => {
+                    self.notifications.push(
+                        notifications::Kind::Info,
+                        aurora_i18n::tr!("common-appearance"),
+                        aurora_i18n::tr!("world-appearance-cloud-fix"),
+                        notifications::Data::None,
+                    );
+                    self.outfit.repair_bake();
+                }
+            }
+        }
+        commands
     }
 
     /// A draft never replaces the authoritative appearance received meanwhile.
@@ -4487,7 +4539,10 @@ impl World {
                 self.groups.out.push(aurora_net::NetCommand::RequestGroups);
                 None
             }
-            NetEvent::Appearance(a) => {
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+            NetEvent::Appearance(mut a) => {
+                #[cfg(debug_assertions)]
+                self.appearance_watch.debug_drop(&mut a);
                 let id = a.avatar_id;
                 self.listed_worn.insert(id, a.attachments.clone());
                 let own = id == self.agent_id;
@@ -4496,7 +4551,19 @@ impl World {
                 } else {
                     -1
                 };
-                match appearance_verdict(&a, own, received) {
+                // our own look: a healthy copy is taken whatever COF version
+                // was counted, when we hold none, the last one came broken, or
+                // a new bake is asked for; never one older than what we hold
+                let held = self.appearances.get(&id).filter(|_| own).map(|(old, _)| old);
+                let older = a.appearance_version > 0 && held.is_some_and(|old| a.cof_version < old.cof_version);
+                let broken = held.is_none_or(|old| !appearance_watch::healthy(old)) || !self.appearance_watch.own_healthy();
+                let wanted = own && !older && appearance_watch::healthy(&a) && (broken || self.appearance_watch.repairing());
+                let verdict = appearance_verdict(&a, own, if wanted { -1 } else { received });
+                // (an older copy says nothing about the look we hold)
+                if !older {
+                    self.appearance_watch.came(id, own, &a, Instant::now());
+                }
+                match verdict {
                     AppearanceVerdict::Apply => {}
                     AppearanceVerdict::Stale => {
                         log::warn!(
@@ -4505,22 +4572,9 @@ impl World {
                         );
                         return None;
                     }
-                    AppearanceVerdict::Empty { refresh } => {
-                        // no reliable basis to know where the bakes are
-                        if refresh {
-                            log::info!("empty own appearance: forcing a refresh");
-                            self.notifications.push(
-                                notifications::Kind::Info,
-                                aurora_i18n::tr!("common-appearance"),
-                                aurora_i18n::tr!("world-appearance-cloud-fix"),
-                                notifications::Data::None,
-                            );
-                            self.rebake();
-                        } else {
-                            log::debug!("appearance of {id} without parameters ignored");
-                        }
-                        return None;
-                    }
+                    // no reliable basis to know where the bakes are; the
+                    // watch asks again (`appearance_watch`)
+                    AppearanceVerdict::Empty => return None,
                 }
                 // the look the avatar cache drew in its place goes
                 let kept = self.avatar_cache.appearance_came(&id);
@@ -4555,6 +4609,9 @@ impl World {
                         if a.texture_entry.is_some() { "present" } else { "absent" },
                         a.hover_height
                     );
+                }
+                if let Some((old, _)) = self.appearances.get(&id) {
+                    appearance_watch::keep_bakes(&mut a, old);
                 }
                 self.appearances.insert(id, (a, self.appearance_counter));
                 // Attachments using bakes-on-mesh must refresh too.
@@ -8302,11 +8359,8 @@ enum AppearanceVerdict {
     Apply,
     /// Our own, for a COF version we already have (or stepped past).
     Stale,
-    /// One visual parameter or none; `refresh` for our own once one was
-    /// received (we may show as a cloud).
-    Empty {
-        refresh: bool,
-    },
+    /// One visual parameter or none.
+    Empty,
 }
 
 /// The checks of LLVOAvatar::processAvatarAppearance
@@ -8314,15 +8368,13 @@ enum AppearanceVerdict {
 /// never rolls back to a COF version already received (`received` also
 /// counts the version the IncrementCOFVersion answer slammed), server bakes
 /// only; a message with one parameter or none says nothing reliable and is
-/// dropped for everyone, with a forced refresh for ours.
+/// dropped for everyone (`appearance_watch` asks again).
 fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> AppearanceVerdict {
     if own && a.appearance_version > 0 && received >= a.cof_version {
         return AppearanceVerdict::Stale;
     }
     if a.visual_params.len() <= 1 {
-        return AppearanceVerdict::Empty {
-            refresh: own && received != -1,
-        };
+        return AppearanceVerdict::Empty;
     }
     AppearanceVerdict::Apply
 }
@@ -8423,6 +8475,58 @@ mod appearance_tests {
         }
     }
 
+    /// Our first look came without its bakes: the simulator's next copy is
+    /// taken although its version is the same, an older one is not.
+    #[test]
+    fn a_broken_own_look_takes_the_healthy_copy_that_follows() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let cof = |world: &World| world.server_appearance().map(|a| (a.cof_version, a.texture_entry.is_some()));
+        let mut broken = appearance(7, 253);
+        let mut te = aurora_prim::TextureEntry::default();
+        te.faces.resize(45, Default::default());
+        for face in &mut te.faces {
+            face.texture = crate::scene::avatar::IMG_DEFAULT_AVATAR;
+        }
+        broken.texture_entry = Some(Arc::new(te));
+        world.apply(NetEvent::Appearance(broken));
+        assert_eq!(cof(&world), Some((7, true)));
+        world.apply(NetEvent::Appearance(appearance(6, 253)));
+        assert_eq!(cof(&world), Some((7, true)), "an older one");
+        world.apply(NetEvent::Appearance(appearance(7, 253)));
+        assert_eq!(cof(&world), Some((7, false)), "the healthy copy");
+    }
+
+    /// A new version came without its bakes (the ones before are kept): the
+    /// copy with them is taken although the version is the same.
+    #[test]
+    fn kept_bakes_do_not_hide_a_broken_own_look() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let look = |cof_version, bake: u128| {
+            let mut te = aurora_prim::TextureEntry::default();
+            te.faces.resize(45, Default::default());
+            for face in &mut te.faces {
+                face.texture = Uuid::from_u128(bake);
+            }
+            AvatarAppearance {
+                texture_entry: Some(Arc::new(te)),
+                ..appearance(cof_version, 253)
+            }
+        };
+        let head = |world: &World| {
+            world
+                .server_appearance()
+                .and_then(|a| a.texture_entry.as_ref())
+                .map(|te| te.faces[8].texture)
+        };
+        world.apply(NetEvent::Appearance(look(10, 7)));
+        world.apply(NetEvent::Appearance(look(11, 0)));
+        assert_eq!(head(&world), Some(Uuid::from_u128(7)), "kept");
+        world.apply(NetEvent::Appearance(look(11, 8)));
+        assert_eq!(head(&world), Some(Uuid::from_u128(8)));
+    }
+
     #[test]
     fn own_appearance_never_rolls_back() {
         assert_eq!(appearance_verdict(&appearance(7, 253), true, -1), AppearanceVerdict::Apply);
@@ -8441,19 +8545,9 @@ mod appearance_tests {
     #[test]
     fn appearance_without_parameters_is_dropped() {
         for params in [0, 1] {
-            assert_eq!(
-                appearance_verdict(&appearance(3, params), false, -1),
-                AppearanceVerdict::Empty { refresh: false }
-            );
-            // ours forces a refresh once a version was received
-            assert_eq!(
-                appearance_verdict(&appearance(3, params), true, -1),
-                AppearanceVerdict::Empty { refresh: false }
-            );
-            assert_eq!(
-                appearance_verdict(&appearance(3, params), true, 2),
-                AppearanceVerdict::Empty { refresh: true }
-            );
+            for (own, received) in [(false, -1), (true, -1), (true, 2)] {
+                assert_eq!(appearance_verdict(&appearance(3, params), own, received), AppearanceVerdict::Empty);
+            }
         }
         assert_eq!(appearance_verdict(&appearance(3, 2), false, -1), AppearanceVerdict::Apply);
     }
