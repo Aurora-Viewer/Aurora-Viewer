@@ -839,6 +839,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
+            // questions for the user (terms, a two-factor code, another
+            // server, no encryption) are no failures, and the terms are long
+            if !e.is_question() {
+                log::warn!("login failed: {e}");
+            }
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
             let critical = matches!(e, LoginError::CriticalMessage(_));
             let bad_credentials = matches!(&e, LoginError::Refused { reason, .. } if reason == "key");
