@@ -146,7 +146,10 @@ impl BuildTool {
                 };
                 let original = match target {
                     ColorTarget::Diffuse => Original::Diffuse([te.color[0], te.color[1], te.color[2]]),
-                    ColorTarget::Specular => Original::Specular(self.face_legacy(env, world, idx, face, te)),
+                    ColorTarget::Specular => {
+                        self.ui.color_opened_on.insert((object.full_id, face), te.material_id);
+                        Original::Specular(self.face_legacy(env, world, idx, face, te))
+                    }
                     ColorTarget::PbrBase | ColorTarget::PbrEmissive => {
                         let Some(asset) = Self::gltf_asset(world, idx, face) else {
                             continue;
@@ -195,9 +198,16 @@ impl BuildTool {
 
     pub fn cancel_color_picker(&mut self, world: &mut World) {
         self.ui.color_picker.close();
-        let Some(session) = self.ui.color_edit.take() else {
+        let Some(mut session) = self.ui.color_edit.take() else {
             return;
         };
+        // an edit refused while the colour was tried is not sent again with
+        // the old colour
+        let mut before = self.ui.before_preview.values();
+        if before.any(|(_, request)| request.as_ref().is_some_and(|request| request.failed)) {
+            self.take_back_preview();
+            session.applied &= self.ui.color_sent;
+        }
         self.discard_color_edit();
         if session.applied {
             self.set_session_color(world, &session, None);
@@ -218,6 +228,7 @@ impl BuildTool {
         let Some(session) = session else {
             self.ui.color_materials.clear();
             self.ui.before_preview.clear();
+            self.ui.color_opened_on.clear();
             return;
         };
         let mut changed_elsewhere = false;
@@ -389,7 +400,13 @@ impl BuildTool {
                         self.say_material_left();
                         continue;
                     };
-                    let current = current.or_else(|| original.clone());
+                    // (no frame may have passed since the picker was opened)
+                    let opened_on = self.ui.color_opened_on.get(&(saved.object, saved.face));
+                    let current = current.or_else(|| original.clone().filter(|_| opened_on == Some(&te.material_id)));
+                    if rgb.is_none() && original.is_some() && current.is_none() {
+                        // taken away since: no colour to restore
+                        continue;
+                    }
                     let mut material = current.clone().unwrap_or_default();
                     let color = bytes.unwrap_or_else(|| {
                         original
@@ -1223,6 +1240,173 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The face's material is taken away, or replaced by one the region does
+    /// not know, while the picker is open: a colour starts from an empty one,
+    /// not from the one the picker was opened on, and Cancel leaves the face.
+    #[test]
+    fn a_specular_colour_does_not_bring_back_a_material_taken_away_elsewhere() {
+        let green = [0, 255, 0];
+        let images = HashMap::new();
+        let mut media = crate::media::MediaManager::default();
+        for id in [0, 760] {
+            for event in [Event::Preview([0.0, 1.0, 0.0]), Event::Accept([0.0, 1.0, 0.0]), Event::Cancel] {
+                for taken_away in [true, false] {
+                    let case = format!("material {id}, {event:?}, taken away: {taken_away}");
+                    let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                    tool.ui.color_edit = None;
+                    frame(&mut tool, &mut world, &scene);
+                    let mut env = Env {
+                        images: &images,
+                        media: &mut media,
+                        scene: &mut scene,
+                        zoom_fraction: 0.0,
+                        property_lines: &mut false,
+                        demo: true,
+                    };
+                    tool.toggle_color_picker(&mut world, &mut env, ColorTarget::Specular, [1.0; 3]);
+                    assert!(tool.ui.color_edit.is_some(), "{case}");
+                    // a colour is sent at once, before the next frame
+                    tool.color_event(&mut world, Event::Preview([0.0, 0.0, 1.0]));
+                    tool.commit_color_edit();
+                    let mut sent = materials_put(&mut tool).1;
+                    sent.sort();
+                    assert_eq!(sent, [(0, [0, 0, 255]), (1, [0, 0, 255])], "{case}");
+
+                    if taken_away {
+                        scene.legacy_mats.unknown_to_the_region(Uuid::from_u128(760));
+                        give(&mut world, prims[0], id);
+                    }
+                    frame(&mut tool, &mut world, &scene);
+                    tool.color_event(&mut world, event);
+                    tool.commit_color_edit();
+                    let mut sent = materials_put(&mut tool).1;
+                    sent.sort();
+                    let empty = LegacyMaterial::default().specular_exp;
+                    let expected = match (event, taken_away) {
+                        (Event::Cancel, true) => vec![(1, [40, 50, 60])],
+                        (Event::Cancel, false) => vec![(0, [40, 50, 60]), (1, [40, 50, 60])],
+                        (_, true) => vec![(1, green), (empty, green)],
+                        (_, false) => vec![(0, green), (1, green)],
+                    };
+                    assert_eq!(sent, expected, "{case}");
+                }
+            }
+        }
+    }
+
+    /// An edit sent before the colour being tried is refused: it counts no
+    /// more, neither for a material from elsewhere nor once the colour is
+    /// taken back.
+    #[test]
+    fn a_refused_edit_does_not_come_back_with_the_specular_colour_tried_after_it() {
+        let theirs = LegacyMaterial {
+            specular_color: [7, 8, 9, 255],
+            ..glossy(70)
+        };
+        for refused in [true, false] {
+            for loaded in [true, false] {
+                let case = format!("refused: {refused}, loaded: {loaded}");
+                let (mut world, mut tool, prims, mut scene) = two_loaded_faces();
+                let edit = |exp| LegacyMaterial {
+                    specular_exp: exp,
+                    ..glossy(0)
+                };
+                let edits = vec![(prims[0], 0, Some(edit(90))), (prims[1], 0, Some(edit(91)))];
+                tool.legacy_put(&world, edits);
+                let tag = materials_put(&mut tool).0[0];
+                tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+                assert_eq!(tool.color_preview.len(), 1, "{case}");
+                if refused {
+                    tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+                }
+
+                // face 0 gets a new material: after a refusal, not the edit's
+                give(&mut world, prims[0], 760);
+                if loaded {
+                    scene.legacy_mats.insert(Uuid::from_u128(760), theirs.clone());
+                }
+                frame(&mut tool, &mut world, &scene);
+                assert_eq!(tool.color_preview.is_empty(), refused, "{case}");
+                if refused {
+                    let now = shown(&mut tool, &world, &scene, prims[0]);
+                    assert_eq!(now, loaded.then(|| theirs.clone()), "{case}");
+                    let other = shown(&mut tool, &world, &scene, prims[1]);
+                    assert_eq!(other, Some(glossy(1)), "{case}: the refused edit is back");
+                }
+                tool.commit_color_edit();
+                assert_eq!(materials_put(&mut tool).1.is_empty(), refused, "{case}");
+            }
+        }
+    }
+
+    /// An edit is refused while a colour is tried after it, and the picker is
+    /// cancelled: the refused edit is not sent again. One not refused stays.
+    #[test]
+    fn cancel_of_a_specular_colour_does_not_send_a_refused_edit_again() {
+        for refused in [true, false] {
+            let (mut world, mut tool, prims, scene) = two_loaded_faces();
+            let edit = LegacyMaterial {
+                specular_color: [1, 2, 3, 255],
+                specular_exp: 90,
+                ..glossy(0)
+            };
+            tool.legacy_put(&world, prims.iter().map(|&idx| (idx, 0, Some(edit.clone()))).collect());
+            let tag = materials_put(&mut tool).0[0];
+            // the picker was opened after the edit
+            for saved in &mut tool.ui.color_edit.as_mut().unwrap().saved {
+                saved.original = Original::Specular(Some(edit.clone()));
+            }
+            tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+            if refused {
+                tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+            }
+            tool.color_event(&mut world, Event::Cancel);
+            tool.commit_color_edit();
+            if refused {
+                assert_eq!(materials_put(&mut tool).1, []);
+            }
+            for (n, &idx) in prims.iter().enumerate() {
+                let expected = if refused { glossy(n as u8) } else { edit.clone() };
+                assert_eq!(shown(&mut tool, &world, &scene, idx), Some(expected), "refused: {refused}");
+            }
+        }
+    }
+
+    /// The answer to an edit names its material while a colour tried after it
+    /// waits: that material is known as the user's own, another one is not.
+    #[test]
+    fn an_answer_counts_while_a_specular_colour_is_tried_after_the_edit() {
+        for (id, own) in [(770, true), (760, false)] {
+            let (mut world, mut tool, prims, scene) = two_loaded_faces();
+            let edit = LegacyMaterial {
+                specular_exp: 90,
+                ..glossy(0)
+            };
+            tool.legacy_put(&world, vec![(prims[0], 0, Some(edit))]);
+            let tag = materials_put(&mut tool).0[0];
+            tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+
+            let mut face = aurora_llsd::Llsd::new_map();
+            face.insert("Face", 0);
+            face.insert("ID", world.objects.get(prims[0]).unwrap().key.local_id as i32);
+            let named = Uuid::from_u128(770).as_bytes().to_vec();
+            face.insert("MaterialID", aurora_llsd::Llsd::Binary(named));
+            let zipped = crate::scene::legacy_mat::zip_llsd(&aurora_llsd::Llsd::Array(vec![face]));
+            let mut answer = aurora_llsd::Llsd::new_map();
+            answer.insert("Zipped", aurora_llsd::Llsd::Binary(zipped));
+            tool.on_cap_reply(&mut world, tag, Ok(answer));
+
+            give(&mut world, prims[0], id);
+            frame(&mut tool, &mut world, &scene);
+            tool.commit_color_edit();
+            let mut sent = materials_put(&mut tool).1;
+            sent.sort();
+            let red = [255, 0, 0];
+            let expected = if own { vec![(1, red), (90, red)] } else { Vec::new() };
+            assert_eq!(sent, expected, "material {id}");
         }
     }
 

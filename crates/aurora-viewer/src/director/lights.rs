@@ -65,21 +65,22 @@ impl Strength {
         }
     }
 
-    /// The light it gives: none when it is off.
+    /// The light it gives: none when it is off, below 0 for what it takes.
     pub fn level(self) -> f32 {
         if self.on { self.brightness } else { 0.0 }
     }
 
-    /// `share` of the way to `to`, even to the eye.
+    /// `share` of the way to `to`, even to the eye on either side of 0.
     fn towards(self, to: Strength, share: f32) -> Strength {
         let (from, level) = (self.level(), to.level());
         if from == level {
             return to;
         }
-        let eye = |level: f32| level.max(0.0).powf(1.0 / EVEN);
-        let level = (eye(from) + (eye(level) - eye(from)) * share).powf(EVEN);
+        let signed = |level: f32, power: f32| level.signum() * level.abs().powf(power);
+        let eye = |level: f32| signed(level, 1.0 / EVEN);
+        let level = signed(eye(from) + (eye(level) - eye(from)) * share, EVEN);
         Strength {
-            on: level > 0.0,
+            on: level != 0.0,
             brightness: level,
         }
     }
@@ -294,7 +295,8 @@ impl TrackLights {
                     to: Hue::of(tint),
                     change: i,
                     start,
-                    // (a dark light has its new colour at once: it comes on in it)
+                    // (a dark light has its new colour at once, and one that
+                    // darkens, which shows none: it comes on in it)
                     seconds: if strength.level() > 0.0 { seconds } else { 0.0 },
                 };
             }
@@ -349,7 +351,10 @@ impl TrackLights {
             let white = PlacedLight { tint: WHITE, ..light };
             let space = stage.space(light.stays)?;
             let mut frame = white.frame_light(&space, beam, light.texture.and_then(texture))?;
-            frame.light.color *= color;
+            // (one that darkens has no colour)
+            if !light.darkens() {
+                frame.light.color *= color;
+            }
             frame.light.source_id += TRACK_IDS;
             Some(frame)
         };
