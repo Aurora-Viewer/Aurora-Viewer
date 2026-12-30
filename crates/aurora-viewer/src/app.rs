@@ -4783,6 +4783,10 @@ impl App {
         // doing for them goes
         self.toolbar_ui.notecards.session_ended();
         self.script_editors.disconnected();
+        // the world buffer the editors feed from goes with the
+        // session too, or the next login would replay it (the
+        // editors' ingestion cursor resets with the session)
+        self.world.script_debug.clear_console();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
         self.demo_script_sources.clear();

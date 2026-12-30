@@ -66,6 +66,16 @@ pub struct Messages {
 }
 
 impl Messages {
+    /// Drops the lines kept for the script editors' console, as a
+    /// session ends: the editors reset their ingestion cursor with
+    /// the session, so anything left here would replay into the next
+    /// account's console on login. The sequence counter keeps
+    /// running, so lines kept after the clear never collide with
+    /// the dropped ones' numbers.
+    pub fn clear_console(&mut self) {
+        self.console.clear();
+    }
+
     /// Returns true when the message belongs exclusively to script debug.
     pub fn route(&mut self, message: &ChatMessage, agent: Uuid, now: Instant) -> bool {
         if message.source_type != ChatSourceType::Object {
@@ -235,6 +245,20 @@ mod tests {
             messages.route(&message(agent, ChatType::Debug), agent, now);
         }
         assert_eq!(messages.console.len(), CONSOLE_KEEP);
+    }
+
+    #[test]
+    fn clearing_the_console_drops_its_lines_but_keeps_the_sequence_running() {
+        let agent = Uuid::from_u128(1);
+        let now = Instant::now();
+        let mut messages = Messages::default();
+        messages.route(&message(agent, ChatType::Debug), agent, now);
+        let last = messages.console.back().map(|(seq, _)| *seq).expect("one line kept");
+        messages.clear_console();
+        assert!(messages.console.is_empty(), "the session's lines are gone");
+        messages.route(&message(agent, ChatType::Debug), agent, now);
+        let next = messages.console.back().map(|(seq, _)| *seq).expect("kept again");
+        assert!(next > last, "sequence numbers never restart: {last} -> {next}");
     }
 
     #[test]
