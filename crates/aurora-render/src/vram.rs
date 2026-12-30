@@ -408,6 +408,18 @@ impl Sample {
     fn lasting(&self, budget: u64) -> i64 {
         budget as i64 - self.usage.saturating_sub(self.passing) as i64
     }
+
+    /// The budget the driver reported at that reading, not the lowest of the
+    /// last [`BUDGET_WINDOW`] (`gate_budget`, with `forced`).
+    fn reported(&self, forced: Option<u64>) -> u64 {
+        let (budget, _, shared_budget, _) = self.reading.heaps;
+        gate_budget(forced, budget.saturating_add(shared_budget))
+    }
+
+    /// Bytes free of it, negative past it.
+    fn free_reported(&self, forced: Option<u64>) -> i64 {
+        self.reported(forced) as i64 - self.usage as i64
+    }
 }
 
 /// wgpu's bytes allocated as a driver query ran, from those read just
@@ -807,8 +819,16 @@ impl VideoMemoryProbe {
     /// waits for memory that comes back. No driver call.
     pub fn free_now(&self) -> Option<i64> {
         let sample = self.sampler.sample()?;
-        let (budget, _, shared_budget, _) = sample.reading.heaps;
-        Some(sample.lasting(gate_budget(forced_budget(), budget.saturating_add(shared_budget))))
+        Some(sample.lasting(sample.reported(forced_budget())))
+    }
+
+    /// As [`free`](Self::free), of the budget the driver reports now, not the
+    /// lowest of the last [`BUDGET_WINDOW`]: what another program gives back
+    /// counts at once. For who tries the memory itself before it counts on it
+    /// (rt_aside.rs): the budget may rise for a moment only. No driver call.
+    pub fn free_reported(&self) -> Option<(i64, std::time::Instant)> {
+        let sample = self.sampler.sample()?;
+        Some((sample.free_reported(forced_budget()), sample.began))
     }
 
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
@@ -995,6 +1015,28 @@ mod tests {
         assert_eq!(free(5_200, 200, 8_000), 3_000, "200 MB of meshes there twice");
         assert_eq!(free(5_200, 200, 4_000), -1_000, "past the budget");
         assert_eq!(free(100, 200, 8_000), 8_000, "never more than the budget");
+    }
+
+    /// #7166: the room of a game that was closed counted a minute later.
+    #[test]
+    fn what_another_program_gives_back_is_reported_free_at_once() {
+        // 3 GB used; the budget was 4 GB in the last minute, `now` it is more
+        // or less
+        let sample = |now: u64| Sample {
+            budget: 4_000 * MB,
+            usage: 3_000 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (now * MB, 3_000 * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: 0,
+        };
+        let free = |now, forced: Option<u64>| sample(now).free_reported(forced.map(|mb| mb * MB)) / MB as i64;
+        assert_eq!(free(4_000, None), 1_000);
+        assert_eq!(free(12_000, None), 9_000, "a game was closed");
+        assert_eq!(free(2_500, None), -500, "past the budget");
+        assert_eq!(free(12_000, Some(2_000)), -1_000, "AURORA_VRAM_BUDGET_MB");
     }
 
     #[test]

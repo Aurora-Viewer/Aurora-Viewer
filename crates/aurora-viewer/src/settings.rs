@@ -5512,6 +5512,7 @@ impl Settings {
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
+            ray_tracing_aside: false,
             rt_tuning: self.rt_tuning(),
             // (no setting: as the Second Life viewer's captures)
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(true),
