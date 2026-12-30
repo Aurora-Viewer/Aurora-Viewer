@@ -68,6 +68,8 @@ enum End<'a> {
     /// The keys of the entry's shortcut, or a detail of the entry (where a
     /// landmark leads), muted at the right end.
     Keys(&'a str),
+    /// A folder path as the detail of the entry: as `Keys`, in monospace.
+    Path(&'a str),
     /// A check entry with the keys of its shortcut before the check mark.
     CheckKeys(bool, &'a str),
     /// A small label in the brand teal (a suggestion).
@@ -962,6 +964,12 @@ pub fn suggestion_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail:
     row_lead(ui, p, Lead::Icon(icon), label, true, End::Keys(detail), selected)
 }
 
+/// [`suggestion_row`] whose detail is a folder path.
+pub fn path_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, path: &str, selected: bool) -> egui::Response {
+    let p = &p.window();
+    row_lead(ui, p, Lead::Icon(icon), label, true, End::Path(path), selected)
+}
+
 /// One row: icon, label, right end. Hover highlight like a menu item.
 fn row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, end: End, open: bool) -> egui::Response {
     row_lead(ui, p, Lead::Icon(icon), label, enabled, end, open)
@@ -1007,7 +1015,7 @@ fn row_presented(
             _ => None,
         };
         let keys = match end {
-            End::Keys(keys) | End::CheckKeys(_, keys) => keys,
+            End::Keys(keys) | End::Path(keys) | End::CheckKeys(_, keys) => keys,
             _ => "",
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
@@ -1045,7 +1053,11 @@ fn drawn_row(
     let font = FontId::proportional(12.5);
     // thousands of places in the palette's list: a row out of view takes its
     // height and nothing is laid out for it (the lit one is, to scroll to it)
-    if culls() && !ui.is_sizing_pass() && matches!(end, End::None | End::Keys(_)) && !keyed.as_ref().is_some_and(|k| k.selected) {
+    if culls()
+        && !ui.is_sizing_pass()
+        && matches!(end, End::None | End::Keys(_) | End::Path(_))
+        && !keyed.as_ref().is_some_and(|k| k.selected)
+    {
         let height = ROW_H.max((ui.fonts_mut(|f| f.row_height(&font)) + 6.0).ceil());
         let size = Vec2::new(ui.available_width(), height);
         if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
@@ -1065,16 +1077,21 @@ fn drawn_row(
     let galley = ui.painter().layout_no_wrap(display.to_owned(), font.clone(), ink);
     let mut detail_cut = "";
     let keys = match end {
-        End::Keys(keys) | End::CheckKeys(_, keys) => {
+        End::Keys(keys) | End::Path(keys) | End::CheckKeys(_, keys) => {
             let color = if enabled { p.muted } else { p.muted_dim };
-            let whole = ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color);
+            let font = if matches!(end, End::Path(_)) {
+                FontId::monospace(11.5)
+            } else {
+                FontId::proportional(11.5)
+            };
+            let whole = ui.painter().layout_no_wrap(keys.to_owned(), font.clone(), color);
             // a long detail (the folders of a landmark) leaves the label
             // half of a menu of a set width
             let room = row_room(ui) - TEXT_INDENT - PAD * 3.0;
             let most = (room - galley.size().x).max(room / 2.0);
             if whole.size().x > most && has_fixed_width(ui) {
                 detail_cut = keys;
-                let text = egui::RichText::new(keys).font(FontId::proportional(11.5)).color(color);
+                let text = egui::RichText::new(keys).font(font).color(color);
                 Some(super::widgets::elided_galley(ui, text, most))
             } else {
                 Some(whole)
@@ -1196,7 +1213,7 @@ fn drawn_row(
         End::Caret => paint_icon(painter, "caret-right-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
         End::Down => paint_icon(painter, "caret-down-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
         End::Check(true) => paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim }),
-        End::Keys(_) => {
+        End::Keys(_) | End::Path(_) => {
             if let Some(keys) = keys {
                 let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - PAD - keys.size().x, rect.center().y);
                 painter.galley(pos, keys, p.muted);

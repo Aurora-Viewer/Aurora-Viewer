@@ -1074,7 +1074,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                         normal: width * 0.6,
                         clash: width * 0.8,
                     };
-                    let font = egui::FontId::proportional(11.5);
+                    let font = egui::FontId::monospace(11.5);
                     let painter = ui.painter().clone();
                     let measure = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), p.muted).size().x;
                     let details = short_details(
@@ -1090,7 +1090,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                         // folder now in that place
                         let picked = edit.pick == Some(option.id);
                         let row = ui.push_id(option.id, |ui| {
-                            let resp = menu::suggestion_row(ui, p, "folder-filled", &option.label, &detail, picked);
+                            let resp = menu::path_row(ui, p, "folder-filled", &option.label, &detail, picked);
                             let resp = if detail != option.detail {
                                 resp.on_hover_text(option.detail.as_str())
                             } else {
