@@ -1405,7 +1405,7 @@ pub struct App {
     music_error_said: std::collections::HashSet<String>,
     /// Stations played under a failed certificate, told this session.
     music_certificate_said: std::collections::HashSet<String>,
-    /// Parcel media and media on a prim (web / video plugins).
+    /// Parcel media and media on a prim (web pages, video, sound).
     media: crate::media::MediaManager,
     /// Textures the renderer could not stage, waiting to be sent again.
     lost_textures: lost_textures::LostTextures,
