@@ -152,14 +152,15 @@ pub(crate) fn wanted_at_open() -> bool {
     Override::from_env().opens_with_ray_queries()
 }
 
-/// What a renderer of `device` traces when the settings ask `asked`: nothing
-/// on a device opened without ray queries, and nothing in an `external`
+/// What a renderer of `device` traces with the settings `s`: nothing
+/// on a device opened without ray queries, nothing while the video memory has
+/// no room for it (`ray_tracing_aside`), and nothing in an `external`
 /// renderer (the second camera's, on the window's device): the scene traced
 /// is the window's renderer's, and a second one would build it all again.
 /// It keeps the shadow maps and the screen-space effects.
-pub(crate) fn traced(device: &wgpu::Device, external: bool, asked: crate::RayTracing) -> crate::RayTracing {
-    if !external && device.features().contains(FEATURES) {
-        Override::from_env().applied(asked)
+pub(crate) fn traced(device: &wgpu::Device, external: bool, s: &crate::RenderSettings) -> crate::RayTracing {
+    if !external && !s.ray_tracing_aside && device.features().contains(FEATURES) {
+        Override::from_env().applied(s.ray_tracing)
     } else {
         crate::RayTracing::default()
     }
@@ -5759,6 +5760,12 @@ impl Targets {
             return None;
         }
         let size = (width.max(1), height.max(1));
+        // (AURORA_GPU_OOM_RT)
+        let mask_usage = if crate::gpu_alloc::rt_targets_refused() {
+            wgpu::TextureUsages::empty()
+        } else {
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING
+        };
         let mask = |label: &'static str| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -5772,7 +5779,7 @@ impl Targets {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: RESULT_FORMAT,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: mask_usage,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
@@ -5966,6 +5973,90 @@ impl Targets {
             gi,
             lights,
         })
+    }
+
+    /// The pixels they are for.
+    pub(crate) fn pixels(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1)
+    }
+
+    /// The memory they take, or would have if they were not refused. (Every
+    /// field is named: one added does not compile until it is named here, for
+    /// it to be counted.)
+    pub(crate) fn bytes(&self) -> u64 {
+        let Targets {
+            size: _,
+            serial: _,
+            result,
+            glass,
+            reflect,
+            layer,
+            gi,
+            lights,
+        } = self;
+        let LayerTargets {
+            size: _,
+            surface,
+            depth,
+            direct,
+            lamps,
+        } = layer;
+        let mut views = vec![result, glass, surface, depth, direct, lamps];
+        if let Some(ReflectTargets {
+            sharp,
+            base,
+            gloss,
+            half: _,
+            color,
+            guide,
+            cover,
+            ping,
+            fed,
+            beside,
+        }) = reflect
+        {
+            views.extend([base, gloss, fed]);
+            views.extend([sharp, color, guide, cover, ping, beside].into_iter().flatten());
+        }
+        if let Some(GiTargets {
+            half: _,
+            step: _,
+            color,
+            guide,
+            ping,
+            fed,
+            pick_hit,
+            pick_light,
+            sky,
+            open,
+            sky_kept,
+            shading_sky,
+            points,
+            result,
+        }) = gi
+        {
+            views.extend([fed, open, shading_sky, points, result]);
+            views.extend([color, guide, ping, pick_hit, pick_light, sky, sky_kept].into_iter().flatten());
+        }
+        if let Some(LightTargets {
+            share,
+            guide,
+            ping,
+            mid,
+            sun,
+            tint,
+            tint_ping,
+            tinted: _,
+            sun_glass,
+            glass,
+            note,
+        }) = lights
+        {
+            views.extend([mid, sun, sun_glass]);
+            views.extend([share, guide, ping, tint, tint_ping, glass].into_iter().flatten());
+            views.extend(note);
+        }
+        views.into_iter().map(|view| crate::rt_aside::texture_bytes(view.texture())).sum()
     }
 }
 
