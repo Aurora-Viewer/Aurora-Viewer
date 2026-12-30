@@ -24,6 +24,8 @@ struct Room {
     window: Option<Rect>,
     /// An island of the bars.
     island: Option<Rect>,
+    /// Do not disturb.
+    dnd: bool,
 }
 
 impl Room {
@@ -41,6 +43,7 @@ impl Room {
             step: 0.5,
             window: None,
             island: None,
+            dnd: false,
         }
     }
 
@@ -93,7 +96,7 @@ impl Room {
                 &mut self.history,
                 &mut self.notif,
                 &mut env,
-                false,
+                self.dnd,
             );
         });
         out.textures_delta.clear();
@@ -232,6 +235,70 @@ fn the_cards_stay_over_the_islands_and_under_the_window_clicked() {
         room.settle();
         assert_eq!(room.front(on_island), area, "legacy {legacy}");
         assert_eq!(room.front(shared), window, "legacy {legacy}: the window stays over the cards");
+    }
+}
+
+/// The window pressed in the very frame where the cards are raised over an
+/// island still ends up over them.
+#[test]
+fn a_window_pressed_as_an_island_comes_up_still_covers_the_cards() {
+    for legacy in [false, true] {
+        let mut room = Room::new(legacy);
+        let window = Id::unique("test window");
+        room.window = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(50.0)));
+        room.settle();
+        room.script_asks();
+        let cards = room.cards();
+        room.window = Some(Rect::from_min_max(
+            Pos2::new(cards.left() - 200.0, cards.top()),
+            Pos2::new(cards.center().x, cards.bottom() + 150.0),
+        ));
+        room.settle();
+        let shared = Pos2::new(cards.left() + 4.0, cards.bottom() - 2.0);
+        assert_eq!(room.front(shared), room.cards_area(), "legacy {legacy}");
+
+        // the island's first frame puts it over the cards, the press follows
+        room.island = Some(Rect::from_min_size(
+            cards.min + Vec2::new(cards.width() - 60.0, -10.0),
+            Vec2::new(60.0, 30.0),
+        ));
+        room.frame(Vec::new());
+        room.click(Pos2::new(cards.left() - 100.0, cards.top() + 40.0));
+        assert_eq!(room.front(shared), window, "legacy {legacy}: the pressed window covers them");
+        let on_island = Pos2::new(cards.right() - 20.0, cards.top() + 4.0);
+        assert_eq!(room.front(on_island), room.cards_area(), "legacy {legacy}");
+    }
+}
+
+/// A scripted object's window brings the cards back when it can be seen: in
+/// do not disturb a web link offer waits, and comes forward once that ends.
+#[test]
+fn a_prompt_held_by_do_not_disturb_comes_forward_when_it_shows() {
+    for legacy in [false, true] {
+        let mut room = Room::new(legacy);
+        let window = Id::unique("test window");
+        room.window = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(50.0)));
+        room.settle();
+        room.script_asks();
+        let cards = room.cards();
+        room.window = Some(Rect::from_min_max(
+            Pos2::new(cards.left() - 200.0, cards.top()),
+            Pos2::new(cards.center().x, cards.bottom() + 150.0),
+        ));
+        room.settle();
+        room.click(Pos2::new(cards.left() - 100.0, cards.top() + 40.0));
+        let shared = Pos2::new(cards.left() + 4.0, cards.bottom() - 2.0);
+
+        room.dnd = true;
+        room.settle();
+        room.list
+            .push(Kind::Url, "Sign", "A page", Data::Url("https://example.com/".into()));
+        room.settle();
+        assert_eq!(room.front(shared), window, "legacy {legacy}: nothing new shows");
+
+        room.dnd = false;
+        room.settle();
+        assert_eq!(room.front(shared), room.cards_area(), "legacy {legacy}: it shows, in front");
     }
 }
 

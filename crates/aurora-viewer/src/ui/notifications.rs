@@ -62,6 +62,9 @@ pub struct NotifUi {
     /// wait in the list, not brought back (`update_toasts`).
     hidden: HashSet<u64>,
     last_seen: u64,
+    /// The scripted objects' windows that could be seen at the last frame of
+    /// the toasts: a new one among them brings the toasts forward.
+    scripts_out: HashSet<u64>,
     /// Profile pictures the cards of friends and messages want.
     pub wanted_pics: HashSet<Uuid>,
     /// Textures the cards want: the insignias of the group notices' groups.
@@ -149,6 +152,12 @@ pub(crate) fn top_window_layer(ctx: &egui::Context) -> Option<egui::LayerId> {
 /// window): the cards shown on `cards` go over it, and stay under the windows
 /// that are over them.
 pub(crate) fn keep_over_islands(ctx: &egui::Context, cards: egui::LayerId) {
+    // egui raises the window pressed in this frame at its end: raising the
+    // cards now would keep them over it, the next frame sees the order
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        ctx.request_repaint();
+        return;
+    }
     let islands = super::bars::islands::layers(ctx);
     let over: Vec<egui::LayerId> = ctx.memory(|m| {
         // (cards that show since this frame come to the front by themselves)
@@ -1195,16 +1204,7 @@ fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Em
 /// until answered, whatever comes after it, and is only kept in while the
 /// list is open, the view must stay clear (the photo's full frame; mouselook
 /// still draws it, `clear_view_shows`) or do not disturb holds it.
-/// Returns whether a scripted object's window came out.
-fn update_toasts(
-    list: &mut Notifications,
-    nui: &mut NotifUi,
-    now: f64,
-    message_seconds: f64,
-    tip_seconds: f64,
-    hidden: bool,
-    dnd: bool,
-) -> bool {
+fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_seconds: f64, tip_seconds: f64, hidden: bool, dnd: bool) {
     // new arrivals become toasts (unless the list is open or the view must
     // stay clear, or they were already seen where they arrived: a card in
     // the conversation in sight)
@@ -1248,7 +1248,13 @@ fn update_toasts(
     }
     let toasts = &nui.toasts;
     list.list.retain(|n| !n.transient || toasts.iter().any(|(id, _)| *id == n.id));
-    back
+}
+
+/// A toast that can be seen now: in do not disturb only the script menus come
+/// out, in mouselook (`scripts_only`) only what awaits an answer
+/// (`clear_view_shows`).
+fn toast_shows(n: &Notification, dnd: bool, scripts_only: bool) -> bool {
+    (!dnd || super::notification_center::dnd_shows(n)) && clear_view_shows(n, scripts_only, true)
 }
 
 /// The toasts drawn (oldest first) and how many wait behind them: the
@@ -1262,8 +1268,7 @@ fn shown_toasts(list: &Notifications, nui: &NotifUi, dnd: bool, scripts_only: bo
         .toasts
         .iter()
         .filter_map(|(id, _)| list.list.iter().find(|n| n.id == *id))
-        .filter(|n| !dnd || super::notification_center::dnd_shows(n))
-        .filter(|n| clear_view_shows(n, scripts_only, true))
+        .filter(|n| toast_shows(n, dnd, scripts_only))
         .map(|n| (n.id, n.stays_until_answered()))
         .collect();
     let mut keep: Vec<u64> = drawn.iter().rev().filter(|t| t.1).take(MAX_TOASTS).map(|t| t.0).collect();
@@ -1298,7 +1303,7 @@ pub fn show(
     // Firestorm's toasts keep their own place: the islands' column is for
     // Aurora's center only (not kept for a later frame of it)
     nui.column = None;
-    let prompted = update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
+    update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
 
     let listed_now = list.listed().next().is_some();
     if nui.open && list_emptied(nui.was_listed, listed_now, nui.center.tab) {
@@ -1414,6 +1419,13 @@ pub fn show(
         }
     } else if !nui.toasts.is_empty() && (!env.hidden || env.scripts_in_view) {
         let screen = ctx.content_rect();
+        let scripts: HashSet<u64> = (nui.toasts.iter())
+            .filter_map(|(id, _)| list.list.iter().find(|n| n.id == *id))
+            .filter(|n| n.stays_until_answered() && toast_shows(n, dnd, env.hidden))
+            .map(|n| n.id)
+            .collect();
+        let prompted = !scripts.is_subset(&nui.scripts_out);
+        nui.scripts_out = scripts;
         let area = egui::Area::new(egui::Id::unique("notification_toasts"))
             .fade_in(false)
             // among the windows, not over them (CARD_AREAS)
