@@ -100,9 +100,14 @@ impl Clone for TestHold {
 fn document(s: &Settings) -> Option<Value> {
     #[cfg(test)]
     tests::DOCUMENTS.set(tests::DOCUMENTS.get() + 1);
-    serde_json::to_value(at_rest(s))
+    let mut document = serde_json::to_value(at_rest(s))
         .map_err(|e| log::warn!("test variables: the settings cannot be read ({e})"))
-        .ok()
+        .ok()?;
+    // written at every save from the shortcut table: no setting of its own
+    if let Value::Object(fields) = &mut document {
+        fields.remove("command_search_keys");
+    }
+    Some(document)
 }
 
 fn at_rest(s: &Settings) -> Cow<'_, Settings> {
@@ -383,13 +388,14 @@ impl Settings {
     }
 
     /// The settings with the user's own values, as the file has them, where
-    /// the live ones are a test variable's: for what keeps settings somewhere
-    /// else than in the file.
+    /// the live ones are a test variable's or held for a while (a photo's
+    /// quality, the draw distance steps, Autotune): for what keeps settings
+    /// somewhere else than in the file.
     pub(crate) fn own(&self) -> Cow<'_, Settings> {
         if self.test_hold.is_some() {
             Cow::Owned(self.to_saved())
         } else {
-            Cow::Borrowed(self)
+            at_rest(self)
         }
     }
 
@@ -399,7 +405,13 @@ impl Settings {
     /// out again only once something it depends on changed.
     pub(crate) fn own_profile(&self) -> Saved {
         let Some(hold) = &self.test_hold else {
-            return Saved::capture(self);
+            // (a copy of the settings, asked every frame: during the steps
+            // only, `capture` knows the other holds)
+            return if self.draw_stepping.is_some() {
+                Saved::capture_own(self)
+            } else {
+                Saved::capture(self)
+            };
         };
         let from = ProfileFrom::read(self);
         if let Some((last, saved)) = &*hold.last_profile()

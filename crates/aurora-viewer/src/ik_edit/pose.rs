@@ -1,5 +1,6 @@
 //! Shared numeric pose controls for the selected bone and the native clip editor.
 use super::*;
+use crate::ui::widgets::ChoiceList as _;
 impl Editor {
     /// A released constraint retains calibration, but its next manual edit
     /// starts from the displayed joint without changing the authored chain mode.
@@ -232,10 +233,10 @@ impl Editor {
         let label = rig.canonical_names.get(self.root).map_or("", String::as_str);
         let mut changed = false;
         ui.label(aurora_i18n::tr!("ik-edit-root"));
-        egui::ComboBox::from_id_salt("ik-root").selected_text(label).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("ik-root").selected_text(label).show_choices(ui, |ui| {
             for root in ancestors {
                 if let Some(name) = rig.canonical_names.get(root) {
-                    changed |= ui.selectable_value(&mut self.root, root, name).changed();
+                    changed |= crate::ui::widgets::choice_value(ui, &mut self.root, root, name).changed();
                 }
             }
         });

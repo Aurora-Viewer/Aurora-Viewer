@@ -207,11 +207,15 @@ fn outside() {
 #[cfg(not(windows))]
 fn outside() {}
 
-fn write() {
+/// Writes what was noted since the last time: every 120 frames, and as the
+/// viewer ends (`main` waits for the file: saves.rs).
+pub fn write() {
     static NAMES: Mutex<Option<Names>> = Mutex::new(None);
     let Some(t) = trace() else { return };
     let marks = std::mem::take(&mut *t.marks.lock().unwrap_or_else(|e| e.into_inner()));
-    std::thread::spawn(move || {
+    // (one batch after the other: a reply finds its texture by what the batch
+    // of its request noted)
+    crate::saves::in_turn(&t.file, move || {
         let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
         let names = names.get_or_insert_default();
         let mut text = String::with_capacity(marks.len() * 40);

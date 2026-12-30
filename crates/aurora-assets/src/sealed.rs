@@ -15,8 +15,7 @@
 //! Each file has its own key, HKDF-SHA256 of the installation key and its
 //! salt, so a chunk's nonce can simply be its index without ever repeating
 //! under a key. The chunks let a reader decrypt only what it reads
-//! ([`Reader`]: the transcoded texture cache reads the coarse levels at the
-//! end of a file).
+//! ([`Reader`]).
 //!
 //! The store reads only its own format: [`Key::open`] and [`Reader::new`]
 //! give an error for a file without the magic, a cache miss like a damaged

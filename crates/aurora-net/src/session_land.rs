@@ -451,7 +451,7 @@ impl Session<'_> {
                 region_id,
                 position,
             } => self.request_parcel_id(handle, local_id, region_id, position),
-            LandCommand::EnvironmentRequest { handle, local_id } => self.parcel_environment(handle, local_id, None, EnvVerb::Get),
+            LandCommand::EnvironmentRequest { handle, local_id } => self.parcel_environment(handle, local_id, None, None, EnvVerb::Get),
             LandCommand::EnvironmentUpdate {
                 handle,
                 local_id,
@@ -461,9 +461,10 @@ impl Session<'_> {
                 handle,
                 local_id,
                 None,
+                None,
                 EnvVerb::Put(land::environment_update_body(day_length, day_offset)),
             ),
-            LandCommand::EnvironmentReset { handle, local_id } => self.parcel_environment(handle, local_id, None, EnvVerb::Delete),
+            LandCommand::EnvironmentReset { handle, local_id } => self.parcel_environment(handle, local_id, None, None, EnvVerb::Delete),
             LandCommand::EnvironmentAltitudes {
                 handle,
                 local_id,
@@ -472,7 +473,7 @@ impl Session<'_> {
                 altitudes,
             } => {
                 let body = land::environment_altitudes_body(day_length, day_offset, altitudes);
-                self.parcel_environment(handle, local_id, None, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, None, None, EnvVerb::Put(body));
             }
             LandCommand::EnvironmentApply {
                 handle,
@@ -483,9 +484,10 @@ impl Session<'_> {
                 flags,
                 day_length,
                 day_offset,
+                request,
             } => {
                 let body = land::environment_apply_body(track.is_none(), asset, &name, flags, day_length, day_offset);
-                self.parcel_environment(handle, local_id, track, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, track, request, EnvVerb::Put(body));
             }
             LandCommand::EnvironmentApplyDay {
                 handle,
@@ -495,9 +497,10 @@ impl Session<'_> {
                 flags,
                 day_length,
                 day_offset,
+                request,
             } => {
                 let body = land::environment_day_body(track.is_none(), &day, flags, day_length, day_offset);
-                self.parcel_environment(handle, local_id, track, EnvVerb::Put(body));
+                self.parcel_environment(handle, local_id, track, request, EnvVerb::Put(body));
             }
             LandCommand::ExperienceSearch { query, page } => self.experience_search(query, page),
             LandCommand::ExperienceInfo(ids) => self.request_experience_info(ids),
@@ -649,10 +652,19 @@ impl Session<'_> {
     /// The reference viewers ask the agent's region, which is this one when
     /// the window sends it, but may no longer be when it leaves (a crossing).
     /// A region no longer connected is a failure of that parcel's request.
-    fn parcel_environment(&mut self, handle: RegionHandle, local_id: i32, track: Option<i32>, verb: EnvVerb) {
+    /// `request` goes back with the answer.
+    fn parcel_environment(&mut self, handle: RegionHandle, local_id: i32, track: Option<i32>, request: Option<Uuid>, verb: EnvVerb) {
         let Some(url) = self.land_cap(handle, "ExtEnvironment") else {
             let result = Err(aurora_i18n::tr!("session-land-the-region-does-not-provide-the-extenvironment-capability").to_owned());
-            emit(self.sh, NetEvent::Land(LandEvent::Environment { handle, local_id, result }));
+            emit(
+                self.sh,
+                NetEvent::Land(LandEvent::Environment {
+                    handle,
+                    local_id,
+                    request,
+                    result,
+                }),
+            );
             return;
         };
         let url = format!("{url}{}", land::environment_query(local_id, track));
@@ -684,7 +696,12 @@ impl Session<'_> {
             if let Err(e) = &result {
                 log::warn!("parcel {local_id} environment: {e}");
             }
-            let _ = events.send(NetEvent::Land(LandEvent::Environment { handle, local_id, result }));
+            let _ = events.send(NetEvent::Land(LandEvent::Environment {
+                handle,
+                local_id,
+                request,
+                result,
+            }));
         });
     }
 

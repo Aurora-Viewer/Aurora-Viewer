@@ -63,9 +63,26 @@ pub fn content(
 ) -> bool {
     let grids_open = crate::ui::grids::is_open(ui.ctx());
     // the keys typed in the sign-up page reach egui too: its Enter is not
-    // ours; nor is the Enter of a focused Try again, which presses it
+    // ours; nor is the Enter of a focused Try again, which presses it; nor
+    // is Enter under a dialog over the login screen (the update prompt's
+    // Enter clicks its own main button, #7260). The password window is a
+    // dialog too: Enter logs in from its fields, their eye and switches,
+    // and presses any other button that has the focus
     let retry_focused = form.store_retry_button.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    let enter = !grids_open && !form.signup_open && !retry_focused && !egui::Popup::is_any_open(ui.ctx()) && widgets::enter_pressed(ui);
+    let rows = std::mem::take(&mut form.enter_rows);
+    let in_a_row = || {
+        let focused = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+        focused.is_some_and(|focused| rows.iter().any(|row| row.contains(focused.rect.center().y)))
+    };
+    let enter = !grids_open
+        && !form.signup_open
+        && !retry_focused
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui
+            .ctx()
+            .memory(|m| m.top_modal_layer())
+            .is_none_or(|top| top == ui.layer_id() && in_a_row())
+        && widgets::enter_pressed(ui);
     let can = ui
         .add_enabled_ui(!form.busy && !grids_open, |ui| {
             ui.label(
@@ -145,13 +162,14 @@ pub fn content(
                     &mut form.password,
                     Some(&mut form.show_password),
                 );
-                widgets::switch_labeled(
+                let remember = widgets::switch_labeled(
                     ui,
                     p,
                     &mut settings.remember_password,
                     aurora_i18n::tr!("ui-login-remember-password"),
                 )
                 .on_hover_text(super::remember_password_hint());
+                form.enter_rows.push(egui::Rangef::new(response.rect.top(), remember.rect.bottom()));
                 super::store_notice(ui, p, form, settings.remember_password, &key);
                 Some(response)
             } else {
@@ -172,9 +190,11 @@ pub fn content(
                     &mut form.mfa_token,
                     None,
                 );
-                if widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa")).changed() {
+                let remember = widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa"));
+                if remember.changed() {
                     form.remember_mfa_touched = true;
                 }
+                form.enter_rows.push(egui::Rangef::new(response.rect.top(), remember.rect.bottom()));
                 ui.label(RichText::new(aurora_i18n::tr!("login-accounts-mfa-once")).size(11.0).color(p.muted));
                 Some(response)
             } else {
@@ -471,6 +491,260 @@ mod tests {
             content(ui, &theme.palette(), &Icons::default(), &mut settings, &mut form_off, false, None);
         }));
         assert!(form_off.store_retry_button.is_none());
+    }
+
+    /// A dialog over the login screen owns Enter: the update prompt's
+    /// Enter must not log in behind it (#7260).
+    #[test]
+    fn enter_under_a_modal_does_not_log_in() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        let mut form = LoginForm {
+            stored: Some("synthetic-marker".into()),
+            focused: true,
+            ..Default::default()
+        };
+        let mut frame = |form: &mut LoginForm, events: Vec<egui::Event>, modal: bool| {
+            let mut submitted = false;
+            let _ = super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if modal {
+                        crate::ui::widgets::Modal::new(egui::Id::unique("synthetic_modal")).show(ui.ctx(), |ui| {
+                            ui.label("synthetic dialog");
+                        });
+                    }
+                    submitted = content(ui, &theme.palette(), &Icons::default(), &mut settings, form, false, None);
+                },
+            ));
+            submitted
+        };
+        let enter = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert!(!frame(&mut form, Vec::new(), true));
+        assert!(!frame(&mut form, Vec::new(), true));
+        assert!(!frame(&mut form, enter(), true), "Enter under a modal does not log in");
+        assert!(!frame(&mut form, Vec::new(), false));
+        assert!(!frame(&mut form, Vec::new(), false));
+        assert!(frame(&mut form, enter(), false), "Enter logs in once the modal is gone");
+    }
+
+    /// The password window as the login screen draws it, through `dialog`,
+    /// and how many logins it asked for.
+    struct Window {
+        ctx: egui::Context,
+        settings: Settings,
+        form: LoginForm,
+        frames: u32,
+        logins: usize,
+        /// Another dialog drawn over it, and the clicks of its main button.
+        over: bool,
+        over_clicks: usize,
+    }
+
+    impl Window {
+        fn open(form: LoginForm) -> Self {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let settings = Settings {
+                username: "synthetic-alpha".into(),
+                ..Default::default()
+            };
+            let mut window = Self {
+                ctx,
+                form: LoginForm {
+                    accounts: vec![Account::from_settings(&settings, false, None)],
+                    editing: true,
+                    ..form
+                },
+                settings,
+                frames: 0,
+                logins: 0,
+                over: false,
+                over_clicks: 0,
+            };
+            window.wait();
+            window
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let p = crate::theme::Theme::default().palette();
+            self.frames += 1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(f64::from(self.frames) / 30.0),
+                events,
+                ..Default::default()
+            };
+            let ctx = self.ctx.clone();
+            let _ = super::super::test_output(ctx.run_ui(input, |ui| {
+                let asked = dialog(ui.ctx(), &p, &Icons::default(), &mut self.settings, &mut self.form, None);
+                // a new account logs in at once, a saved one through its card
+                self.logins += usize::from(asked || self.form.pending_connect.take().is_some());
+                if self.over {
+                    widgets::Modal::new(Id::unique("synthetic_over")).show(ui.ctx(), |ui| {
+                        self.over_clicks += usize::from(widgets::default_button(ui.button("synthetic")).clicked());
+                    });
+                }
+            }));
+        }
+
+        /// A few frames without a key: a dialog's main button is clicked on
+        /// the one after Enter.
+        fn wait(&mut self) {
+            for _ in 0..4 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn press(&mut self, key: egui::Key) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.wait();
+        }
+
+        /// Tab, up to the control that `state` reads: the one Space changes,
+        /// put back by a second Space.
+        fn tab_to(&mut self, state: fn(&Self) -> bool) {
+            for _ in 0..4 {
+                self.press(egui::Key::Tab);
+                let before = state(self);
+                self.press(egui::Key::Space);
+                if state(self) != before {
+                    self.press(egui::Key::Space);
+                    assert_eq!((state(self), self.logins), (before, 0));
+                    return;
+                }
+            }
+            panic!("Tab does not reach the control");
+        }
+    }
+
+    fn typed_password() -> LoginForm {
+        LoginForm {
+            password: "synthetic-input".into(),
+            ..Default::default()
+        }
+    }
+
+    fn new_account() -> LoginForm {
+        LoginForm {
+            adding: true,
+            ..typed_password()
+        }
+    }
+
+    /// The password window is a dialog itself: it does not keep its own
+    /// Enter from logging in.
+    #[test]
+    fn enter_in_the_password_window_logs_in_once_from_its_fields_eye_and_switches() {
+        let code = || LoginForm {
+            show_mfa: true,
+            mfa_token: "123456".into(),
+            ..typed_password()
+        };
+        let remember_password: fn(&Window) -> bool = |w| w.settings.remember_password;
+        let eye: fn(&Window) -> bool = |w| w.form.show_password;
+        let remember_mfa: fn(&Window) -> bool = |w| w.form.remember_mfa;
+        for (case, form, control) in [
+            ("the password", typed_password(), None),
+            ("Remember password", typed_password(), Some(remember_password)),
+            ("the eye", typed_password(), Some(eye)),
+            ("a new account's password", new_account(), None),
+            ("a new account's Remember password", new_account(), Some(remember_password)),
+            ("the code", code(), None),
+            ("Remember 2FA", code(), Some(remember_mfa)),
+        ] {
+            let mut window = Window::open(form);
+            if let Some(control) = control {
+                window.tab_to(control);
+            }
+            let before = control.map(|control| control(&window));
+            window.press(egui::Key::Enter);
+            assert_eq!(window.logins, 1, "Enter on {case}");
+            assert_eq!(control.map(|control| control(&window)), before, "Enter leaves {case} as it was");
+        }
+    }
+
+    /// Its other buttons keep Enter when they have the focus, as they keep
+    /// Space.
+    #[test]
+    fn enter_on_a_button_of_the_password_window_presses_it_without_logging_in() {
+        let cancelled: fn(&Window) -> bool = |w| !w.form.editing && w.form.password.is_empty();
+        let signs_up: fn(&Window) -> bool = |w| w.form.create_account.is_some();
+        let after = |form: fn() -> LoginForm, tabs: usize, key: egui::Key| {
+            let mut window = Window::open(form());
+            for _ in 0..tabs {
+                window.press(egui::Key::Tab);
+            }
+            window.press(key);
+            window
+        };
+        for (case, form, pressed) in [
+            ("Cancel", typed_password as fn() -> LoginForm, cancelled),
+            ("a new account's Cancel", new_account, cancelled),
+            ("Create an account", new_account, signs_up),
+        ] {
+            let tabs = (1..12)
+                .find(|&tabs| pressed(&after(form, tabs, egui::Key::Space)))
+                .expect("Tab reaches the button");
+            let window = after(form, tabs, egui::Key::Enter);
+            assert!(pressed(&window), "Enter presses {case}");
+            assert_eq!(window.logins, 0, "Enter on {case} does not log in");
+        }
+    }
+
+    #[test]
+    fn enter_in_the_password_window_waits_for_a_password_and_for_the_login_under_way() {
+        let remember_password: fn(&Window) -> bool = |w| w.settings.remember_password;
+        let mut window = Window::open(LoginForm::default());
+        window.press(egui::Key::Enter);
+        window.tab_to(remember_password);
+        window.press(egui::Key::Enter);
+        assert_eq!(window.logins, 0, "no password yet");
+        assert!(!window.settings.remember_password, "Enter does not flip the switch");
+        let mut window = Window::open(typed_password());
+        window.tab_to(remember_password);
+        window.form.busy = true;
+        window.press(egui::Key::Enter);
+        assert_eq!(window.logins, 0, "the login already runs");
+        assert!(!window.settings.remember_password);
+    }
+
+    /// A dialog over the password window keeps Enter for itself (#7260).
+    #[test]
+    fn enter_in_a_dialog_over_the_password_window_does_not_log_in() {
+        let mut window = Window::open(typed_password());
+        window.over = true;
+        window.wait();
+        window.press(egui::Key::Enter);
+        assert_eq!((window.logins, window.over_clicks), (0, 1), "Enter answers the dialog on top");
+        window.over = false;
+        window.wait();
+        window.press(egui::Key::Enter);
+        assert_eq!((window.logins, window.over_clicks), (1, 1), "then logs in once it is gone");
     }
 
     /// One frame of the form, with what it drew: whether it logs in, and

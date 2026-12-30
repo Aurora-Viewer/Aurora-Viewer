@@ -268,10 +268,11 @@ pub(super) fn bytes_of(dir: &str) -> u64 {
 }
 
 /// Takes out what an earlier run kept of a texture (the scenarios that show it
-/// being decoded, or missing).
+/// being decoded, or missing), in the store that they use, Second Life's.
 pub fn forget_texture(id: &uuid::Uuid) {
+    use crate::scene::texture_pack;
     if let Some(pack) = TEXTURES.pack() {
-        crate::scene::texture_pack::forget(pack, id);
+        texture_pack::forget(&texture_pack::Pack::new(pack.clone(), None), id);
     }
 }
 
@@ -293,6 +294,11 @@ pub(super) fn clear() {
     let packs: Vec<_> = [&TEXTURES, &MESHES].into_iter().filter_map(Place::pack).collect();
     if !empty(&packs, Duration::from_secs(60)) {
         log::warn!("cache: the packs are still removing their files after a minute");
+        return;
+    }
+    let left: usize = packs.iter().map(|pack| pack.stats().left).sum();
+    if left > 0 {
+        log::warn!("cache: {left} files of the packs stay: another program holds them");
     }
 }
 

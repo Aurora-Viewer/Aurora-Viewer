@@ -365,6 +365,15 @@ static USER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// sorted, as the Standard choice of the setting.
 static EXACT_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// The video memory has no room for the exact order: the faces are sorted
+/// until it has ([`exact_held`]).
+static EXACT_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every frame, with [`set_user`]: `RenderStats::blend_exact_refused`.
+pub fn set_exact_refused(refused: bool) {
+    EXACT_REFUSED.store(refused, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Every frame, before the lists are made: the user's setting and whether
 /// the exact order can be drawn.
 pub fn set_user(level: u8, exact_available: bool) {
@@ -404,6 +413,17 @@ pub fn rigged_apart() -> bool {
 
 /// How the rigged faces write their depth this frame (see the module).
 pub fn depth_mode() -> RiggedBlendDepth {
+    drawable(asked_mode(), !EXACT_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The exact order is the one to draw, but for the video memory
+/// (`DrawLists::blend_exact_held`).
+pub fn exact_held() -> bool {
+    asked_mode() == RiggedBlendDepth::Exact && depth_mode() != RiggedBlendDepth::Exact
+}
+
+/// The order asked, where the renderer can draw it.
+fn asked_mode() -> RiggedBlendDepth {
     use std::sync::atomic::Ordering::Relaxed;
     let mode = chosen_mode(mode(), mode_named(), USER.load(Relaxed));
     drawable(depth_mode_in(mode, OLD_NOW.load(Relaxed)), EXACT_AVAILABLE.load(Relaxed))

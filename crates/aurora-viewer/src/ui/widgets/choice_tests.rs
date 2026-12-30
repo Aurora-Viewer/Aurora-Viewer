@@ -19,6 +19,8 @@ struct Bench {
     greyed: bool,
     /// egui's own list and entries, to compare with.
     plain: bool,
+    /// The height the list asks for, egui's usual one unless told.
+    height: Option<f32>,
     /// The most layouts one frame took.
     layouts: usize,
     /// What the last frame painted.
@@ -48,6 +50,7 @@ impl Bench {
             button_id: Id::NULL,
             greyed: false,
             plain: false,
+            height: None,
             layouts: 0,
             painted: Vec::new(),
             third: Rect::NOTHING,
@@ -63,6 +66,7 @@ impl Bench {
     fn frame(&mut self, events: Vec<Event>) {
         let (mut shown, value, button, button_id) = (Vec::new(), &mut self.value, &mut self.button, &mut self.button_id);
         let (greyed, plain, mut layouts) = (self.greyed.then_some(*value), self.plain, 0);
+        let height = self.height;
         let (choices_len, ending, third, mut over) = (self.choices, self.ending, &mut self.third, 0.0);
         let (mut all, mut areas) = (Rect::NOTHING, 0);
         self.painted = self.frames.shapes(events, |ui| {
@@ -93,10 +97,11 @@ impl Bench {
                 }
             };
             let list = egui::ComboBox::from_id_salt("list").selected_text("list");
-            let list = if plain {
-                list.show_ui(ui, &mut choices)
-            } else {
-                list.show_choices(ui, &mut choices)
+            let list = match (plain, height) {
+                (true, None) => list.show_ui(ui, &mut choices),
+                (true, Some(height)) => list.height(height).show_ui(ui, &mut choices),
+                (false, None) => list.show_choices(ui, &mut choices),
+                (false, Some(height)) => list.show_choices_within(ui, height, &mut choices),
             };
             (*button, *button_id) = (list.response.rect, list.response.id);
         });
@@ -372,6 +377,29 @@ fn a_long_list_looks_as_egui_draws_it() {
     let wider = egui.list().width() - ours.list().width();
     assert!((0.0..=1.0).contains(&wider), "{wider} narrower");
     assert_eq!(ours.look(0.0), egui.look(wider));
+}
+
+#[test]
+fn a_list_with_a_height_of_its_own_is_as_tall_as_egui_makes_it() {
+    let usual = {
+        let mut bench = Bench::new(30);
+        bench.click(bench.button.center());
+        bench.idle(60);
+        bench.shown.len()
+    };
+    // (the last one is taller than the list needs)
+    for (height, choices) in [(300.0, CHOICES), (320.0, CHOICES), (450.0, CHOICES), (450.0, 8)] {
+        let [ours, egui] = [false, true].map(|plain| {
+            let mut bench = Bench::new(choices - 2);
+            (bench.plain, bench.choices, bench.height) = (plain, choices, Some(height));
+            bench.click(bench.button.center());
+            bench.idle(60);
+            bench
+        });
+        assert_eq!(ours.list().height(), egui.list().height(), "{choices} entries in {height}");
+        assert!(ours.shown.contains(&(choices - 2)), "the current choice is not in {:?}", ours.shown);
+        assert!(ours.shown.len() > usual, "no more than usual: {:?}", ours.shown);
+    }
 }
 
 #[test]
@@ -713,4 +741,36 @@ fn a_list_at_the_scale_of_the_bars_knows_its_scroll_bar() {
     bench.click(egui::pos2(on_bar.x, (scale * bench.third.center()).y));
     bench.idle(2);
     assert_eq!((bench.is_open(), bench.value), (false, 2));
+}
+
+/// For a list drawn elsewhere: the texts on screen once `draw`'s list, whose
+/// button reads `value`, is open.
+pub(crate) fn opened(value: &str, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    let mut frames = Frames::new();
+    crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frames.run(Vec::new(), &mut draw);
+    }
+    let pos = texts.iter().find(|t| t.source == value).expect("the list's value").rect.center();
+    for pressed in [true, false] {
+        let click = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frames.run(vec![Event::PointerMoved(pos), click], &mut draw);
+    }
+    for _ in 0..4 {
+        texts = frames.run(Vec::new(), &mut draw);
+    }
+    texts.into_iter().map(|t| t.source).collect()
+}
+
+/// The current choice `value` is on screen twice, on the button and in the
+/// open list; `first`, the list's first entry, is scrolled away.
+pub(crate) fn assert_opens_on(texts: &[String], value: &str, first: &str) {
+    assert_eq!(texts.iter().filter(|t| *t == value).count(), 2, "{value} is in view: {texts:?}");
+    assert!(!texts.iter().any(|t| t == first), "the list is longer than it shows: {texts:?}");
 }
