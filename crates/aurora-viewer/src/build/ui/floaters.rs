@@ -236,10 +236,28 @@ pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
     tool.ui.wanted_images.extend(w);
 }
 
+/// The length of a slider beside `caption`, its number after it (four digits,
+/// as egui writes both): up to 170, shorter where the caption is long.
+fn slider_width(ui: &egui::Ui, caption: &str) -> f32 {
+    let text = |text: RichText, style: egui::TextStyle| {
+        egui::WidgetText::from(text)
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+            .size()
+            .x
+    };
+    let number = text(RichText::new(aurora_i18n::number_text("0.000")), egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
+    let beside = text(RichText::new(caption).size(12.0), egui::TextStyle::Body)
+        + number.max(ui.spacing().interact_size.x)
+        + 2.0 * ui.spacing().item_spacing.x;
+    (ui.available_width() - 80.0)
+        .clamp(40.0, 170.0)
+        .min((ui.available_width() - beside).max(40.0))
+}
+
 /// floater_build_options.xml, shared by the inline construction settings.
 pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
     let label_width = (ui.available_width() - 80.0).max(30.0);
-    ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(40.0, 170.0);
+    ui.spacing_mut().slider_width = slider_width(ui, aurora_i18n::tr!("build-ui-floaters-opacity"));
     row(ui, p, aurora_i18n::tr!("build-ui-floaters-unit-meters"), label_width, |ui| {
         spin(ui, &mut s.grid_resolution, 0.01, 0.01..=5.0, 3, 70.0, false);
     });
@@ -284,7 +302,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
 /// Aurora: the size of the edit handles, in percent of the Legacy Viewer's
 /// fixed screen sizes (#1328).
 pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
-    ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(40.0, 170.0);
+    ui.spacing_mut().slider_width = slider_width(ui, aurora_i18n::tr!("build-ui-floaters-handle-size"));
     let range = crate::build::GIZMO_SCALE_RANGE;
     ui.horizontal(|ui| {
         label(ui, p, aurora_i18n::tr!("build-ui-floaters-handle-size"));

@@ -36,16 +36,34 @@ impl SourceRoots {
         match layout {
             Layout::Mirror => path.extend(entry.source_folders.iter().skip(1).map(|part| folder_name(part))),
             Layout::Flat => {}
-            Layout::Type => path.push(folder_name(match entry.source.as_ref().map(Source::kind) {
-                Some(Kind::Texture | Kind::Snapshot) => aurora_i18n::tr!("import-folders-textures"),
-                Some(Kind::Sound) => aurora_i18n::tr!("import-folders-sounds"),
-                Some(Kind::Animation) => aurora_i18n::tr!("import-folders-animations"),
-                Some(Kind::Material) => aurora_i18n::tr!("import-folders-materials"),
-                Some(Kind::Mesh) => aurora_i18n::tr!("import-folders-meshes"),
-                None => aurora_i18n::tr!("import-folders-other"),
-            })),
+            Layout::Type => path.push(type_folder(entry.source.as_ref().map(Source::kind))),
         }
         path
+    }
+}
+
+/// The folder of a file type: its word in the user's language, or the English
+/// one where an inventory name cannot hold that word.
+fn type_folder(kind: Option<Kind>) -> String {
+    let key = match kind {
+        Some(Kind::Texture | Kind::Snapshot) => "import-folders-textures",
+        Some(Kind::Sound) => "import-folders-sounds",
+        Some(Kind::Animation) => "import-folders-animations",
+        Some(Kind::Material) => "import-folders-materials",
+        Some(Kind::Mesh) => "import-folders-meshes",
+        None => "import-folders-other",
+    };
+    type_folder_name(crate::text_validation::default_name(key), key)
+}
+
+/// `word`, or the English one of `key` where it is no name of one folder: a
+/// "/" would make it two.
+fn type_folder_name(word: &str, key: &'static str) -> String {
+    let name = folder_name(word);
+    if valid_path(std::slice::from_ref(&name)) {
+        name
+    } else {
+        folder_name(aurora_i18n::text_in("en", key))
     }
 }
 

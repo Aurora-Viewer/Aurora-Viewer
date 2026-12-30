@@ -1365,6 +1365,12 @@ impl DeleteRequest {
         Self::with_selection(inv, selection, change)
     }
 
+    /// A Delete asked for in a window of its own (a material's or a
+    /// texture's), which leaves an unrelated selection of the Inventory alone.
+    pub(crate) fn from_elsewhere(inv: &Inventory, st: &InventoryUi, id: Uuid, change: Mutation) -> Self {
+        Self::with_origin(inv, st, &[id], change, true)
+    }
+
     /// A Delete whose selection was saved earlier (Detach and Delete saves it
     /// at confirm time, before waiting for the items to come off).
     pub(crate) fn with_selection(inv: &Inventory, mut selection: DeleteSelection, change: Mutation) -> Self {

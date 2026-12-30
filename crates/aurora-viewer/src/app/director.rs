@@ -14,6 +14,7 @@
 //! it takes for a keyframe, the camera it moves to one, the playback that
 //! hides the interface and the HUDs, the keys that end it, and its demo.
 
+mod lights;
 mod shots;
 
 use super::App;
@@ -139,9 +140,20 @@ pub(super) struct DirectorState {
     filed: Option<Result<String, String>>,
     /// The changes of the track, for Ctrl+Z and Ctrl+Y.
     history: History,
+    /// The light of the track open in the Studio lights window, and what the
+    /// window edited in the last frame (`App::placed_desk`).
+    pub(super) light_open: Option<u8>,
+    pub(super) desk: super::placed_lights::Desk,
+    /// The steps undone and done again so far, and as many as the interface's
+    /// own history has let pass (`stepped`).
+    steps: u32,
+    passed: u32,
     /// The Director has the keyboard (`ui::director::keys`): Delete, Ctrl+Z
     /// and Ctrl+Y are its own.
     keys: bool,
+    /// Undo and Redo are its own all the same, after a press in the Studio
+    /// lights window (`ui::director::undo_keys`).
+    undo_keys: bool,
     demo_done: bool,
     /// The demo's film waits for the ffmpeg found to answer.
     demo_record: bool,
@@ -163,6 +175,30 @@ fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
 }
 
 impl DirectorState {
+    /// Undo the track's last change, or do it again (`redo`).
+    fn step(&mut self, redo: bool) {
+        self.steps = self.steps.wrapping_add(1);
+        if redo {
+            self.history.redo(&mut self.d);
+        } else {
+            self.history.undo(&mut self.d);
+        }
+    }
+
+    /// What the Studio lights window edits: the light change selected, if the
+    /// track's lights are the ones it has (`on`). Not the same after a step: a
+    /// handle still held would put back at once what was undone.
+    pub(super) fn desk_of(&self, on: bool) -> super::placed_lights::Desk {
+        on.then(|| (self.d.light_change(), self.steps))
+    }
+
+    /// Whether a step was taken since the last call, once a frame: its key was
+    /// the Director's, even if the step took away what made it so (the lights
+    /// of the track, with their first change undone).
+    pub(super) fn stepped(&mut self) -> bool {
+        std::mem::replace(&mut self.passed, self.steps) != self.steps
+    }
+
     /// Each frame in a world: the main region's corner is where positions
     /// are measured from. When it changed, by a border crossing, a teleport
     /// or another login, the track, its steps to undo and the montage move
@@ -788,6 +824,7 @@ impl App {
         self.director.lost = found.len() < wanted.len();
         self.director.aim = self.director.d.current_aim().and_then(|aim| found.get(&aim).copied());
         let view = self.director.d.view(|aim| found.get(&aim).copied());
+        self.director.d.settle_light();
         self.director.aims = found;
         self.camera.set_track_view(view);
         if open {
@@ -859,47 +896,67 @@ impl App {
     /// (whose keys the viewer's handling also hears), that window being the
     /// Director's; otherwise the last click in the viewer's window on it,
     /// the timeline or a keyframe (`ui::director::keys`).
-    pub(super) fn director_has_keys(&self) -> bool {
-        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
-    }
-
-    /// `director_has_keys` for a key that came from `from`, the window
-    /// popped out it was pressed in (None: the viewer's own), which the
-    /// last frame's focus may not show yet.
+    /// `from`: the window popped out a key was pressed in (None: the viewer's own),
+    /// which the last frame's focus may not show yet.
     fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
         let owns = match from {
             Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
             None => self.director.keys,
         };
-        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
+        owns && self.director_takes_keys()
+    }
+
+    /// Its window is open, and nothing plays.
+    fn director_takes_keys(&self) -> bool {
+        self.panels.director && !self.director.d.playing() && !self.director_montage_on()
+    }
+
+    /// The Director has Undo and Redo: with the rest of the keyboard, or alone
+    /// while the Studio lights window edits the lights of its track, which is
+    /// where they are changed.
+    pub(super) fn director_has_undo(&self) -> bool {
+        let front = crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport);
+        self.director_keys_from(front) || self.director_undo_from(front)
+    }
+
+    /// The second half of that, for a key from `from` (`director_keys_from`).
+    fn director_undo_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::viewfinder::placed_lights::WINDOW)),
+            None => self.director.undo_keys,
+        };
+        owns && self.panels.studio_lights && self.track_lights_on() && self.director_takes_keys()
     }
 
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
-    /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
-    /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
+    /// typed in: Delete removes the selected keyframe or light change, Ctrl+Z
+    /// undoes the track's last change, Ctrl+Y or Ctrl+Shift+Z does it again;
+    /// these two also while the Studio lights window edits a light change
+    /// (`director_has_undo`). The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
     /// True when the key was the Director's. `from`: the window popped out
     /// it was pressed in, None for the viewer's own.
     pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
-        if !self.director_keys_from(from) {
+        let keys = self.director_keys_from(from);
+        if !keys && !self.director_undo_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
         let undo = mods.ctrl && !mods.alt && !mods.shift && letter("z");
         let redo = mods.ctrl && !mods.alt && (letter("y") || (mods.shift && letter("z")));
-        let delete = code == KeyCode::Delete && !mods.ctrl && !mods.alt && !self.director.d.selection().is_empty();
+        let selected = !self.director.d.selection().is_empty() || self.director.d.light_change().is_some();
+        let delete = keys && code == KeyCode::Delete && !mods.ctrl && !mods.alt && selected;
         if !(undo || redo || delete) {
             return false;
         }
         if pressed {
-            if undo {
-                self.director.history.undo(&mut self.director.d);
-            } else if redo {
-                self.director.history.redo(&mut self.director.d);
+            if undo || redo {
+                self.director.step(redo);
             } else {
-                self.director.d.remove_selection();
+                self.director.d.remove_selected();
             }
+            ui::director::let_go(&self.egui_ctx);
         }
         // (the release is the Director's too: it must not reach a shortcut)
         true
@@ -926,6 +983,7 @@ impl App {
             recording: self.director.recording.is_some(),
             shots: self.director_shots_here(),
             frozen: self.snapshots.ui.freeze_world,
+            lights: self.placed_around(),
         }
     }
 
@@ -1064,6 +1122,7 @@ impl App {
             self.photo_isolate_out(choice, ctx.pixels_per_point());
         }
         self.director.keys = open && ui::director::keys(ctx, self.director.keys, self.director.d.track.len());
+        self.director.undo_keys = open && ui::director::undo_keys(ctx, self.director.undo_keys);
         env
     }
 
@@ -1144,6 +1203,8 @@ impl App {
                 Action::Free(on) => self.director.free = on,
                 Action::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
                 Action::LockFocus => self.director_lock_focus(),
+                Action::LightChange => self.director_light_change(),
+                Action::ShowLights => self.director_show_lights(),
                 Action::Record => self.director.record_request = true,
                 Action::SaveTrack => self.director_save_track(),
                 Action::LoadTrack(index) => self.director_load_track(index),
@@ -1172,12 +1233,8 @@ impl App {
                         crate::snapshot::gallery::reveal(&recorder::default_folder(), Some(file));
                     }
                 }
-                Action::Undo => {
-                    self.director.history.undo(&mut self.director.d);
-                }
-                Action::Redo => {
-                    self.director.history.redo(&mut self.director.d);
-                }
+                Action::Undo => self.director.step(false),
+                Action::Redo => self.director.step(true),
                 Action::MoveKey(index, pose) => self.director_move_key(index, pose),
                 Action::FreezeWorld(on) => self.snapshots.ui.freeze_world = on,
             }
@@ -1330,6 +1387,7 @@ impl App {
             self.director.d.track.duration(),
             self.director.d.track.length()
         );
+        self.director_lights_demo();
         if mode == "montage" {
             self.director_demo_montage();
         }
@@ -1429,6 +1487,52 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two keyframes and a light, its first change just added.
+    fn lit() -> DirectorState {
+        use crate::camera::track::Pose;
+        use crate::snapshot::placed_lights::PlacedLight;
+
+        let mut state = DirectorState::default();
+        for x in [0.0, 6.0] {
+            state.d.add_key(Pose::from_view(Vec3::new(x, 0.0, 22.0), Vec3::Y, Vec3::Z, 1.0));
+        }
+        state.history.observe(&state.d, true);
+        state.d.time = 1.0;
+        state.d.add_light_change(&[PlacedLight::default()]).expect("room");
+        state.history.observe(&state.d, true);
+        state
+    }
+
+    /// The lights go with the first change undone, and with them what made the
+    /// key the Director's: the interface's own history, which hears the same
+    /// key in the frame that follows, leaves it alone.
+    #[test]
+    fn the_key_that_takes_the_lights_away_is_not_heard_twice() {
+        let mut state = lit();
+        assert!(!state.stepped());
+        state.step(false);
+        assert!(state.d.track.lights.is_empty());
+        assert!(state.stepped(), "the frame that has the same key");
+        assert!(!state.stepped(), "and the next is free");
+        state.step(true);
+        assert!(!state.d.track.lights.is_empty() && state.stepped());
+    }
+
+    /// A handle held while a step is undone would put back at once what was
+    /// undone, in the same light change.
+    #[test]
+    fn a_step_lets_go_of_the_light_held() {
+        let mut state = lit();
+        state.d.track.lights.set_fade(1, 3.0);
+        state.history.observe(&state.d, true);
+        let (change, desk) = (state.d.light_change(), state.desk_of(true));
+        assert_eq!((change, desk), (Some(1), state.desk_of(true)));
+        state.step(false);
+        assert_eq!(state.d.light_change(), change, "the same one");
+        assert_ne!(state.desk_of(true), desk);
+        assert_eq!(state.desk_of(false), None, "one's own lights are not the track's");
+    }
 
     #[test]
     fn a_levelled_arrival_levels_the_roll_given_back_on_close() {
