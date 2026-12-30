@@ -4089,9 +4089,9 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     to_field
 }
 
-/// Keyboard input `navigate_transcript` can hand to the message field a
-/// frame later. Not Escape and Tab: egui moves the focus for them as the
-/// pass begins.
+/// Keyboard input `navigate_transcript` can hand to the message field in the
+/// next pass. Not Escape and Tab: egui moves the focus for them as the pass
+/// begins.
 fn can_wait(event: &egui::Event) -> bool {
     use egui::{Event, Key};
     match event {
@@ -4102,15 +4102,15 @@ fn can_wait(event: &egui::Event) -> bool {
 }
 
 /// Puts what `navigate_transcript` held back ahead of this pass's events, if
-/// it is from the frame before (or this frame's discarded pass) and the
-/// field has the keyboard; else it is dropped.
+/// it is from this frame's discarded pass and the field has the keyboard.
+/// That pass gets no new input, so nothing can take the focus in between.
 fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
     let ctx = ui.ctx();
     let Some((at, held)) = ctx.data_mut(|d| d.remove_temp::<(u64, Vec<egui::Event>)>(held_id)) else {
         return;
     };
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    if frame.saturating_sub(at) <= 1 && ui.memory(|m| m.has_focus(composer)) {
+    if frame == at && ui.memory(|m| m.has_focus(composer)) {
         ui.input_mut(|i| {
             i.events.splice(0..0, held);
         });
@@ -4121,8 +4121,9 @@ fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
 /// field keeps a key bound to one of its chat shortcuts, and Home and End
 /// while it holds a draft (`drafting`), for its caret. A Home or End after
 /// something the field has yet to do in this pass (an edit, or taking the
-/// keyboard from the lines) waits for the next frame with the keys behind
-/// it: only then is the draft known.
+/// keyboard from the lines) waits for a second pass of this frame with the
+/// keys behind it: only then is the draft known. Where egui gives no second
+/// pass (a window outside), nothing waits, so that no input can be lost.
 fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation: Option<uuid::Uuid>, drafting: bool, viewport: egui::Rect) {
     use crate::keybinds::Action;
     use egui::{Event, Key, Modifiers, PointerButton};
@@ -4207,6 +4208,7 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
     // that event may send and hand the keyboard back: nothing waits then,
     // or the input would be dropped with the focus
     let mut leaving = false;
+    let second_pass = ctx.current_pass_index() + 1 < ctx.options(|o| o.max_passes.get());
     let mut held = Vec::new();
     ui.input_mut(|i| {
         i.events.retain(|event| {
@@ -4245,7 +4247,7 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
                 } if focused == Some(true) && (pending || drafting) => {
                     // a click still to come may take the keyboard away: the
                     // key stays the field's then, without waiting
-                    if !(pending && !leaving && *pressed && presses.len() == 0) {
+                    if !(second_pass && pending && !leaving && *pressed && presses.len() == 0) {
                         return true;
                     }
                     held.push(event.clone());
@@ -4298,7 +4300,7 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
     if !held.is_empty() {
         let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         ctx.data_mut(|d| d.insert_temp(held_id, (frame, held)));
-        ctx.request_repaint();
+        ctx.request_discard("keys wait for the message field's draft");
     }
     if offset != start {
         ui.scroll_with_delta_animation(egui::vec2(0.0, viewport.min.y - offset), egui::style::ScrollAnimation::none());

@@ -3898,6 +3898,43 @@ fn input_behind_a_sending_enter_is_not_held() {
     }
 }
 
+/// Escape in the frame after text, Home and text: what was typed behind Home
+/// is already in the draft, not waiting for a field Escape has left.
+#[test]
+fn escape_in_the_next_frame_loses_no_text_behind_home() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = paging(style, conversation);
+            h.type_text("ab");
+            h.frame(vec![
+                egui::Event::Text("x".into()),
+                key_press(egui::Key::Home),
+                egui::Event::Text("z".into()),
+            ]);
+            h.frame(vec![key_press(egui::Key::Escape)]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "zabx", "{style:?}, {conversation:?}");
+        }
+    }
+}
+
+/// With a single egui pass, as in a window outside, nothing can be replayed:
+/// Home stays with the field and the text behind it is typed at once.
+#[test]
+fn a_single_pass_holds_no_input() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, None);
+        h.frames.ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        h.type_text("ab");
+        h.frame(vec![
+            egui::Event::Text("x".into()),
+            key_press(egui::Key::Home),
+            egui::Event::Text("z".into()),
+        ]);
+        assert_eq!(draft(&h, None), "zabx", "{style:?}");
+    }
+}
+
 /// History recall keeps the keyboard in the field: a Home behind it still
 /// waits, and scrolls the lines when the recall empties the draft.
 #[test]
