@@ -368,6 +368,12 @@ fn a_locked_setting_shows_and_does_not_move() {
     b.options.rlva_camera_preset_locked = true;
     b.type_in(tr!("ui-options-camera-preset"));
     let before = b.settings.camera.clone();
+    // (a command may have the same name)
+    for _ in 0..if has_words_by_hand() { 0 } else { 5 } {
+        if b.lit() != tr!("ui-options-camera-preset") {
+            b.press(Key::ArrowDown);
+        }
+    }
     assert_eq!(b.lit(), tr!("ui-options-camera-preset"));
     b.press(Key::Enter);
     b.press(Key::ArrowRight);
@@ -380,8 +386,17 @@ fn a_locked_setting_shows_and_does_not_move() {
 #[test]
 fn letters_in_order_find_a_setting() {
     let mut b = Bench::new();
+    let name = tr!("common-draw-distance");
+    if !has_words_by_hand() {
+        // (all of its letters but the last but one)
+        let mut letters: Vec<char> = name.chars().collect();
+        letters.remove(letters.len() - 2);
+        b.type_in(&letters.into_iter().collect::<String>());
+        assert!(b.search.list.names().iter().any(|listed| listed == name));
+        return;
+    }
     b.type_in(in_language("drdist", "distaffi", "描画離"));
-    assert_eq!(b.lit(), tr!("common-draw-distance"));
+    assert_eq!(b.lit(), name);
 }
 
 #[test]
@@ -811,8 +826,24 @@ fn choices_one_above_the_other_stay_in_their_row() {
     b.size.y = 3000.0;
     b.idle(2);
     // ("Other", which other rows have in their names too)
-    b.type_in(name.split(' ').next().unwrap());
+    let word = name.split(' ').next().unwrap();
+    b.type_in(word);
     b.idle(20);
+    for cut in (1..if has_words_by_hand() { 0 } else { word.chars().count() }).rev() {
+        // (its start, where the row is the last one of the whole word)
+        if b.search
+            .list
+            .names()
+            .iter()
+            .position(|n| n == name)
+            .is_some_and(|at| at + 1 < b.search.list.names().len())
+        {
+            break;
+        }
+        b.clear();
+        b.type_in(&word.chars().take(cut).collect::<String>());
+        b.idle(20);
+    }
     let row = b.text_at(name).expect("the row is listed");
     let names = b.search.list.names();
     let at = names.iter().position(|n| n == name).expect("the row is listed");
@@ -911,7 +942,13 @@ fn a_row_of_a_series_comes_after_the_settings_and_commands_that_fit_as_well() {
 /// so another wording of it changes nothing here.
 #[test]
 fn the_settled_words_start_with_their_row() {
-    let settled: &[(&str, &str)] = in_language(
+    let whole_names = [
+        (tr!("ui-bars-sit-on-ground"), "menu:common-me/ui-bars-sit-on-ground"),
+        (tr!("common-stand-up"), "menu:common-me/common-stand-up"),
+        (tr!("common-go-home"), "menu:common-me/common-go-home"),
+        (tr!("common-world-map"), "menu:common-world/common-world-map"),
+    ];
+    let by_hand: &[(&str, &str)] = in_language(
         &[
             // the settings and commands, not a key, a button, a sound or a
             // color of that name
@@ -964,6 +1001,7 @@ fn the_settled_words_start_with_their_row() {
             ("マウスルック", "menu:common-world/common-mouselook-m"),
         ][..],
     );
+    let settled = if has_words_by_hand() { by_hand } else { &whole_names[..] };
     let mut b = Bench::new();
     let named = |base: u128, names: &[&str]| -> Vec<crate::world::env_select::SettingsChoice> {
         let choice = |(i, name): (usize, &&str)| crate::world::env_select::SettingsChoice {
@@ -1203,7 +1241,34 @@ fn a_command_is_called_without_what_its_menu_writes_behind_it() {
 fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
     let mut b = Bench::new();
     b.idle(60);
-    b.type_in(in_language("slopes", "valeurs", "傾斜"));
+    if has_words_by_hand() {
+        b.type_in(in_language("slopes", "valeurs", "傾斜"));
+    } else {
+        // a word of its help that nothing else has
+        let name = tr!("ui-options-aurora-ground-feet");
+        let help = tr!("ui-options-aurora-ground-feet-help");
+        let parts = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 3);
+            // (Chinese writes no spaces)
+            let cut = |word: &str| -> Vec<String> {
+                let letters: Vec<char> = word.chars().collect();
+                let long = if word.is_ascii() || letters[0] < '\u{3000}' {
+                    letters.len()
+                } else {
+                    3
+                };
+                letters.windows(long).map(|part| part.iter().collect()).collect()
+            };
+            words.flat_map(cut).collect()
+        };
+        let found = parts(help).into_iter().any(|word| {
+            b.clear();
+            b.type_in(&word);
+            b.idle(20);
+            b.search.list.names() == [name] && !rank::Query::new(&word).is_in_name(&rank::Text::new(name, "", ""))
+        });
+        assert!(found, "a word of its own in {help}");
+    }
     assert!(!b.search.list.names().is_empty(), "it is listed");
     assert_eq!(b.search.lit(), None);
     let before = saved(&b);
@@ -1220,9 +1285,31 @@ fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
 /// controls. A landmark used as often still waits behind the commands.
 #[test]
 fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
-    let map = tr!("common-world-map");
-    let word = in_language("map", "monde", "マップ");
     let mut b = Bench::new();
+    let (map, word) = if has_words_by_hand() {
+        (tr!("common-world-map"), in_language("map", "monde", "マップ").to_owned())
+    } else {
+        // a word of a command's name, or its start, that another row comes
+        // first with (Chinese writes no spaces: any part)
+        b.idle(60);
+        let parts = |name: &'static str| {
+            let letters: Vec<char> = name.chars().collect();
+            let from = (0..letters.len()).filter(|&at| at == 0 || letters[at - 1] == ' ' || name.starts_with(|c| c >= '\u{3000}'));
+            let of = |at: usize| (at + 1..=letters.len()).rev().map(move |end| (at, end));
+            let text = |(at, end): (usize, usize)| (name, letters[at..end].iter().collect::<String>());
+            from.flat_map(of).map(text).collect::<Vec<_>>()
+        };
+        let names = [tr!("common-world-map"), tr!("ui-bars-sit-on-ground")];
+        let other_first = |(name, part): &(&str, String)| {
+            b.clear();
+            b.type_in(part);
+            b.idle(20);
+            b.search.list.names().iter().any(|n| n == name) && b.lit() != *name && !b.lit().is_empty()
+        };
+        let found = names.into_iter().flat_map(parts).find(other_first);
+        b.clear();
+        found.expect("a part of a name")
+    };
     b.places = vec![crate::world::landmarks::SavedPlace {
         name: format!("{word} 21"),
         asset: uuid::Uuid::from_u128(1),
@@ -1230,7 +1317,7 @@ fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
         folders: String::new(),
     }];
     b.idle(60);
-    b.type_in(word);
+    b.type_in(&word);
     assert_ne!(b.lit(), map);
     for used in [format!("{word} 21"), map.to_owned()] {
         b.clear();
@@ -1240,7 +1327,7 @@ fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
         assert!(!b.search.is_open());
         b.search.toggle(&b.ctx.clone(), false);
         b.idle(3);
-        b.type_in(word);
+        b.type_in(&word);
         assert_ne!(b.lit(), format!("{word} 21"));
     }
     assert_eq!(b.lit(), map);
@@ -1665,12 +1752,14 @@ fn only_a_new_press_answers_the_question() {
     assert!(b.text_at(question).is_some(), "still asked");
     // the same with the keyboard on the button itself
     b.press(Key::Escape);
-    for _ in 0..6 {
-        if !b.search.steps_back() {
+    // (past the controls of other rows, where the words find some)
+    let on_it = |b: &Bench| b.search.steps_back() && b.lit() == tr!("ui-options-all-colors");
+    for _ in 0..20 {
+        if !on_it(&b) {
             b.press(Key::Tab);
         }
     }
-    assert!(b.search.steps_back(), "the keyboard is on the button");
+    assert!(on_it(&b), "the keyboard is on the button");
     for _ in 0..90 {
         b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
     }
