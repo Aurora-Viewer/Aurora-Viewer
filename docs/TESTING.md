@@ -9529,7 +9529,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ACTIVE_GROUP=none` | Starts the demo session with no active group (active group nil) |
 | `AURORA_DEMO_GROUP_CREATE=form\|cost\|refused\|limit\|created[:classic]` | "Create a group" window and its simulated server |
 | `AURORA_DEMO_GROUP_REGION=1\|still` | Group titles window with region rules; one role of Aurora Builders has a blank title, listed as "<Blank title>"; `1` teleports to a region with its own title and back |
-| `AURORA_DEMO_SOCIAL_MENU=<step>` | A resident's "Invite to group", "Add to contact set", "Block particles" and calling card |
+| `AURORA_DEMO_SOCIAL_MENU=<step>` | A resident's "Invite to group", "Add to contact set", "Block particles", calling card and "Share" |
 | `AURORA_DEMO_LAND_MODERATION=menu\|none\|freeze\|eject\|eject-ban\|estate-menu\|estate-kick\|estate-home\|estate-ban` | "Freeze" and "Eject" of a resident on our land, and the estate's "Kick", "Teleport home" and "Ban" |
 | `AURORA_DEMO_GOD=1` | Admin status (Advanced › Request Admin Status) granted |
 | `AURORA_DEMO_PLACE=<place>` | "Places" on a place profile |
@@ -14682,9 +14682,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   rights. On the grid, as an estate manager on
   their estate: each of the three must act on the resident (sent home,
   kicked, banned and listed in Region / Estate › Access).
-- **`AURORA_DEMO_SOCIAL_MENU=menu|picker|invite|new-set|new-set-done|particles|card|card-offer`**:
+- **`AURORA_DEMO_SOCIAL_MENU=menu|picker|invite|new-set|new-set-done|particles|card|card-offer|share`**:
   a resident's "Invite to group", "Add to contact set", "Block
-  particles" and "Give calling card", on the wolf (unblocked for the scenario, owner of the
+  particles", "Give calling card" and "Share", on the wolf (unblocked for the scenario, owner of the
   plaza's fountain, and our abilities in "Aurora Builders" an officer's).
   Capture with `AURORA_FPS_LIMIT=60` (and `AURORA_DEMO_PIE=0` for the list
   menu). `menu`: the wolf's world menu at frame 600, from its name plate
@@ -14709,6 +14709,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   640). `card-offer`: the wolf offers us his calling card at frame 600,
   Accept / Decline (capture 640); the answer is logged as `demo social
   menu: calling card accepted|declined`.
+  `share`: "Share" at frame 600: the wolf's conversation opens, says
+  "To give items, drag them here from your inventory.", and the inventory
+  comes in front of it (capture 680).
 - **`AURORA_DEMO_PLACE=1|lagoon|nordheim|grove|flaw|unknown|landmark|history`**:
   "Places" on a place profile, as after a click on a place link.
   `1`: the home of Violet Wolf on Aurora Demo (the parcel of "About
@@ -16596,7 +16599,6 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_MEDIA_CLICK="x,y[,x2,y2][,edit\|paste]"` | Clicks on the media |
 | `AURORA_DEMO_MEDIA_CLICK_FRAME=<n>` | Starting frame of these clicks |
 | `AURORA_DEMO_MEDIA_PACK=consent`, `declined`, `downloading`, `installing` or `failed` | The download's consent card, or a fixed state of the media plugins download |
-| `AURORA_BROWSER_PLAYER=1` | macOS and Linux: video and sound play in the built-in browser, as on Windows, instead of LibVLC or GStreamer |
 | `AURORA_MEDIA_PACK_FEED=http://127.0.0.1:<port>/` | Media plugins pack taken from a local test server |
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
@@ -16975,8 +16977,8 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_PARCEL_MEDIA`): the demo asks no server what an address leads
   to, so an address that ends like a video or a sound (`.mp4`, `.webm`,
   `.m3u8`, `.mp3`, `.ogg`...) is played as one, with pause and play, and any
-  other is a web page. The film comes from the network. On Windows, one
-  served by this PC does not play: the browser refuses it.
+  other is a web page. The film comes from the network: one served by this
+  PC does not play, the browser refuses it.
 - **`AURORA_DEMO_MEDIA_CLICK`**: focus click at frame 700 by default,
   second click 60 frames after, optional click on the field 120 frames
   after, then "aurora" is typed. With `edit`, Ctrl+A, Ctrl+X and Ctrl+V
@@ -17001,12 +17003,11 @@ What the inventory must show with these scenarios:
   the reproduction of #3518 (a `secondlife://` link of a media-on-a-prim
   page did nothing).
 - **Media plugins.** The media scenarios need Aurora's media plugins pack
-  (SLPlugin and CEF; for video, LibVLC on macOS and the system's GStreamer on
-  Linux: on Windows the browser plays it, `aurora-media`'s `player.rs`). A
-  viewer that finds no plugins asks first (the card "Download web and media
-  support?", answered once per settings file, the demo's
-  included; a PC that already has a pack is not asked), then downloads it
-  once from the Aurora release `media-plugins-<n>` into
+  (SLPlugin and CEF, which plays video and sound too: `aurora-media`'s
+  `player.rs`). A viewer that finds no plugins asks first (the card
+  "Download web and media support?", answered once per settings file, the
+  demo's included; a PC that already has a pack is not asked), then
+  downloads it once from the Aurora release `media-plugins-<n>` into
   `%LOCALAPPDATA%\Aurora\AuroraViewer\data\media-plugins\<n>`; every later
   run and every worktree reuses it. The media wait for it
   and start by themselves; the log says `media: downloading the plugins
@@ -21460,11 +21461,15 @@ What the inventory must show with these scenarios:
     is given back after a minute unused. `0` never takes it, `1` takes it
     wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.
   - The forward pass always lights the frames it does not fit (`Limits`):
-    MSAA, a G-buffer, the sun's shadows without mesh normals, wet or snowy
+    MSAA, the sun's shadows without mesh normals, wet or snowy
     avatars where their faces are not drawn apart (`AURORA_WEATHER_APART=off`,
-    the CPU's culling), a portal or deep snow in the prepass, a terrain drawn through a
+    the CPU's culling), a portal in the prepass, a terrain drawn through a
     mask, a world drawn smaller than the window with sharper textures (FSR),
     `AURORA_TANGENTS=derivative`, photos.
+  - With the reflections, rain or snow, or Ray Reconstruction, the pass
+    writes their G-buffer (and base colour) beside the picture
+    (`fs_once_g`), and lights nothing that deep snow buries. To compare:
+    `alt` with `AURORA_SSR=1`, `AURORA_RAIN=1` or `AURORA_SNOW=1`.
   - `shade_once=` in the `perf summary` line is the share of the frames that
     took it, `solid_tris_k=` the thousands of triangles the choice follows
     (opaque and masked faces in view, without those the occlusion hides and

@@ -360,7 +360,7 @@ impl GroupChats {
     }
 }
 
-fn line(from: String, text: String, kind: ChatKind, source: Uuid, time: SystemTime) -> ChatLine {
+pub(super) fn line(from: String, text: String, kind: ChatKind, source: Uuid, time: SystemTime) -> ChatLine {
     ChatLine {
         time,
         from,

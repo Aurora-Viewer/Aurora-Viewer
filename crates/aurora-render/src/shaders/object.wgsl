@@ -2700,6 +2700,19 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
 }
 
+// The roughness a face's traced reflection is chosen by, widened by the grain
+// of its normal map (`eval_material_base` says why). `across`, `down`: the
+// map's coordinates from a pixel to the next.
+fn grain_roughness(rec: DrawRecord, roughness: f32, uv: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
+    let map_size = tex_size(rec.tex.y);
+    let texels = max(length(across * map_size), length(down * map_size));
+    let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+    let still = uv + across * frame_jitter().x + down * frame_jitter().y;
+    let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+    let grain = toksvig_variance(length(wide)) * share;
+    return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));
+}
+
 fn eval_material_base(in: VsOut, front: bool) -> Material {
     set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
@@ -2814,15 +2827,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // same branch.)
     m.own_roughness = m.roughness;
     if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
-        let map_size = tex_size(rec.tex.y);
-        let across = dpdx(in.uv_n);
-        let down = dpdy(in.uv_n);
-        let texels = max(length(across * map_size), length(down * map_size));
-        let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
-        let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
-        let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
-        let grain = toksvig_variance(length(wide)) * share;
-        m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
+        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
@@ -6776,6 +6781,8 @@ fn fs_thin_none(in: DepthOut) -> ThinOut {
 @group(3) @binding(40) var thin_a: texture_2d<u32>;
 @group(3) @binding(41) var thin_b: texture_2d<u32>;
 @group(3) @binding(42) var thin_c: texture_2d<u32>;
+// Deep snow's mark (env.wgsl `snow_mask`), one black texel without it.
+@group(3) @binding(43) var once_snow: texture_2d<f32>;
 // The pass read `ThinNormalOut`'s, with the faces' planes.
 override ONCE_PLANES: bool = false;
 
@@ -6947,6 +6954,9 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     }
     let n_var = turn + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
+    if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, nx, ny);
+    }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
@@ -6964,12 +6974,13 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     return m;
 }
 
-@fragment
-fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
+fn once_shade(in: OnceVs) -> Shaded {
     let px = vec2<i32>(in.clip.xy);
     let a = textureLoad(thin_a, px, 0);
     let b = textureLoad(thin_b, px, 0);
-    if (b.x == 0xffffffffu) { discard; }
+    // (what deep snow buries is not lit: its colour comes over it)
+    let snow = textureLoad(once_snow, min(px, vec2<i32>(textureDimensions(once_snow)) - 1), 0).r;
+    if (b.x == ONCE_NONE || snow > 0.5) { discard; }
     let record = b.x & ONCE_RECORD;
     let rec = records[record];
     let front = (b.x & ONCE_FRONT) != 0u;
@@ -6979,10 +6990,16 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(in.clip.x * frame.screen.z * 2.0 - 1.0, 1.0 - in.clip.y * frame.screen.w * 2.0);
     let c = vec3<f32>(ndc * w, w) - in.t;
     var ep = vec3<f32>(dot(in.x, c), dot(in.y, c), dot(in.z, c));
+    // (the depth the prepass wrote there, with its layer's lead (`eye_clip`):
+    // `seen_as_traced` finds the point again from it, as the traced
+    // reflections do)
+    let m4 = frame.eye_view_proj;
+    let rank = f32((rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX);
+    let depth = (m4[0].z * ep.x + m4[1].z * ep.y + m4[2].z * ep.z + m4[3].z) * bitcast<f32>(b.w) * (1.0 + rank * LAYER_DEPTH_STEP);
     // (back from the curved planet the clip position is on: `curve_eye`)
     let d = ep.xy + (frame.eye.xy - frame.curvature.xy);
     ep.z += dot(d, d) * frame.curvature.z;
-    vo.clip = vec4<f32>(in.clip.xy, 0.0, bitcast<f32>(b.w));
+    vo.clip = vec4<f32>(in.clip.xy, depth, bitcast<f32>(b.w));
     vo.world_pos = ep + frame.eye.xyz;
     vo.view_depth = distance(ep, frame.camera_pos.xyz - frame.eye.xyz);
     var plane = 0u;
@@ -7021,6 +7038,21 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     // (the frame's mip bias, as `sample_tex` takes it)
     let bias = exp2(frame_tex_lod_x());
     let m = once_material(vo, rec, b.x, front, unpack2x16float(a.z) * bias, unpack2x16float(a.w) * bias);
-    let s = shade_material(vo, m);
-    return vec4<f32>(s.color.rgb, 1.0);
+    return shade_material(vo, m);
+}
+
+@fragment
+fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
+    return vec4<f32>(once_shade(in).color.rgb, 1.0);
+}
+
+// The same with the G-buffer, as `fs_opaque_g`.
+@fragment
+fn fs_once_g(in: OnceVs) -> GOut {
+    let s = once_shade(in);
+    var o: GOut;
+    o.color = vec4<f32>(s.color.rgb, 1.0);
+    o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
+    return o;
 }

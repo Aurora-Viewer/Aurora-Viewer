@@ -493,6 +493,39 @@ pub(super) fn can_mark(world: &World, id: &Uuid) -> bool {
     on_map(world, id)
 }
 
+/// The avatars under the pointer, the nearest to it first: the rows of the
+/// menu for one avatar are about that one (mClosestAgentRightClick).
+fn nearest_first(mut avs: Vec<Uuid>, nearest: Option<Uuid>) -> Vec<Uuid> {
+    if let Some(at) = nearest.and_then(|nearest| avs.iter().position(|id| *id == nearest)) {
+        avs[..=at].rotate_right(1);
+    }
+    avs
+}
+
+/// The menu's rows on the avatars under the pointer, the nearest first,
+/// after their profiles: "Add to contact set", Zoom and "Look toward avatar".
+fn avatar_rows(ui: &mut egui::Ui, p: &Palette, world: &World, avs: &[Uuid], can_show_names: bool) {
+    let Some(&nearest) = avs.first() else {
+        return;
+    };
+    // LLNetMap::handleAddToContactSet: all of them, greyed under
+    // `@shownames`. The Legacy Viewer has this row for several avatars and
+    // leaves the one of a single avatar to "More Options"; it is here for
+    // one too, a click closer.
+    let named = if can_show_names { avs } else { &[] };
+    context::contact_set_submenu(ui, p, world, named, aurora_i18n::tr!("common-add-to-contact-set"));
+    if menu::item(ui, p, "zoom-in-filled", aurora_i18n::tr!("common-zoom-2")) {
+        context::request(ui.ctx(), CtxAction::ZoomAvatar(nearest));
+    }
+    // the same row as in the avatar's own menu in the world: the camera
+    // turns to them from where it is, so they must be drawn around us (the
+    // Legacy Viewer's "Face towards avatar" turns our avatar instead)
+    let drawn = crate::autopilot::avatar_position(world, nearest).is_some();
+    if menu::item_if(ui, p, "eye-filled", aurora_i18n::tr!("common-look-toward-avatar"), drawn) {
+        context::request(ui.ctx(), CtxAction::LookAtAvatar(nearest));
+    }
+}
+
 /// `id` has a dot: a loaded avatar or a coarse location (LLWorld::getAvatars).
 fn on_map(world: &World, id: &Uuid) -> bool {
     *id != world.agent_id
@@ -1990,7 +2023,8 @@ impl MiniMap {
         if resp.secondary_clicked()
             && let Some(m) = resp.interact_pointer_pos()
         {
-            self.popup = Some((view.to_global(m), under.clone()));
+            let nearest = closest.map(|(_, id, _, _)| id);
+            self.popup = Some((view.to_global(m), nearest_first(under.clone(), nearest)));
         }
         // AURORA_DEMO_MAP's `show-menu`: the Show rows, kept open under the
         // map's corner (a copy of the options: a capture saves nothing)
@@ -2035,11 +2069,7 @@ impl MiniMap {
                         },
                     );
                 }
-                menu::todo(ui, p, "users-group", aurora_i18n::tr!("common-add-to-contact-set"));
-                if menu::item(ui, p, "zoom-in-filled", aurora_i18n::tr!("common-zoom-2")) {
-                    context::request(ui.ctx(), CtxAction::ZoomAvatar(first));
-                }
-                menu::todo(ui, p, "eye-filled", aurora_i18n::tr!("common-look-toward-avatar"));
+                avatar_rows(ui, p, world, &avs, can_show_names);
                 // Mark ▸ (Minimap.Mark): the avatars under the pointer
                 super::avatar_marks::submenu(ui, p, world, &avs, AvatarList::MiniMap);
                 // "More…": the radar menu of the nearest avatar
@@ -2991,6 +3021,70 @@ mod selection_tests {
         // unlike the Legacy Viewer, an emptied list leaves no ring behind
         map.set_selected([]);
         assert!(map.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod avatar_row_tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    const NEAR: Uuid = Uuid::from_u128(7);
+    const FAR: Uuid = Uuid::from_u128(8);
+
+    #[test]
+    fn the_nearest_avatar_to_the_pointer_comes_first() {
+        let ids: Vec<Uuid> = (1..=4).map(Uuid::from_u128).collect();
+        let order = nearest_first(ids.clone(), Some(ids[2]));
+        assert_eq!(order, [ids[2], ids[0], ids[1], ids[3]]);
+        assert_eq!(nearest_first(ids.clone(), None), ids);
+        assert_eq!(nearest_first(ids.clone(), Some(Uuid::from_u128(9))), ids);
+        assert!(nearest_first(Vec::new(), Some(NEAR)).is_empty());
+    }
+
+    /// The camera turns to an avatar drawn around us, not to a dot alone.
+    #[test]
+    fn the_camera_turns_to_a_drawn_avatar_only() {
+        let world = context::world_with_avatar(NEAR);
+        let p = crate::theme::Theme::default().palette();
+        let click =
+            |avs: &[Uuid], key: &'static str| context::click_row(aurora_i18n::text(key), &mut |ui| avatar_rows(ui, &p, &world, avs, true));
+        let asked = click(&[NEAR, FAR], "common-look-toward-avatar");
+        assert!(matches!(&asked[..], [CtxAction::LookAtAvatar(i)] if *i == NEAR), "{asked:?}");
+        assert!(click(&[FAR, NEAR], "common-look-toward-avatar").is_empty());
+        let asked = click(&[FAR, NEAR], "common-zoom-2");
+        assert!(matches!(&asked[..], [CtxAction::ZoomAvatar(i)] if *i == FAR), "{asked:?}");
+    }
+
+    /// "New contact set…" of the submenu, once it opens on hover.
+    fn new_set(names: bool) -> Option<Vec<CtxAction>> {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let mut body = |ui: &mut egui::Ui| avatar_rows(ui, &p, &world, &[NEAR, FAR], names);
+        let mut f = Frames::new();
+        f.run(Vec::new(), &mut body);
+        let texts = f.run(Vec::new(), &mut body);
+        let heading = painted(&texts, aurora_i18n::text("common-add-to-contact-set")).rect.center();
+        let entry = aurora_i18n::text("ui-context-new-contact-set");
+        let at = (0..30).find_map(|_| {
+            let texts = f.run(vec![egui::Event::PointerMoved(heading)], &mut body);
+            texts.iter().find(|t| t.source == entry).map(|t| t.rect.center())
+        })?;
+        let _ = context::take_requests(&f.ctx);
+        f.click(at, &mut body);
+        Some(context::take_requests(&f.ctx))
+    }
+
+    /// LLNetMap::handleAddToContactSet: every avatar under the pointer,
+    /// greyed under `@shownames`.
+    #[test]
+    fn a_contact_set_takes_every_avatar_under_the_pointer() {
+        let asked = new_set(true).expect("the submenu opens on hover");
+        assert!(
+            matches!(&asked[..], [CtxAction::NewContactSet(ids)] if *ids == [NEAR, FAR]),
+            "{asked:?}"
+        );
+        assert!(new_set(false).is_none(), "greyed while names are hidden");
     }
 }
 
