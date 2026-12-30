@@ -279,11 +279,47 @@ fn connect(url: &Url, stop: &AtomicBool) -> Result<(Conn, Option<IssueSlot>), Ht
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    let name = rustls::pki_types::ServerName::try_from(host).map_err(|e| HttpError::Tls(e.to_string()))?;
+    let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| HttpError::Tls(e.to_string()))?;
     let (config, issue) = tls::client_config().map_err(HttpError::Tls)?;
     let mut conn = rustls::ClientConnection::new(config, name).map_err(|e| HttpError::Tls(e.to_string()))?;
-    handshake(&mut conn, &mut tcp, stop)?;
-    Ok((Conn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))), Some(issue)))
+    match handshake(&mut conn, &mut tcp, stop) {
+        Ok(()) => Ok((Conn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))), Some(issue))),
+        // A SHOUTcast or Icecast server that speaks no TLS on the port its
+        // `https` address names drops the ClientHello it cannot read; other
+        // viewers play such a station, so it is tried again as plain HTTP.
+        Err(HttpError::Io(e)) if closed_by_station(&e) => {
+            log::info!("music stream: {host}:{port} closed the TLS handshake ({e}); trying it as plain HTTP");
+            plain(&tcp_host(url)?, port)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The station closed or reset the connection during the handshake (an
+/// alert would show a TLS server, which plain HTTP would not help).
+fn closed_by_station(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+    )
+}
+
+fn tcp_host(url: &Url) -> Result<String, HttpError> {
+    match url.host() {
+        Some(Host::Domain(d)) => Ok(d.to_owned()),
+        Some(Host::Ipv4(ip)) => Ok(ip.to_string()),
+        Some(Host::Ipv6(ip)) => Ok(ip.to_string()),
+        None => Err(HttpError::Url("missing host".into())),
+    }
+}
+
+/// A new plain connection to the station's host and port.
+fn plain(host: &str, port: u16) -> Result<(Conn, Option<IssueSlot>), HttpError> {
+    let tcp = aurora_proxy::connect::tcp_connect(host, port, CONNECT_TIMEOUT).map_err(|e| HttpError::Connect(e.to_string()))?;
+    tcp.set_read_timeout(Some(READ_POLL))?;
+    tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+    let _ = tcp.set_nodelay(true);
+    Ok((Conn::Plain(tcp), None))
 }
 
 fn request_target(url: &Url) -> String {
@@ -460,6 +496,48 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let response = open(&url, &stop).expect("a self-signed station plays");
         assert_eq!(response.certificate, Some(CertificateIssue::Untrusted));
+        assert_eq!(response.content_type.as_deref(), Some("audio/mpeg"));
+        let mut body = [0u8; 5];
+        let mut reader = response.body;
+        reader.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"AUDIO");
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    /// A station whose `https` address names a port that speaks no TLS (a
+    /// SHOUTcast server's): it drops the ClientHello, then plays as plain
+    /// HTTP on a second connection.
+    #[test]
+    fn https_address_of_a_plain_station_plays_as_plain_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            // the TLS attempt: read a little of the ClientHello, hang up
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut hello = [0u8; 16];
+            let _ = sock.read(&mut hello);
+            drop(sock);
+            // the plain attempt: an ICY reply
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && sock.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            assert!(head.starts_with(b"GET / HTTP/1.1"));
+            let _ = sock.write_all(b"ICY 200 OK\r\nContent-Type: audio/mpeg\r\n\r\nAUDIO");
+            let _ = sock.flush();
+            // Windows resets a loopback connection closed right after the
+            // reply (#1422): wait for the client to hang up first.
+            let mut rest = [0u8; 64];
+            while sock.read(&mut rest).is_ok_and(|n| n > 0) {}
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let response = open(&url, &stop).expect("the plain station plays");
+        assert_eq!(response.certificate, None);
         assert_eq!(response.content_type.as_deref(), Some("audio/mpeg"));
         let mut body = [0u8; 5];
         let mut reader = response.body;
