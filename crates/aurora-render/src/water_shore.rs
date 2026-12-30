@@ -280,7 +280,11 @@ impl ShoreMaps {
                 COLOR,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
-            let depth = texture("shore map depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let depth = texture(
+                "shore map depth",
+                DEPTH,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            );
             let cells_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shore map cells"),
                 layout: &self.layout,
