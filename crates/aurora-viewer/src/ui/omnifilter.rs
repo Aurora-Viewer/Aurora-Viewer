@@ -25,7 +25,7 @@
 //! is a field of the window. Its notecard export and import are not here
 //! yet.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::omnifilter::{Engine, MatchType, NameError, Rule, Source};
 use crate::settings::Settings;
 use crate::theme::Palette;
@@ -246,9 +246,9 @@ impl OmnifilterUi {
             egui::ComboBox::from_id_salt("omnifilter_sets")
                 .selected_text(set_label(current, &engine.current_set().name))
                 .width(160.0)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (i, s) in engine.sets().iter().enumerate() {
-                        ui.selectable_value(&mut chosen, i, set_label(i, &s.name));
+                        widgets::choice_value(ui, &mut chosen, i, set_label(i, &s.name));
                     }
                 })
                 .response

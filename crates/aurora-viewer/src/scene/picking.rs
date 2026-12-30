@@ -14,6 +14,9 @@
 //   newview/llvovolume.cpp, newview/llvovolume.h, newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lltoolgrab.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -36,6 +39,9 @@ pub struct PickFace {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u16>,
+    /// Its normals are those of its triangles (`aurora_render::own_normals`),
+    /// for its draw record; false for a skinned face, never asked.
+    pub own_normals: bool,
     /// Hierarchy of the triangles, for the hover search (built on demand).
     pub accel: PickAccel,
 }
@@ -100,6 +106,8 @@ pub(super) enum FacePick {
     Surface,
     /// Collision/support geometry, independent of the rendered side.
     Geometry,
+    /// What is drawn and nothing shows through (`in_sight`).
+    Solid,
     Inventory,
     HudMove,
     /// HUD press: alpha-zero faces take the click like the Legacy Viewer's
@@ -119,6 +127,18 @@ pub(super) enum FacePick {
     /// meshes count. World left-clicks still use only their invisible
     /// clickers (`only_hidden`).
     Edit,
+    /// Build with `pick_transparent` (Select invisible objects), for the
+    /// face tool and the other tools (`tool_pick`): like `Edit` for worn
+    /// unrigged meshes, and every face, texture holes included, like
+    /// `Surface`.
+    EditAll,
+    /// The build tools' selection click with Select invisible objects off
+    /// (`build_pick`): `Left`, and a face no one sees lets the click through
+    /// (`build_passes_invisible`), as LLVOVolume::lineSegmentIntersect does
+    /// without `pick_transparent` (#6696).
+    BuildLeft,
+    /// The build face tool's `Edit` under the same rule.
+    BuildEdit,
 }
 
 impl PickFace {
@@ -128,6 +148,7 @@ impl PickFace {
             positions,
             uvs,
             indices,
+            own_normals: false,
             accel: PickAccel::default(),
         }
     }
@@ -220,6 +241,36 @@ pub fn ray_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
 }
 
 impl Scene {
+    /// LLViewerWindow::pickAsync and pickImmediate
+    /// (indra/newview/llviewerwindow.cpp, the same in the three reference
+    /// viewers): with the build floater open and SelectInvisibleObjects on,
+    /// or with Show transparency, every pick is `pick_transparent`, whatever
+    /// its tool asked for. A click on the clear part of a sign selects the
+    /// sign, not the wall behind it (#6696), and the creation tool, inventory
+    /// drops, the pipettes, the camera focus and HUD presses meet it too
+    /// (`transparent_picks`). `select_invisible`: Build is open with Select
+    /// invisible objects on. `grab`: Build is open with the Grab tool, whose
+    /// own click always picks transparent (LLToolGrab::handleMouseDown,
+    /// lltoolgrab.cpp).
+    pub fn set_pick_transparent(&mut self, select_invisible: bool, grab: bool) {
+        self.build_transparent = select_invisible;
+        self.grab_transparent = grab;
+    }
+
+    /// Whether every pick takes invisible faces and texture holes now:
+    /// Build open with Select invisible objects on, or Show transparency
+    /// (`set_pick_transparent`).
+    pub fn transparent_picks(&self) -> bool {
+        self.build_transparent || self.debug_alpha.is_some()
+    }
+
+    /// Whether the build tools' selection clicks take invisible faces now:
+    /// `transparent_picks`, or the Grab tool's click. Also for the build
+    /// press log line.
+    pub fn pick_transparent(&self) -> bool {
+        self.transparent_picks() || self.grab_transparent
+    }
+
     fn movement_solid(&self, world: &World, idx: usize) -> bool {
         let Some(o) = world.objects.get(idx) else { return false };
         o.pcode == aurora_prim::params::LL_PCODE_VOLUME
@@ -479,7 +530,31 @@ impl Scene {
         select_probes: bool,
         far: f32,
     ) -> (Option<Vec3>, Option<usize>) {
-        self.selection_pick_mode(world, ray, depth, build, select_probes, far, FacePick::Left, false)
+        self.selection_pick_mode(world, ray, depth, build, select_probes, far, self.build_pick(FacePick::Left), false)
+    }
+
+    /// The face rule of the build tools' selection clicks: every face with
+    /// `pick_transparent` (Select invisible objects, Show transparency), as
+    /// LLVOVolume::lineSegmentIntersect takes them all then
+    /// (LLViewerWindow::pickImmediate); otherwise `base`, the left button's
+    /// rule, which lets fully transparent Blend texels through.
+    /// The other tools' picks follow `tool_pick`.
+    pub(super) fn build_pick(&self, base: FacePick) -> FacePick {
+        match (self.pick_transparent(), base) {
+            (false, FacePick::Left) => FacePick::BuildLeft,
+            (false, FacePick::Edit) => FacePick::BuildEdit,
+            (false, _) => base,
+            (true, FacePick::Edit) => FacePick::EditAll,
+            (true, _) => FacePick::Surface,
+        }
+    }
+
+    /// The face rule of the other picks while Build is open: every face with
+    /// `transparent_picks`, as LLViewerWindow::pickAsync and pickImmediate
+    /// force `pick_transparent` for every tool, the visible faces of worn
+    /// unrigged meshes included; otherwise `base`, the tool's own rule.
+    pub(super) fn tool_pick(&self, base: FacePick) -> FacePick {
+        if self.transparent_picks() { FacePick::EditAll } else { base }
     }
 
     /// The photo camera's probe: the first object face within `far` m along
@@ -705,7 +780,15 @@ impl Scene {
             {
                 return None;
             }
-            let hit = self.face_hit(world, idx, ray, now, false)?;
+            // (with `transparent_picks`, a face at alpha 0 too, and the
+            // visible faces of worn unrigged meshes; a HUD keeps `Surface`,
+            // which takes its whole faces)
+            let mode = if hud {
+                FacePick::Surface
+            } else {
+                self.tool_pick(FacePick::Surface)
+            };
+            let hit = self.face_hit_mode(world, idx, ray, now, self.transparent_picks(), mode)?;
             if !hit.t.is_finite() || !hud && hit.t > far {
                 return None;
             }
@@ -786,6 +869,9 @@ impl Scene {
         self.edit_ray_hits_mode(world, ray, hud, select_probes, select_limit, FacePick::Surface)
     }
 
+    /// The left button's hits along the ray, or every face with
+    /// `transparent_picks` (`tool_pick`): the Place button's landing
+    /// (`build::place`).
     pub fn left_edit_ray_hits(
         &self,
         world: &World,
@@ -794,7 +880,7 @@ impl Scene {
         select_probes: bool,
         select_limit: Option<f32>,
     ) -> Vec<usize> {
-        self.edit_ray_hits_mode(world, ray, hud, select_probes, select_limit, FacePick::Left)
+        self.edit_ray_hits_mode(world, ray, hud, select_probes, select_limit, self.tool_pick(FacePick::Left))
     }
 
     /// The build face tool's hits (LLToolFace): `left_edit_ray_hits`, plus
@@ -807,7 +893,7 @@ impl Scene {
         select_probes: bool,
         select_limit: Option<f32>,
     ) -> Vec<usize> {
-        self.edit_ray_hits_mode(world, ray, hud, select_probes, select_limit, FacePick::Edit)
+        self.edit_ray_hits_mode(world, ray, hud, select_probes, select_limit, self.build_pick(FacePick::Edit))
     }
 
     fn edit_ray_hits_mode(
@@ -854,7 +940,9 @@ impl Scene {
     }
 
     /// Inventory placement follows LLToolDragAndDrop::pick: hidden and rigged
-    /// surfaces are excluded and texture holes let the ray through. CPU
+    /// surfaces are excluded and texture holes let the ray through, except
+    /// with `transparent_picks` (Build open with Select invisible objects
+    /// on), which takes every face but rigged ones. CPU
     /// triangles use the maintained pick index without a GPU readback or wait.
     pub fn inventory_surface(
         &self,
@@ -905,7 +993,12 @@ impl Scene {
                     avatar_center(world, idx, g) + Vec3::new(0.35, 0.35, 1.0),
                 )
             } else {
-                self.face_hit_mode(world, idx, ray, now, false, FacePick::Inventory).map(|h| h.t)
+                // every face with `transparent_picks`: an inventory drop and
+                // the creation tool while Build is open (LLToolDragAndDrop,
+                // LLToolPlacer through LLViewerWindow::pickAsync)
+                let transparent = self.transparent_picks();
+                self.face_hit_mode(world, idx, ray, now, transparent, self.tool_pick(FacePick::Inventory))
+                    .map(|h| h.t)
             };
             if let Some(t) = t
                 && t > 0.0
@@ -1120,7 +1213,7 @@ impl Scene {
         }
         // Edit mode needs the faces the user sees on worn unrigged mesh, so
         // the face tool does not fall through to the world object behind.
-        let only_hidden = !g.hud && worn_unrigged_mesh(o, g) && mode != FacePick::Edit;
+        let only_hidden = !g.hud && worn_unrigged_mesh(o, g) && !matches!(mode, FacePick::Edit | FacePick::EditAll | FacePick::BuildEdit);
         if only_hidden && !include_hidden {
             return None;
         }
@@ -1179,6 +1272,9 @@ impl Scene {
             {
                 return None;
             }
+            if matches!(mode, FacePick::BuildLeft | FacePick::BuildEdit) && !g.hud && Self::build_passes_invisible(o, g, face, hidden) {
+                return None;
+            }
             let f = f.as_ref()?;
             // (each branch below counts its own tests: through a
             // hierarchy a face tests no triangles one by one)
@@ -1219,7 +1315,12 @@ impl Scene {
                 binormal,
             }
         };
-        if matches!(mode, FacePick::Left | FacePick::LeftBlend | FacePick::Edit) && !g.hud && g.owner_avatar.is_none() {
+        if matches!(
+            mode,
+            FacePick::Left | FacePick::LeftBlend | FacePick::Edit | FacePick::BuildLeft | FacePick::BuildEdit
+        ) && !g.hud
+            && g.owner_avatar.is_none()
+        {
             // LLVolume::lineSegmentIntersect rejects back faces. After a
             // texture hole, an invisible exit face must not reclaim the
             // click from the surface the GPU actually drew (#1574). A
@@ -1709,6 +1810,9 @@ impl Scene {
         let mut best = f32::INFINITY;
         let scripted = std::cell::OnceCell::new();
         for (face, f) in geom.pick_faces.iter().enumerate() {
+            if mode == FacePick::Solid && !self.solid_face(g, face) {
+                continue;
+            }
             if mode == FacePick::LeftBlend && !self.blend_face_mode(world, o, g, face, mode == FacePick::LeftBlend) {
                 continue;
             }
@@ -1716,7 +1820,9 @@ impl Scene {
             if only_hidden && !hidden && !Self::face_undrawn(g, face) {
                 continue;
             }
-            if !include_hidden && super::plants::plant_face(o).is_none() && hidden {
+            // (`solid_face` tells what is drawn: an opaque glTF material
+            // ignores that alpha)
+            if !include_hidden && mode != FacePick::Solid && super::plants::plant_face(o).is_none() && hidden {
                 continue;
             }
             let Some(f) = f else { continue };
@@ -1775,7 +1881,7 @@ impl Scene {
     /// Same coordinate conventions as object.wgsl, evaluated only for a hit
     /// with a resident alpha mask. Material clones contain fixed-size fields.
     fn inventory_uv(&self, world: &World, o: &Object, hit: &pick::FaceHit, model: Mat4, ray: (Vec3, Vec3), now: Instant) -> Vec2 {
-        use aurora_render::tex_anim::{AnimClock, TexAnimParams, TexXform, clock_counter, frame_from_counter};
+        use aurora_render::tex_anim::{AnimClock, TexXform, clock_counter, frame_from_counter};
         let tf = super::plants::plant_face(o).unwrap_or_else(|| o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default());
         let mut st = hit.uv;
         if tf.planar() {
@@ -1784,21 +1890,12 @@ impl Scene {
             st = planar_st(p, n);
         }
         let material = o.visual_material(hit.face);
-        let pbr = material.is_some();
         let clock = AnimClock::new(o.tex_anim_clock.start);
-        let animated = tex_anim_record(o, hit.face, &tf, pbr, clock);
+        let animated = tex_anim_record(o, hit.face, &tf, clock);
         if let Some(anim) = animated
             && let Some(ta) = o.tex_anim
         {
-            let params = TexAnimParams {
-                mode: ta.mode,
-                size_x: ta.size_x,
-                size_y: ta.size_y,
-                start: ta.start,
-                length: ta.length,
-                rate: ta.rate,
-            }
-            .sanitized();
+            let params = crate::world::objects::tex_anim_params(&ta);
             let time = clock.now(now);
             let counter = clock_counter(
                 &params,
@@ -1864,9 +1961,10 @@ impl Scene {
     /// (#4869) can lie nearer along it than the object does on the ray,
     /// where an attachment drawn in front of the object would be cut off.
     /// `left`: the search was the left button's (`left_selection_pick`),
-    /// whose faces let a fully transparent texel through.
+    /// whose faces let a fully transparent texel through (`build_pick`).
     pub fn found_bound(&self, world: &World, idx: usize, ray: (Vec3, Vec3), point: Vec3, left: bool) -> Vec3 {
-        let mode = if left { FacePick::Left } else { FacePick::Surface };
+        // the build tools' search and its bound share one face rule
+        let mode = if left { self.build_pick(FacePick::Left) } else { FacePick::Surface };
         let Some(hit) = self.face_hit_mode(world, idx, ray, Instant::now(), true, mode) else {
             return point;
         };
@@ -1886,14 +1984,28 @@ impl Scene {
     }
 
     /// Face / TE pick for the build face tool: same as left click, but worn
-    /// unrigged meshes keep their visible faces.
+    /// unrigged meshes keep their visible faces; every face with
+    /// `pick_transparent` (`build_pick`).
     pub fn edit_touch_surface(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<TouchSurface> {
-        self.touch_surface_mode(world, idx, ray, FacePick::Edit)
+        self.touch_surface_mode(world, idx, ray, self.build_pick(FacePick::Edit))
+    }
+
+    /// The surface under the creation tool and the Place button's landing
+    /// (`build::place`): the left button's rule, or every face with
+    /// `transparent_picks` (`tool_pick`).
+    pub fn place_touch_surface(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<TouchSurface> {
+        self.touch_surface_mode(world, idx, ray, self.tool_pick(FacePick::Left))
+    }
+
+    /// The surface the move and grab tools' selection click took, under the
+    /// same rule as their search (`left_selection_pick`, `build_pick`).
+    pub fn build_touch_surface(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<TouchSurface> {
+        self.touch_surface_mode(world, idx, ray, self.build_pick(FacePick::Left))
     }
 
     /// World point of an edit face hit, for comparing with GPU-posed picks.
     pub fn edit_hit_point(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<Vec3> {
-        let hit = self.face_hit_mode(world, idx, ray, Instant::now(), true, FacePick::Edit)?;
+        let hit = self.face_hit_mode(world, idx, ray, Instant::now(), true, self.build_pick(FacePick::Edit))?;
         Some(ray.0 + ray.1 * hit.t)
     }
 
@@ -2014,7 +2126,7 @@ impl Scene {
                     avatar_center(world, idx, g) - Vec3::new(0.35, 0.35, 1.0),
                     avatar_center(world, idx, g) + Vec3::new(0.35, 0.35, 1.0),
                 )
-            } else if mode == FacePick::Left {
+            } else if matches!(mode, FacePick::Left | FacePick::BuildLeft) {
                 self.face_hit_mode(world, idx, ray, now, false, mode).map(|h| h.t)
             } else {
                 self.hit_distance(world, idx, ray, now, false, among)
@@ -2206,6 +2318,48 @@ impl Scene {
             && crate::interaction::target(world, idx, &HashMap::new()).is_some()
     }
 
+    /// Whether a build selection click with Select invisible objects off
+    /// passes face `face` (`hidden`: at alpha 0). LLVOVolume::lineSegmentIntersect
+    /// (llvovolume.cpp) without `pick_transparent` skips a face at alpha 0
+    /// unless the prim shows the special cursor (specialHoverCursor, a touch
+    /// script or a click action), and a texel whose mask is clear whatever
+    /// the cursor: the transparent texture (IMG_TRANSPARENT), clear
+    /// everywhere, which the GPU does not draw here (Pass::Hidden). The
+    /// `Left` rule took both, as it reads no texel of a face it does not draw.
+    /// A face drawn with an opaque or masked glTF material is not passed for
+    /// its alpha 0: the material ignores that alpha (`classify`), and a
+    /// visible face stays clickable; a blended one at alpha 0 is not drawn
+    /// and is passed. The Second Life viewer tests the
+    /// texture entry's alpha alone and passes it; Aurora differs on purpose:
+    /// a click on a face the user sees takes that face. A face with
+    /// no draw record (alpha 0 under a touch script: never drawn) is read
+    /// from the object: the transparent texture still lets the click through.
+    /// A blended glTF material whose own base color alpha is 0 hides the face
+    /// whatever the texture entry's alpha: it is passed like alpha 0.
+    fn build_passes_invisible(o: &Object, g: &ObjGpu, face: usize, hidden: bool) -> bool {
+        let material = o.visual_material(face).is_some();
+        let (mut recorded, mut undrawn, mut transparent) = (false, false, false);
+        for f in g.faces.iter().filter(|f| usize::from(f.te_index) == face) {
+            recorded = true;
+            undrawn |= f.pass == Pass::Hidden;
+            transparent |= f.pass == Pass::Hidden && f.tex_id == aurora_prim::te::TRANSPARENT_TEXTURE;
+        }
+        // alpha 0 and not drawn: no material, or a blended glTF material
+        // (`FaceDraw::fully_transparent`); an opaque or masked one is drawn
+        let clear = if recorded {
+            undrawn && (hidden || material) || hidden && !material
+        } else {
+            hidden
+        };
+        if clear && !crate::interaction::special_hover_cursor(o) {
+            return true;
+        }
+        if !recorded {
+            return hidden && !material && o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE;
+        }
+        transparent
+    }
+
     /// Whether face `face` of `g` is built but never drawn (Pass::Hidden):
     /// the transparent texture, its alpha left at 1. A worn mesh hidden that
     /// way is a clicker the GPU does not show, like one at alpha 0; the
@@ -2241,6 +2395,32 @@ impl Scene {
     /// (blended or hidden). Terrain, avatars and rigged meshes do not
     /// count. The rez effect's lines are only for what is seen (rez.rs).
     pub(super) fn segment_blocked(&self, world: &World, from: Vec3, to: Vec3, skip: &[usize], now: Instant) -> bool {
+        self.segment_meets(world, from, to, FacePick::Geometry, now, |idx, g| {
+            !skip.contains(&idx) && !self.see_through_face(g, true)
+        })
+    }
+
+    /// Whether `eye` sees one of the `points` of someone's body past the
+    /// objects of the world, face by face: glass, a fence or leaves hide
+    /// nobody, the wall they are part of does. Neither do terrain, avatars
+    /// and what they wear.
+    pub fn in_sight(&self, world: &World, eye: Vec3, points: &[Vec3], now: Instant) -> bool {
+        points.iter().any(|&p| {
+            !self.segment_meets(world, eye, p, FacePick::Solid, now, |_, g| {
+                g.owner_avatar.is_none() && !(g.hidden || g.unseen || g.rlva_hidden)
+            })
+        })
+    }
+
+    fn segment_meets(
+        &self,
+        world: &World,
+        from: Vec3,
+        to: Vec3,
+        mode: FacePick,
+        now: Instant,
+        counts: impl Fn(usize, &ObjGpu) -> bool,
+    ) -> bool {
         let d = to - from;
         let len = d.length();
         if len < 0.1 {
@@ -2250,15 +2430,23 @@ impl Scene {
         let mut candidates = Vec::new();
         self.pick.ray_candidates(ray, &mut candidates);
         candidates.iter().any(|&idx| {
-            !skip.contains(&idx)
+            self.gpu.get(idx).is_some_and(|g| !g.hud && ray_may_hit(g, ray) && counts(idx, g))
                 && self
-                    .gpu
-                    .get(idx)
-                    .is_some_and(|g| !g.hud && ray_may_hit(g, ray) && !self.see_through_face(g, true))
-                && self
-                    .face_distance(world, idx, ray, now, false, FacePick::Geometry)
+                    .face_distance(world, idx, ray, now, false, mode)
                     .is_some_and(|t| t < len - 0.05)
         })
+    }
+
+    /// Whether what is behind that face stays hidden all over it: neither
+    /// blended, nor cut out, nor left out, whatever the alpha of its color
+    /// says of an opaque glTF material.
+    pub(super) fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
+        let mut drawn = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
+        drawn.peek().is_some()
+            && drawn.all(|f| {
+                let alpha = self.textures.alpha_by_slot.get(f.base_slot as usize).copied();
+                !f.water_exclusion() && matches!(classify(f, alpha.unwrap_or(AlphaKind::Opaque)), Pass::Opaque | Pass::OpaqueTwoSided)
+            })
     }
 
     /// Only a press near an ignored volume needs to see behind occluders.
@@ -2636,6 +2824,66 @@ pub(crate) mod tests {
         };
         assert!(worst(0.5) < 1e-4, "0.5 m box: planar = default ({})", worst(0.5));
         assert!(worst(2.0) > 0.5, "2 m box: planar remaps ({})", worst(2.0));
+    }
+
+    #[test]
+    fn a_body_is_in_sight_past_what_is_worn_and_seen_through_not_past_a_wall() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        for (idx, x) in [(front, 3.0), (back, 7.0)] {
+            scene.gpu[idx].center = Vec3::new(x, 0.0, 50.0);
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        let now = Instant::now();
+        let eye = Vec3::new(0.0, 0.1, 50.0);
+        let (behind, aside) = (Vec3::new(4.0, 0.0, 50.0), Vec3::new(4.0, 0.0, 70.0));
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // one part of the body is enough
+        assert!(scene.in_sight(&world, eye, &[behind, aside], now));
+        // before the wall
+        assert!(scene.in_sight(&world, eye, &[Vec3::new(1.0, 0.0, 50.0)], now));
+        // the wall is a wing someone wears
+        scene.gpu[front].owner_avatar = Some(back);
+        assert!(scene.in_sight(&world, eye, &[behind], now));
+        scene.gpu[front].owner_avatar = None;
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // glass, a fence, a face left out: whichever is before them
+        let wall = scene.gpu[front].faces[0];
+        for (pbr_alpha, te_alpha) in [(Some(1), 1.0), (Some(2), 1.0), (None, 0.5), (None, 0.0)] {
+            scene.gpu[front].faces[0] = FaceDraw {
+                pbr_alpha,
+                te_alpha,
+                ..wall
+            };
+            assert!(scene.in_sight(&world, eye, &[behind], now), "{pbr_alpha:?} {te_alpha}");
+        }
+        // an opaque glTF material is drawn whatever the color's alpha
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = 0.0;
+        scene.gpu[front].faces[0] = FaceDraw {
+            pbr_alpha: Some(0),
+            te_alpha: 0.0,
+            ..wall
+        };
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = 1.0;
+        scene.gpu[front].faces[0] = wall;
+        // an object that is not drawn
+        let hides: [fn(&mut ObjGpu, bool); 3] = [|g, on| g.hidden = on, |g, on| g.unseen = on, |g, on| g.rlva_hidden = on];
+        for hide in hides {
+            hide(&mut scene.gpu[front], true);
+            assert!(scene.in_sight(&world, eye, &[behind], now));
+            hide(&mut scene.gpu[front], false);
+        }
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // a wall with a window elsewhere is a wall
+        scene.gpu[front].faces.push(FaceDraw {
+            te_index: 1,
+            te_alpha: 0.5,
+            ..wall
+        });
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // (the rez effect's lines keep their own rule)
+        assert!(!scene.segment_blocked(&world, eye, behind, &[], now));
     }
 
     #[test]
@@ -3073,6 +3321,27 @@ pub(crate) mod tests {
         assert!(scene.edit_touch_surface(&world, front, ray).is_some());
         assert!(scene.left_touch_surface(&world, front, ray).is_none());
         assert!(scene.edit_hit_point(&world, front, ray).is_some());
+
+        // the other tools reach them with Select invisible objects on (LL
+        // forces `pick_transparent` for every tool), and only then
+        for on in [false, true] {
+            scene.set_pick_transparent(on, false);
+            let expected = Some(if on { front } else { back });
+            let mut candidates = Vec::new();
+            assert_eq!(
+                scene.inventory_surface(&world, ray, 100.0, &mut candidates).and_then(|s| s.1),
+                expected
+            );
+            assert_eq!(
+                scene.creation_surface(&world, ray, 100.0, &mut candidates).and_then(|s| s.1),
+                expected
+            );
+            assert_eq!(scene.pipette_face_at_ray(&world, ray, false, 100.0).map(|h| h.0), expected);
+            assert_eq!(scene.left_edit_ray_hits(&world, ray, false, false, None).first().copied(), expected);
+            assert_eq!(scene.place_touch_surface(&world, front, ray).is_some(), on);
+            // an ordinary click keeps its own rule
+            assert!(scene.left_touch_surface(&world, front, ray).is_none());
+        }
     }
 
     #[test]
@@ -3738,6 +4007,7 @@ pub(crate) mod tests {
             two_sided: false,
             repeats: 1.0,
             glow: false,
+            shines: false,
             pass: super::Pass::Opaque,
             glow_pool: false,
             rez_glow: false,
@@ -3773,6 +4043,7 @@ pub(crate) mod tests {
             ground: Some(16.0),
             flying: true,
             can_fly: true,
+            fly_locked: false,
             seated: false,
             suspended: false,
             locked: false,
@@ -3831,6 +4102,7 @@ pub(crate) mod tests {
             ground: Some(40.0),
             flying: false,
             can_fly: true,
+            fly_locked: false,
             seated: false,
             suspended: false,
             locked: false,
@@ -5239,6 +5511,241 @@ pub(crate) mod tests {
             outcomes.iter().all(|n| *n > 0),
             "both holes and blocking texels must be exercised: {outcomes:?}"
         );
+    }
+
+    /// #6696: with Build open and Select invisible objects on (or Show
+    /// transparency), a click on the clear part of a sign selects the sign,
+    /// as LLViewerWindow::pickImmediate forces `pick_transparent`; off, the
+    /// click goes through its texture holes as before. Ordinary clicks keep
+    /// their own rule either way.
+    #[test]
+    fn build_selection_takes_texture_holes_with_select_invisible() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let texture = Uuid::from_u128(8893);
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let front_point = Vec3::new(2.5, 0.0, 50.0);
+        let depth = Vec3::new(6.5, 0.0, 50.0);
+        for idx in [front, back] {
+            scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        scene.textures.alpha_by_slot = vec![AlphaKind::Blend];
+        scene.gpu[front].faces[0].tex_id = texture;
+        let o = world.objects.get_mut(front).unwrap();
+        o.click_action = crate::interaction::code::NONE;
+        o.update_flags = 0;
+        for (texel_alpha, opaque) in [(0, false), (255, true)] {
+            scene.textures.pick_masks.insert(
+                texture,
+                super::super::textures::PickMask::from_rgba(1, 1, &[255, 255, 255, texel_alpha]).unwrap(),
+            );
+            scene.pick.changed(front);
+            for (select_invisible, debug_alpha) in [(false, None), (true, None), (false, Some(false))] {
+                scene.debug_alpha = debug_alpha;
+                scene.set_pick_transparent(select_invisible, false);
+                let takes = opaque || select_invisible || debug_alpha.is_some();
+                let case = format!("texel {texel_alpha}, select invisible {select_invisible}, show transparency {debug_alpha:?}");
+                let (point, picked) = scene.left_selection_pick(&world, Some(ray), Some(depth), true, false, 100.0);
+                assert_eq!(picked, Some(if takes { front } else { back }), "{case}");
+                if takes {
+                    assert_eq!(point, Some(front_point), "{case}");
+                }
+                assert_eq!(
+                    scene.face_edit_ray_hits(&world, ray, false, false, None).first(),
+                    Some(&if takes { front } else { back }),
+                    "{case}"
+                );
+                assert_eq!(scene.build_touch_surface(&world, front, ray).is_some(), takes, "{case}");
+                assert_eq!(scene.edit_touch_surface(&world, front, ray).is_some(), takes, "{case}");
+                assert_eq!(scene.edit_hit_point(&world, front, ray).is_some(), takes, "{case}");
+                // ordinary clicks and hover keep the left button's rule
+                assert_eq!(scene.left_touch_surface(&world, front, ray).is_some(), opaque, "{case}");
+                assert_eq!(
+                    scene.hover_pick(&world, Some(ray), Some(depth), 100.0).1,
+                    Some(if opaque { front } else { back }),
+                    "{case}"
+                );
+            }
+        }
+        scene.debug_alpha = None;
+        scene.set_pick_transparent(false, false);
+    }
+
+    /// #6696: with Select invisible objects off, the build tools' clicks go
+    /// through a face no one sees, as LLVOVolume::lineSegmentIntersect
+    /// without `pick_transparent`: a face at alpha 0 unless its prim shows
+    /// the special cursor (a touch script), and a face under the transparent
+    /// texture whatever the cursor, its texels being clear. On, they take both.
+    #[test]
+    fn build_selection_passes_invisible_faces_with_select_invisible_off() {
+        for (alpha_zero, touch) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (mut world, mut scene, front, back) = scene_with_two_objects();
+            let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+            let front_point = Vec3::new(2.5, 0.0, 50.0);
+            let depth = Vec3::new(6.5, 0.0, 50.0);
+            let o = world.objects.get_mut(front).unwrap();
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = if touch { crate::ui::context::flags::HANDLE_TOUCH } else { 0 };
+            if alpha_zero {
+                // zero TE alpha: no draw record, the CPU answers for its faces
+                Arc::make_mut(o.te.as_mut().unwrap()).faces[0].color[3] = 0.0;
+                scene.gpu[front].faces.clear();
+            } else {
+                // the transparent texture: built, never drawn, alpha left at 1
+                scene.gpu[front].faces[0].tex_id = aurora_prim::te::TRANSPARENT_TEXTURE;
+                scene.gpu[front].faces[0].pass = Pass::Hidden;
+            }
+            for idx in [front, back] {
+                scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+                scene.gpu[idx].radius = 1.0;
+                scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+            }
+            for select_invisible in [false, true] {
+                scene.set_pick_transparent(select_invisible, false);
+                let takes = select_invisible || (alpha_zero && touch);
+                let case = format!("alpha zero {alpha_zero}, touch {touch}, select invisible {select_invisible}");
+                let (point, picked) = scene.left_selection_pick(&world, Some(ray), Some(depth), true, false, 100.0);
+                assert_eq!(picked, Some(if takes { front } else { back }), "{case}");
+                if takes {
+                    assert_eq!(point, Some(front_point), "{case}");
+                }
+                assert_eq!(
+                    scene.face_edit_ray_hits(&world, ray, false, false, None).first(),
+                    Some(&if takes { front } else { back }),
+                    "{case}"
+                );
+                assert_eq!(scene.build_touch_surface(&world, front, ray).is_some(), takes, "{case}");
+                assert_eq!(scene.edit_touch_surface(&world, front, ray).is_some(), takes, "{case}");
+                assert_eq!(scene.edit_hit_point(&world, front, ray).is_some(), takes, "{case}");
+            }
+        }
+    }
+
+    /// With Select invisible objects off, a face at alpha 0 under a touch
+    /// script has no draw record: the transparent texture, read from the
+    /// object, still lets the click through, as its mask is clear in the
+    /// Second Life viewer whatever the cursor. A face drawn with an opaque
+    /// or masked glTF material at texture entry alpha 0 is visible and stays
+    /// clickable; a blended one (`Pass::Hidden`) is passed, also when the
+    /// material's own alpha hides it and the texture entry's is 1.
+    #[test]
+    fn build_selection_reads_undrawn_faces_and_materials_with_select_invisible_off() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let depth = Vec3::new(6.5, 0.0, 50.0);
+        for (material, blended, te_alpha) in [(false, false, 0.0), (true, false, 0.0), (true, true, 0.0), (true, true, 1.0)] {
+            let (mut world, mut scene, front, back) = scene_with_two_objects();
+            let o = world.objects.get_mut(front).unwrap();
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = if material { 0 } else { crate::ui::context::flags::HANDLE_TOUCH };
+            let te = Arc::make_mut(o.te.as_mut().unwrap());
+            te.faces[0].color[3] = te_alpha;
+            if material {
+                let mat = Uuid::from_u128(8895);
+                o.extra.render_materials = vec![(0, mat)];
+                scene.materials.insert(mat, aurora_assets::PbrMaterial::default());
+                if blended {
+                    scene.gpu[front].faces[0].pass = Pass::Hidden;
+                }
+            } else {
+                te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+                scene.gpu[front].faces.clear();
+            }
+            for idx in [front, back] {
+                scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+                scene.gpu[idx].radius = 1.0;
+                scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+            }
+            for select_invisible in [false, true] {
+                scene.set_pick_transparent(select_invisible, false);
+                let takes = select_invisible || (material && !blended);
+                let case = format!("material {material}, blended {blended}, alpha {te_alpha}, select invisible {select_invisible}");
+                let (_, picked) = scene.left_selection_pick(&world, Some(ray), Some(depth), true, false, 100.0);
+                assert_eq!(picked, Some(if takes { front } else { back }), "{case}");
+                assert_eq!(
+                    scene.face_edit_ray_hits(&world, ray, false, false, None).first(),
+                    Some(&if takes { front } else { back }),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// #6696: with Build open and Select invisible objects on, the other
+    /// tools' picks take every face too, as LLViewerWindow::pickAsync and
+    /// pickImmediate force `pick_transparent` for every tool: the creation
+    /// tool and inventory drops (`creation_surface`, `inventory_surface`),
+    /// the Place button's landing (`left_edit_ray_hits`,
+    /// `place_touch_surface`) and the pipettes (`pipette_face_at_ray`). Off,
+    /// each keeps its own rule. The Grab tool's own click alone changes none
+    /// of them.
+    #[test]
+    fn tool_picks_take_invisible_faces_with_select_invisible() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let depth = Vec3::new(6.5, 0.0, 50.0);
+        for alpha_zero in [false, true] {
+            let (mut world, mut scene, front, back) = scene_with_two_objects();
+            let o = world.objects.get_mut(front).unwrap();
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            if alpha_zero {
+                // zero TE alpha: no draw record, the CPU answers for its faces
+                Arc::make_mut(o.te.as_mut().unwrap()).faces[0].color[3] = 0.0;
+                scene.gpu[front].faces.clear();
+            } else {
+                // a texture hole: a Blend texel at alpha 0
+                let texture = Uuid::from_u128(8894);
+                scene.textures.alpha_by_slot = vec![AlphaKind::Blend];
+                scene.gpu[front].faces[0].tex_id = texture;
+                scene.textures.pick_masks.insert(
+                    texture,
+                    super::super::textures::PickMask::from_rgba(1, 1, &[255, 255, 255, 0]).unwrap(),
+                );
+            }
+            for idx in [front, back] {
+                scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+                scene.gpu[idx].radius = 1.0;
+                scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+            }
+            for (select_invisible, grab) in [(false, false), (false, true), (true, false), (true, true)] {
+                scene.set_pick_transparent(select_invisible, grab);
+                assert_eq!(scene.transparent_picks(), select_invisible);
+                assert_eq!(scene.pick_transparent(), select_invisible || grab);
+                let expected = Some(if select_invisible { front } else { back });
+                let case = format!("alpha zero {alpha_zero}, select invisible {select_invisible}, grab {grab}");
+                let mut candidates = Vec::new();
+                assert_eq!(
+                    scene.inventory_surface(&world, ray, 100.0, &mut candidates).and_then(|s| s.1),
+                    expected,
+                    "{case}"
+                );
+                assert_eq!(
+                    scene.creation_surface(&world, ray, 100.0, &mut candidates).and_then(|s| s.1),
+                    expected,
+                    "{case}"
+                );
+                if alpha_zero {
+                    // the pipettes already sample a texture hole (`Surface`)
+                    assert_eq!(
+                        scene.pipette_face_at_ray(&world, ray, false, 100.0).map(|h| h.0),
+                        expected,
+                        "{case}"
+                    );
+                } else {
+                    // the left button already takes a face at alpha 0 here
+                    assert_eq!(
+                        scene.left_edit_ray_hits(&world, ray, false, false, None).first().copied(),
+                        expected,
+                        "{case}"
+                    );
+                    assert_eq!(scene.place_touch_surface(&world, front, ray).is_some(), select_invisible, "{case}");
+                    // ordinary clicks keep the left button's rule
+                    assert!(scene.left_touch_surface(&world, front, ray).is_none(), "{case}");
+                }
+                // and hover its own
+                assert_eq!(scene.hover_pick(&world, Some(ray), Some(depth), 100.0).1, Some(back), "{case}");
+            }
+        }
     }
 
     #[test]

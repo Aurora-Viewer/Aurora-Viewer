@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
-//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llinventoryfunctions.cpp, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -246,6 +246,36 @@ impl App {
                         _ => {}
                     }
                 }
+            }
+            return;
+        }
+        if mode == "preview-controls-variants" {
+            // Material variants (#1372): New at frame 740 opens "Variant",
+            // Duplicate at 780 saves the red draft of 770 as "Variant Copy", then the
+            // selector opens, the pointer rests on "Variant" and picks the original.
+            let [_, _, material, _] = crate::demo::texture_library::preview_items();
+            let rect = |key: &str| {
+                self.egui_ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique((key.to_owned(), material))))
+            };
+            let row = |index: usize| {
+                self.egui_ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("resource_material_variant_row", index))))
+            };
+            let click =
+                |raw: &mut egui::RawInput, point, pressed| raw.events.extend([egui::Event::PointerMoved(point), button(point, pressed)]);
+            let target = match self.frame_count {
+                740 | 741 => rect("resource_material_variants_add"),
+                780 | 781 => rect("resource_material_variants_duplicate"),
+                820 | 821 => rect("resource_material_variants_select"),
+                825 => row(1),
+                860 | 861 => row(0),
+                _ => None,
+            };
+            match (self.frame_count, target) {
+                (825, Some(row)) => raw.events.push(egui::Event::PointerMoved(row.center())),
+                (frame, Some(rect)) => click(raw, rect.center(), frame % 2 == 0),
+                _ => {}
             }
             return;
         }
@@ -640,6 +670,12 @@ impl App {
                 log::info!("demo saved local material: asset={asset:?}, maps={maps:?}, applied={applied:?}");
             }
         }
+        if self.demo
+            && matches!(self.frame_count, 730 | 770)
+            && std::env::var("AURORA_DEMO_TEXTURE_LIBRARY").is_ok_and(|mode| mode == "preview-controls-variants")
+        {
+            self.texture_library.demo_material_variants(self.frame_count == 770);
+        }
         let preferences = self.settings.texture_library.clone();
         let actions = self.texture_library.show(
             ctx,
@@ -671,6 +707,7 @@ impl App {
                         } else {
                             ui::inventory::InvAction::Preview(id, None)
                         };
+                        self.photo_inventory_says(&action);
                         self.apply_inventory_action(action);
                     }
                 }
@@ -679,6 +716,13 @@ impl App {
                     ui::widgets::open_floater(ctx, "inventory", &mut self.panels.inventory);
                 }
                 library::Action::SaveMaterial { item, material, name } => self.resource_material_save(item, material, name),
+                library::Action::SaveMaterialVariant {
+                    from,
+                    item,
+                    root,
+                    name,
+                    material,
+                } => self.resource_material_variant(from, item, root, name, material),
                 library::Action::RefreshTexture(asset) => {
                     if let Some(image) = self.ui_images.remove(&asset) {
                         self.ui_image_cache.forget(&asset, image.id());
@@ -699,7 +743,11 @@ impl App {
                         self.texture_library.export_texture(item, png);
                     }
                 }
-                library::Action::Profile(resident) => self.apply_inventory_action(ui::inventory::InvAction::Profile(resident)),
+                library::Action::Profile(resident) => {
+                    let action = ui::inventory::InvAction::Profile(resident);
+                    self.photo_inventory_says(&action);
+                    self.apply_inventory_action(action);
+                }
                 library::Action::MaterialMapFile { item, slot } => {
                     if !self.world.inventory.items.get(&item).is_some_and(|it| {
                         it.owner == self.world.agent_id
@@ -727,11 +775,18 @@ impl App {
                         )
                         && self.texture_library.pending.is_none()
                     {
-                        let request = Uuid::new_v4();
-                        self.texture_library.pending = Some(request);
-                        self.texture_library.pending_refresh.clone_from(&change.refresh);
-                        self.texture_library.close_texture(item);
-                        self.send(NetCommand::EditInventory { request, change });
+                        if !self.inventory_ui.external_edit_ready() {
+                            let reason = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish");
+                            self.texture_library.material_message(item, reason.into());
+                            continue;
+                        }
+                        // the inventory's own Delete: the listing questions of
+                        // LLInventoryAction::doToSelected (Firestorm,
+                        // indra/newview/llinventoryfunctions.cpp) come first
+                        let deletion =
+                            ui::inventory::DeleteRequest::from_elsewhere(&self.world.inventory, &self.inventory_ui, item, change);
+                        self.apply_inventory_action(ui::inventory::InvAction::Delete(Box::new(deletion)));
+                        self.texture_library.discard_texture(item);
                     }
                 }
             }
@@ -781,11 +836,7 @@ impl App {
                 copy: aurora_net::inventory::operations::CopyItem {
                     item: id,
                     owner: item.owner,
-                    parent: if rules::library(&self.world.inventory, id) || rules::in_type(&self.world.inventory, id, 53) {
-                        rules::system(&self.world.inventory, 57).unwrap_or(self.world.inventory.root)
-                    } else {
-                        item.parent
-                    },
+                    parent: self.material_copy_parent(&item),
                     name,
                 },
             });
@@ -800,6 +851,101 @@ impl App {
                 }),
                 Err(reason) => self.resource_material_saved(request, Err(reason.to_string())),
             }
+        }
+    }
+    /// LLMaterialEditor::onSaveAsMsgCallback: a copy goes next to its
+    /// original, except from the Library or Marketplace listings, which send
+    /// it to the Materials folder.
+    fn material_copy_parent(&self, item: &aurora_net::inventory::InvItem) -> Uuid {
+        let inv = &self.world.inventory;
+        if rules::library(inv, item.id) || rules::in_type(inv, item.id, 53) {
+            rules::system(inv, 57).unwrap_or(inv.root)
+        } else {
+            item.parent
+        }
+    }
+    /// A new material variant (#1372): the Save As rules above; its asset is
+    /// saved after the copy only when it differs from the copied item's. The
+    /// link to `root`, the original, is this viewer's own record.
+    fn resource_material_variant(&mut self, from: Uuid, id: Uuid, root: Uuid, name: String, material: Option<aurora_assets::PbrMaterial>) {
+        let Some(item) = self.world.inventory.items.get(&id).cloned() else {
+            return;
+        };
+        if !rules::material_variant_source(&self.world.inventory, &item) {
+            return;
+        }
+        let name = match rules::clean_name(&name) {
+            Ok(name) => name,
+            Err(reason) => {
+                self.texture_library.material_message(id, reason);
+                return;
+            }
+        };
+        let parent = self.material_copy_parent(&item);
+        if let Some(request) = self.texture_library.begin_material_variant(from, id, root, name.clone(), material) {
+            self.send(NetCommand::CopyInventoryItem {
+                request,
+                copy: aurora_net::inventory::operations::CopyItem {
+                    item: id,
+                    owner: item.owner,
+                    parent,
+                    name,
+                },
+            });
+        }
+    }
+    pub(super) fn material_variant_copied(&mut self, request: Uuid, result: Result<aurora_net::inventory::InvItem, String>) {
+        let item = match result {
+            Ok(item) => item,
+            Err(reason) => {
+                self.texture_library.material_variant_answered(request, Err(reason));
+                return;
+            }
+        };
+        self.world.inventory.add_items(vec![item.clone()]);
+        self.texture_library.material_variant_copy(request, item.id);
+        let encoded = self
+            .texture_library
+            .material_variant(request)
+            .map(|material| material.map(|m| m.encode_asset().map_err(|e| e.to_string())));
+        match encoded {
+            Some(Some(Ok(data))) => self.send(NetCommand::SaveInventoryContent {
+                request,
+                item: item.id,
+                asset_type: 57,
+                data,
+                lua: false,
+            }),
+            Some(Some(Err(reason))) => self.material_variant_ended(request, Err(reason)),
+            Some(None) => self.material_variant_ended(request, Ok(item.id)),
+            None => {}
+        }
+    }
+    pub(super) fn material_variant_saved(&mut self, request: Uuid, result: Result<aurora_net::inventory::InvItem, String>) {
+        match result {
+            Ok(item) => {
+                if let Some(material) = self.texture_library.material_variant(request).flatten().cloned() {
+                    log::info!("material variant saved: {} ({})", item.name, item.asset_id);
+                    self.scene.materials.insert(item.asset_id, material);
+                }
+                let copy = item.id;
+                self.world.inventory.add_items(vec![item]);
+                self.material_variant_ended(request, Ok(copy));
+            }
+            Err(reason) => self.material_variant_ended(request, Err(reason)),
+        }
+    }
+    /// The variant made: linked to its original in the account's own file,
+    /// never in the item (`world::inventory::material_variants`).
+    fn material_variant_ended(&mut self, request: Uuid, result: Result<Uuid, String>) {
+        if let Err(reason) = &result {
+            log::warn!("material variant not saved: {reason}");
+        }
+        if let Some((copy, original)) = self.texture_library.material_variant_answered(request, result) {
+            if let Some(item) = self.world.inventory.items.get(&copy) {
+                log::info!("material variant created: {}", item.name);
+            }
+            self.world.inventory.material_variants.link(copy, original);
         }
     }
     pub(super) fn resource_material_copied(&mut self, request: Uuid, result: Result<aurora_net::inventory::InvItem, String>) {

@@ -983,6 +983,8 @@ pub fn show(
         7.0,
         p.muted,
     );
+    // (the arrow stands on the bar, the drawer over the world)
+    let p = &p.window();
     let mut open = is_open(ctx, &button.command);
     if !super::surface_drop::claimed(ctx, &button.command) && response.clicked() {
         open = !open;

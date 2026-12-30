@@ -12,7 +12,7 @@
 //   newview/llpanelwearing.h, llinventory/llparcel.cpp,
 //   llinventory/llparcel.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
-//   newview/roles_constants.h
+//   newview/llviewerregion.cpp, newview/roles_constants.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -205,6 +205,30 @@ impl super::World {
 /// are a god.
 pub fn modifiable_by_agent(p: &ParcelInfo, a: &AgentRights, power: u64) -> bool {
     owned_by_agent(p, a, power) && !(p.owner_id == a.id && !a.god && p.status != land::OS_LEASED)
+}
+
+/// LLViewerRegion::canManageEstate: the estate's managers, the region's
+/// owner, and a god.
+pub fn manages_estate(region: &aurora_net::RegionInfo, a: &AgentRights) -> bool {
+    a.god || region.is_estate_manager || region.owner == a.id
+}
+
+/// "Subdivide" and "Abandon land" of the build tool's land panel: (divide,
+/// release). LLPanelLandInfo::refresh: the owner or the owning group's
+/// power, the division only where the region allows parcel changes; the
+/// estate's managers on the estate's land, and they divide any land they
+/// have the power on whatever the region allows. Unlike About Land's
+/// (LLPanelLandGeneral), this "Abandon land" leaves out the tenants' land.
+/// Neither without a region.
+pub fn panel_rights(p: &ParcelInfo, a: &AgentRights, region: Option<&aurora_net::RegionInfo>) -> (bool, bool) {
+    let Some(region) = region else {
+        return (false, false);
+    };
+    let manager = manages_estate(region, a);
+    let estate_land = manager && p.owner_id == region.owner;
+    let changes = region.region_flags & aurora_net::region_flags::ALLOW_PARCEL_CHANGES != 0;
+    let divide = owned_by_agent(p, a, powers::LAND_DIVIDE_JOIN) && (changes || manager);
+    (divide || estate_land, owned_by_agent(p, a, powers::LAND_RELEASE) || estate_land)
 }
 
 /// LLViewerParcelMgr::canAgentBuyParcel; `can_access` tells if the
@@ -873,9 +897,18 @@ impl Land {
     pub fn apply(&mut self, ev: LandEvent, ctx: &SelectionContext) {
         match ev {
             LandEvent::Selected { handle, info, result } => self.on_selected(handle, info, result, ctx),
-            LandEvent::AccessList { local_id, flags, entries } => {
-                let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) else {
-                    log::warn!("access list for parcel {local_id}, which isn't the selected parcel");
+            // the region too: every region counts its parcels from 1, and
+            // these lists are sent back whole (stricter than
+            // LLViewerParcelMgr::processParcelAccessListReply, which looks at
+            // the parcel's number alone)
+            LandEvent::AccessList {
+                handle,
+                local_id,
+                flags,
+                entries,
+            } => {
+                let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) else {
+                    log::warn!("access list for parcel {local_id} of {handle}, which isn't the selected parcel");
                     return;
                 };
                 // replies only add: the lists were cleared when asked
@@ -903,14 +936,14 @@ impl Land {
                 }
                 sel.revision += 1;
             }
-            LandEvent::Dwell { local_id, dwell } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::Dwell { handle, local_id, dwell } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     sel.dwell = Some(dwell);
                     sel.revision += 1;
                 }
             }
-            LandEvent::ObjectOwners(rows) => {
-                if let Some(sel) = self.sel.as_mut() {
+            LandEvent::ObjectOwners { handle, owners: rows } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle) {
                     // several replies may come: the first one replaces "Searching"
                     match &mut sel.owners {
                         OwnerList::Rows(list) => list.extend(rows),
@@ -953,8 +986,8 @@ impl Land {
                     c.text = Some(text.unwrap_or_else(|| aurora_i18n::tr!("world-land-could-not-load-this-estate-s-covenant").into()));
                 }
             }
-            LandEvent::ParcelId { local_id, id } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::ParcelId { handle, local_id, id } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     if id.is_none() {
                         // setErrorStatus: asked again on the next refresh
                         sel.uuid_local_id = 0;
@@ -962,8 +995,10 @@ impl Land {
                     sel.parcel_uuid = Some(id);
                 }
             }
-            LandEvent::Environment { local_id, result } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::Environment {
+                handle, local_id, result, ..
+            } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     sel.env = match result {
                         Ok(env) => EnvState::Ready(EnvSummary::from_llsd(&env)),
                         Err(e) => EnvState::Failed(e),
@@ -1026,10 +1061,10 @@ impl Land {
     /// processParcelProperties for SELECTED_PARCEL_SEQ_ID, then what
     /// LLFloaterLand's refresh asks for.
     fn on_selected(&mut self, handle: RegionHandle, info: Arc<ParcelInfo>, result: i32, ctx: &SelectionContext) {
-        let Some(sel) = self.sel.as_mut() else {
+        // (a late answer of the region selected before is not this parcel)
+        let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle) else {
             return;
         };
-        sel.handle = handle;
         let local_id = info.local_id;
         let changed = sel.local_id() != Some(local_id);
         let env_version = info.env_version;
@@ -1056,7 +1091,7 @@ impl Land {
             if ask_env {
                 sel.env_key = Some((local_id, env_version));
                 sel.env = EnvState::Loading;
-                self.send(LandCommand::EnvironmentRequest { local_id });
+                self.send(LandCommand::EnvironmentRequest { handle, local_id });
             }
             return;
         }
@@ -1106,7 +1141,7 @@ impl Land {
             });
         }
         if ask_env {
-            self.send(LandCommand::EnvironmentRequest { local_id });
+            self.send(LandCommand::EnvironmentRequest { handle, local_id });
         }
         let stale = match self.covenant_asked {
             Some((h, at)) => h != handle || at.elapsed() >= COVENANT_REFRESH,
@@ -1263,7 +1298,8 @@ impl Land {
             if offset <= 0 {
                 offset += 24 * 3600;
             }
-            self.environment(agent_region, |local_id| LandCommand::EnvironmentUpdate {
+            self.environment(agent_region, |handle, local_id| LandCommand::EnvironmentUpdate {
+                handle,
                 local_id,
                 day_length: length,
                 day_offset: offset,
@@ -1346,12 +1382,11 @@ impl Land {
     /// Environment day length / offset (seconds) or reset, then the answer
     /// replaces what the tab shows.
     ///
-    /// The request goes to the agent's region (its ExtEnvironment
-    /// capability, with only the parcel's local id): for a parcel of another
-    /// region (left by a crossing) it would change the parcel of that id in
-    /// the region entered, so it is refused, and the Environment section
-    /// says why.
-    pub fn environment(&mut self, agent_region: Option<RegionHandle>, c: impl FnOnce(i32) -> LandCommand) {
+    /// Only for land of the agent's region, like the reference viewers: for a
+    /// parcel left by a crossing it is refused, and the Environment section
+    /// says why. The request names the region, for a crossing between here
+    /// and its departure.
+    pub fn environment(&mut self, agent_region: Option<RegionHandle>, c: impl FnOnce(RegionHandle, i32) -> LandCommand) {
         if let Some(sel) = self.sel.as_mut()
             && let Some(local_id) = sel.local_id()
         {
@@ -1361,7 +1396,7 @@ impl Land {
                 return;
             }
             sel.env = EnvState::Loading;
-            let cmd = c(local_id);
+            let cmd = c(sel.handle, local_id);
             if matches!(cmd, LandCommand::EnvironmentReset { .. } | LandCommand::EnvironmentApply { .. }) {
                 self.env_source_changed = true;
                 if let Some(stage) = self.capture.as_mut() {
@@ -1503,6 +1538,62 @@ mod tests {
             god: false,
         };
         assert!(owned_by_agent(&mine, &a, powers::LAND_DIVIDE_JOIN) && owned_by_agent(&mine, &a, powers::LAND_RELEASE));
+    }
+
+    /// LLPanelLandInfo::refresh: on an estate that keeps parcel changes to
+    /// itself, its managers and its owner divide the estate's land and the
+    /// land they may divide anyway; they abandon the estate's land (#7025).
+    #[test]
+    fn estate_managers_divide_and_abandon_from_the_land_panel() {
+        let (estate, tenant, land) = (Uuid::from_u128(7), Uuid::from_u128(8), Uuid::from_u128(50));
+        let region = |owner: Uuid, manager: bool, flags: u32| aurora_net::RegionInfo {
+            handle: 0,
+            name: String::new(),
+            region_id: Uuid::nil(),
+            water_height: 20.0,
+            sim_access: 13,
+            region_flags: flags,
+            terrain_base: [Uuid::nil(); 4],
+            terrain_detail: [Uuid::nil(); 4],
+            terrain_start_height: [0.0; 4],
+            terrain_height_range: [0.0; 4],
+            size_x: 256,
+            size_y: 256,
+            is_main: true,
+            owner,
+            is_estate_manager: manager,
+            product_name: String::new(),
+            billable_factor: 1.0,
+        };
+        let parcel = |owner: Uuid| ParcelInfo {
+            owner_id: owner,
+            is_group_owned: owner == land,
+            ..Default::default()
+        };
+        let groups = [group(50, powers::LAND_DIVIDE_JOIN)];
+        let of = |owner: Uuid, r: Option<&aurora_net::RegionInfo>, god: bool| {
+            let a = AgentRights {
+                id: me(),
+                groups: &groups,
+                god,
+            };
+            panel_rights(&parcel(owner), &a, r)
+        };
+        let changes = aurora_net::region_flags::ALLOW_PARCEL_CHANGES;
+        let manager = region(estate, true, 0);
+        assert_eq!(of(estate, Some(&manager), false), (true, true), "the estate's land");
+        assert_eq!(of(me(), Some(&manager), false), (true, true), "their own land");
+        assert_eq!(of(land, Some(&manager), false), (true, false), "land of a group they divide for");
+        assert_eq!(of(tenant, Some(&manager), false), (false, false), "a tenant's land");
+        // the region's owner, whatever IsEstateManager says
+        assert_eq!(of(me(), Some(&region(me(), false, 0)), false), (true, true));
+        // no estate right
+        let plain = region(estate, false, 0);
+        assert_eq!(of(estate, Some(&plain), false), (false, false));
+        assert_eq!(of(me(), Some(&plain), false), (false, true), "the estate allows no change");
+        assert_eq!(of(me(), Some(&region(estate, false, changes)), false), (true, true));
+        assert_eq!(of(tenant, Some(&plain), true), (true, true), "a god");
+        assert_eq!(of(me(), None, false), (false, false), "no region known yet");
     }
 
     #[test]
@@ -1915,12 +2006,14 @@ mod tests {
         assert!(has(&|l| matches!(l, LandCommand::AccessListRequest { local_id: 4, .. })));
         assert!(has(&|l| matches!(l, LandCommand::DwellRequest { .. })));
         assert!(has(&|l| matches!(l, LandCommand::ParcelIdRequest { .. })));
-        assert!(has(&|l| matches!(l, LandCommand::EnvironmentRequest { local_id: 4 })));
+        assert!(has(&|l| matches!(l, LandCommand::EnvironmentRequest { handle: 5, local_id: 4 })));
         assert!(has(&|l| matches!(l, LandCommand::CovenantRequest { handle: 5 })));
         // the ban list arrives in two messages
-        for n in [10, 11] {
+        // (and one from the parcel of the same number of a neighbour region)
+        for (handle, n) in [(5, 10), (6, 12), (5, 11)] {
             land.apply(
                 LandEvent::AccessList {
+                    handle,
                     local_id: 4,
                     flags: land::AL_BAN,
                     entries: vec![AccessEntry {
@@ -1932,7 +2025,49 @@ mod tests {
                 &ctx,
             );
         }
-        assert_eq!(land.sel.as_ref().map(|s| s.bans.len()), Some(2));
+        let bans = |land: &Land| land.sel.as_ref().map(|s| s.bans.iter().map(|e| e.id.as_u128()).collect::<Vec<_>>());
+        assert_eq!(bans(&land), Some(vec![10, 11]));
+        for (handle, dwell) in [(5, 100.0), (6, 7.0)] {
+            land.apply(
+                LandEvent::Dwell {
+                    handle,
+                    local_id: 4,
+                    dwell,
+                },
+                &ctx,
+            );
+        }
+        assert_eq!(land.sel.as_ref().and_then(|s| s.dwell), Some(100.0));
+        // the same for the parcel itself, its key and its environment
+        for handle in [5, 6] {
+            let info = Arc::new(ParcelInfo {
+                local_id: 4,
+                name: format!("Region {handle}"),
+                ..Default::default()
+            });
+            land.apply(LandEvent::Selected { handle, info, result: 0 }, &ctx);
+            let id = Some(Uuid::from_u128(u128::from(handle)));
+            land.apply(LandEvent::ParcelId { handle, local_id: 4, id }, &ctx);
+            let result = if handle == 5 {
+                Ok(aurora_llsd::Llsd::new_map())
+            } else {
+                Err("refused".to_owned())
+            };
+            land.apply(
+                LandEvent::Environment {
+                    handle,
+                    local_id: 4,
+                    request: None,
+                    result,
+                },
+                &ctx,
+            );
+        }
+        let sel = land.sel.as_ref().expect("selected");
+        assert_eq!(sel.handle, 5);
+        assert_eq!(sel.parcel.as_ref().map(|p| p.name.as_str()), Some("Region 5"));
+        assert_eq!(sel.parcel_uuid, Some(Some(Uuid::from_u128(5))));
+        assert!(matches!(sel.env, EnvState::Ready(_)));
     }
 
     /// The Aurora About Land's Save: nothing leaves while the stage is lent,
@@ -2016,10 +2151,10 @@ mod tests {
         assert!(land.save_stage(&day, Some(7), None).is_some());
         land.take_commands();
         // the environment section's own requests too (reset, apply, timing)
-        land.environment(Some(8), |local_id| LandCommand::EnvironmentReset { local_id });
+        land.environment(Some(8), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
         assert!(land.take_commands().is_empty());
         assert!(matches!(land.sel.as_ref().map(|s| &s.env), Some(EnvState::Failed(_))));
-        land.environment(Some(7), |local_id| LandCommand::EnvironmentReset { local_id });
+        land.environment(Some(7), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
         assert_eq!(land.take_commands().len(), 1);
     }
 

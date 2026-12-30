@@ -99,6 +99,7 @@ fn frame() -> Frame {
         ground: Some(10.0),
         flying: false,
         can_fly: true,
+        fly_locked: false,
         seated: false,
         suspended: false,
         locked: false,
@@ -2004,6 +2005,67 @@ fn an_unreachable_water_target_expires_and_opposite_controls_can_cancel_takeoff(
     let reversed = runtime.update(&prefs, &f, &down, now + Duration::from_millis(11700));
     assert_eq!(reversed.motion.mode, 7);
     assert_eq!(reversed.flying, Some(false));
+}
+
+/// `@fly=n` refuses the flight given back on leaving the water, and the state
+/// says so at once; a flight under way keeps its assist.
+#[test]
+fn rlva_fly_stops_a_flight_from_starting_not_its_assist() {
+    let now = Instant::now();
+    for locked in [false, true] {
+        let mut runtime = Runtime {
+            previous_flight: Some(true),
+            ..Default::default()
+        };
+        let mut f = frame();
+        f.water = None;
+        f.on_ground = false;
+        f.fly_locked = locked;
+        let step = runtime.update(&prefs(), &f, &MoveInput::default(), now);
+        assert_eq!(step.flying, Some(!locked));
+        assert_eq!(runtime.state, if locked { State::Ground } else { State::Flight });
+        assert_eq!(f.can_take_off(), !locked);
+
+        let prefs = Preferences {
+            fly_assist: true,
+            fly_multiplier: 2.0,
+            ..prefs()
+        };
+        f.flying = true;
+        let step = Runtime::default().update(&prefs, &f, &MoveInput::default(), now);
+        assert_eq!(step.motion.mode, 2, "locked: {locked}");
+    }
+}
+
+/// `@fly=n` with a flight forced by its own issuer, while a swimmer flies out
+/// of the water: the flight goes on. One that landed goes back to swimming.
+#[test]
+fn rlva_fly_keeps_a_forced_flight_out_of_the_water() {
+    let now = Instant::now();
+    for (flying, locked, can_fly, goes_on) in [
+        (true, false, true, true),
+        (true, true, true, true),
+        (false, true, true, false),
+        (true, true, false, false),
+    ] {
+        let mut runtime = Runtime {
+            state: State::Flight,
+            exit_flight: true,
+            water_target: Some((10, 2.2)),
+            water_target_until: Some(now + Duration::from_secs(5)),
+            ..Default::default()
+        };
+        let mut f = frame();
+        f.water = Some(20.0);
+        f.position.z = 19.8;
+        f.on_ground = false;
+        (f.flying, f.fly_locked, f.can_fly) = (flying, locked, can_fly);
+        let step = runtime.update(&prefs(), &f, &MoveInput::default(), now);
+        let case = format!("flying {flying}, locked {locked}, land {can_fly}");
+        assert_eq!(runtime.exit_flight, goes_on, "{case}");
+        assert_eq!(runtime.state == State::Flight, goes_on, "{case}");
+        assert_eq!(step.flying == Some(false), !goes_on, "{case}");
+    }
 }
 
 #[test]

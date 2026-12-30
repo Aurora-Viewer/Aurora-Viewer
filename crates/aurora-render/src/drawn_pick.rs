@@ -103,6 +103,8 @@ pub enum DrawnMode {
     Visible,
     /// Left button: legacy alpha > 32/255 threshold on world Blend objects only.
     Left,
+    /// Cursor feedback uses the left button's alpha rules but no click ticket.
+    Hover,
     LeftVisible,
     /// Left press through Ignore Object, before the main view's occlusion.
     WorldPress {
@@ -118,7 +120,7 @@ impl DrawnMode {
     pub(crate) fn alpha_mode(self) -> Self {
         match self {
             Self::WorldPress { camera: true } => Self::LeftVisible,
-            Self::WorldPress { camera: false } => Self::Left,
+            Self::WorldPress { camera: false } | Self::Hover => Self::Left,
             mode => mode,
         }
     }
@@ -427,6 +429,22 @@ impl DrawnPick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_shares_left_coverage_but_is_never_a_press() {
+        assert_eq!(DrawnMode::Hover.alpha_mode(), DrawnMode::Left);
+        assert!(!DrawnMode::Hover.through_ignored());
+        for mode in [
+            DrawnMode::Left,
+            DrawnMode::LeftVisible,
+            DrawnMode::Visible,
+            DrawnMode::Interaction,
+            DrawnMode::WorldPress { camera: false },
+            DrawnMode::WorldPress { camera: true },
+        ] {
+            assert_ne!(mode, DrawnMode::Hover);
+        }
+    }
 
     /// A hidden window: every frame takes requests and draws for none, the
     /// hover gives its own up and asks again (#4513).
