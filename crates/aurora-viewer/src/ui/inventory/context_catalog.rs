@@ -49,7 +49,11 @@ pub(super) enum Command {
     Rename(Uuid),
     Image(Uuid),
     Protect(Vec<Uuid>),
-    FolderColor(Vec<Uuid>),
+    /// "Custom color…": the palette window on these folders, "Also color
+    /// subfolders" on in the sub-menu or not. Also what the sub-menu is made for.
+    FolderColor(Vec<Uuid>, bool),
+    /// A color of the folder color sub-menu, or its "Restore default".
+    ColorFolders(Vec<Uuid>, Option<[u8; 3]>),
     Reload(Uuid),
     /// "Show in a new window": the folder's tree alone.
     ShowWindow(Uuid),
@@ -98,6 +102,16 @@ impl Catalog {
             kind: Kind::Action(index),
             slot: None,
         });
+    }
+    /// An entry opening a sub-menu of its own content (`Kind::Panel`), drawn
+    /// for `command`.
+    fn panel(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, command: Command) {
+        self.add(id, zone, icon, label, enabled, command);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+            && let Kind::Action(index) = entry.kind
+        {
+            entry.kind = Kind::Panel(index);
+        }
     }
     fn group(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, direction: Direction, open: bool) -> String {
         if self.editing && self.entries.iter().any(|e| e.id == id) {
@@ -363,7 +377,10 @@ pub(super) fn editing_entries(live: &[Entry], facts: &Facts) -> Vec<Entry> {
         if let Some(current) = live.iter().find(|current| current.id == entry.id) {
             entry.enabled = current.enabled;
             entry.checked = current.checked;
-            if matches!(entry.kind, Kind::Action(_)) && matches!(current.kind, Kind::Action(_)) {
+            if matches!(
+                (&entry.kind, &current.kind),
+                (Kind::Action(_), Kind::Action(_)) | (Kind::Panel(_), Kind::Panel(_))
+            ) {
                 entry.kind = current.kind.clone();
             }
         }
@@ -889,13 +906,13 @@ fn build_mode(
         }
         if prefs.folder_colors_enabled && (all || folder.is_some()) {
             let folders = super::folder_colors::folders(inv, &ids);
-            c.add(
+            c.panel(
                 "folder-color",
                 TEXT,
                 "palette-filled",
-                aurora_i18n::tr!("inventory-folder-color"),
+                aurora_i18n::tr!("inventory-folder-color-title"),
                 !folders.is_empty(),
-                Command::FolderColor(folders),
+                Command::FolderColor(folders, false),
             );
         }
     }
@@ -1518,7 +1535,11 @@ pub(super) fn execute(
                 }
             }
         }
-        Command::FolderColor(ids) => st.folder_color = Some(super::folder_colors::Picker::new(prefs, ids)),
+        Command::FolderColor(ids, subfolders) => {
+            let selected = super::folder_colors::folders(inv, &st.selection);
+            st.folder_color = Some(super::folder_colors::Picker::from_submenu(prefs, ids, subfolders, selected));
+        }
+        Command::ColorFolders(ids, color) => super::folder_colors::set(prefs, &ids, color),
         Command::Reload(id) => {
             st.message.clear();
             actions.push(InvAction::Preview(id, Some(clipboard::focus_id(st))));
