@@ -20,7 +20,7 @@ pub(crate) fn shader_struct(shader: &str, name: &str) -> String {
 /// reflection once `reflection_probe` is set), and counts of the screen and
 /// probe lookups, of the sky's reflections and of the reflected rays'
 /// occlusions made.
-fn surroundings(common: &str) -> String {
+pub(crate) fn surroundings(common: &str) -> String {
     let mut source = String::from(
         "struct Frame {
     sun_dir: vec4<f32>,
@@ -142,6 +142,8 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
         "v_smith",
         "f_schlick",
         "env_brdf",
+        "lamp_glint",
+        "above_black",
         "pbr_local_light",
         "ll_diffuse_light",
         "srgb_to_linear",

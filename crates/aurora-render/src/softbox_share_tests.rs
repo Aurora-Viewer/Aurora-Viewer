@@ -187,6 +187,7 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
         "v_smith",
         "f_schlick",
         "projector_ambiance",
+        "lamp_glint",
         "pbr_local_light",
         "ll_diffuse_light",
         "ll_pbr_light",
