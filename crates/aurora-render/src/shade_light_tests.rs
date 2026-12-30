@@ -219,7 +219,8 @@ fn rule(v: vec4<f32>) -> f32 {
     }
     // the surfaces that add the lights themselves go through it
     let (object, env) = (object(), include_str!("shaders/env.wgsl").replace("\r\n", "\n"));
-    assert_eq!((object.matches("= darkened(").count(), env.matches("= darkened(").count()), (1, 3));
+    assert_eq!(env.matches("= darkened(").count(), 3);
+    assert_eq!(object.matches("col = face_shown(").count(), 1);
 }
 
 /// At a hit of ray tracing, a light below zero takes its light as it is and
@@ -397,4 +398,75 @@ fn rule(v: vec4<f32>) -> f32 {
     }
     // (and takes it from all the light there is, its hue left)
     assert!(fog.contains("light = darkened(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));"));
+}
+
+/// A face glows by its material's emissive, or by the mask in its picture: a
+/// light below zero leaves both, whole or in part, and never brightens what
+/// mirrors the sky over it.
+#[test]
+fn a_glowing_mask_keeps_its_glow_under_a_light_below_zero_gpu() {
+    let (common, object) = (common(), object());
+    let mut source = surroundings(&common) + &shader_function(&common, "ll_final_scale", &[]);
+    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_shown"] {
+        source += &shader_function(&object, name, &[]);
+    }
+    source += "
+var<private> legacy_glare: f32 = 0.0;
+fn legacy_finite(x: f32) -> f32 { return x; }
+fn legacy_finite3(c: vec3<f32>) -> vec3<f32> { return c; }
+// v: the mask, the environment, what the light takes, the emissive
+fn rule(v: vec4<f32>) -> f32 {
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    let n = normal_at(0.0);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let base = vec3<f32>(0.8, 0.5, 0.2);
+    let lit = legacy_light(base * 0.4, base, v.x, vec4<f32>(0.0), v.y, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(1.0), 1.0);
+    lamps_taken = vec3<f32>(0.0);
+    let without = face_shown(lit, vec3<f32>(0.0), vec3<f32>(v.w), base, v.x, v.y);
+    lamps_taken = base * v.z;
+    let dark = face_shown(lit, vec3<f32>(0.0), vec3<f32>(v.w), base, v.x, v.y);
+    var out = 0u;
+    if (all(abs(dark - without) < vec3<f32>(1e-4))) { out |= 1u; }
+    if (all(dark <= without + vec3<f32>(1e-5)) && all(dark >= vec3<f32>(0.0))) { out |= 2u; }
+    let glow = (base * v.x + vec3<f32>(v.w)) * ll_final_scale();
+    if (all(dark >= glow - vec3<f32>(1e-4))) { out |= 4u; }
+    return f32(out);
+}";
+    let mut cases = Vec::new();
+    for mask in [0.0, 0.5, 1.0] {
+        for env in [0.0, 0.3, 1.0] {
+            for taken in [0.2, 20.0] {
+                for emissive in [0.0, 0.3] {
+                    cases.push([mask, env, taken, emissive]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, result) in cases.iter().zip(results) {
+        let result = result as u32;
+        assert_ne!(result & 2, 0, "neither brighter nor below black: {case:?}");
+        if case[1] == 0.0 {
+            assert_eq!(result & 1 != 0, case[0] == 1.0, "a sign that is all glow stays as it is: {case:?}");
+            assert_ne!(result & 4, 0, "what glows of it stays: {case:?}");
+        }
+    }
+}
+
+/// Without a light below zero, a hit's light is left alone: a colour that is
+/// not a number stays the one that is not.
+#[test]
+fn nothing_taken_leaves_a_hit_as_it_is_gpu() {
+    let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
+    let source = String::from("const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);\n")
+        + &shader_function(&light, "hit_darkened", &[])
+        + "
+fn rule(v: vec4<f32>) -> f32 { return hit_darkened(v.xyz, v.w).y; }";
+    let Some(green) = evaluate(&source, &[[f32::NAN, 0.5, 0.2, 0.0], [1.0, 0.5, 0.2, 0.0], [0.4, 0.4, 0.4, 0.1]]) else {
+        return;
+    };
+    assert_eq!((green[0], green[1]), (0.5, 0.5));
+    assert!((green[2] - 0.3).abs() < 1e-5, "{green:?}");
 }

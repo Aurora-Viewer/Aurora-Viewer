@@ -441,6 +441,9 @@ fn bounced_share(lit: HitLight) -> f32 {
 // `light` without the luminance `taken` of it, its hue kept, to black at most
 // (common.wgsl `darkened`).
 fn hit_darkened(light: vec3<f32>, taken: f32) -> vec3<f32> {
+    if (!(taken > 0.0)) {
+        return light;
+    }
     return light * max(1.0 - taken / max(dot(light, LUMA), 1e-6), 0.0);
 }
 

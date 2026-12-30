@@ -842,10 +842,10 @@ fn shine_rows(
     let brightness = least * 100.0..=*placed::BRIGHTNESS.end() * 100.0;
     let mut changed = false;
     if said_row(ui, p, tr!("photo-placed-brightness"), said(Side::Strength, true), |ui| {
-        let tip = darker.then(|| tr!("photo-placed-brightness-tip"));
+        let named = (tr!("photo-placed-brightness"), darker.then(|| tr!("photo-placed-brightness-tip")));
         // (under the slider, whose handle covers it)
         let mark = ui.painter().add(egui::Shape::Noop);
-        let slider = slider_added(ui, p, tip, &mut percent, brightness.clone(), ("%", 0));
+        let slider = slider_in(ui, p, named, &mut percent, brightness.clone(), ("%", 0));
         if darker {
             let zero = zero_mark(ui, p, &brightness, slider.rect);
             ui.painter().set(mark, zero);
@@ -1016,21 +1016,18 @@ fn slider_row(
     let mut changed = false;
     level_row(ui, p, label, None, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            changed = slider_in(ui, p, tip, value, range, (unit, decimals));
+            changed = slider_in(ui, p, (label, tip), value, range, (unit, decimals)).changed();
         });
     });
     changed
 }
 
-/// The slider of such a row and its value, in the room there is.
-fn slider_in(ui: &mut egui::Ui, p: &Palette, tip: Option<&str>, value: &mut f32, range: RangeInclusive<f32>, unit: (&str, usize)) -> bool {
-    slider_added(ui, p, tip, value, range, unit).changed()
-}
-
-fn slider_added(
+/// The slider of such a row and its value, in the room there is. `named`: its
+/// row's label, which a screen reader says, and its tooltip.
+fn slider_in(
     ui: &mut egui::Ui,
     p: &Palette,
-    tip: Option<&str>,
+    (label, tip): (&str, Option<&str>),
     value: &mut f32,
     range: RangeInclusive<f32>,
     (unit, decimals): (&str, usize),
@@ -1050,7 +1047,8 @@ fn slider_added(
         .custom_parser(aurora_i18n::parse_number);
     let mut moved = ui.add(slider);
     if let Some(tip) = tip {
-        moved = moved.on_hover_text(tip);
+        // (a slider without a name takes its tooltip's words for one)
+        moved = moved.accessible_name(label).on_hover_text(tip);
     }
     if moved.changed() {
         *value = shown;
@@ -1938,6 +1936,37 @@ mod tests {
         let row = page.text(|t| t == tr!("photo-placed-color"));
         page.press_in(&view, egui::pos2(page.sight.right() - 25.0, row.center().y));
         assert_eq!(page.track, [TrackAsk::Unset(2, Side::Color)]);
+    }
+
+    /// A screen reader names a slider by its row, not by what its tooltip says.
+    #[test]
+    fn the_brightness_is_named_by_its_row() {
+        let page = three();
+        page.ctx.enable_accesskit();
+        let mut lights = page.lights.clone();
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let output = page.ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(360.0);
+                let light = lights.current().expect("the third");
+                let mut textures = Textures {
+                    shown: None,
+                    images: &HashMap::new(),
+                    pick: &mut TexturePick::default(),
+                };
+                shine_rows(ui, &page.p, light, None, false, &mut textures);
+            });
+            let output = crate::ui::login::test_output(output);
+            let update = output.platform_output.accesskit_update.expect("asked for");
+            names = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Slider)
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect();
+        }
+        assert!(names.iter().any(|n| n == tr!("photo-placed-brightness")), "{names:?}");
+        assert!(!names.iter().any(|n| n == tr!("photo-placed-brightness-tip")), "{names:?}");
     }
 
     #[test]

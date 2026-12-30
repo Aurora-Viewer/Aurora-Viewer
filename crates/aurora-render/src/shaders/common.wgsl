@@ -4350,15 +4350,17 @@ fn lamp_given(light: vec3<f32>) -> vec3<f32> {
 
 // The light `lit` of a surface, its own `glow` in it, without what the lights
 // below zero take: dimmed by their share of all there is, its hue kept, to
-// black at most. The glow stays.
+// black at most. The glow stays, all that shows of it (a mirrored environment
+// may hide more of it than `glow` says).
 fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
     let luminance = vec3<f32>(0.2126, 0.7152, 0.0722);
     let taken = dot(lamps_taken, luminance);
     if (!(taken > 0.0)) {
         return lit;
     }
-    let seen = lit - glow;
-    return glow + seen * max(1.0 - taken / max(dot(seen, luminance), 1e-6), 0.0);
+    let kept = min(glow, lit);
+    let seen = lit - kept;
+    return kept + seen * max(1.0 - taken / max(dot(seen, luminance), 1e-6), 0.0);
 }
 
 // One local light on a PBR surface (shade_pbr).

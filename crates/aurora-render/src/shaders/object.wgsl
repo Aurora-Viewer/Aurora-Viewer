@@ -3455,6 +3455,16 @@ fn shade(in: VsOut, front: bool) -> Shaded {
     return shade_material(in, eval_material(in, front));
 }
 
+// What a face shows under a classic sky: its light `lit` (`legacy_light`, a PBR
+// face's `ll_classic_pbr`), its emissive and the local lights. One below zero
+// leaves its glow: the emissive, and the share `unlit` of its colour `base` that
+// its emissive mask shows whatever the light, but for what mirrors the
+// environment over it.
+fn face_shown(lit: vec3<f32>, local: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3<f32> {
+    let glow = emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
+    return darkened((lit + emissive) * ll_final_scale() + local, glow * ll_final_scale());
+}
+
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
@@ -3625,7 +3635,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
-        col = darkened((col + m.emissive) * ll_final_scale() + local, m.emissive * ll_final_scale());
+        col = face_shown(col, local, m.emissive, m.color.rgb, m.unlit, m.legacy_env);
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)
