@@ -79,8 +79,9 @@ struct HitLight {
     // The clouds' share of the ambient (probes.rs `cloud_ambient`), x its
     // value, y how much of it the reflection probes carry (gi.rs
     // `cloud_carried`): gi_hit.wgsl `sky_sent`.
-    // z: Light balance's reflection gain, on what a traced reflection's hit
-    // mirrors (rt_reflect.wgsl `hit_sent`).
+    // z: Light balance's reflection gain, on what a traced hit mirrors: a
+    // traced reflection's (rt_reflect.wgsl `hit_sent`) and the indirect
+    // light's (gi_hit.wgsl `gi_shade_hit`).
     clouds: vec4<f32>,
     // Aurora Weather's lying snow, for the hits (rt_snow.wgsl;
     // rt_hit_light.rs `snow_rows`): xy the weather memory's corner, z its

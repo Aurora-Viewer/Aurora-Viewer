@@ -522,7 +522,10 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         // (the reflection gain; below 1 it lessens the share taken from
         // the face too, as ssr.wgsl's does)
         let gain = params.lit.clouds.z;
-        mirror = m.xyz * (1.0 - snow) * gain;
+        // (where the gloss takes light from the face, a high gain takes no
+        // more of it, as object.wgsl `legacy_light`)
+        let each = select(vec3<f32>(min(gain, 1.0)), vec3<f32>(gain), m.xyz > vec3<f32>(0.0));
+        mirror = m.xyz * (1.0 - snow) * each;
         lit *= mix(mix(1.0, m.w, min(gain, 1.0)), 1.0, snow);
     }
     return Sent(lit + glow_lit, mirror);
