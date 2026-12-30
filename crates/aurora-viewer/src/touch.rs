@@ -230,6 +230,11 @@ enum State {
         since: f64,
         still: bool,
     },
+    /// One of two still fingers lifted in time: a tap together once the
+    /// other has too.
+    Lifting {
+        since: f64,
+    },
 }
 
 /// The fingers on the world and the gesture they are making.
@@ -294,6 +299,14 @@ impl World {
                 self.fingers[index].pos = pos;
                 None
             }
+            State::Lifting { .. } => {
+                // (the hand leaves by a drag: not a tap, and no drag either)
+                if self.fingers[index].start.distance(pos) > slop {
+                    self.fingers[index].pos = pos;
+                    self.state = State::Idle;
+                }
+                None
+            }
             State::Pressed { .. } => {
                 let finger = &mut self.fingers[index];
                 if finger.start.distance(pos) <= slop {
@@ -351,8 +364,14 @@ impl World {
             // saw it, in a hitch: no longer a tap)
             State::Pressed { since } => (now - since < LONG_PRESS).then_some(Gesture::Tap(finger.start)),
             State::Dragging => Some(Gesture::DragEnd),
-            State::Two { since, still: true } if now - since <= TWO_FINGER_TAP => Some(Gesture::TwoFingerTap),
-            State::Two { .. } | State::Idle => None,
+            State::Two { since, still: true } | State::Lifting { since } if now - since <= TWO_FINGER_TAP => {
+                if self.fingers.is_empty() {
+                    return Some(Gesture::TwoFingerTap);
+                }
+                self.state = State::Lifting { since };
+                None
+            }
+            State::Two { .. } | State::Lifting { .. } | State::Idle => None,
         }
     }
 
@@ -630,8 +649,8 @@ mod tests {
         w.start(1, v(100.0, 100.0), 0.0);
         w.start(2, v(180.0, 110.0), 0.06);
         assert_eq!(w.moved(2, v(183.0, 112.0), S), None);
-        assert_eq!(w.end(1, 0.2, false), Some(Gesture::TwoFingerTap));
-        assert_eq!(w.end(2, 0.22, false), None);
+        assert_eq!(w.end(1, 0.2, false), None, "the other finger is still down");
+        assert_eq!(w.end(2, 0.22, false), Some(Gesture::TwoFingerTap));
 
         // held too long: nothing
         w.start(1, v(100.0, 100.0), 1.0);
@@ -645,6 +664,38 @@ mod tests {
         assert_eq!(w.tick(3.0 + LONG_PRESS + 1.0), None);
         assert!(w.moved(2, v(260.0, 100.0), S).is_some());
         assert_eq!(w.end(1, 3.1, false), None);
+        assert_eq!(w.end(2, 3.12, false), None);
+    }
+
+    /// One finger lifts in time, the other stays, leaves by a drag or is
+    /// taken away by the system: not a tap together.
+    #[test]
+    fn a_two_finger_tap_waits_for_both_fingers() {
+        let pair = || {
+            let mut w = World::default();
+            w.start(1, v(100.0, 100.0), 0.0);
+            w.start(2, v(180.0, 110.0), 0.06);
+            assert_eq!(w.end(1, 0.2, false), None);
+            w
+        };
+        let mut lingers = pair();
+        assert_eq!(lingers.tick(1.0), None, "nor a long press");
+        assert_eq!(lingers.end(2, 2.0, false), None);
+
+        let mut drags = pair();
+        assert_eq!(drags.moved(2, v(182.0, 110.0), S), None);
+        assert_eq!(drags.moved(2, v(240.0, 110.0), S), None, "the camera does not swing");
+        assert_eq!(drags.end(2, 0.3, false), None);
+
+        let mut taken = pair();
+        assert_eq!(taken.end(2, 0.25, true), None);
+
+        // a finger back down before the other lifts: a pinch
+        let mut again = pair();
+        again.start(3, v(100.0, 100.0), 0.25);
+        assert!(matches!(again.moved(3, v(60.0, 100.0), S), Some(Gesture::Pinch { .. })));
+        assert_eq!(again.end(3, 0.3, false), None);
+        assert_eq!(again.end(2, 0.31, false), None);
     }
 
     #[test]

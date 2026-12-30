@@ -378,7 +378,12 @@ impl App {
                     self.touch_gesture(stick.lifted(now));
                 }
             }
-            Owner::Button(button) => self.touch_button(button, false),
+            Owner::Button(button) => {
+                // (two fingers on it: held until the last one lifts)
+                if !self.touch.owners.iter().any(|(_, o)| *o == owner) {
+                    self.touch_button(button, false);
+                }
+            }
             Owner::World => {
                 let gesture = self.touch.world.end(id, now, cancelled);
                 self.touch_gesture(gesture);
@@ -475,10 +480,17 @@ impl App {
         }
         match gesture {
             Gesture::Tap(at) => {
+                // the mouse holds the button the tap would press, and what it
+                // holds or drags would end with the tap
+                if self.alt_cursor.left_down() {
+                    return;
+                }
                 self.touch_release_tap();
                 self.cursor_pos = (at.x, at.y);
                 if release_world_keyboard(&self.egui_ctx, &mut self.chat_ui, MouseButton::Left) {
                     self.press_while_typing();
+                } else {
+                    self.press_in_place();
                 }
                 self.mouse_input(MouseButton::Left, true, false);
                 self.touch.tap_release = Some(Instant::now() + TAP_HOLD);
@@ -561,6 +573,19 @@ impl App {
         // the view follows the fingers: the world under them goes with them
         let meters = glam::Vec2::new(pan.x, pan.y) * meters_per_pixel;
         self.camera.gamepad_pan(meters, &mut self.world.agent, &self.settings.camera);
+    }
+
+    /// A button of the mouse, pressed or released while a tap is held or
+    /// fingers are on the world: the tap ends first, and the button acts
+    /// where the mouse is, not where the finger was.
+    pub(super) fn touch_yields_to_mouse(&mut self) {
+        if self.touch.tap_release.is_none() && self.touch.world.count() == 0 {
+            return;
+        }
+        self.touch_release_tap();
+        if let Some(at) = self.touch.mouse_at {
+            self.cursor_pos = at;
+        }
     }
 
     fn touch_release_tap(&mut self) {

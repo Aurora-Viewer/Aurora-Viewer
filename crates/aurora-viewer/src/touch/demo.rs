@@ -11,7 +11,7 @@
 //! - `pan`: two fingers dragged upwards together from 600 to 640
 //! - `tap[,x,y]`: a tap at 600 (the window's middle by default)
 //! - `double-tap[,x,y]`: two taps, at 600 and 612
-//! - `hold[,x,y]`: a finger held from 600 to 720: the context menu
+//! - `hold[,x,y]`: a finger held from 600 to 780: the context menu
 //! - `reset`: the `orbit` drag, then two fingers tapped together at 700
 //! - `stick`: the thumb lands in the stick's zone at 600, pushes forward to
 //!   the rim by 615 (a run), eases to a walk at 700, turns right from 760
@@ -125,6 +125,7 @@ pub fn steps(spec: &str, frame: u64, size: (f32, f32), thumb: (f32, f32), travel
         parts
             .get(i)
             .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
             .map_or(default, |v| v.clamp(0.0, 1.0))
     };
     let (w, h) = size;
@@ -149,7 +150,7 @@ pub fn steps(spec: &str, frame: u64, size: (f32, f32), thumb: (f32, f32), travel
         },
         "hold" => match frame {
             600 => out.push(Step::Down(1, at.0, at.1)),
-            720 => out.extend([Step::Log, Step::Up(1)]),
+            780 => out.extend([Step::Log, Step::Up(1)]),
             _ => {}
         },
         "reset" => {
@@ -313,6 +314,7 @@ mod tests {
         assert_eq!(steps("tap,0.25,0.5", 600, SIZE, THUMB, 100.0), [Step::Down(1, 250.0, 400.0)]);
         assert_eq!(steps("tap", 600, SIZE, THUMB, 100.0), [Step::Down(1, 500.0, 400.0)]);
         assert_eq!(steps("tap,7,-3", 600, SIZE, THUMB, 100.0), [Step::Down(1, 1000.0, 0.0)]);
+        assert_eq!(steps("tap,NaN,inf", 600, SIZE, THUMB, 100.0), [Step::Down(1, 500.0, 400.0)]);
     }
 
     #[test]

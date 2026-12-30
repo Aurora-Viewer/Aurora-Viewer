@@ -31118,6 +31118,7 @@ impl ApplicationHandler for App {
                 if self.exit_prompt.open {
                     return;
                 }
+                self.touch_yields_to_mouse();
                 let pressed = *state == ElementState::Pressed;
                 let over_ui = self.ui_takes_pointer();
                 // shortcut being captured: middle / side buttons bind, left / right cancel
