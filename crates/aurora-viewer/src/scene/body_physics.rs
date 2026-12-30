@@ -1021,6 +1021,25 @@ impl BodyPhysics {
         }
     }
 
+    pub(super) fn pose_body(
+        &mut self,
+        rig: &PhysicsRig,
+        source: Option<&std::sync::Arc<super::body_proxy::BodyCage>>,
+        palette: &[[[f32; 4]; 4]],
+    ) {
+        self.enhanced.cage = if self.mode == Mode::Enhanced
+            && let (Some(mesh), Some(erig)) = (source, rig.enhanced())
+        {
+            self.enhanced.pose_cage(mesh, erig, palette)
+        } else {
+            None
+        };
+    }
+
+    pub(super) fn posed_body(&self) -> Option<&super::body_proxy::PosedCage> {
+        self.enhanced.cage.as_deref()
+    }
+
     /// Write GPU soft-tissue contact deformation matrices into `palette` when
     /// running in [`Mode::Enhanced`] with active contact indenters.
     pub fn write_soft_deform(

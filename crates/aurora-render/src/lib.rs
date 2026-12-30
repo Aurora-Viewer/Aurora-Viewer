@@ -522,19 +522,24 @@ pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + shadow_plane.wgsl + softbox_shadow.wgsl +
-/// water_spectrum.wgsl together, as the scene module takes them: built once
-/// from the copies above, so the binary holds each file once and only this
-/// text (280 KB) exists twice, in memory.
+/// Shared scene, shadow and water code followed by the finger contact
+/// shader. Keep the same order for baked and reloaded sources.
 static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    [
+    let mut source = [
         crate::common_wgsl(),
         crate::shadow_plane_wgsl(),
         crate::softbox_shadow_wgsl(),
         crate::water_spectrum_wgsl(),
     ]
-    .join("\n")
+    .join("\n");
+    source.push('\n');
+    append_worn_shaders(&mut source);
+    source
 });
+
+fn append_worn_shaders(source: &mut String) {
+    source.push_str(include_str!("shaders/finger_contacts.wgsl"));
+}
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -587,14 +592,21 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and water_spectrum.wgsl
-/// as they are, the tests of the optional shader paths in (shader_paths.rs):
-/// the scene's pipelines take it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+/// Shared shader sources as they are, the tests of the
+/// optional shader paths in (shader_paths.rs): the scene's pipelines take
+/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(
+    let common = water_shader_source(
         &["common.wgsl", "shadow_plane.wgsl", "softbox_shadow.wgsl", "water_spectrum.wgsl"],
         crate::common_shader(),
-    )
+    );
+    match common {
+        std::borrow::Cow::Borrowed(_) => common,
+        std::borrow::Cow::Owned(mut source) => {
+            append_worn_shaders(&mut source);
+            source.into()
+        }
+    }
 }
 
 /// The common shader of the modules that compile every optional path

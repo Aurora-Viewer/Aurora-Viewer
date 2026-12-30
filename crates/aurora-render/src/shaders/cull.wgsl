@@ -332,7 +332,7 @@ fn world_sphere(o: CullObject) -> vec4<f32> {
 // avatar_snowed) and gpu_cull.rs (`weathered`). It may only err by keeping an
 // object that shows none.
 const WEATHER_SIGN: u32 = 0x80000000u;
-const PALETTE_STRIDE: u32 = 373u;
+const PALETTE_STRIDE: u32 = 381u;
 const AVATAR_SNOW: u32 = 260u;
 const AVATAR_WATER: u32 = 276u;
 const AVATAR_SNOW_MARK: f32 = -2.0;

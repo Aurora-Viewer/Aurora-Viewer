@@ -287,8 +287,11 @@ pub const AVATAR_PELVIC_MATRICES: u32 = 15;
 pub const AVATAR_JEWELRY: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
 pub const AVATAR_JEWELRY_MATRICES: u32 = 5;
 pub const AVATAR_JEWELRY_MARK: f32 = -5.0;
+/// Two hand bounds, each followed by five three-column finger contacts.
+pub const AVATAR_FINGER_CONTACTS: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
+pub const AVATAR_FINGER_MATRICES: u32 = 8;
 /// Palette entries per skeleton.
-pub const PALETTE_STRIDE: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
+pub const PALETTE_STRIDE: u32 = AVATAR_FINGER_CONTACTS + AVATAR_FINGER_MATRICES;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -4527,6 +4530,10 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        for source in [wgsl, include_str!("shaders/rt_common.wgsl")] {
+            assert!(source.contains(&format!("const AVATAR_FINGER_CONTACTS: u32 = {AVATAR_FINGER_CONTACTS}u;")));
+            assert!(source.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        }
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
         assert!(wgsl.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));

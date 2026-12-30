@@ -73,6 +73,7 @@ pub mod banlines;
 pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
+mod body_proxy;
 mod bokeh_lights;
 pub mod build_hologram;
 pub mod complexity;
@@ -96,6 +97,7 @@ pub mod geometry_need;
 mod grounding;
 mod growth_watch;
 mod hair_chest;
+mod hair_collar;
 mod hair_live;
 pub mod hair_physics;
 mod hand_ik;
@@ -148,6 +150,7 @@ mod shown_bakes;
 mod skin_binds;
 pub mod snow_detail;
 pub mod snow_trail;
+mod soft_surface;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
@@ -9269,24 +9272,26 @@ impl Scene {
                     }
                 }
                 if ran_physics && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref()) {
+                    // Physics moves the fitted volumes before the local body is
+                    // skinned. Hair and skin pressure use the same posed cage.
+                    if *owner == world.agent_id {
+                        let source = job.hair.body_cage.as_ref().filter(|_| job.update);
+                        job.state.pose_body(physics_rig, source, chunk);
+                    }
                     job.state.write_soft_deform(physics_rig, &rig, base, &job.params, chunk);
                     job.state
                         .write_hair_deform(physics_rig, &rig, base, &job.hair, job.skel_to_world, chunk);
-                    // Pose the actual local triangle set after joint physics.
-                    // GPU uploads stay outside the parallel pose batch.
                     if *owner == world.agent_id {
                         let h = anim::AVATAR_HAIR_PHYSICS;
                         job.hair.live_surface = None;
                         if job.update
                             && chunk[h][3][3] == aurora_render::AVATAR_HAIR_MARK
-                            && let Some(mesh) = &job.hair.live_mesh
-                            && let Some(chest) = hair_chest::ChestSurface::from_palette(
-                                chunk[h + 63],
-                                chunk[h + 64],
-                                Vec4::from_array(chunk[h + 62][3]).truncate(),
-                            )
+                            && chunk[h + 63][3][3] > 0.5
+                            && chunk[h + 62][3][3] > 0.5
+                            && let Some(cage) = job.state.posed_body()
                         {
-                            job.hair.live_surface = mesh.pose(chunk, chest);
+                            let collar = job.hair.body_map.as_ref().map_or(&[][..], |map| map.collar.as_ref());
+                            job.hair.live_surface = cage.hair_surface(chunk, collar);
                         }
                     }
                 } else {
@@ -10096,7 +10101,7 @@ impl Scene {
                             }),
                     );
                     let mut waiting_for = Vec::new();
-                    if measured.has_any() {
+                    if measured.has_any() || (owner == world.agent_id && !chest_candidates.is_empty()) {
                         let mut chest_meshes: Vec<(
                             Arc<aurora_assets::SkinInfo>,
                             Option<Arc<GpuGeom>>,
@@ -10127,7 +10132,7 @@ impl Scene {
                         let sys_params = world.visual_params(&owner).unwrap_or(&[]);
                         let system_upper = (!system_upper_hidden).then(|| (self.avatar_lib.as_ref(), sys_params));
                         let system_lower = (!system_lower_hidden).then(|| (self.avatar_lib.as_ref(), sys_params));
-                        if !chest_meshes.is_empty() || system_upper.is_some() || system_lower.is_some() {
+                        if measured.has_any() && (!chest_meshes.is_empty() || system_upper.is_some() || system_lower.is_some()) {
                             let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
                             let fit = hair_chest::fit_body_surfaces(
                                 &hrig,
@@ -10155,21 +10160,21 @@ impl Scene {
                                 let packed = map.pack_skin_binds();
                                 measured.body_map_base = Some(self.skin_binds.set_body_map(owner, &packed, &rig));
                                 measured.body_map = Some(map);
-                                if owner == world.agent_id {
-                                    measured.live_mesh = hair_live::LiveMesh::collect(
-                                        &rig,
-                                        chest_meshes.iter().filter_map(|(skin, geom, decoded, hidden)| {
-                                            if geom
-                                                .as_deref()
-                                                .is_some_and(|g| skin_binds::pelvic_accessory(&rig, skin, &g.joint_bounds))
-                                            {
-                                                return None;
-                                            }
-                                            Some((skin.as_ref(), decoded.as_deref()?, *hidden))
-                                        }),
-                                    );
-                                }
                             }
+                        }
+                        if owner == world.agent_id && !chest_meshes.is_empty() {
+                            measured.body_cage = body_proxy::BodyCage::collect(
+                                &rig,
+                                chest_meshes.iter().filter_map(|(skin, geom, decoded, hidden)| {
+                                    if geom
+                                        .as_deref()
+                                        .is_some_and(|g| skin_binds::pelvic_accessory(&rig, skin, &g.joint_bounds))
+                                    {
+                                        return None;
+                                    }
+                                    Some((skin.as_ref(), decoded.as_deref()?, *hidden))
+                                }),
+                            );
                         }
                     }
                     if any_streaming {
@@ -10440,7 +10445,11 @@ impl Scene {
             appendages.tail = Default::default();
         }
         let hair = if control || parts.hair <= 0.0 {
-            hair_physics::HairGeometry::default()
+            let mut geometry = hair_physics::HairGeometry::default();
+            if !control && enhanced && own {
+                geometry.body_cage = self.skeletons.get(&owner).and_then(|s| s.hair.body_cage.clone());
+            }
+            geometry
         } else {
             self.skeletons.get(&owner).map(|s| s.hair.clone()).unwrap_or_default()
         };
@@ -10774,6 +10783,8 @@ impl PreviousHairFit {
         // The wearer has a single GPU slot. The other fit could have
         // overwritten it at the same address. Re-upload on a cache hit.
         self.hair.body_map_base = None;
+        // Keep the rest cage. Its last posed surface belongs to an older frame.
+        self.hair.live_surface = None;
         Some(self)
     }
 }
@@ -13270,11 +13281,15 @@ mod tests {
             lods: vec![(4, 3), (5, 2)],
             hair: hair_physics::HairGeometry {
                 body_map_base: Some(32),
+                live_surface: Some(std::sync::Arc::new(hair_live::Surface {
+                    packed: vec![hair_collar::EMPTY; hair_live::BLOCKS].into_boxed_slice(),
+                })),
                 ..Default::default()
             },
         };
         let fit = measured().restore(27, &[(4, 2), (5, 2)]).unwrap();
         assert_eq!(fit.hair.body_map_base, None);
+        assert!(fit.hair.live_surface.is_none());
         assert_eq!(fit.lods[0], (4, 3));
         assert!(measured().restore(28, &[(4, 3)]).is_none());
         assert!(measured().restore(27, &[(5, 3)]).is_none());

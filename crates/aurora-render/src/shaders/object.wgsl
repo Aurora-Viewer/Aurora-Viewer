@@ -656,7 +656,9 @@ fn avatar_soft_offset(
     let frame = soft_palette(idx + 10u, use_prev);
     let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
     let stride = cheek_displacement(frame, lobes);
-    if (m1[3].y == 0.0) {
+    let counts = vec2<f32>(frame[1].w, frame[2].w);
+    let has_fingers = any(counts > vec2<f32>(0.0));
+    if (m1[3].y == 0.0 && !has_fingers) {
         return stride;
     }
     let m2 = soft_palette(idx + 2u, use_prev);
@@ -831,6 +833,9 @@ fn avatar_soft_offset(
         support += w_k;
     }
     total /= soft_max(support, 1.0, 0.25);
+    if (has_fingers) {
+        total += finger_offset(base, counts, p_skel, comp, use_prev);
+    }
     return stride + soft_cap_disp(total, max_d_region + firm_room);
 }
 
@@ -1405,6 +1410,44 @@ fn hair_live_depth(slot: u32, point: vec3<f32>, forward: vec3<f32>, left: vec3<f
     return vec2<f32>(depth, weight);
 }
 
+// The 32 x 48 collar follows the posed triangles from neck to shoulder.
+// The projection is diagonal so a flat shoulder has a finite slope.
+// Keep the unpack and normal in sync with scene/hair_collar.rs.
+fn hair_collar_read(base: u32, index: u32) -> vec4<f32> {
+    let bits = u32(skin_binds[base + (index >> 4u)].inverse_bind[(index >> 2u) & 3u][index & 3u]);
+    if (bits == 0u) { return vec4<f32>(0.0); }
+    return vec4<f32>((f32(bits & 4095u) - 1024.0) / 6400.0, (f32((bits >> 12u) & 63u) - 32.0) / 16.0,
+                     (f32(bits >> 18u) - 32.0) / 16.0, 1.0);
+}
+
+fn hair_collar_contact(base: u32, relative: vec3<f32>, scale: f32, forward: vec3<f32>, left: vec3<f32>) -> vec4<f32> {
+    let up = cross(forward, left);
+    let h = dot(relative, up) / scale;
+    if (base + 96u > arrayLength(&skin_binds) || h <= -0.153 || h >= 0.15) {
+        return vec4<f32>(0.0);
+    }
+    let p = vec2<f32>(dot(relative, forward), dot(relative, left)) / scale;
+    let r = length(p);
+    let row = (h - r) / 0.008 + 36.0;
+    if (row < 1.0 || row >= 46.0 || r <= 0.016 || r >= 0.220) { return vec4<f32>(0.0); }
+    let col = atan2(p.y, p.x) * 5.09295818 + 32.0;
+    let ix = u32(col);
+    let i = u32(row) * 32u + (ix & 31u);
+    let j = u32(row) * 32u + ((ix + 1u) & 31u);
+    let a = mix(hair_collar_read(base, i), hair_collar_read(base, j), fract(col));
+    let b = mix(hair_collar_read(base, i + 32u), hair_collar_read(base, j + 32u), fract(col));
+    let raw = mix(a, b, fract(row));
+    let weight = smoothstep(0.10, 0.90, raw.w) * smoothstep(0.016, 0.045, r) * (1.0 - smoothstep(0.16, 0.220, r))
+        * smoothstep(-0.153, -0.090, h) * (1.0 - smoothstep(0.085, 0.15, h));
+    if (weight <= 0.0) { return vec4<f32>(0.0); }
+    let hit = raw.xyz / raw.w;
+    let radial = (forward * p.x + left * p.y) / r;
+    let n = radial * (1.0 + hit.y) - cross(up, radial) * hit.z + up * (1.0 - hit.y);
+    let len = max(length(n), 1e-5);
+    let amount = min(soft_ramp((hit.x - r - h) * scale / len + 0.002, 0.003), 0.11 * scale);
+    return vec4<f32>(n * (amount / len), weight);
+}
+
 fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
     if (hit.y <= 0.0) { return fallback; }
     let travel = min(soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
@@ -1902,6 +1945,15 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         if (has_front && head_front > 0.0) {
             front_pad = max(front_pad, hair_layer_depth(front_radii, rel, hs, long_w) * head_front);
         }
+        var collar = vec4<f32>(0.0);
+        let collar_start = p_skel;
+        if (use_body_map) {
+            let scale = clamp(distance(m25[3].xyz, m25[2].xyz) / 0.251, 0.65, 1.65);
+            // Both slots are one-based. The shoulder section follows 32
+            // cached radial rows or 192 live front/back blocks.
+            let base = select(body_map_1 + 31u, live_slot + 191u, live_slot != 0u);
+            collar = hair_collar_contact(base, p_skel - m25[3].xyz, scale, chest_fwd, chest_left);
+        }
         var live_back = vec2<f32>(0.0);
         var live_front = 0.0;
         if (use_body_map && live_slot != 0u && head_front > 0.0 && front_side_pre > 0.25) {
@@ -1933,6 +1985,10 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
                 let amount = axial / max(length(bm), 1e-5);
                 bm = mix(bm, chest_fwd * (axial / max(amount * amount, 0.45)),
                          0.58 * front_side_pre * smoothstep(0.15, 1.0, amount));
+                // Hand the radial and axial contacts to the same measured
+                // surface. Spend the penetration only once across the passes.
+                let spent = dot(p_skel - collar_start, collar.xyz) / max(dot(collar.xyz, collar.xyz), 1e-10);
+                bm = mix(bm, collar.xyz * clamp(1.0 - spent, 0.0, 1.0), collar.w);
                 push += bm;
                 max_pen = max(max_pen, length(bm));
             }
@@ -1994,6 +2050,7 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);
             correction = hair_live_push(hit, p_skel - chest_origin - chest_fwd * front_pad, chest_fwd, correction, front_side * col_w);
         }
+        correction *= 1.0 - collar.w;
         p_skel += correction;
         if (dot(correction, correction) > 1e-8) {
             // Most of the length constraint was already paid at the
@@ -2006,7 +2063,7 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
                     let hit = hair_live_depth(live_slot, slid - chest_origin, chest_fwd, chest_left, true, front_side);
                     residual = hair_live_push(hit, slid - chest_origin - chest_fwd * front_pad, chest_fwd, residual, front_side * col_w);
                 }
-                p_skel = slid + chest_fwd * clamp(dot(residual, chest_fwd) - 0.0015, 0.0, 1.30 * length(travel));
+                p_skel = slid + chest_fwd * clamp(dot(residual, chest_fwd) * (1.0 - collar.w) - 0.0015, 0.0, 1.30 * length(travel));
             }
         }
     }
@@ -2279,13 +2336,26 @@ fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: v
         let base = rec.flags.y;
         let idx = base + AVATAR_SOFT_DEFORM;
         let m1 = palettes[idx + 1u];
-        if (m1[3].y > 0.0 || m1[3].w > 1e-4) {
+        let contact_frame = palettes[idx + 10u];
+        let counts = vec2<f32>(contact_frame[1].w, contact_frame[2].w);
+        let has_fingers = any(counts > vec2<f32>(0.0));
+        if (m1[3].y > 0.0 || m1[3].w > 1e-4 || has_fingers) {
             let m3 = palettes[idx + 3u];
             let factors = soft_skin_factors(rec.flags.z, m3, in.joints, in.weights);
             if (factors.y > 1e-4) {
                 let p_skel = cached_soft_p_skel;
+                var detail = 0.0;
+                if (has_fingers) {
+                    for (var h = 0u; h < 2u; h++) {
+                        if (counts[h] > 0.0) {
+                            let bound = finger_word(base + AVATAR_FINGER_CONTACTS + h * 4u, 0u, false);
+                            let gap = length(p_skel - bound.xyz) - bound.w;
+                            detail = max(detail, 1.0 - smoothstep(-0.010, 0.012, gap));
+                        }
+                    }
+                }
                 var deform_on = false;
-                if (m1[3].y > 0.0) {
+                if (m1[3].y > 0.0 || detail > 0.0) {
                     let comp = avatar_soft_compliance(palettes[idx], m1, palettes[idx + 2u], p_skel, factors.x);
                     deform_on = max(max(comp.x, comp.y), max(comp.z, comp.w)) > 1e-4;
                 }
@@ -2303,7 +2373,8 @@ fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: v
                         let b = n0.x * n0.y * a;
                         let b1 = vec3<f32>(1.0 + s * n0.x * n0.x * a, s * b, -s * n0.x);
                         let b2 = vec3<f32>(b, s + n0.y * n0.y * a, -n0.y);
-                        let eps = 0.012;
+                        // A 12 mm normal sample would straddle neighbouring pads.
+                        let eps = mix(0.012, 0.0025, detail);
                         let d0 = cached_soft_d0;
                         let d1 = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel + b1 * eps, false);
                         let d2 = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel + b2 * eps, false);
@@ -2312,7 +2383,7 @@ fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: v
                         let surface_n = cross(t1, t2);
                         let tangent_n = surface_n - n0 * dot(surface_n, n0);
                         let n_jac = normalize(n0 + tangent_n / max(dot(surface_n, n0), eps * eps * 0.65));
-                        let n_def = normalize(mix(n0, n_jac, 0.58));
+                        let n_def = normalize(mix(n0, n_jac, mix(0.58, 0.80, detail)));
                         return normal_matrix(rec, palettes[base + SKELETON_ANCHOR]) * n_def;
                     }
                 }

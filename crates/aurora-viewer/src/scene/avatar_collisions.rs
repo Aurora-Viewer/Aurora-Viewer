@@ -1726,7 +1726,7 @@ fn primitive_surface(p: Vec3, half: Vec3, round: bool) -> (Vec3, Vec3) {
 
 /// Exact closest point on triangle `(a, b, c)` to `p` (Ericson, *Real-Time Collision Detection* §5.1.5).
 #[inline]
-fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+pub(super) fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;

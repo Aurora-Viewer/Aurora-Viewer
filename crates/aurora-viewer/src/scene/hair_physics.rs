@@ -562,7 +562,8 @@ pub struct HairGeometry {
     pub(super) body_map: Option<Arc<BodySurfaceMap>>,
     /// Base index in `skin_binds` where the 32-slice `body_map` is uploaded for GPU shaders.
     pub(super) body_map_base: Option<u32>,
-    pub(super) live_mesh: Option<Arc<super::hair_live::LiveMesh>>,
+    /// Shared with soft tissue even when the hair strength is zero.
+    pub(super) body_cage: Option<Arc<super::body_proxy::BodyCage>>,
     pub(super) live_surface: Option<Arc<super::hair_live::Surface>>,
     pub(super) limb_fit: LimbFit,
 }
@@ -584,7 +585,7 @@ impl Default for HairGeometry {
             wall_fit: None,
             body_map: None,
             body_map_base: None,
-            live_mesh: None,
+            body_cage: None,
             live_surface: None,
             limb_fit: LimbFit::default(),
         }
@@ -908,7 +909,7 @@ impl HairGeometry {
             wall_fit: None,
             body_map: None,
             body_map_base: None,
-            live_mesh: None,
+            body_cage: None,
             live_surface: None,
             limb_fit: LimbFit::default(),
         }
@@ -1460,7 +1461,7 @@ pub(super) fn chest_surface(
             let (_, pec_rot, pp) = m.to_scale_rotation_translation();
             if pp.is_finite() {
                 // Track both live breast bounce translation (`pp`) AND gravity-driven breast
-                // pitch/roll (`apply_pec_rotations`) while staying chest-aligned at neutral!
+                // pitch/roll (`apply_pec_poses`) while staying chest-aligned at neutral!
                 let rest_local_rot = rig.local_rot.get(joint).copied().unwrap_or(Quat::IDENTITY);
                 let live_rot = if pec_rot.is_finite() {
                     (pec_rot.normalize() * rest_local_rot.inverse()).normalize()
@@ -2273,7 +2274,8 @@ impl HairPhysics {
                                         (Some(live), Some(frame)) => push_s * (1.0 - live.front_coverage(frame, p_s, fl)),
                                         _ => push_s,
                                     };
-                                    to_world.transform_vector3(push_s)
+                                    let (shoulder, weight) = body_map.collar_contact(&spine, geom.live_surface.as_deref(), p_s, margin);
+                                    to_world.transform_vector3(push_s.lerp(shoulder, weight))
                                 };
                                 let corr =
                                     hair_link_contact(sample_contact(1.0, tip_offset), sample_contact(HAIR_MID_SAMPLE, mid_offset), 0.095);
@@ -2316,7 +2318,10 @@ impl HairPhysics {
                                         .live_surface
                                         .as_ref()
                                         .map_or(push, |live| live.refine(front, p_s, true, side, margin, push));
-                                    to_world.transform_vector3(push)
+                                    let covered = body_contact.map_or(0.0, |(map, spine, _, _)| {
+                                        map.collar_contact(&spine, geom.live_surface.as_deref(), p_s, margin).1
+                                    });
+                                    to_world.transform_vector3(push * (1.0 - covered))
                                 };
                                 let corr = hair_link_contact(
                                     sample_contact(1.0, rest_tip_s, tip_offset),
@@ -3412,6 +3417,10 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         let rear = HairLayers(std::array::from_fn(|i| palette[h_base + 63][i][3] as u32));
         let follow = smoothstep(0.025 * hs, 0.135 * hs, s_away);
         let rear_pad = rear.back_padding(rel, hs, rear_guide) * follow * back_lock;
+        let collar_start = p_skel;
+        let (shoulder, confidence) = body_map
+            .zip(live_spine)
+            .map_or((Vec3::ZERO, 0.0), |(map, sp)| map.collar_contact(&sp, None, p_skel, 0.002));
         for _ in 0..3 {
             let mut push = Vec3::ZERO;
             let mut max_pen = 0.0f32;
@@ -3435,6 +3444,8 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
                     chest_fwd * (axial / (amount * amount).max(0.45)),
                     0.58 * front_side_pre * smoothstep(0.15, 1.0, amount),
                 );
+                let spent = (p_skel - collar_start).dot(shoulder) / shoulder.length_squared().max(1e-10);
+                let bm = bm.lerp(shoulder * (1.0 - spent).clamp(0.0, 1.0), confidence);
                 push += bm;
                 max_pen = max_pen.max(bm.length());
             }
@@ -4723,6 +4734,7 @@ mod tests {
             max_r: 0.135,
         };
         let map = BodySurfaceMap {
+            collar: Box::default(),
             radii: [[0.135; BODY_MAP_ANGLES]; BODY_MAP_SLICES],
             centers: [[0.0; 2]; BODY_MAP_SLICES],
             slice_max_r: [0.135; BODY_MAP_SLICES],
@@ -4795,6 +4807,7 @@ mod tests {
             0.107 + 0.037 * bell(18.0, 1.35) - 0.021 * bell(15.0, 1.1)
         });
         let map = BodySurfaceMap {
+            collar: Box::default(),
             radii: profile.map(|radius| [radius; BODY_MAP_ANGLES]),
             centers: [[0.0; 2]; BODY_MAP_SLICES],
             slice_max_r: profile,
@@ -4834,6 +4847,7 @@ mod tests {
             max_r: 0.10,
         };
         let map = BodySurfaceMap {
+            collar: Box::default(),
             radii: [[0.10; BODY_MAP_ANGLES]; BODY_MAP_SLICES],
             centers: [[0.0; 2]; BODY_MAP_SLICES],
             slice_max_r: [0.10; BODY_MAP_SLICES],
@@ -6448,6 +6462,7 @@ mod tests {
             }
         }
         let body_map = Arc::new(BodySurfaceMap {
+            collar: Box::default(),
             radii,
             centers: [[0.0, 0.0]; super::super::hair_chest::BODY_MAP_SLICES],
             slice_max_r,

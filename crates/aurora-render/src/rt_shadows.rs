@@ -5650,6 +5650,8 @@ pub(crate) fn source(parts: &[&str]) -> String {
         std::mem::size_of::<CullFace>() / 4,
         include_str!("shaders/rt_common.wgsl")
     );
+    src.push_str(include_str!("shaders/finger_contacts.wgsl"));
+    src.push('\n');
     for part in parts {
         // A screen bounce traces the same lights as hit_direct, but with its
         // existing query. Expand the shared selection in both scopes to keep

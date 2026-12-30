@@ -643,7 +643,8 @@ const AVATAR_SOFT_MARK: f32 = -3.0;
 // GPU hair weight-transfer & multi-strand physics field (types.rs AVATAR_HAIR_PHYSICS)
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 373u;
+const AVATAR_FINGER_CONTACTS: u32 = 373u;
+const PALETTE_STRIDE: u32 = 381u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
@@ -737,6 +738,15 @@ struct ProbeSet {
 
 @group(1) @binding(0) var<storage, read> records: array<DrawRecord>;
 @group(1) @binding(1) var<storage, read> palettes: array<mat4x4<f32>>;
+
+fn finger_word(base: u32, column: u32, use_prev: bool) -> vec4<f32> {
+    let at = base + column / 4u;
+    if (use_prev) {
+        return prev_palettes[at][column % 4u];
+    }
+    return palettes[at][column % 4u];
+}
+
 struct SkinBind {
     inverse_bind: mat4x4<f32>,
     joint: vec4<u32>,

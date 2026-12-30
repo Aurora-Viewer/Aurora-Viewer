@@ -53,7 +53,8 @@ const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 373u;
+const AVATAR_FINGER_CONTACTS: u32 = 373u;
+const PALETTE_STRIDE: u32 = 381u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -107,6 +108,12 @@ fn cull_face(record: u32) -> CullFace {
 
 @group(1) @binding(0) var<storage, read> records: array<vec4<u32>>;
 @group(1) @binding(1) var<storage, read> palettes: array<mat4x4<f32>>;
+
+fn finger_word(base: u32, column: u32, use_prev: bool) -> vec4<f32> {
+    let at = base + column / 4u;
+    return palettes[at][column % 4u];
+}
+
 @group(1) @binding(2) var<storage, read> skin_binds: array<SkinBind>;
 @group(1) @binding(3) var<storage, read> vertices: array<u32>;
 @group(1) @binding(4) var<storage, read> skin: array<u32>;
@@ -363,7 +370,9 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
     let frame = palettes[idx + 10u];
     let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
     let stride = cheek_displacement(frame, lobes);
-    if (m1[3].y == 0.0) {
+    let counts = vec2<f32>(frame[1].w, frame[2].w);
+    let has_fingers = any(counts > vec2<f32>(0.0));
+    if (m1[3].y == 0.0 && !has_fingers) {
         return stride;
     }
     let m2 = palettes[idx + 2u];
@@ -536,6 +545,9 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
         support += w_k;
     }
     total /= rt_soft_max(support, 1.0, 0.25);
+    if (has_fingers) {
+        total += finger_offset(flags.y, counts, p_skel, comp, false);
+    }
     let len = length(total);
     if (len <= 1e-6 || max_d_region <= 1e-6) {
         return stride;
@@ -1010,6 +1022,44 @@ fn hair_live_depth(slot: u32, point: vec3<f32>, forward: vec3<f32>, left: vec3<f
     return vec2<f32>(depth, weight);
 }
 
+// The 32 x 48 collar follows the posed triangles from neck to shoulder.
+// The projection is diagonal so a flat shoulder has a finite slope.
+// Keep the unpack and normal in sync with scene/hair_collar.rs.
+fn hair_collar_read(base: u32, index: u32) -> vec4<f32> {
+    let bits = u32(skin_binds[base + (index >> 4u)].inverse_bind[(index >> 2u) & 3u][index & 3u]);
+    if (bits == 0u) { return vec4<f32>(0.0); }
+    return vec4<f32>((f32(bits & 4095u) - 1024.0) / 6400.0, (f32((bits >> 12u) & 63u) - 32.0) / 16.0,
+                     (f32(bits >> 18u) - 32.0) / 16.0, 1.0);
+}
+
+fn hair_collar_contact(base: u32, relative: vec3<f32>, scale: f32, forward: vec3<f32>, left: vec3<f32>) -> vec4<f32> {
+    let up = cross(forward, left);
+    let h = dot(relative, up) / scale;
+    if (base + 96u > arrayLength(&skin_binds) || h <= -0.153 || h >= 0.15) {
+        return vec4<f32>(0.0);
+    }
+    let p = vec2<f32>(dot(relative, forward), dot(relative, left)) / scale;
+    let r = length(p);
+    let row = (h - r) / 0.008 + 36.0;
+    if (row < 1.0 || row >= 46.0 || r <= 0.016 || r >= 0.220) { return vec4<f32>(0.0); }
+    let col = atan2(p.y, p.x) * 5.09295818 + 32.0;
+    let ix = u32(col);
+    let i = u32(row) * 32u + (ix & 31u);
+    let j = u32(row) * 32u + ((ix + 1u) & 31u);
+    let a = mix(hair_collar_read(base, i), hair_collar_read(base, j), fract(col));
+    let b = mix(hair_collar_read(base, i + 32u), hair_collar_read(base, j + 32u), fract(col));
+    let raw = mix(a, b, fract(row));
+    let weight = smoothstep(0.10, 0.90, raw.w) * smoothstep(0.016, 0.045, r) * (1.0 - smoothstep(0.16, 0.220, r))
+        * smoothstep(-0.153, -0.090, h) * (1.0 - smoothstep(0.085, 0.15, h));
+    if (weight <= 0.0) { return vec4<f32>(0.0); }
+    let hit = raw.xyz / raw.w;
+    let radial = (forward * p.x + left * p.y) / r;
+    let n = radial * (1.0 + hit.y) - cross(up, radial) * hit.z + up * (1.0 - hit.y);
+    let len = max(length(n), 1e-5);
+    let amount = min(rt_soft_ramp((hit.x - r - h) * scale / len + 0.002, 0.003), 0.11 * scale);
+    return vec4<f32>(n * (amount / len), weight);
+}
+
 fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
     if (hit.y <= 0.0) { return fallback; }
     let travel = min(rt_soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
@@ -1449,6 +1499,15 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         if (has_front && head_front > 0.0) {
             front_pad = max(front_pad, hair_layer_depth(front_radii, rel, hs, long_w) * head_front);
         }
+        var collar = vec4<f32>(0.0);
+        let collar_start = p_skel;
+        if (use_body_map) {
+            let scale = clamp(distance(m25[3].xyz, m25[2].xyz) / 0.251, 0.65, 1.65);
+            // Both slots are one-based. The shoulder section follows 32
+            // cached radial rows or 192 live front/back blocks.
+            let base = select(body_map_1 + 31u, live_slot + 191u, live_slot != 0u);
+            collar = hair_collar_contact(base, p_skel - m25[3].xyz, scale, chest_fwd, chest_left);
+        }
         var live_back = vec2<f32>(0.0);
         var live_front = 0.0;
         if (use_body_map && live_slot != 0u && head_front > 0.0 && front_side_pre > 0.25) {
@@ -1480,6 +1539,10 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
                 let amount = axial / max(length(bm), 1e-5);
                 bm = mix(bm, chest_fwd * (axial / max(amount * amount, 0.45)),
                          0.58 * front_side_pre * smoothstep(0.15, 1.0, amount));
+                // Hand the radial and axial contacts to the same measured
+                // surface. Spend the penetration only once across the passes.
+                let spent = dot(p_skel - collar_start, collar.xyz) / max(dot(collar.xyz, collar.xyz), 1e-10);
+                bm = mix(bm, collar.xyz * clamp(1.0 - spent, 0.0, 1.0), collar.w);
                 push += bm;
                 max_pen = max(max_pen, length(bm));
             }
@@ -1553,6 +1616,7 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
             let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);
             correction = hair_live_push(hit, p_skel - chest_origin - chest_fwd * front_pad, chest_fwd, correction, front_side * col_w);
         }
+        correction *= 1.0 - collar.w;
         p_skel += correction;
         if (dot(correction, correction) > 1e-8) {
             // Most of the length constraint was already paid at the
@@ -1565,7 +1629,7 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
                     let hit = hair_live_depth(live_slot, slid - chest_origin, chest_fwd, chest_left, true, front_side);
                     residual = hair_live_push(hit, slid - chest_origin - chest_fwd * front_pad, chest_fwd, residual, front_side * col_w);
                 }
-                p_skel = slid + chest_fwd * clamp(dot(residual, chest_fwd) - 0.0015, 0.0, 1.30 * length(travel));
+                p_skel = slid + chest_fwd * clamp(dot(residual, chest_fwd) * (1.0 - collar.w) - 0.0015, 0.0, 1.30 * length(travel));
             }
         }
     }
