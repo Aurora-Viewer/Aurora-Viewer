@@ -28,7 +28,9 @@ pub(super) struct Tag {
     pub at: usize,
     /// The same offset counted in characters, for galley glyphs.
     pub char_at: usize,
-    pub name: String,
+    /// Shared: shifting tags onto edited text clones tags by the
+    /// thousand, and the name is the only allocating field.
+    pub name: std::sync::Arc<str>,
     /// Width of the painted face; 0 until measured.
     pub face: f32,
     /// Reserved layout width: the face plus the gap after it.
@@ -953,7 +955,7 @@ pub(super) fn scan_tags_tokens(source: &str, lua: bool, tokens: &[super::syntax:
             tags.push(Tag {
                 at: lex[token].bytes.start,
                 char_at: char_at_token[token],
-                name: param.clone(),
+                name: param.clone().into(),
                 face: 0.0,
                 room: 0.0,
             });
@@ -968,37 +970,55 @@ pub(super) fn reserve_room(job: &mut LayoutJob, marks: &[(usize, f32)]) {
     if marks.is_empty() {
         return;
     }
-    let mut sorted: Vec<(usize, f32)> = marks.to_vec();
-    sorted.sort_by_key(|mark| mark.0);
-    let mut merged: Vec<(usize, f32)> = Vec::with_capacity(sorted.len());
-    for (at, room) in sorted {
-        if let Some(last) = merged.last_mut().filter(|last| last.0 == at) {
-            last.1 += room;
-        } else {
-            merged.push((at, room));
+    // Marks arrive in tag order (already by position); sort only when
+    // a caller hands them over unordered, then merge equal positions.
+    let mut owned: Vec<(usize, f32)> = Vec::with_capacity(marks.len());
+    if marks.windows(2).all(|w| w[0].0 <= w[1].0) {
+        for &(at, room) in marks {
+            if let Some(last) = owned.last_mut().filter(|last| last.0 == at) {
+                last.1 += room;
+            } else {
+                owned.push((at, room));
+            }
+        }
+    } else {
+        let mut sorted = marks.to_vec();
+        sorted.sort_by_key(|mark| mark.0);
+        for (at, room) in sorted {
+            if let Some(last) = owned.last_mut().filter(|last| last.0 == at) {
+                last.1 += room;
+            } else {
+                owned.push((at, room));
+            }
         }
     }
-    let mut pending = merged.iter().peekable();
-    let mut sections = Vec::with_capacity(job.sections.len() + merged.len());
+    let mut pending = owned.iter().peekable();
+    let mut sections = Vec::with_capacity(job.sections.len() + owned.len());
     for section in job.sections.drain(..) {
         let orig = section.byte_range.start.0;
         let end = section.byte_range.end.0;
-        let mut start = orig;
-        while start < end {
-            while pending.peek().is_some_and(|mark| mark.0 < start) {
-                pending.next();
+        match pending.peek() {
+            // No mark falls in [orig, end): the section moves as-is.
+            Some(&(at, _)) if *at >= end => sections.push(section),
+            _ => {
+                let mut start = orig;
+                while start < end {
+                    while pending.peek().is_some_and(|mark| mark.0 < start) {
+                        pending.next();
+                    }
+                    let mut leading = if start == orig { section.leading_space } else { 0.0 };
+                    if pending.peek().is_some_and(|mark| mark.0 == start) {
+                        leading += pending.next().expect("mark at start").1;
+                    }
+                    let limit = pending.peek().map_or(end, |mark| end.min(mark.0));
+                    sections.push(LayoutSection {
+                        leading_space: leading,
+                        byte_range: start.into()..limit.into(),
+                        format: section.format.clone(),
+                    });
+                    start = limit;
+                }
             }
-            let mut leading = if start == orig { section.leading_space } else { 0.0 };
-            if pending.peek().is_some_and(|mark| mark.0 == start) {
-                leading += pending.next().expect("mark at start").1;
-            }
-            let limit = pending.peek().map_or(end, |mark| end.min(mark.0));
-            sections.push(LayoutSection {
-                leading_space: leading,
-                byte_range: start.into()..limit.into(),
-                format: section.format.clone(),
-            });
-            start = limit;
         }
     }
     job.sections = sections;
@@ -1135,7 +1155,7 @@ pub(super) fn paint_tags(
             continue;
         }
         painter.rect_filled(rect, radius, fill);
-        let glyph = painter.layout_no_wrap(tag.name.clone(), small.clone(), p.muted);
+        let glyph = painter.layout_no_wrap(tag.name.to_string(), small.clone(), p.muted);
         // Centred by its ink on the pill's centre, which is the code
         // row's centre: the pill text rides the same baseline metric
         // as the code around it instead of the galley's box.
@@ -1149,7 +1169,10 @@ mod tests {
     use super::*;
 
     fn found(source: &str, lua: bool) -> Vec<(String, usize)> {
-        scan_tags(source, lua).into_iter().map(|tag| (tag.name, tag.at)).collect()
+        scan_tags(source, lua)
+            .into_iter()
+            .map(|tag| (tag.name.to_string(), tag.at))
+            .collect()
     }
 
     fn at(source: &str, needle: &str) -> usize {
