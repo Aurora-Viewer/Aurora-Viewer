@@ -10706,8 +10706,8 @@ impl PhysicsJob {
         let mut offsets = OFFSETS.take();
         self.state.offsets(physics_rig, &self.params, &mut offsets);
         body_physics::apply(rig, &offsets, palette);
-        if let Some((chest, rots)) = self.state.pec_rotations(physics_rig, &self.params) {
-            body_physics::apply_pec_rotations(chest, &rots, palette);
+        if let Some((chest, poses)) = self.state.pec_poses(physics_rig, &self.params) {
+            body_physics::apply_pec_poses(chest, &poses, palette);
         }
         self.state.apply_appendages(physics_rig, &self.appendages, palette);
         OFFSETS.set(offsets);

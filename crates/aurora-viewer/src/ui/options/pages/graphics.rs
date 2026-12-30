@@ -1317,6 +1317,14 @@ fn quality(cx: &mut Cx) {
                     )
                     .changed()
                 });
+                if part.path == field!(avatar_physics_tail).path {
+                    cx.greyed(legacy || cx.s.avatar_physics_tail <= 0.0);
+                    cx.toggle(
+                        tr!("ui-options-avatar-physics-tail-seated"),
+                        tr!("ui-options-avatar-physics-tail-seated-help"),
+                        &field!(avatar_physics_tail_objects_while_sitting),
+                    );
+                }
             }
             cx.greyed(false);
             cx.row(

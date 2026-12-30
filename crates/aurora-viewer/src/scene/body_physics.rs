@@ -44,7 +44,7 @@
 
 use super::anim::{Rig, SkeletonBase};
 use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePose, AppendageSimProbes};
-use super::enhanced_physics::{EnhancedPhysics, EnhancedRig, ExternalContacts, PoseContext};
+use super::enhanced_physics::{EnhancedPhysics, EnhancedRig, ExternalContacts, PecPose, PoseContext};
 use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairSimProbes};
 use super::shape::{ShapeParams, VolumeMorph};
 use glam::{Mat3, Mat4, Quat, Vec3};
@@ -536,6 +536,7 @@ pub struct Config {
     pub apply_to: u8,
     /// Overall motion scale (`0.0..=1.0`); scales amplitude without retuning wearables.
     pub strength: f32,
+    pub tail_objects_while_sitting: bool,
     pub parts: PartStrengths,
     /// Fraction of regional wind applied to hair.
     pub hair_wind: f32,
@@ -550,6 +551,7 @@ impl Default for Config {
             mode: Mode::Legacy,
             apply_to: 2,
             strength: 1.0,
+            tail_objects_while_sitting: true,
             parts: PartStrengths::default(),
             hair_wind: 1.0,
         }
@@ -754,7 +756,7 @@ impl BodyPhysics {
                             .appendages
                             .as_ref()
                             .filter(|_| appendages.has_any())
-                            .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z))
+                            .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z, appendage_contacts))
                             .unwrap_or_default();
                         let hair_pose = erig
                             .hair
@@ -953,14 +955,14 @@ impl BodyPhysics {
         }
     }
 
-    /// Subtle gravity- and bounce-driven rotations of `[LEFT_PEC, RIGHT_PEC]`
+    /// Gravity-driven shape and bounce of `[LEFT_PEC, RIGHT_PEC]`
     /// in `mChest` local space when running in [`Mode::Enhanced`].
-    pub fn pec_rotations(&self, rig: &PhysicsRig, params: &Params) -> Option<(usize, [(usize, Quat); 2])> {
+    pub(super) fn pec_poses(&self, rig: &PhysicsRig, params: &Params) -> Option<(usize, [PecPose; 2])> {
         if self.mode == Mode::Enhanced
             && let Some(erig) = rig.enhanced()
         {
-            let rots = self.enhanced.pec_rotations(erig, params, self.strength * self.parts.breasts)?;
-            return Some((erig.bones[0], rots));
+            let poses = self.enhanced.pec_poses(erig, params, self.strength * self.parts.breasts)?;
+            return Some((erig.bones[0], poses));
         }
         None
     }
@@ -1135,11 +1137,10 @@ pub fn apply(rig: &Rig, offsets: &[(usize, Vec3)], palette: &mut [[[f32; 4]; 4]]
     }
 }
 
-/// Rigidly rotate `LEFT_PEC` and `RIGHT_PEC` in skeleton space around each
-/// breast's chest-wall root pivot, preserving each collision volume's shaped
-/// anisotropic scale without shear so both skin and worn rigged clothing
-/// angle their breast apex naturally toward gravity.
-pub fn apply_pec_rotations(chest: usize, rots: &[(usize, Quat); 2], palette: &mut [[[f32; 4]; 4]]) {
+/// Apply the same anchored, volume-preserving change to the skeleton
+/// seen by the fitted skin, rigged attachments and the collision cage.
+/// Scale around the chest-wall anchor before applying the lean.
+pub(super) fn apply_pec_poses(chest: usize, poses: &[PecPose; 2], palette: &mut [[[f32; 4]; 4]]) {
     let Some(chest_m) = palette.get(chest).map(Mat4::from_cols_array_2d) else {
         return;
     };
@@ -1148,20 +1149,34 @@ pub fn apply_pec_rotations(chest: usize, rots: &[(usize, Quat); 2], palette: &mu
         return;
     }
     let chest_rot = chest_rot.normalize();
-    let chest_fwd = chest_rot * Vec3::X;
-    for &(joint, q_local) in rots {
-        if q_local == Quat::IDENTITY || joint >= palette.len() {
-            continue;
+    for &PecPose {
+        joint,
+        rotation,
+        stretch,
+        depth,
+    } in poses
+    {
+        let Some(dst) = palette.get_mut(joint) else { continue };
+        let m = Mat4::from_cols_array_2d(dst);
+        let pivot = m.w_axis.truncate() - chest_rot * Vec3::X * depth;
+        let rot = (chest_rot * rotation * chest_rot.inverse()).normalize();
+        // Retain the original upright spring transform exactly, including
+        // any nonuniform scaling inherited from the shaped skeleton.
+        let posed = if stretch == Vec3::ONE {
+            if rotation == Quat::IDENTITY {
+                continue;
+            }
+            let tilt = Mat4::from_translation(pivot) * Mat4::from_quat(rot) * Mat4::from_translation(-pivot);
+            tilt * m
+        } else {
+            // Scale along the rib cage axes about the same pivot as the
+            // rotation. The determinant of the additional transform is 1.
+            let to_pivot = Mat4::from_rotation_translation(chest_rot, pivot);
+            to_pivot * Mat4::from_scale_rotation_translation(stretch, rotation, Vec3::ZERO) * to_pivot.inverse() * m
+        };
+        if posed.is_finite() {
+            *dst = posed.to_cols_array_2d();
         }
-        let m_pec = Mat4::from_cols_array_2d(&palette[joint]);
-        let pec_pos = Vec3::new(m_pec.w_axis.x, m_pec.w_axis.y, m_pec.w_axis.z);
-        if !pec_pos.is_finite() {
-            continue;
-        }
-        let pivot = pec_pos - chest_fwd * 0.015;
-        let q_skel = (chest_rot * q_local * chest_rot.inverse()).normalize();
-        let g = Mat4::from_translation(pivot) * Mat4::from_quat(q_skel) * Mat4::from_translation(-pivot);
-        palette[joint] = (g * m_pec).to_cols_array_2d();
     }
 }
 

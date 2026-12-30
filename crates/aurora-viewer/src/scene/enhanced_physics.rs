@@ -36,7 +36,9 @@
 //!   and terrain.
 
 use super::anim::{Rig, SkeletonBase};
-use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes};
+use super::appendage_physics::{
+    AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes, smoothstep,
+};
 use super::body_physics::TissueStrength;
 use super::body_physics::{Behavior, Params, PhysicsRig, STEP};
 use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairRig, HairSimProbes};
@@ -1178,6 +1180,16 @@ struct FrameSample {
     hair_pose: HairPose,
 }
 
+/// Local rotation and redistribution about a chest-wall attachment.
+/// Stretch follows the fitted volume's own axes to keep the bind orthogonal.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PecPose {
+    pub joint: usize,
+    pub rotation: Quat,
+    pub stretch: Vec3,
+    pub depth: f32,
+}
+
 /// Per-avatar Enhanced 3D soft-tissue physics state.
 ///
 /// Primary mode indices (`axes`):
@@ -1200,6 +1212,11 @@ struct FrameSample {
 #[derive(Clone, Debug)]
 pub struct EnhancedPhysics {
     soft_contacts: SoftContacts,
+    // Gravity low-passed in chest space. The separate inertial modes keep
+    // the existing wearable response and do not drive the shape change.
+    chest_load: Vec3,
+    // Signed room to settle on the low side, filtered across panel seams.
+    roll_room: f32,
     appendages: AppendagePhysics,
     hair: HairPhysics,
     epoch: Instant,
@@ -1215,10 +1232,19 @@ pub struct EnhancedPhysics {
     alpha: f32,
 }
 
+fn settle_load(load: Vec3, before: Vec3, after: Vec3, seconds: f32) -> Vec3 {
+    let dt = seconds / 0.095;
+    let gain = -(-dt).exp_m1();
+    let ramp = if dt < 0.001 { 0.5 * dt } else { 1.0 - gain / dt };
+    load + (before - load) * gain + (after - before) * ramp
+}
+
 impl EnhancedPhysics {
     pub fn new(now: Instant) -> Self {
         Self {
             soft_contacts: SoftContacts::default(),
+            chest_load: Vec3::NEG_Z,
+            roll_room: 0.0,
             appendages: AppendagePhysics::default(),
             hair: HairPhysics::default(),
             epoch: now,
@@ -1365,6 +1391,11 @@ impl EnhancedPhysics {
         }
 
         let dt_frame = (t - last.t) as f32;
+        // Exact exponential response to a linearly changing load over the
+        // frame. A reversal goes through zero without a normalisation flip.
+        let before = last.bones[0].1.inverse() * Vec3::NEG_Z;
+        let after = bones[0].1.inverse() * Vec3::NEG_Z;
+        self.chest_load = settle_load(self.chest_load, before, after, dt_frame);
         let inv_dt_frame = if dt_frame > 1e-5 { 1.0 / dt_frame } else { 0.0 };
         let h = f64::from(STEP);
         let filter_alpha = 1.0 - (-STEP / VELOCITY_TAU).exp();
@@ -1411,6 +1442,8 @@ impl EnhancedPhysics {
     }
 
     fn restart(&mut self, sample: FrameSample) {
+        self.chest_load = sample.bones[0].1.inverse() * Vec3::NEG_Z;
+        self.roll_room = 0.0;
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
         self.hair.reset();
@@ -2017,11 +2050,11 @@ impl EnhancedPhysics {
         }
     }
 
-    /// Subtle gravity- and bounce-driven rotations of `[LEFT_PEC, RIGHT_PEC]` in
+    /// Gravity and bounce on fitted pecs in
     /// `mChest` local space around each breast's chest-wall root pivot, so the
     /// breast apex/point angles naturally toward gravity when bending forward,
     /// leaning, or lying on either side (`None` at standing rest or for male avatars).
-    pub fn pec_rotations(&self, erig: &EnhancedRig, params: &Params, strength: f32) -> Option<[(usize, Quat); 2]> {
+    pub(super) fn pec_poses(&self, erig: &EnhancedRig, params: &Params, strength: f32) -> Option<[PecPose; 2]> {
         const MAX_PEC_TILT_RAD: f32 = 0.29;
         if params.is_male() {
             return None;
@@ -2042,7 +2075,10 @@ impl EnhancedPhysics {
             return None;
         }
 
-        let g = (sample.bones[0].1.inverse() * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+        let g = self.chest_load.clamp_length_max(1.0);
+        if !g.is_finite() {
+            return None;
+        }
         let bind_down = erig.bind_down[0].normalize_or(Vec3::NEG_Z);
         let cos_up = g.dot(bind_down).clamp(-1.0, 1.0);
         let raw_tilt = ((1.0 - cos_up - 0.02) / 0.53).clamp(0.0, 1.0);
@@ -2065,16 +2101,38 @@ impl EnhancedPhysics {
             (dy, dz)
         };
 
+        // A reclined chest takes the load at the ribs. Remove the upright
+        // downward pull progressively as support builds. A forward lean
+        // leaves the lower pole free to hang. Use the same filtered gravity
+        // for the lean and stretch, including diagonal poses.
+        let back = (-g.x).max(0.0);
+        let front = g.x.max(0.0);
+        let supported = smoothstep(0.0, 1.0, back);
+        let hanging = smoothstep(0.0, 1.0, front);
+        // The free ends move closer early in a forward bend, then mostly
+        // lengthen. Keep the standing dead zone and full-lean limit. Use
+        // just the forward component so a side roll alone cannot pinch.
+        let inward = smoothstep(0.02, 0.32, 1.0 - cos_up) * smoothstep(0.0, 0.76, front);
         let tilt_for = |side: f32, (dyn_y, dyn_z): (f32, f32)| -> Quat {
-            let grav_y = tilt_weight * (0.95 * g.y - 0.22 * side * g.x.max(0.0) + 0.34 * side * (-g.x).max(0.0));
-            let grav_z = tilt_weight * (0.80 * g.z - 0.32 * g.x.max(0.0) - 0.10 * g.y.abs());
+            // On a roll the high side hangs farther. Most lateral travel
+            // is shared, so the pair can settle together without crossing.
+            let upper = (-side * g.y).max(0.0);
+            let lower = (side * g.y).max(0.0);
+            let roll = 1.24 - 0.21 * side * g.y
+                + 0.49 * upper * self.roll_room.max(0.0)
+                + (0.10 * lower - 0.11 * upper) * (-self.roll_room).max(0.0);
+            let spread = 0.235 * tilt_weight * supported - 0.18 * inward;
+            let grav_y = tilt_weight * roll * g.y + side * spread;
+            let grav_z = tilt_weight
+                * (0.80 * g.z * (1.0 - supported) + 0.235 * supported - 0.12 * front * (1.0 - 0.55 * hanging) - 0.08 * g.y.abs());
             let pull_y = (grav_y + 3.2 * dyn_y) * (0.30 * chest_effect);
             let pull_z = (grav_z + 3.8 * dyn_z) * (0.30 * chest_effect);
             let len = pull_y.hypot(pull_z);
             if !len.is_finite() || len < 1e-4 {
                 return Quat::IDENTITY;
             }
-            let angle = MAX_PEC_TILT_RAD * (len / MAX_PEC_TILT_RAD).tanh();
+            let limit = MAX_PEC_TILT_RAD + 0.11 * tilt_weight;
+            let angle = limit * (len / limit).tanh();
             let (sin_a, cos_a) = angle.sin_cos();
             let target = Vec3::new(cos_a, (pull_y / len) * sin_a, (pull_z / len) * sin_a).normalize_or(Vec3::X);
             Quat::from_rotation_arc(Vec3::X, target)
@@ -2082,11 +2140,31 @@ impl EnhancedPhysics {
 
         let q_l = tilt_for(1.0, dynamic_yz(0, 2, 4, -1.0));
         let q_r = tilt_for(-1.0, dynamic_yz(1, 3, 5, 1.0));
-        if q_l == Quat::IDENTITY && q_r == Quat::IDENTITY {
-            None
-        } else {
-            Some([(erig.pec_l, q_l), (erig.pec_r, q_r)])
+        let load = chest_effect * tilt_weight;
+        if load <= 1e-4 && q_l == Quat::IDENTITY && q_r == Quat::IDENTITY {
+            return None;
         }
+        // Use log strains so extension and transverse contraction cancel.
+        // The outer, strongly weighted part elongates when hanging and
+        // spreads when supported. The ribs keep their original transform.
+        let pose = |i: usize, side: f32, joint: usize, rotation: Quat| {
+            let lower = (side * g.y).max(0.0);
+            let upper = (-side * g.y).max(0.0);
+            // Compression on the lower side leaves less room for lateral
+            // expansion there than on the free side during a partial roll.
+            let axial = load * (0.172 * front - 0.230 * back - 0.046 * lower);
+            let across = -(0.58 + 0.035 * supported) * axial
+                + load * ((0.036 + 0.045 * self.roll_room) * upper - (0.074 + 0.020 * supported) * lower);
+            let x = axial.exp();
+            let y = across.exp();
+            PecPose {
+                joint,
+                rotation,
+                stretch: Vec3::new(x, y, 1.0 / (x * y)),
+                depth: 0.015 + load * (0.25 * sample.pose.radii[i]).min(0.022),
+            }
+        };
+        Some([pose(0, 1.0, erig.pec_l, q_l), pose(1, -1.0, erig.pec_r, q_r)])
     }
 
     /// Interpolated physical skin-space displacements `[pec_l, pec_r, belly, butt]`
@@ -4573,6 +4651,154 @@ mod tests {
     }
 
     #[test]
+    fn sustained_load_is_frame_rate_independent_even_through_a_reversal() {
+        let duration = 0.42;
+        let from = Vec3::NEG_X;
+        let to = Vec3::X;
+        let exact = settle_load(from, from, to, duration);
+        for frames in [2, 8, 25, 60, 144, 1000] {
+            let mut load = from;
+            let mut before = from;
+            for k in 1..=frames {
+                let after = from.lerp(to, k as f32 / frames as f32);
+                let old = load;
+                load = settle_load(load, before, after, duration / frames as f32);
+                assert!(load.is_finite() && load.x >= old.x - 1e-6 && load.x <= 1.0);
+                before = after;
+            }
+            assert!(load.distance(exact) < 1e-5, "{frames} frames {load:?} != {exact:?}");
+        }
+        let mut load = Vec3::X;
+        for _ in 0..120 {
+            load = settle_load(load, Vec3::NEG_Z, Vec3::NEG_Z, 1.0 / 60.0);
+        }
+        assert!(load.distance(Vec3::NEG_Z) < 1e-5);
+        assert_eq!(settle_load(from, from, to, 0.0), from);
+    }
+
+    #[test]
+    fn fitted_shape_has_a_fixed_rib_anchor_and_unit_relative_volume() {
+        use crate::scene::body_physics::apply_pec_poses;
+        let lib = AvatarLibrary::load();
+        let erig = EnhancedRig::new(&lib.rig).unwrap();
+        let (_, palette, pose) = default_pose(&erig, &lib.rig);
+        let params = all_params(1.5);
+        let start = Instant::now();
+        let eval = |rot: Quat, room: f32| {
+            let mut physics = EnhancedPhysics::new(start);
+            physics.update(&erig, &params, start, [(Vec3::ZERO, rot); 3], pose);
+            physics.roll_room = room;
+            assert!(physics.pec_poses(&erig, &params, 0.0).is_none());
+            assert!(physics.pec_poses(&erig, &all_params(0.0), 1.0).is_none());
+            assert!(
+                physics
+                    .pec_poses(&erig, &Params::with(true, [Some(sample_behavior(1.5)); 6]), 1.0)
+                    .is_none()
+            );
+            physics.pec_poses(&erig, &params, 1.0)
+        };
+        assert!(eval(Quat::IDENTITY, 0.0).is_none());
+        let angle = std::f32::consts::FRAC_PI_2;
+        let hanging = eval(Quat::from_rotation_y(angle), 0.0).unwrap();
+        let supported = eval(Quat::from_rotation_y(-angle), 0.0).unwrap();
+        for p in hanging {
+            assert!(p.stretch.x > 1.1 && p.stretch.y < 1.0 && p.stretch.z < 1.0);
+        }
+        for p in supported {
+            assert!(p.stretch.x < 0.9 && p.stretch.y > 1.0 && p.stretch.z > 1.0);
+        }
+        for i in -12..=12 {
+            let rot = Quat::from_rotation_y(i as f32 * angle / 6.0) * Quat::from_rotation_x(0.44);
+            let poses = eval(rot, 0.2).unwrap();
+            let world = Mat4::from_rotation_translation(rot, Vec3::new(0.04, -0.17, 0.8));
+            let mut rotated: Vec<_> = palette
+                .iter()
+                .map(|m| (world * Mat4::from_cols_array_2d(m)).to_cols_array_2d())
+                .collect();
+            let before = rotated.clone();
+            apply_pec_poses(erig.bones[0], &poses, &mut rotated);
+            for p in poses {
+                let a = Mat4::from_cols_array_2d(&before[p.joint]);
+                let b = Mat4::from_cols_array_2d(&rotated[p.joint]);
+                let pivot = a.w_axis.truncate() - rot * Vec3::X * p.depth;
+                let rel = b * a.inverse();
+                assert!((rel.determinant() - 1.0).abs() < 1e-4);
+                assert!(rel.transform_point3(pivot).distance(pivot) < 1e-5);
+                assert!(p.stretch.min_element() > 0.76 && p.stretch.max_element() < 1.25);
+            }
+            for j in 0..lib.rig.len() {
+                if j != erig.pec_l && j != erig.pec_r {
+                    assert_eq!(before[j], rotated[j]);
+                }
+            }
+        }
+        let left = eval(Quat::from_rotation_x(-angle), 1.0).unwrap();
+        let right = eval(Quat::from_rotation_x(angle), 1.0).unwrap();
+        let touching = eval(Quat::from_rotation_x(-angle), -1.0).unwrap();
+        assert!((left[1].rotation * Vec3::X).y > (touching[1].rotation * Vec3::X).y);
+        assert!(left[1].stretch.y > touching[1].stretch.y);
+        for i in 0..2 {
+            assert!((left[i].rotation * Vec3::X).y > 0.0 && (right[i].rotation * Vec3::X).y < 0.0);
+            assert!(left[i].stretch.distance(right[1 - i].stretch) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn supported_chest_spreads_and_rises_continuously_through_recline_and_roll() {
+        let lib = AvatarLibrary::load();
+        let rig = EnhancedRig::new(&lib.rig).unwrap();
+        let (_, _, pose) = default_pose(&rig, &lib.rig);
+        let params = all_params(1.5);
+        let start = Instant::now();
+        let mut physics = EnhancedPhysics::new(start);
+        physics.update(&rig, &params, start, [(Vec3::ZERO, Quat::IDENTITY); 3], pose);
+        // Sweep settled loads with the same upright spring state so the
+        // gravity response can be checked independently of animation speed.
+        let mut sample = |pitch: f32, roll: f32| {
+            let rotation = Quat::from_rotation_y(pitch.to_radians()) * Quat::from_rotation_x(roll.to_radians());
+            physics.chest_load = rotation.inverse() * Vec3::NEG_Z;
+            physics
+                .pec_poses(&rig, &params, 1.)
+                .map(|poses| poses.map(|p| (p.rotation * Vec3::X, p.stretch)))
+                .unwrap_or([(Vec3::X, Vec3::ONE); 2])
+        };
+        let standing = sample(0., 0.);
+        assert_eq!(standing, [(Vec3::X, Vec3::ONE); 2]);
+        assert_eq!(sample(-5., 0.), standing);
+        for angle in [-60., -75., -90.] {
+            let [(left, stretch), (right, _)] = sample(angle, 0.);
+            assert!(
+                left.z > 0.03 && right.z > 0.03 && left.y > 0. && right.y < 0.,
+                "{angle} {left:?} {right:?}"
+            );
+            assert!(stretch.x < 0.9 && stretch.y > stretch.z && stretch.z > 1.);
+        }
+        let [(front, length), _] = sample(90., 0.);
+        assert!(front.y < 0. && front.z < 0. && length.x > 1.12);
+        assert_eq!(sample(10., 0.), standing);
+        let [(early, _), _] = sample(30., 0.);
+        let [(mid, midway), (other, _)] = sample(45., 0.);
+        assert!(mid.y < early.y && early.y < 0. && (mid.y + other.y).abs() < 1e-5);
+        assert!((0.80..=1.01).contains(&(mid.y / front.y)) && midway.x < length.x);
+        for pitch in (-90..=90).step_by(10) {
+            let mut before = sample(pitch as f32, -180.);
+            for roll in -179..=180 {
+                let current = sample(pitch as f32, roll as f32);
+                for ((prev, old), (dir, scale)) in before.into_iter().zip(current) {
+                    assert!(
+                        dir.is_normalized() && dir.distance(prev) < 0.023,
+                        "{pitch} {roll} {prev:?} -> {dir:?}"
+                    );
+                    assert!(scale.min_element() > 0.76 && scale.max_element() < 1.25);
+                    assert!(scale.distance(old) < 0.018, "{pitch} {roll} {old:?} -> {scale:?}");
+                    assert!((scale.x * scale.y * scale.z - 1.).abs() < 1e-5);
+                }
+                before = current;
+            }
+        }
+    }
+
+    #[test]
     fn breast_points_rotate_toward_gravity_when_bent_forward_or_lying_on_side() {
         let lib = AvatarLibrary::load();
         let prig = PhysicsRig::new(&lib.shape_params, &lib.rig).expect("physics rig");
@@ -4591,7 +4817,7 @@ mod tests {
             for k in 0..180 {
                 enh.update(erig, &params, start + Duration::from_millis(k * 16), bones, pose);
             }
-            enh.pec_rotations(erig, &params, 1.0)
+            enh.pec_poses(erig, &params, 1.0).map(|pair| pair.map(|p| (p.joint, p.rotation)))
         };
 
         // 1. Standing upright at rest -> zero extra apex rotation.

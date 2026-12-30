@@ -1278,6 +1278,30 @@ fn toolbar_editor_category_choice_filters_tiles_and_searches_within_the_category
     assert!(bench.ctx.read_response(egui::Id::unique(("toolbar_tile", "inventory"))).is_none());
 }
 
+/// Typos are forgiven within the category chosen: a tile of another one
+/// that matches as typed, which is not shown, does not stop them.
+#[test]
+fn toolbar_editor_forgives_a_typo_within_the_category_chosen() {
+    let tiles = catalogue_view::entries(&layout(), &ToolbarSettings::default(), &Default::default());
+    // a command found in its own category only
+    let (query, own, other) = tiles
+        .iter()
+        .find_map(|tile| {
+            let query = tile.button.command.clone();
+            let other = catalogue_view::Category::ALL
+                .into_iter()
+                .find(|category| !tiles.iter().any(|t| t.category == *category && t.matches(&query)))?;
+            Some((query, tile.category, other))
+        })
+        .expect("a command of one category only");
+    let typos = |category, filter: &str| catalogue_view::forgives_typos(&tiles, category, false, filter);
+    assert!(!typos(None, &query), "{query}: as typed in all of them");
+    assert!(!typos(Some(own), &query), "{query}: as typed in {own:?}");
+    assert!(typos(Some(other), &query), "{query}: not in {other:?}");
+    assert!(typos(None, "qzxwvkp"));
+    assert!(!typos(Some(other), ""));
+}
+
 impl Default for Bench {
     fn default() -> Self {
         let settings = crate::settings::Settings {
@@ -2309,6 +2333,20 @@ fn menu_toolbar_buttons_follow_the_app_state_without_the_top_bar() {
     assert!(lit(&bench, &output, "quickjump"), "Quickjump lights while on");
 }
 
+/// The Quick Find button is lit while the palette is open.
+#[test]
+fn the_quick_find_button_is_lit_while_it_is_open() {
+    let mut bench = Bench::default();
+    bench.settings.buttons = Some(vec![button("search"), button("command_search")]);
+    bench.frame(vec![]);
+    for open in [false, true, false] {
+        bench.state.command_search_active = open;
+        let output = bench.frame(vec![]);
+        assert_eq!(lit(&bench, &output, "command_search"), open);
+        assert!(!lit(&bench, &output, "search"), "its neighbour stays dark");
+    }
+}
+
 /// enable_standup_self (indra/newview/llviewermenu.cpp): the Stand up
 /// button does nothing while standing, and stands while seated.
 #[test]
@@ -2375,6 +2413,37 @@ fn saved_build_buttons_take_the_build_window_icons() {
     );
     assert_eq!(icons(&settings.left), ["wand"]);
     assert_eq!(icons(&settings.top), ["star-filled"]);
+    assert!(!settings.migrate_build_icons(), "once");
+}
+
+/// A Quick Find button saved with its former keyboard takes the bolt, on a
+/// bar and in a drawer; another icon, and another command's keyboard, stay.
+#[test]
+fn a_saved_quick_find_button_takes_the_bolt() {
+    let saved = |command: &str, icon: &str| super::super::bars::top::button(command, icon);
+    let mut settings = ToolbarSettings {
+        buttons: Some(vec![
+            saved("command_search", "keyboard-filled"),
+            saved("inventory", "keyboard-filled"),
+        ]),
+        top: vec![saved("command_search", "star-filled")],
+        ..Default::default()
+    };
+    settings.drawers.insert(
+        "d".into(),
+        drawers::Drawer {
+            buttons: vec![saved("command_search", "keyboard-filled")],
+            ..Default::default()
+        },
+    );
+    assert!(settings.migrate_build_icons());
+    let icons = |bar: &[ToolButton]| bar.iter().map(|b| b.icon.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        icons(settings.buttons.as_deref().expect("bottom bar")),
+        ["bolt-filled", "keyboard-filled"]
+    );
+    assert_eq!(icons(&settings.top), ["star-filled"]);
+    assert_eq!(icons(&settings.drawers["d"].buttons), ["bolt-filled"]);
     assert!(!settings.migrate_build_icons(), "once");
 }
 
