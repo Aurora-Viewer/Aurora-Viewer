@@ -121,6 +121,7 @@ pub async fn mutate(
     fetch_cap: &str,
     owner: Uuid,
     mut change: OutfitMutation,
+    created_folder: &(dyn Fn(InvFolder) + Sync),
 ) -> Result<Vec<FolderContents>, String> {
     let cap = cap.trim_end_matches('/');
     let mut refresh = vec![change.folder];
@@ -137,6 +138,10 @@ pub async fn mutate(
         // The server assigns the category UUID (asAISCreateCatLLSD).
         let provisional = change.folder;
         change.folder = created;
+        created_folder(InvFolder {
+            id: created,
+            ..cat.clone()
+        });
         refresh = vec![cat.parent, created];
         if let Some((_, links)) = &mut change.cof {
             for l in links.iter_mut().filter(|l| l.folder && l.target == provisional) {
@@ -1566,15 +1571,18 @@ pub(crate) mod tests {
                 ],
             )),
         };
+        let confirmed = std::sync::Mutex::new(Vec::new());
         let result = mutate(
             &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::from_u128(5),
             change,
+            &|folder| confirmed.lock().expect("confirmed folders").push((folder.id, folder.parent)),
         )
         .await
         .expect("saved outfit");
+        assert_eq!(confirmed.into_inner().expect("confirmed folders"), [(assigned, parent)]);
         assert_eq!(result[0].folder_id, parent, "parent must be applied before its new child");
         let requests = task.await.expect("server");
         assert!(requests[0].0.starts_with(&format!("POST /category/{parent}?tid=")));
@@ -1599,9 +1607,16 @@ pub(crate) mod tests {
             links: Vec::new(),
             cof: None,
         };
-        let error = mutate(&crate::test_http_client(), &url, &format!("{url}/fetch"), Uuid::nil(), change)
-            .await
-            .expect_err("refused");
+        let error = mutate(
+            &crate::test_http_client(),
+            &url,
+            &format!("{url}/fetch"),
+            Uuid::nil(),
+            change,
+            &|_| panic!("no folder created"),
+        )
+        .await
+        .expect_err("refused");
         assert!(error.contains("403"));
         assert!(!error.contains("private"));
         assert!(!error.contains(&url));

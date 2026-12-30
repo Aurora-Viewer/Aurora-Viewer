@@ -47,8 +47,8 @@ const CALM: Duration = Duration::from_secs(4);
 const FILL: std::ops::RangeInclusive<f64> = 0.75..=0.97;
 /// Over its room, the card has the textures looked at again no more often than this.
 const EVERY: Duration = Duration::from_secs(1);
-/// After a page that the driver refused, the pages keep under nine tenths of what they held, for so long: twice as long each time that it
-/// happens again soon.
+/// After a page that the driver refused, the pages keep under nine tenths of what they held, until it has refused none for so long: twice as
+/// long each time that the memory is short again soon after.
 const REFUSED: Duration = Duration::from_secs(10);
 const REFUSED_MOST: Duration = Duration::from_secs(320);
 /// Textures held for the place where one goes are let go once they cost the ones on screen more than so many levels.
@@ -253,6 +253,28 @@ struct Refusal {
     most: u64,
 }
 
+impl Refusal {
+    /// The driver refuses a page `now`, when the textures have so many bytes of them.
+    ///
+    /// It is asked again once a second for each size that waits for a page (textures.rs `PageRequests`): what it refuses before the wait is
+    /// over is the same shortage. Each of these tries made the wait twice as long once, and a few seconds without memory left the textures
+    /// blurred for five minutes.
+    fn after(last: Option<Refusal>, now: Instant, pages: u64) -> Refusal {
+        let most = pages / 10 * 9;
+        let (lasts, most) = match last {
+            // (still over what the last one leaves them, the pages have not given that room back yet: nothing says that it is not enough)
+            Some(last) if now < last.until => (last.lasts, if pages > last.most { most.max(last.most) } else { most }),
+            Some(last) if now < last.until + last.lasts => ((last.lasts * 2).min(REFUSED_MOST), most),
+            _ => (REFUSED, most),
+        };
+        Refusal {
+            until: now + lasts,
+            lasts,
+            most,
+        }
+    }
+}
+
 /// The cut, and what it is found from.
 #[derive(Debug)]
 pub struct Share {
@@ -301,15 +323,7 @@ impl Share {
         let before = self.room;
         let refused = room.refused > before.refused;
         if refused {
-            let lasts = match self.refusal {
-                Some(last) if now < last.until + last.lasts => (last.lasts * 2).min(REFUSED_MOST),
-                _ => REFUSED,
-            };
-            self.refusal = Some(Refusal {
-                until: now + lasts,
-                lasts,
-                most: room.pages / 10 * 9,
-            });
+            self.refusal = Some(Refusal::after(self.refusal, now, room.pages));
         }
         if let Some(refusal) = self.refusal.filter(|_| self.refuses(now)) {
             room.target = room.target.min(refusal.most);

@@ -226,7 +226,7 @@ fn spawn_helper(dir: &Path, mode: &str) -> std::io::Result<std::process::Child> 
         use std::os::windows::process::CommandExt;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    command.spawn()
+    aurora_child::spawn(&mut command)
 }
 
 /// Best effort: failure to start crash recovery must not prevent startup.
@@ -2114,6 +2114,11 @@ mod tests {
         }
         prune_shown(&root, now + KEEP_FOR * 2);
         assert_eq!(left(), shown.len(), "their windows are open");
+        // Unlocked, not only closed: a process another test starts at this
+        // moment holds a copy of each file, and its lock, until it runs.
+        for lock in &locks {
+            lock.unlock().unwrap();
+        }
         drop(locks);
         prune_shown(&root, now + KEEP_FOR * 2);
         assert_eq!(left(), KEEP_NEWEST);

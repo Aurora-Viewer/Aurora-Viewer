@@ -346,6 +346,11 @@ pub struct Prefs {
     /// screen (None: left of the dock). Its top stays there: it grows and
     /// shrinks from its bottom.
     pub filters_at: Option<[f32; 2]>,
+    /// The dock's buttons hidden from its right-click menu, by name
+    /// (`ui::viewfinder::dock`). Empty: every one shows. Only what is hidden is
+    /// kept, so that a button added later shows; a name this build does not
+    /// know stays.
+    pub hidden_buttons: std::collections::BTreeSet<String>,
 }
 
 impl Default for Prefs {
@@ -363,6 +368,7 @@ impl Default for Prefs {
             reel_at: None,
             keep_framing: true,
             filters_at: None,
+            hidden_buttons: Default::default(),
         }
     }
 }

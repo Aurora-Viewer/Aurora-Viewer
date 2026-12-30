@@ -521,16 +521,17 @@ impl WebView {
                 },
                 None => Ok(None),
             };
-            let plugin = if self.native_video {
-                aurora_media::plugin_for_mime("video/mp4")
+            let host = if self.native_video {
+                // Use the platform's time-based video host for adaptive streams too.
+                aurora_media::host_for_mime("video/mp4")
             } else {
-                "media_plugin_cef"
+                aurora_media::MediaHost::BROWSER
             };
             let launched = match (&private, paths) {
                 (Err(e), _) => Some(Err(std::io::Error::new(e.kind(), e.to_string()))),
                 (Ok(settings), Some(paths)) => Some(MediaPlugin::launch(
                     paths,
-                    plugin,
+                    host,
                     px.0,
                     px.1,
                     settings.as_ref().unwrap_or(browser),

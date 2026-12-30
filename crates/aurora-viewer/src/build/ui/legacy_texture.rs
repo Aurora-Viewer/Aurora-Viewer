@@ -26,6 +26,7 @@ fn child(ui: &mut egui::Ui, canvas: Rect, x: f32, y: f32, w: f32, h: f32, id: &s
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     egui::Frame::new().inner_margin(egui::Margin::same(8)).show(ui, |ui| {
         let sel = selected(tool, world);
+        show_material_loading(ui, tool, world, env, &sel);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 46.0).max(120.0);
             ui.allocate_ui_with_layout(vec2(width, 22.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -86,7 +87,7 @@ fn copy_actions(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mu
         aurora_i18n::tr!("build-ui-texture-copy-texture-settings-to-clipboard"),
         copy_allowed(tool, world, sel),
     ) {
-        tool.ui.face_clipboard = Some(copy_faces(tool, env, world, sel));
+        copy_to_clipboard(tool, env, world, sel);
     }
     if super::super::common::icon_button(
         ui,
@@ -159,6 +160,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     let (spec, spec_mixed) = same(bp.iter().map(|m| m.as_ref().map(|m| m.specular_map).unwrap_or_default()));
     let normal = normal.filter(|id| !id.is_nil());
     let spec = spec.filter(|id| !id.is_nil());
+    let known = !tool.materials_loading(env.scene, world, sel);
     // Absolute Firestorm slots stay readable when Appearance › Text size grows:
     // scale the reference canvas instead of clipping into the UV channel row.
     let scale = super::super::common::font_scale(ui);
@@ -192,7 +194,8 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         ),
     ] {
         let mut map = child(ui, canvas, 0.0, y, map_w, map_h, &format!("legacy-map-{target:?}"));
-        material_map(&mut map, p, tool, world, env, id, mixed, caption, target, !water, map_w);
+        let enabled = !water && (known || target == PickTarget::Diffuse);
+        material_map(&mut map, p, tool, world, env, id, mixed, caption, target, enabled, map_w);
     }
     let (rgb, _) = same(sel.iter().map(|x| [x.te.color[0], x.te.color[1], x.te.color[2]]));
     let mut diffuse_tint = child(ui, canvas, map_w + 4.0, 0.0, tint_w, map_h, "legacy-diffuse-tint");
@@ -218,7 +221,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         env,
         super::super::ColorTarget::Specular,
         rgb,
-        !water && spec.is_some(),
+        !water && known && spec.is_some(),
         aurora_i18n::tr!("common-color"),
     );
 
@@ -297,9 +300,9 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 if mixed { None } else { mode },
                 &alpha_modes(),
                 ui.available_width(),
-                !water && has_alpha && opaque,
+                !water && known && has_alpha && opaque,
             ) {
-                tool.edit_legacy(env, world, sel, |m| m.diffuse_alpha_mode = value);
+                tool.set_alpha_mode(env, world, sel, value);
             }
         },
     );
@@ -311,7 +314,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         aurora_i18n::tr!("build-ui-texture-mask-cutoff"),
         label_width,
         |ui| {
-            ui.add_enabled_ui(!water && has_alpha && opaque && mode == Some(alpha_mode::MASK), |ui| {
+            ui.add_enabled_ui(!water && known && has_alpha && opaque && mode == Some(alpha_mode::MASK), |ui| {
                 if spin(ui, &mut cutoff, 1.0, 0.0..=255.0, 0, field_w, cutoff_mixed).commit {
                     tool.edit_legacy(env, world, sel, |m| m.alpha_cutoff = cutoff as u8);
                 }
@@ -342,7 +345,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 },
                 &items,
                 ui.available_width(),
-                !water,
+                !water && known,
             ) && value != BUMPY_TEXTURE
             {
                 tool.edit_faces(world, |f, _, _| {
@@ -378,7 +381,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 },
                 &items,
                 ui.available_width(),
-                !water,
+                !water && known,
             ) && value != SHINY_TEXTURE
             {
                 tool.edit_faces(world, |f, _, _| {
@@ -402,7 +405,7 @@ fn bp_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         }));
         let mut value = value.unwrap_or(0) as f32;
         row(&mut properties, p, name, label_width, |ui| {
-            ui.add_enabled_ui(!water && spec.is_some(), |ui| {
+            ui.add_enabled_ui(!water && known && spec.is_some(), |ui| {
                 if spin(ui, &mut value, 1.0, 0.0..=255.0, 0, field_w, mixed).commit {
                     tool.edit_legacy(env, world, sel, |m| {
                         if environment {

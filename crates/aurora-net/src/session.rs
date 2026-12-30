@@ -65,7 +65,7 @@
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
-//   newview/llviewermessage.cpp
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llappviewer.cpp
@@ -129,7 +129,7 @@ use crate::agent_update::{AgentUpdateRule, FarStep};
 use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
-use crate::objcache::Taken;
+use crate::objcache::{CacheMiss, Taken};
 use crate::objects;
 use crate::stats::NetStats;
 use crate::terrain;
@@ -670,6 +670,8 @@ struct Session<'a> {
     attach_queue: attach_queue::AttachQueue,
     inventory_merchant_pending: bool,
     next_inventory_callback: u32,
+    /// Bakes fetched from the simulator with `RequestImage` (`image_udp`).
+    images: crate::image_udp::Fetch,
 }
 
 /// The packet counters the bandwidth asked is adjusted from.
@@ -837,6 +839,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
+            // questions for the user (terms, a two-factor code, another
+            // server, no encryption) are no failures, and the terms are long
+            if !e.is_question() {
+                log::warn!("login failed: {e}");
+            }
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
             let critical = matches!(e, LoginError::CriticalMessage(_));
             let bad_credentials = matches!(&e, LoginError::Refused { reason, .. } if reason == "key");
@@ -983,6 +990,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         offer_hosts: Default::default(),
         inventory_merchant_pending: false,
         next_inventory_callback: 0,
+        images: Default::default(),
     };
 
     log::info!(
@@ -1856,15 +1864,23 @@ impl Session<'_> {
         // this answer replaces what World has for the handle: every other
         // circuit on it owes its own again, and its request still running
         // is cancelled, so that it cannot answer after this one
+        let mut shared = false;
         for (other, sim) in self.sims.iter_mut() {
             if *other != addr && sim.handle == handle {
+                shared = true;
                 sim.cancel_features();
                 sim.owe_features();
             }
         }
         let Some(sim) = self.sims.get_mut(&addr) else { return };
-        // World may hold another circuit's: reset if this request fails
-        let replaces = sim.owes_features();
+        // World may hold another circuit's (one on the handle now, or one
+        // that left it): reset now, so that its grid or its attachment limit
+        // does not pass for this one's until the answer comes, and again if
+        // this request fails
+        let replaces = shared || sim.owes_features();
+        if replaces {
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
+        }
         sim.cancel_features();
         // owed until the answer is published
         sim.owe_features();
@@ -1886,6 +1902,9 @@ impl Session<'_> {
                     let lua_scripts = v["LuaScriptsEnabled"].as_bool();
                     let group_chat_post_links = v["GroupChatPostLinksEnabled"].as_bool();
                     let game_control = v["GameControlEnabled"].as_bool();
+                    // OpenSim names MaxAgentAttachments at the top level
+                    // (LLAgentBenefits::getAttachmentLimit); Second Life does not.
+                    let max_agent_attachments = crate::types::max_agent_attachments(&v);
                     // an OpenSim grid's status feed and page
                     // (LFSimFeatureHandler::setSupportedFeatures)
                     let extras = &v["OpenSimExtras"];
@@ -1913,6 +1932,7 @@ impl Session<'_> {
                         export_supported,
                         group_chat_post_links,
                         game_control,
+                        max_agent_attachments,
                     })
                 }
                 Err(_) => {
@@ -1944,26 +1964,25 @@ impl Session<'_> {
         // as LLEnvironment::recordEnvironment does)
         let parcel_id = parcel.unwrap_or(-1);
         self.spawn_for_login(async move {
-            match caps::get_xml(&http, &url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
-                        && let Ok(v) = aurora_llsd::from_xml(&bytes)
-                    {
-                        // coroRequestEnvironment: an answer without "environment" is ignored
-                        let environment = &v["environment"];
-                        if environment.is_undef() {
-                            log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
-                            return;
-                        }
-                        let _ = events.send(NetEvent::Environment {
-                            handle,
-                            parcel_id,
-                            environment: environment.clone(),
-                        });
+            // Asked at login, this comes before the grid has placed the
+            // agent: OpenSim answers 503 with `Retry-After: 5` until then
+            // (EnvironmentModule.GetExtEnvironmentSettings, no ScenePresence).
+            // Asked once, the region's sky never came (issue #4857).
+            match caps::get_xml_retried(&http, &url, "ExtEnvironment", crate::fetch::RetryPolicy::FIRESTORM).await {
+                Ok(answer) => {
+                    // coroRequestEnvironment: an answer without "environment" is ignored
+                    let environment = &answer["environment"];
+                    if environment.is_undef() {
+                        log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
+                        return;
                     }
+                    let _ = events.send(NetEvent::Environment {
+                        handle,
+                        parcel_id,
+                        environment: environment.clone(),
+                    });
                 }
-                Ok(resp) => log::info!("ExtEnvironment: HTTP {}", resp.status()),
-                Err(e) => log::info!("ExtEnvironment failed: {}", e.without_url()),
+                Err(e) => log::warn!("ExtEnvironment (parcel {parcel_id}) failed: {e}"),
             }
         });
     }
@@ -2257,6 +2276,7 @@ impl Session<'_> {
 
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
+        self.images.circuit_closed(addr);
         if let Some(mut sim) = self.sims.remove(&addr) {
             sim.cancel_features();
             transition::link(|| {
@@ -2324,6 +2344,7 @@ impl Session<'_> {
     }
 
     fn tick(&mut self) {
+        self.flush_host_images(Instant::now());
         if self.logout_started.is_none() && self.viewer_stats.due(Instant::now(), self.agent_moved) {
             self.send_viewer_stats();
         }
@@ -2707,12 +2728,12 @@ impl Session<'_> {
             }
             NetCommand::RequestObjects { handle, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
-                    self.request_objects(addr, &local_ids);
+                    self.request_by_id(addr, &local_ids);
                 }
             }
             NetCommand::CheckObjects { handle, check, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
-                    self.request_objects(addr, &local_ids);
+                    self.request_by_id(addr, &local_ids);
                     if let Some(sim) = self.sims.get_mut(&addr) {
                         sim.check = Some((check, local_ids));
                     }
@@ -4052,7 +4073,10 @@ impl Session<'_> {
                             owner,
                             change,
                             |edit| inventory_udp::submit(edits.clone(), edit),
-                            &|folder| announce_folder(&events, folder),
+                            &|folder| {
+                                announce_folder(&events, folder.clone());
+                                let _ = events.send(NetEvent::OutfitFolderCreated(folder));
+                            },
                         )
                         .await;
                         let _ = events.send(NetEvent::OutfitUpdated { request, result });
@@ -4074,7 +4098,10 @@ impl Session<'_> {
                 let events = self.sh.events.clone();
                 let owner = self.agent_id();
                 tokio::spawn(async move {
-                    let result = crate::outfits::mutate(&http, &cap, &fetch_cap, owner, change).await;
+                    let result = crate::outfits::mutate(&http, &cap, &fetch_cap, owner, change, &|folder| {
+                        let _ = events.send(NetEvent::OutfitFolderCreated(folder));
+                    })
+                    .await;
                     let _ = events.send(NetEvent::OutfitUpdated { request, result });
                 });
             }
@@ -4159,6 +4186,24 @@ impl Session<'_> {
                 }
             }
             NetCommand::ClearObjectCache => self.object_cache.clear(),
+            NetCommand::SyncHostImages(wants) => {
+                // (a want the simulator already answered missing: the viewer
+                // is told again, else its texture would wait for nothing)
+                for id in self.images.sync(&wants) {
+                    if let Some((region, generation)) = self.images.request(&id) {
+                        emit(
+                            self.sh,
+                            NetEvent::HostImage {
+                                id,
+                                region,
+                                generation,
+                                bytes: None,
+                            },
+                        );
+                    }
+                }
+                self.flush_host_images(Instant::now());
+            }
             NetCommand::Build(b) => self.on_build(b),
             // handled by on_social_command
             NetCommand::RequestMuteList { .. }
@@ -5258,15 +5303,31 @@ impl Session<'_> {
         }
     }
 
-    fn request_objects(&mut self, addr: SocketAddr, ids: &[u32]) {
-        crate::probe::objects(crate::probe::ObjectKind::Requested, ids.len());
-        for chunk in ids.chunks(255) {
+    /// Objects asked for by id, not because the simulator named them: always
+    /// a total miss, like LLViewerObject::requestObjectUpdate and
+    /// LLViewerRegion::addCacheMissFull (Second Life viewer,
+    /// indra/newview/llviewerobject.cpp, llviewerregion.cpp).
+    fn request_by_id(&mut self, addr: SocketAddr, local_ids: &[u32]) {
+        let objects: Vec<_> = local_ids.iter().map(|&id| (id, CacheMiss::Total)).collect();
+        self.request_objects(addr, &objects);
+    }
+
+    /// Asks a simulator for objects, each with why it is asked for
+    /// (LLViewerRegion::requestCacheMisses, Second Life viewer,
+    /// indra/newview/llviewerregion.cpp: a type per block, 255 blocks per
+    /// message).
+    fn request_objects(&mut self, addr: SocketAddr, objects: &[(u32, CacheMiss)]) {
+        crate::probe::objects(crate::probe::ObjectKind::Requested, objects.len());
+        for chunk in objects.chunks(255) {
             let mut m = RequestMultipleObjects::default();
             m.agent_data.agent_id = self.agent_id();
             m.agent_data.session_id = self.session_id();
             m.object_data = chunk
                 .iter()
-                .map(|&id| request_multiple_objects::ObjectData { cache_miss_type: 0, id })
+                .map(|&(id, miss)| request_multiple_objects::ObjectData {
+                    cache_miss_type: miss as u8,
+                    id,
+                })
                 .collect();
             self.send(addr, &m, true);
         }
@@ -5763,6 +5824,127 @@ impl Session<'_> {
         self.sims.get(&addr).map(|s| s.handle).unwrap_or(0)
     }
 
+    /// `LLMessageSystem::sendSemiReliable` (indra/llmessage/message.cpp):
+    /// one reliable send, never resent, given up after
+    /// `max(1 s, 5 × getPingDelayAveraged())`, the circuit's own timeout
+    /// for a reliable packet (`timeout: None`).
+    fn send_semi<M: Msg>(&mut self, addr: SocketAddr, msg: &M) {
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        let _ = sim.circuit.send_reliable_with(
+            &self.sock,
+            &self.sh.stats,
+            msg,
+            Resend {
+                timeout: None,
+                max_retries: 0,
+            },
+        );
+    }
+
+    fn flush_host_images(&mut self, now: Instant) {
+        // a region without a circuit keeps its requests due: they leave when
+        // it connects, not 10 s later (LLMessageSystem drops a send to an
+        // unknown host, and Firestorm waits for its next pass)
+        let mut images = std::mem::take(&mut self.images);
+        let batches = images.take_outbound(now, |region| self.sim_for_handle(region), |addr| self.sims.contains_key(&addr));
+        for (id, region, generation) in images.take_reopened() {
+            emit(self.sh, NetEvent::HostImageReopened { id, region, generation });
+        }
+        self.images = images;
+        for batch in batches {
+            let message = crate::image_udp::request_message(self.agent_id(), self.session_id(), &batch.items);
+            self.send_semi(batch.to, &message);
+        }
+    }
+
+    /// Whether `from` is the circuit the image is asked of, and still its
+    /// region's: two can hold one handle while a region hands over.
+    fn answers_host_image(&self, id: &Uuid, from: SocketAddr) -> bool {
+        self.images.asked(id) == Some(from) && self.sim_for_handle(self.handle_of(from)) == Some(from)
+    }
+
+    fn on_image_data(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImageData = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        let region = self.handle_of(from);
+        if let Some(arrival) = self.images.header(
+            id,
+            region,
+            message.image_id.packets,
+            message.image_id.size,
+            message.image_data.data,
+            Instant::now(),
+        ) {
+            self.emit_host_image(id, region, arrival);
+        }
+        Ok(())
+    }
+
+    fn emit_host_image(&self, id: Uuid, region: u64, arrival: crate::image_udp::Arrival) {
+        let Some((_, generation)) = self.images.request(&id) else {
+            return;
+        };
+        let bytes = match arrival {
+            crate::image_udp::Arrival::Complete(bytes) => Some(bytes),
+            crate::image_udp::Arrival::GaveUp => {
+                log::info!("host bake {id}: its packets never added up to its size, given up");
+                None
+            }
+        };
+        emit(
+            self.sh,
+            NetEvent::HostImage {
+                id,
+                region,
+                generation,
+                bytes,
+            },
+        );
+    }
+
+    fn on_image_packet(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImagePacket = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        let region = self.handle_of(from);
+        if let Some(arrival) = self
+            .images
+            .packet(id, region, message.image_id.packet, message.image_data.data, Instant::now())
+        {
+            self.emit_host_image(id, region, arrival);
+        }
+        Ok(())
+    }
+
+    fn on_image_missing(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImageNotInDatabase = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        if self.images.not_in_database(id, self.handle_of(from))
+            && let Some((region, generation)) = self.images.request(&id)
+        {
+            emit(
+                self.sh,
+                NetEvent::HostImage {
+                    id,
+                    region,
+                    generation,
+                    bytes: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn dispatch(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let id = pkt.id;
         if self.dispatch_inventory_upload(from, pkt)?
@@ -5779,6 +5961,13 @@ impl Session<'_> {
             || self.dispatch_god(pkt)?
         {
             return Ok(());
+        }
+        if id == ImageData::ID {
+            return self.on_image_data(from, pkt);
+        } else if id == ImagePacket::ID {
+            return self.on_image_packet(from, pkt);
+        } else if id == ImageNotInDatabase::ID {
+            return self.on_image_missing(from, pkt);
         }
         if id == PacketAck::ID {
             let m: PacketAck = pkt.decode()?;
@@ -6833,6 +7022,10 @@ impl Session<'_> {
                 for item in created {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
+            }
+        } else if let Some(events) = inventory_updates::descendents(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
             }
         } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
             for event in events {
@@ -8301,6 +8494,59 @@ mod event_queue_tests {
         assert_eq!(session.agent_parcel.as_ref().unwrap().env_version, 4);
     }
 
+    /// OpenSim answers 503 with `Retry-After` until the grid has placed the
+    /// agent, a few seconds after the first request at login (issue #4857).
+    #[tokio::test]
+    async fn the_region_environment_is_asked_again_until_the_region_is_ready() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let handle = session.sims[&main].handle;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        session.sims.get_mut(&main).unwrap().caps = Arc::new(HashMap::from([(
+            "ExtEnvironment".into(),
+            format!("http://{}/environment", server.local_addr().unwrap()),
+        )]));
+        session.request_environment(None);
+        let mut environment = Llsd::new_map();
+        environment.insert("parcel_id", -1);
+        let mut answer = Llsd::new_map();
+        answer.insert("environment", environment);
+        let body = aurora_llsd::to_xml(&answer);
+        // (2 s: the first wait is 1 s when the server names none)
+        let mut asked = Vec::new();
+        for (status, body) in [("503 Service Unavailable\r\nRetry-After: 2", &[][..]), ("200 OK", &body[..])] {
+            assert!(received.try_iter().all(|(_, e)| !matches!(e, NetEvent::Environment { .. })));
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("the region is asked again")
+                .unwrap();
+            asked.push(std::time::Instant::now());
+            let mut request = vec![0; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /environment "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
+                .await
+                .unwrap();
+            stream.write_all(body).await.unwrap();
+            crate::test_http::finish(stream);
+        }
+        let event = tokio::task::spawn_blocking(move || {
+            std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(5)).ok())
+                .map(|(_, event)| event)
+                .find(|event| matches!(event, NetEvent::Environment { .. }))
+        });
+        assert!(matches!(
+            event.await.unwrap(),
+            Some(NetEvent::Environment { handle: h, parcel_id: -1, .. }) if h == handle
+        ));
+        assert!(asked[1] - asked[0] > Duration::from_millis(1500), "the server's wait is kept");
+    }
+
     /// A parcel's environment is asked of its own region, whatever region the
     /// agent is in by then; one that is gone fails that parcel's request.
     #[tokio::test]
@@ -9021,6 +9267,7 @@ mod event_queue_tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         }
     }
 
@@ -10794,14 +11041,20 @@ mod event_queue_tests {
             "127.0.0.1:13047".parse().expect("B"),
             "127.0.0.1:13048".parse().expect("C"),
         );
-        let (events, _received) = crossbeam_channel::unbounded();
+        let (events, received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = three_circuits(&sh, sock, a, b, c);
         session.main = Some(c);
-        assert!(!session.sims[&a].features_owed);
+        assert!(!session.sims[&a].features_owed && !session.sims[&b].features_owed);
+        received.try_iter().for_each(drop);
 
         let url = session.sims[&b].caps["SimulatorFeatures"].clone();
         session.request_features(b, 10, url);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            matches!(events.as_slice(), [NetEvent::SimulatorFeaturesUnknown { handle: 10 }]),
+            "World forgets A's at once: {events:?}"
+        );
         assert!(session.sims[&a].features_owed, "B's answer replaces A's");
         promote(&mut session, a);
 
@@ -10908,6 +11161,36 @@ mod event_queue_tests {
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
         assert!(published[0].is_main);
+    }
+
+    /// B, with the capability, becomes main on A's handle: World forgets
+    /// A's features at once, not when B's answer comes.
+    #[tokio::test]
+    async fn a_main_that_asks_its_features_resets_those_of_the_circuit_before() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13155".parse().expect("A"),
+            "127.0.0.1:13156".parse().expect("B"),
+            "127.0.0.1:13157".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        received.try_iter().for_each(drop);
+
+        promote(&mut session, b);
+
+        assert!(session.sims[&b].features_task.is_some(), "B asks its own");
+        let resets = |events: &crossbeam_channel::Receiver<_>| {
+            events
+                .try_iter()
+                .filter(|(_, event): &(_, NetEvent)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count()
+        };
+        assert_eq!(resets(&received), 1);
+        // C, alone on its handle, has nothing of another circuit to forget
+        promote(&mut session, c);
+        assert_eq!(resets(&received), 0);
     }
 
     /// A second, larger answer to a neighbour's seed brings the
@@ -11584,6 +11867,7 @@ mod script_dialog_tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         }
     }
 

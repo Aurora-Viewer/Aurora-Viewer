@@ -288,6 +288,7 @@ impl App {
             v.ae_lock = false;
             v.countdown = None;
             v.pad = Default::default();
+            v.dock_menu = None;
             if v.menu || v.help || v.drawer || v.presets || v.light || v.pressed || v.pick.is_some() {
                 v.menu = false;
                 v.help = false;
@@ -718,7 +719,7 @@ impl App {
         // it has closed what covers the picture
         if self.photo_editing() {
             let v = &mut self.snapshots.vf;
-            return std::mem::take(&mut v.menu) | std::mem::take(&mut v.help);
+            return v.dock_menu.take().is_some() | std::mem::take(&mut v.menu) | std::mem::take(&mut v.help);
         }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
@@ -735,6 +736,9 @@ impl App {
             return true;
         }
         let v = &mut self.snapshots.vf;
+        if v.dock_menu.take().is_some() {
+            return true;
+        }
         if v.menu || v.help {
             v.menu = false;
             v.help = false;
@@ -954,13 +958,29 @@ impl App {
         ])
     }
 
-    /// The first person view (mouselook) on or off.
+    /// The viewfinder's first person: mouselook at the eyes. The
+    /// over-the-shoulder view is mouselook too, but its camera is behind
+    /// the avatar, so it is not the photo tool's first person.
+    fn vf_eyes(&self) -> bool {
+        self.camera.mouselook() && !self.camera.shoulder_view()
+    }
+
+    /// The first person view (mouselook at the eyes) on or off. Turned on,
+    /// it enters the first person even with the over-the-shoulder setting,
+    /// and out of the shoulder view (`Camera::change_to_mouselook`), where
+    /// M would enter the shoulder view.
     fn vf_first_person(&mut self, on: bool) {
-        if on != self.camera.mouselook() {
-            if on && self.camera.free().is_some() {
-                self.snapshots.ui.free.on = false;
-                self.photo_free_camera();
-            }
+        if on == self.vf_eyes() {
+            return;
+        }
+        if on && self.camera.free().is_some() {
+            self.snapshots.ui.free.on = false;
+            self.photo_free_camera();
+        }
+        if on && self.vr_mode.is_none() {
+            self.camera.change_to_mouselook(&mut self.world.agent, &self.settings.camera, true);
+            self.set_mouselook_grab(self.camera.mouselook());
+        } else {
             self.toggle_mouselook();
         }
     }
@@ -1094,7 +1114,12 @@ impl App {
     pub(super) fn photo_windows_room(&self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
         let room = if self.viewfinder_on() {
-            crate::ui::viewfinder::windows_room(screen, self.photo_inventory_facts().button())
+            crate::ui::viewfinder::windows_room(
+                screen,
+                &self.settings.snapshot.viewfinder,
+                self.photo_inventory_facts().button(),
+                self.photo_edit_button(),
+            )
         } else {
             screen
         };
@@ -1239,7 +1264,8 @@ impl App {
             histogram: renderer.histogram.as_deref(),
             still: self.settings.reduce_motion,
             review: review.as_ref(),
-            first_person: self.camera.mouselook(),
+            first_person: self.vf_eyes(),
+            mouselook: self.camera.mouselook(),
             first_person_allowed: first_allowed,
             base_exposure: self.settings.exposure,
             roll: self.camera.roll.to_degrees(),
@@ -1247,7 +1273,10 @@ impl App {
             keys: Keys {
                 menu: &menu_key,
                 af_mode: &af_key,
-                first_person: first_key.as_deref().filter(|_| first_allowed),
+                first_person: first_key
+                    .as_deref()
+                    // (it opens the over-the-shoulder view with that option)
+                    .filter(|_| first_allowed && !self.settings.camera.over_the_shoulder),
             },
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
@@ -1326,10 +1355,12 @@ impl App {
                 }
                 Out::Inventory => self.photo_inventory_toggle(),
                 Out::Edit => self.photo_edit_toggle(),
+                Out::LightSettings => self.light_settings(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        // (the user's own lights always: the track's shine in no photo)
         self.placed_handles(ctx, p, projector);
         self.placed_texture_window(ctx, p);
     }
