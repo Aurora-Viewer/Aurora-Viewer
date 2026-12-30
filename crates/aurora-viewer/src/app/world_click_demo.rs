@@ -370,6 +370,20 @@ impl App {
     }
 
     fn world_click_fixture(&mut self, mode: &str) {
+        if mode.starts_with("sit") {
+            // the Buy cube set to sit on a click, scripted or not
+            if let Some(idx) = self.world.objects.index_of_uuid(&crate::demo::action_id(971))
+                && let Some(o) = self.world.objects.get_mut(idx)
+            {
+                o.click_action = crate::interaction::code::SIT;
+                o.update_flags = if mode.starts_with("sit-plain") {
+                    0
+                } else {
+                    ui::context::flags::HANDLE_TOUCH
+                };
+            }
+            return;
+        }
         let mode = mode.strip_suffix("-ctrl").unwrap_or(mode);
         if mode.starts_with("avatar-gap-") {
             let Some(point) = self.avatar_gap_point(mode) else { return };

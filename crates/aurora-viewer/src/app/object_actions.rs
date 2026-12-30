@@ -135,6 +135,15 @@ impl App {
     /// `rlva_click_target`); cursorFromObject under @buy shows the hand on a
     /// prim with a touch script and the plain cursor otherwise.
     pub(super) fn hover_cursor_action(&self, idx: usize, point: Option<Vec3>, ray: Option<(Vec3, Vec3)>) -> Option<Action> {
+        if self.ctrl {
+            // as the press will (`press_target`); a HUD does not take it
+            if self.world.objects.worn_on_hud(idx) {
+                return None;
+            }
+            let target = interaction::touch_target(&self.world, idx)?;
+            let (region, prim) = (target.clicked.region, target.clicked.local_id);
+            return self.world.rlva_can_touch_at(region, prim, point).then_some(target.action);
+        }
         let action = interaction::cursor_action(&self.world, idx, &self.interactions.props)?;
         if !self.world.rlva.enabled() {
             return Some(action);
@@ -144,6 +153,16 @@ impl App {
             .then(|| point.and_then(|p| object_sit_offset(&self.world, &self.camera, idx, p, ray)))
             .flatten();
         rlva_hover_action(&self.world, Target { action, ..target }, idx, point, sit)
+    }
+
+    /// What a left press on the prim `idx` of the world does: its click
+    /// action, or its touch alone with Ctrl held (`interaction::touch_target`).
+    pub(super) fn press_target(&self, idx: usize) -> Option<Target> {
+        if self.ctrl {
+            interaction::touch_target(&self.world, idx)
+        } else {
+            interaction::target(&self.world, idx, &self.interactions.props)
+        }
     }
 
     pub(super) fn activate_object_action(&mut self, target: Target, idx: usize, point: Vec3, ray: Option<(Vec3, Vec3)>) {
