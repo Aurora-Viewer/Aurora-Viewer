@@ -839,6 +839,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
+            // questions for the user (terms, a two-factor code, another
+            // server, no encryption) are no failures, and the terms are long
+            if !e.is_question() {
+                log::warn!("login failed: {e}");
+            }
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
             let critical = matches!(e, LoginError::CriticalMessage(_));
             let bad_credentials = matches!(&e, LoginError::Refused { reason, .. } if reason == "key");
@@ -1959,26 +1964,25 @@ impl Session<'_> {
         // as LLEnvironment::recordEnvironment does)
         let parcel_id = parcel.unwrap_or(-1);
         self.spawn_for_login(async move {
-            match caps::get_xml(&http, &url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
-                        && let Ok(v) = aurora_llsd::from_xml(&bytes)
-                    {
-                        // coroRequestEnvironment: an answer without "environment" is ignored
-                        let environment = &v["environment"];
-                        if environment.is_undef() {
-                            log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
-                            return;
-                        }
-                        let _ = events.send(NetEvent::Environment {
-                            handle,
-                            parcel_id,
-                            environment: environment.clone(),
-                        });
+            // Asked at login, this comes before the grid has placed the
+            // agent: OpenSim answers 503 with `Retry-After: 5` until then
+            // (EnvironmentModule.GetExtEnvironmentSettings, no ScenePresence).
+            // Asked once, the region's sky never came (issue #4857).
+            match caps::get_xml_retried(&http, &url, "ExtEnvironment", crate::fetch::RetryPolicy::FIRESTORM).await {
+                Ok(answer) => {
+                    // coroRequestEnvironment: an answer without "environment" is ignored
+                    let environment = &answer["environment"];
+                    if environment.is_undef() {
+                        log::info!("ExtEnvironment (parcel {parcel_id}): no environment in the answer");
+                        return;
                     }
+                    let _ = events.send(NetEvent::Environment {
+                        handle,
+                        parcel_id,
+                        environment: environment.clone(),
+                    });
                 }
-                Ok(resp) => log::info!("ExtEnvironment: HTTP {}", resp.status()),
-                Err(e) => log::info!("ExtEnvironment failed: {}", e.without_url()),
+                Err(e) => log::warn!("ExtEnvironment (parcel {parcel_id}) failed: {e}"),
             }
         });
     }
@@ -8488,6 +8492,59 @@ mod event_queue_tests {
         session.on_eq_event(event);
         assert!(tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err());
         assert_eq!(session.agent_parcel.as_ref().unwrap().env_version, 4);
+    }
+
+    /// OpenSim answers 503 with `Retry-After` until the grid has placed the
+    /// agent, a few seconds after the first request at login (issue #4857).
+    #[tokio::test]
+    async fn the_region_environment_is_asked_again_until_the_region_is_ready() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let handle = session.sims[&main].handle;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        session.sims.get_mut(&main).unwrap().caps = Arc::new(HashMap::from([(
+            "ExtEnvironment".into(),
+            format!("http://{}/environment", server.local_addr().unwrap()),
+        )]));
+        session.request_environment(None);
+        let mut environment = Llsd::new_map();
+        environment.insert("parcel_id", -1);
+        let mut answer = Llsd::new_map();
+        answer.insert("environment", environment);
+        let body = aurora_llsd::to_xml(&answer);
+        // (2 s: the first wait is 1 s when the server names none)
+        let mut asked = Vec::new();
+        for (status, body) in [("503 Service Unavailable\r\nRetry-After: 2", &[][..]), ("200 OK", &body[..])] {
+            assert!(received.try_iter().all(|(_, e)| !matches!(e, NetEvent::Environment { .. })));
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("the region is asked again")
+                .unwrap();
+            asked.push(std::time::Instant::now());
+            let mut request = vec![0; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /environment "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
+                .await
+                .unwrap();
+            stream.write_all(body).await.unwrap();
+            crate::test_http::finish(stream);
+        }
+        let event = tokio::task::spawn_blocking(move || {
+            std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(5)).ok())
+                .map(|(_, event)| event)
+                .find(|event| matches!(event, NetEvent::Environment { .. }))
+        });
+        assert!(matches!(
+            event.await.unwrap(),
+            Some(NetEvent::Environment { handle: h, parcel_id: -1, .. }) if h == handle
+        ));
+        assert!(asked[1] - asked[0] > Duration::from_millis(1500), "the server's wait is kept");
     }
 
     /// A parcel's environment is asked of its own region, whatever region the

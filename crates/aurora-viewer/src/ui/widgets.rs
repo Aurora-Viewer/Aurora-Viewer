@@ -44,6 +44,8 @@ mod collapse_tests;
 #[cfg(test)]
 mod field_centering_tests;
 #[cfg(test)]
+mod fit_tests;
+#[cfg(test)]
 mod movement_tests;
 #[cfg(test)]
 mod outside_tests;
@@ -998,6 +1000,15 @@ impl<'a> Floater<'a> {
 
     pub fn fixed(mut self) -> Self {
         self.resizable = false;
+        self
+    }
+
+    /// Above the photo mode's viewfinder while `over_photo`, whose controls
+    /// sit in the `Foreground` layer.
+    pub(crate) fn raised(mut self, over_photo: bool) -> Self {
+        if over_photo {
+            self.order = egui::Order::Foreground;
+        }
         self
     }
 
@@ -2840,13 +2851,35 @@ fn header_rows<'a>(
     };
     if !states.is_empty() || action.is_some() || buttons.is_some() {
         let status = |ui: &mut egui::Ui| {
+            const GLYPH: f32 = 11.0;
+            const GAP: f32 = 3.0;
+            const BETWEEN: f32 = 7.0;
+            let texts: Vec<_> = states
+                .iter()
+                .map(|(_, label, color)| RichText::new(label).size(11.0).color(*color))
+                .collect();
+            let widths = texts
+                .iter()
+                .map(|text| {
+                    egui::WidgetText::from(text.clone())
+                        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                        .size()
+                        .x
+                })
+                .collect();
+            let count = states.len() as f32;
+            let room = ui.available_width() - count * (GLYPH + GAP) - (count - 1.0).max(0.0) * BETWEEN;
+            let widest = shared_width(widths, room);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(7.0, 2.0);
-                for (name, label, color) in states {
+                ui.spacing_mut().item_spacing = Vec2::new(BETWEEN, 2.0);
+                for ((name, _, color), text) in states.iter().zip(texts) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        glyph(ui, name, *color, 11.0);
-                        ui.label(RichText::new(label).size(11.0).color(*color));
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        glyph(ui, name, *color, GLYPH);
+                        match widest {
+                            Some(widest) => ui.add(elided_label(ui, text, widest)),
+                            None => ui.label(text),
+                        }
                     });
                 }
             });
@@ -4719,6 +4752,23 @@ pub fn segmented_with_disabled(
     segmented_track(ui, p, selected, options, disabled, SEGMENT_H)
 }
 
+/// `segmented_with_disabled` for a line of `room`: words too long for it
+/// stand closer together, where that is enough.
+pub fn segmented_in_room(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+    disabled: &[Option<&str>],
+    room: f32,
+) -> bool {
+    const CLOSEST: f32 = 4.0;
+    let over = segmented_size(ui, options).x - room;
+    let pad = SEGMENT_PAD_X - over.max(0.0) / options.len().max(1) as f32;
+    let pad = if pad < CLOSEST { SEGMENT_PAD_X } else { pad };
+    segmented_padded_track(ui, p, selected, options, disabled, Vec2::new(pad, SEGMENT_H)).0
+}
+
 fn segmented_track(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -4727,7 +4777,7 @@ fn segmented_track(
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
-    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+    segmented_padded_track(ui, p, selected, options, disabled, Vec2::new(SEGMENT_PAD_X, height)).0
 }
 
 /// `segmented` that also says which segment was activated this frame (by
@@ -4735,20 +4785,21 @@ fn segmented_track(
 /// whose second press reopens its settings (the import window's Custom
 /// collision quality). Returns (selection changed, segment activated).
 pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
-    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+    segmented_padded_track(ui, p, selected, options, &[], Vec2::new(SEGMENT_PAD_X, SEGMENT_H))
 }
 
-fn segmented_pressed_track(
+/// `track` is the room around a label and the height.
+fn segmented_padded_track(
     ui: &mut egui::Ui,
     p: &Palette,
     selected: &mut usize,
     options: &[(&str, bool)],
     disabled: &[Option<&str>],
-    height: f32,
+    track: Vec2,
 ) -> (bool, Option<usize>) {
     let galleys = segment_galleys(ui, options);
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + SEGMENT_PAD_X).collect();
-    let size = Vec2::new(segmented_size(ui, options).x, height);
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + track.x).collect();
+    let size = Vec2::new(widths.iter().sum::<f32>() + SEGMENT_PAD * 2.0, track.y);
     let (track, _) = ui.allocate_exact_size(size, Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(track, radius, p.bar);
@@ -5013,6 +5064,14 @@ pub fn flat_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respons
     text_button(ui, p.ink, label, None)
 }
 
+/// The width of `flat_button` with this label.
+pub fn flat_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), control_font(ui, 12.0), Color32::PLACEHOLDER);
+    text.size().x + 2.0 * ui.spacing().button_padding.x
+}
+
 /// A light toolbar action using the same gray/active underline as the tabs.
 pub(crate) fn underlined_button(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> egui::Response {
     let response = ui.add(
@@ -5058,6 +5117,54 @@ pub fn paint_ink_left(painter: &egui::Painter, galley: std::sync::Arc<egui::Gall
     // the ink's left edge where the whole ink's centring put it
     let left = left_center.x + galley.size().x / 2.0 - ink_rect(&galley).center().x;
     paint_row_text(painter, galley, left, left_center.y, color);
+}
+
+/// The text size at which buttons with these labels and the gap after each
+/// take at most `room` on one line: `size` when they fit as they are, else
+/// with less padding at the sides (set in `ui`), then with smaller letters.
+/// None, and nothing set, when even the smallest are too wide. For a line
+/// whose words are longer in some languages.
+pub(crate) fn fit_buttons(ui: &mut egui::Ui, labels: &[&str], size: f32, room: f32) -> Option<f32> {
+    const PADDING: f32 = 4.0;
+    const SMALLEST: f32 = 0.8;
+    let text: f32 = labels
+        .iter()
+        .map(|label| {
+            let text = egui::WidgetText::from(RichText::new(*label).size(size));
+            text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+                .size()
+                .x
+        })
+        .sum();
+    let sides = 2.0 * labels.len() as f32;
+    let gaps = labels.len() as f32 * ui.spacing().item_spacing.x;
+    let padding = ui.spacing().button_padding.x;
+    let over = text + sides * padding + gaps - room;
+    if over <= 0.0 {
+        return Some(size);
+    }
+    let less = (over / sides).min((padding - PADDING).max(0.0));
+    let share = (text - (over - sides * less)) / text;
+    if share < SMALLEST {
+        return None;
+    }
+    ui.spacing_mut().button_padding.x = padding - less;
+    Some(size * share.min(1.0))
+}
+
+/// The width at which texts of these widths take at most `room` together,
+/// the longest ones giving way first; none when they fit as they are.
+fn shared_width(mut widths: Vec<f32>, mut room: f32) -> Option<f32> {
+    widths.sort_by(f32::total_cmp);
+    let count = widths.len();
+    for (index, width) in widths.into_iter().enumerate() {
+        let share = room / (count - index) as f32;
+        if width > share {
+            return Some(share.max(0.0));
+        }
+        room -= width;
+    }
+    None
 }
 
 /// Equal-sized dialog buttons; long script labels keep their full hover text.
@@ -5566,8 +5673,10 @@ fn action_button_inner(
     let enabled = enabled && ui.is_enabled();
     let font = control_font(ui, 12.5);
     let (lead, mut text_w, caps_w) = keyed_parts(ui, icon, label, key);
-    // the room the label has beside the caller's control
-    let room = (trailing > 0.0 && size.x > 0.0).then(|| (size.x - trailing - KEYED_PAD / 2.0 - lead - caps_w).max(0.0));
+    // the room the label has beside the caller's control, or on a face
+    // narrower than the content
+    let spills = size.x > 0.0 && key.is_none() && lead + text_w > size.x;
+    let room = (trailing > 0.0 && size.x > 0.0 || spills).then(|| (size.x - trailing - KEYED_PAD / 2.0 - lead - caps_w).max(0.0));
     let elided = room.is_some_and(|room| text_w > room);
     if let Some(room) = room {
         text_w = text_w.min(room);

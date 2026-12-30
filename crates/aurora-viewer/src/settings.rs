@@ -4932,10 +4932,20 @@ impl Settings {
             self.toolbar = Some(earlier.unwrap_or_default());
             changed = true;
         }
+        // what the bars are compared with: before them, to know whether the
+        // button comes from here
+        if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
+            changed |= selection.migrate_command_search_button(bars);
+        }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
             changed |= toolbar.migrate_director_button();
+            changed |= toolbar.migrate_command_search_button();
             changed |= toolbar.migrate_build_icons();
+        }
+        // the bars kept for "Previous interface"
+        if let Some(previous) = &mut self.toolbar_previous {
+            changed |= previous.toolbar.migrate_command_search_button();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
@@ -5564,6 +5574,17 @@ pub struct MapSettings {
     pub mini_rotate: bool,
     /// MiniMapObjects.
     pub mini_objects: bool,
+    /// The viewer's own pictures of the regions seen from above, objects
+    /// and their textures included, over the map server's tiles on the
+    /// mini-map and the world map (ui/map_surveys.rs; Aurora's own, off by
+    /// default: the reference viewers show the server's tiles alone).
+    pub mini_surveyed: bool,
+    /// How see-through the object marks are, 0 to 1: over the map server's
+    /// tiles, solid by default like the reference viewers', and over the
+    /// viewer's own pictures, which show the objects already, so faint there
+    /// (the choice is Aurora's own).
+    pub mini_marks_see_through: f32,
+    pub mini_marks_see_through_pictures: f32,
     /// FSNetMapPhysical / FSNetMapScripted / FSNetMapTempOnRez.
     pub mini_physical: bool,
     pub mini_scripted: bool,
@@ -5627,6 +5648,9 @@ impl Default for MapSettings {
             // forced to north-up at the first login (llnetmap.cpp)
             mini_rotate: false,
             mini_objects: true,
+            mini_surveyed: false,
+            mini_marks_see_through: 0.0,
+            mini_marks_see_through_pictures: 0.75,
             mini_physical: false,
             mini_scripted: false,
             mini_temp_on_rez: false,
