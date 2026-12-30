@@ -493,3 +493,31 @@ fn batch_routing_preserves_folder_edits_and_sends_material_dependencies_to_the_c
         "the material dependency also follows the common destination"
     );
 }
+
+#[test]
+fn a_row_loaded_on_reload_is_filed_under_its_own_type() {
+    let (mut imports, world, inventory) = fixture();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let id = broken.id;
+    imports.entries = vec![broken];
+    let by_type = Preferences {
+        use_default_folders: false,
+        folder_layout: Some(Layout::Type),
+        ..Default::default()
+    };
+    imports.sync_destinations(&by_type, &world, &inventory);
+    let kind = |key| vec![folder_name(crate::text_validation::default_name(key))];
+    assert_eq!(imports.entries[0].upload_path, Some(kind("import-folders-other")));
+    let mut fixed = Entry::new(
+        "broken.png".into(),
+        Ok(Source::Texture(super::super::tests::image(16, 16))),
+        Default::default(),
+    );
+    fixed.id = id;
+    imports.tx.send(Worker::Reloaded(id, Ok(vec![fixed]))).unwrap();
+    imports.poll(&ctx, &jobs, &world, &inventory);
+    imports.sync_folder_plan(&world);
+    assert_eq!(imports.entries[0].upload_path, Some(kind("import-folders-textures")));
+}

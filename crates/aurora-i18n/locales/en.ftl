@@ -1108,13 +1108,10 @@ login-accounts-confirm = This affects only { $name }. Confirm?
 
 import-title = Import assets
 import-drop-title = { $count ->
-    [one] Drop the file to import it
-   *[other] Drop the { $count } files to import them
+    [one] Drop the item to import it
+   *[other] Drop the { $count } items to import them
 }
-import-drop-detail = { $count ->
-    [one] It opens in the import window: nothing is added to your inventory until you confirm.
-   *[other] They open in the import window: nothing is added to your inventory until you confirm.
-}
+import-drop-detail = The files open in the import window: nothing is added to your inventory until you confirm.
 import-open-inventory = Show in inventory
 import-lod-high = High
 import-lod-medium = Medium

@@ -8,6 +8,7 @@
 //! only dropped SLURLs and URLs (LLViewerWindow::handleDragNDrop). Nothing
 //! here is ported from them.
 use super::*;
+use std::collections::HashSet;
 
 /// What a drag from the system carries over the viewer.
 #[derive(Default)]
@@ -18,6 +19,9 @@ pub struct Dropped {
     /// Files dropped and not loaded yet. The system hands them over one
     /// event each, all before the next frame, which loads them as one batch.
     paths: Vec<PathBuf>,
+    /// The same paths, so that a file dropped again while it waits is not
+    /// listed twice.
+    waiting: HashSet<PathBuf>,
     /// The import window was opened for these files while an upload or its
     /// confirmation held them back.
     shown: bool,
@@ -39,7 +43,9 @@ impl Imports {
         self.dropped.hovered = 0;
         // a new drop shows the window again
         self.dropped.shown = false;
-        self.dropped.paths.push(path);
+        if self.dropped.waiting.insert(path.clone()) {
+            self.dropped.paths.push(path);
+        }
     }
 
     /// The number of files dragged over a window, for its hint.
@@ -71,6 +77,7 @@ impl Imports {
         self.open_folder_import(ctx);
         self.open &= !closed;
         let paths = std::mem::take(&mut self.dropped.paths);
+        self.dropped.waiting.clear();
         log::info!("dropped files to import: {}", paths.len());
         self.load_files(jobs, ctx, options, Choice::Bulk, false, Selection::Paths(paths));
     }
@@ -125,6 +132,26 @@ mod tests {
         assert!(imports.dropped.paths.is_empty());
         assert_eq!(imports.choice, Choice::Bulk);
         assert_eq!(imports.tab, ui::Tab::Batch);
+    }
+
+    #[test]
+    fn a_file_dropped_again_while_it_waits_is_listed_once() {
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let ctx = egui::Context::default();
+        let mut imports = Imports {
+            confirm: true,
+            ..Default::default()
+        };
+        for name in ["a.png", "b.wav", "a.png"] {
+            imports.drop_file(name.into());
+            imports.load_dropped(&jobs, &ctx, Default::default());
+        }
+        assert_eq!(imports.dropped.paths, [PathBuf::from("a.png"), PathBuf::from("b.wav")]);
+        // loaded, it can be dropped again
+        imports.confirm = false;
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        imports.drop_file("a.png".into());
+        assert_eq!(imports.dropped.paths, [PathBuf::from("a.png")]);
     }
 
     #[test]

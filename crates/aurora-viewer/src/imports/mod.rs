@@ -2169,6 +2169,14 @@ impl Imports {
                                 if may_check && entry.source.is_none() && !entry.local {
                                     entry.selected = true;
                                 }
+                                // its automatic folder was planned without a
+                                // type ("Other" by type): plan it again, a
+                                // folder the user chose stays
+                                if entry.source.is_none()
+                                    && entry.upload_path == Some(self.folders.roots.layout_path(entry, self.folders.layout))
+                                {
+                                    entry.upload_path = None;
+                                }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();
                                 // a row whose first load failed takes the

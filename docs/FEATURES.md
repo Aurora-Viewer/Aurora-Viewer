@@ -367,6 +367,9 @@ simulator's physics.
 - **One Import window** for meshes, textures, materials, sounds and animations
   ([details](IMPORTS.md)), with an editor for each type: sounds show their
   waveform and can be trimmed, split and made louder or quieter.
+- **Drag and drop to import**: drop files or folders from your file manager
+  onto the viewer to open them in the Import window, then confirm the upload
+  (Windows, macOS, Linux X11).
 
 ## An interface made for today
 
