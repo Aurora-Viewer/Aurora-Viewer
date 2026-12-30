@@ -176,7 +176,7 @@ impl PlacedLight {
                 which: (seed, i),
                 at: at + turn * (place(seed, i) * half),
                 radius: self.cloud.point * 0.5,
-                color: tinted(color, seed, i, self.cloud.mix) * (self.brightness * GLOW * bright),
+                color: tinted(color, seed, i, self.cloud.mix) * (self.strength() * GLOW * bright),
             }
         }));
     }
