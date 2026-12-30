@@ -143,7 +143,11 @@ pub(super) struct DirectorState {
     /// The light of the track open in the Studio lights window, and what the
     /// window edited in the last frame (`App::placed_desk`).
     pub(super) light_open: Option<u8>,
-    pub(super) desk: Option<Option<usize>>,
+    pub(super) desk: super::placed_lights::Desk,
+    /// The steps undone and done again so far, and as many as the interface's
+    /// own history has let pass (`stepped`).
+    steps: u32,
+    passed: u32,
     /// The Director has the keyboard (`ui::director::keys`): Delete, Ctrl+Z
     /// and Ctrl+Y are its own.
     keys: bool,
@@ -171,6 +175,30 @@ fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
 }
 
 impl DirectorState {
+    /// Undo the track's last change, or do it again (`redo`).
+    fn step(&mut self, redo: bool) {
+        self.steps = self.steps.wrapping_add(1);
+        if redo {
+            self.history.redo(&mut self.d);
+        } else {
+            self.history.undo(&mut self.d);
+        }
+    }
+
+    /// What the Studio lights window edits: the light change selected, if the
+    /// track's lights are the ones it has (`on`). Not the same after a step: a
+    /// handle still held would put back at once what was undone.
+    pub(super) fn desk_of(&self, on: bool) -> super::placed_lights::Desk {
+        on.then(|| (self.d.light_change(), self.steps))
+    }
+
+    /// Whether a step was taken since the last call, once a frame: its key was
+    /// the Director's, even if the step took away what made it so (the lights
+    /// of the track, with their first change undone).
+    pub(super) fn stepped(&mut self) -> bool {
+        std::mem::replace(&mut self.passed, self.steps) != self.steps
+    }
+
     /// Each frame in a world: the main region's corner is where positions
     /// are measured from. When it changed, by a border crossing, a teleport
     /// or another login, the track, its steps to undo and the montage move
@@ -923,10 +951,8 @@ impl App {
             return false;
         }
         if pressed {
-            if undo {
-                self.director.history.undo(&mut self.director.d);
-            } else if redo {
-                self.director.history.redo(&mut self.director.d);
+            if undo || redo {
+                self.director.step(redo);
             } else {
                 self.director.d.remove_selected();
             }
@@ -1206,12 +1232,8 @@ impl App {
                         crate::snapshot::gallery::reveal(&recorder::default_folder(), Some(file));
                     }
                 }
-                Action::Undo => {
-                    self.director.history.undo(&mut self.director.d);
-                }
-                Action::Redo => {
-                    self.director.history.redo(&mut self.director.d);
-                }
+                Action::Undo => self.director.step(false),
+                Action::Redo => self.director.step(true),
                 Action::MoveKey(index, pose) => self.director_move_key(index, pose),
                 Action::FreezeWorld(on) => self.snapshots.ui.freeze_world = on,
             }
@@ -1464,6 +1486,52 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two keyframes and a light, its first change just added.
+    fn lit() -> DirectorState {
+        use crate::camera::track::Pose;
+        use crate::snapshot::placed_lights::PlacedLight;
+
+        let mut state = DirectorState::default();
+        for x in [0.0, 6.0] {
+            state.d.add_key(Pose::from_view(Vec3::new(x, 0.0, 22.0), Vec3::Y, Vec3::Z, 1.0));
+        }
+        state.history.observe(&state.d, true);
+        state.d.time = 1.0;
+        state.d.add_light_change(&[PlacedLight::default()]).expect("room");
+        state.history.observe(&state.d, true);
+        state
+    }
+
+    /// The lights go with the first change undone, and with them what made the
+    /// key the Director's: the interface's own history, which hears the same
+    /// key in the frame that follows, leaves it alone.
+    #[test]
+    fn the_key_that_takes_the_lights_away_is_not_heard_twice() {
+        let mut state = lit();
+        assert!(!state.stepped());
+        state.step(false);
+        assert!(state.d.track.lights.is_empty());
+        assert!(state.stepped(), "the frame that has the same key");
+        assert!(!state.stepped(), "and the next is free");
+        state.step(true);
+        assert!(!state.d.track.lights.is_empty() && state.stepped());
+    }
+
+    /// A handle held while a step is undone would put back at once what was
+    /// undone, in the same light change.
+    #[test]
+    fn a_step_lets_go_of_the_light_held() {
+        let mut state = lit();
+        state.d.track.lights.set_fade(1, 3.0);
+        state.history.observe(&state.d, true);
+        let (change, desk) = (state.d.light_change(), state.desk_of(true));
+        assert_eq!((change, desk), (Some(1), state.desk_of(true)));
+        state.step(false);
+        assert_eq!(state.d.light_change(), change, "the same one");
+        assert_ne!(state.desk_of(true), desk);
+        assert_eq!(state.desk_of(false), None, "one's own lights are not the track's");
+    }
 
     #[test]
     fn a_levelled_arrival_levels_the_roll_given_back_on_close() {

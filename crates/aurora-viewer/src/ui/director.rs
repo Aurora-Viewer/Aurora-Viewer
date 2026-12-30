@@ -53,7 +53,7 @@ const STRIP_MAX_W: f32 = 1100.0;
 const STRIP_BUTTON: Vec2 = Vec2::new(30.0, 30.0);
 const RULER_H: f32 = 40.0;
 pub(super) const LANE_H: f32 = 16.0;
-const RULER_PAD: f32 = 12.0;
+pub(super) const RULER_PAD: f32 = 12.0;
 const KEY_HALF: f32 = 6.0;
 const CLOCK_W: f32 = 112.0;
 /// The ruler shows this many seconds at least.
@@ -1210,7 +1210,9 @@ fn ruler_span(duration: f32) -> f32 {
     (duration + 2.0 * track::DEFAULT_GAP).max(MIN_SPAN)
 }
 
-/// The same for the track of `d`, and for the light changes left past its end.
+/// The same for the track of `d`, and for the light changes left past its end,
+/// to be found again. Not for the end of a long fade: what is past the last
+/// keyframe does not play, and the film would have a corner of the ruler.
 fn full_span(d: &Director) -> f32 {
     let last = d.track.lights.changes().last().map_or(0.0, |change| change.time as f32);
     ruler_span(d.track.duration().max(last))
@@ -1662,14 +1664,10 @@ fn ruler(
             }
         }
         let shown = d.selected == Some(index);
-        let color = if d.is_selected(index) {
-            p.violet_light
-        } else if response.hovered() {
-            p.on_accent
-        } else {
-            p.ink
-        };
-        paint_key(&painter, center, if shown { KEY_HALF + 1.5 } else { KEY_HALF }, color);
+        // (of several selected, the one the window shows is the larger)
+        let (_, larger) = super::director_ruler::mark(p, shown, response.hovered());
+        let (color, _) = super::director_ruler::mark(p, d.is_selected(index), response.hovered());
+        paint_key(&painter, center, KEY_HALF + larger, color);
         if !dragging {
             response.on_hover_text(format!(
                 "{}\n{}\n{}",

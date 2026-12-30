@@ -1,5 +1,5 @@
 use super::*;
-use crate::camera::track::{MAX_KEYS, MAX_TIME, Pose, Track, TrackFile};
+use crate::camera::track::{MAX_KEYS, Pose, Track, TrackFile};
 use crate::director::{Aim, History, KeyAim, Mode, Target, shots};
 use crate::director_library::{Imported, Refused, read_import};
 use crate::director_montage::{MontagePlayer, Step};
@@ -792,6 +792,30 @@ fn squeezed_changes_come_back_where_they_were() {
     assert!(read.is_sorted_by(|a, b| a < b), "{read:?}");
 }
 
+/// A change left past the end goes further still as the track is stretched. It
+/// is saved where it is, and there is an end to it.
+#[test]
+fn a_change_far_past_the_end_is_saved_where_it_is() {
+    let mut d = three();
+    d.track.lights = track(&[light(0)], &[change(5.0, 0.5, &[strength(0, true, 0.5)])]);
+    let far = |d: &Director| (times(&d.track.lights)[1], times(&back(&d.track))[1]);
+    let squeeze = |d: &mut Director| {
+        for (i, time) in [(1, 0.5), (2, 1.0)] {
+            d.track.set_time(i, time);
+        }
+    };
+    squeeze(&mut d);
+    d.track.set_duration(1800.0);
+    assert_eq!(far(&d), (9000.0, 9000.0));
+    for _ in 0..6 {
+        squeeze(&mut d);
+        d.track.set_duration(3600.0);
+    }
+    let (now, read) = far(&d);
+    assert_eq!(now, read);
+    assert!(now <= 1e6, "{now}");
+}
+
 /// What a newer viewer writes and this one does not know is left out, and
 /// the rest is there.
 #[test]
@@ -874,7 +898,7 @@ fn a_damaged_file_is_mended() {
         &[
             change(2.0, 600.0, &[tint(0, Tint::Kelvin(2000.0))]),
             change(5.0, 0.0, &[strength(0, true, 4.0)]),
-            change(f64::from(MAX_TIME) * 2.0, 1.0, &[]),
+            change(FARTHEST, 1.0, &[]),
         ],
     );
     assert_eq!(mended, expected);

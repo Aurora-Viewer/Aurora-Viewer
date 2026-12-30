@@ -34,6 +34,9 @@ pub const MAX_CHANGES: usize = 200;
 pub const MIN_GAP: f64 = 0.1;
 /// A change set by hand is never later than this (seconds), as a keyframe.
 const LATEST: f64 = crate::camera::track::MAX_TIME as f64;
+/// Nor is one that the camera's row pushes past the last keyframe later than
+/// this (seconds), in the track and in its file alike: the ruler goes as far.
+const FARTHEST: f64 = 100.0 * LATEST;
 /// The playhead this near a change is on it (seconds): its own time is less
 /// fine.
 const SAME_PLACE: f64 = 0.02;
@@ -483,7 +486,7 @@ impl TrackLights {
         let (from, before, after) = (f64::from(from), f64::from(before), f64::from(after));
         for change in &mut self.changes {
             if change.time >= before {
-                change.time += after - before;
+                change.time = (change.time + after - before).min(FARTHEST);
             } else if change.time > from {
                 change.time = from + (change.time - from) * (after - from) / (before - from);
             }
@@ -493,7 +496,7 @@ impl TrackLights {
     /// The whole track lasts `scale` times as long, fades included.
     pub(crate) fn stretched(&mut self, scale: f64) {
         for change in &mut self.changes {
-            change.time *= scale;
+            change.time = (change.time * scale).min(FARTHEST);
             change.fade = ((f64::from(change.fade) * scale) as f32).min(*FADE.end());
         }
     }
@@ -656,9 +659,7 @@ impl TrackLights {
         mend_track(&mut self.lights);
         self.changes.retain(|c| c.time.is_finite());
         for change in &mut self.changes {
-            // (a keyframe's time in a file goes as far: what is pushed past the
-            // last one by a longer span)
-            change.time = change.time.clamp(0.0, 2.0 * LATEST);
+            change.time = change.time.clamp(0.0, FARTHEST);
             change.fade = if change.fade.is_finite() {
                 change.fade.clamp(*FADE.start(), *FADE.end())
             } else {

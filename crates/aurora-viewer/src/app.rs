@@ -23275,7 +23275,8 @@ impl App {
                 let synthetic_toolbar = demo_toolbar.is_some();
                 // a web page, a media face or the Director with the keyboard
                 // got the native keys: their history, not the interface's
-                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_undo();
+                let stepped = self.director.stepped();
+                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_undo() && !stepped;
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),

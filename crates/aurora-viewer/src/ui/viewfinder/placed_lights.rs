@@ -498,8 +498,11 @@ fn group_dyn(ui: &mut egui::Ui, p: &Palette, title: &str, body: &mut dyn FnMut(&
 fn elsewhere(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView) {
     let count = lights.elsewhere(&view.stage);
     let asked = egui::Id::unique("studio_lights_remove_elsewhere");
-    if count == 0 {
+    // (a question asked about one's own is not one about the track's)
+    if count == 0 || view.track.is_some() {
         ui.data_mut(|d| d.remove_temp::<bool>(asked));
+    }
+    if count == 0 {
         return;
     }
     ui.horizontal(|ui| {
@@ -1673,6 +1676,28 @@ mod tests {
         page.lights.lights.clear();
         twice(&mut page, &on(OnTrack { lights: 0, ..CHANGE }));
         assert!(page.has(tr!("studio-lights-track-empty")));
+    }
+
+    /// The question whether to remove one's own lights elsewhere goes with them:
+    /// a yes given once the window has the track's would take those away.
+    #[test]
+    fn a_question_about_ones_own_lights_is_not_put_to_the_track() {
+        let mut page = three();
+        let mut own = WORLD;
+        own.stage.near.z += 1000.0;
+        twice(&mut page, &own);
+        let pos = page.text(|t| t == tr!("studio-lights-elsewhere-remove")).center();
+        page.press_in(&own, pos);
+        page.frame(&own, Vec::new());
+        assert!(page.has(tr!("studio-lights-elsewhere-text")));
+        let mut track = on(CHANGE);
+        track.stage.near.z += 1000.0;
+        twice(&mut page, &track);
+        assert!(!page.has(tr!("studio-lights-elsewhere-text")));
+        page.key(&track, egui::Key::Enter);
+        twice(&mut page, &own);
+        assert!(!page.has(tr!("studio-lights-elsewhere-text")), "nor does it come back");
+        assert_eq!(page.lights.lights.len(), 3);
     }
 
     #[test]

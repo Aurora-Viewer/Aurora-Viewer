@@ -652,7 +652,7 @@ director-light-sets = { $light } : { $values }
 director-light-values = { $strength }, { $color }
 director-light-hint = Glisser : le déplacer dans le temps. Glisser le bout de sa barre : régler le fondu. Maj + glisser : les changements suivants suivent.
 director-light-past = Après la fin du trajet : il ne joue pas.
-director-light-cut = Le trajet finit avant ce fondu.
+director-light-cut = Le trajet finit avant la fin de ce fondu.
 director-light-none = Aucun changement de lumière sélectionné. Sélectionnez-en un sur la chronologie, ou ajoutez-en un à la tête de lecture.
 director-light-nothing = Rien ne change encore. Réglez une lumière dans la fenêtre Lumières de studio.
 director-light-fade = Fondu
@@ -9112,7 +9112,7 @@ studio-lights-elsewhere-ask = { $count ->
     }
 studio-lights-elsewhere-text = Celles gardées allumées sont retirées aussi. C'est définitif. Les lumières autour de vous restent.
 studio-lights-keep = Garder allumée
-studio-lights-keep-anytime-hint = Éclaire à tout moment, dans les films aussi sauf si le trajet a ses propres lumières, et revient à la prochaine connexion.
+studio-lights-keep-anytime-hint = Éclaire à tout moment, sauf quand le Director montre un trajet qui a ses propres lumières, et revient à la prochaine connexion.
 studio-lights-keep-hint-studio = Toujours là à la prochaine connexion.
 studio-lights-keep-most = { $most } lumières au maximum peuvent rester allumées.
 studio-lights-stays = Reste avec

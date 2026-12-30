@@ -101,8 +101,9 @@ fn track_shines(open: bool, restricted: bool, has_lights: bool, studio: bool, ph
 }
 
 /// What the page and the handles edit: None, the user's own lights; else the
-/// track's, for the light change selected if there is one.
-type Desk = Option<Option<usize>>;
+/// track's, for the light change selected if there is one, after so many steps
+/// undone or done again (`DirectorState::desk_of`).
+pub(super) type Desk = Option<(Option<usize>, u32)>;
 
 /// `now` is what they edit; whether it is what they did.
 fn same_desk(last: &mut Desk, now: Desk) -> bool {
@@ -167,7 +168,7 @@ impl App {
     /// Other lights are edited than a moment ago: a handle held, or the choice
     /// of a texture, does not go on from the ones to the others.
     fn placed_same_desk(&mut self) {
-        let now = self.track_lights_on().then(|| self.director.d.light_change());
+        let now = self.director.desk_of(self.track_lights_on());
         if !same_desk(&mut self.director.desk, now) {
             self.placed_let_go();
         }
@@ -1025,17 +1026,19 @@ mod tests {
         assert_eq!((shines(closed), shines(restricted)), (Shine::Kept, Shine::All));
     }
 
-    /// From one's own lights to the track's, from a change to another and back.
+    /// From one's own lights to the track's, from a change to another, by a step
+    /// undone, and back.
     #[test]
     fn a_drag_ends_when_the_desk_changes() {
         let mut desk = None;
         for (now, same) in [
             (None, true),
-            (Some(None), false),
-            (Some(Some(1)), false),
-            (Some(Some(1)), true),
-            (Some(Some(2)), false),
-            (Some(None), false),
+            (Some((None, 0)), false),
+            (Some((Some(1), 0)), false),
+            (Some((Some(1), 0)), true),
+            (Some((Some(2), 0)), false),
+            (Some((Some(2), 1)), false),
+            (Some((None, 1)), false),
             (None, false),
             (None, true),
         ] {

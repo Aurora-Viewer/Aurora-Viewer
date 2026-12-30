@@ -9,7 +9,7 @@
 //! dragged: the fade), and the playhead, held anywhere else as on the ruler.
 
 use super::director::{Action, LANE_H, Live, clock, text_button_size};
-use super::director_ruler::View;
+use super::director_ruler::{View, mark};
 use super::widgets::{self, ActionKind};
 use crate::camera::track;
 use crate::director::Director;
@@ -147,10 +147,13 @@ fn add_button(ui: &mut egui::Ui, p: &Palette, d: &Director, live: &Live, right: 
 }
 
 /// Where a drag of the row's marks takes the one that is `at` (seconds): as far
-/// from the pointer as where it was grabbed. None when it is not dragged.
+/// from the pointer as where it was grabbed, and no further than the seconds
+/// shown: out of them, it would not be drawn and the view would run after it.
+/// None when it is not dragged.
 fn dragged(ui: &egui::Ui, response: &egui::Response, at: f64, lane: &Lane) -> Option<f64> {
     let grab = Id::unique("director_light_grab");
     let time_at = |x: f32| f64::from(lane.view.time_at(x, lane.left, lane.width));
+    let shown = f64::from(lane.view.start)..=f64::from(lane.view.start + lane.view.span);
     if response.drag_started()
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
     {
@@ -158,7 +161,7 @@ fn dragged(ui: &egui::Ui, response: &egui::Response, at: f64, lane: &Lane) -> Op
     }
     let pointer = response.interact_pointer_pos().filter(|_| response.dragged())?;
     let off = ui.data(|data| data.get_temp::<f64>(grab)).unwrap_or_default();
-    Some(time_at(pointer.x) - off)
+    Some((time_at(pointer.x) - off).clamp(*shown.start(), *shown.end()))
 }
 
 /// The row, under the camera's (`lane`): the button at the end of the left
@@ -206,9 +209,10 @@ pub fn row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, lane: 
         let cut = end.clamp(time, over);
         bar(time, cut, color);
         bar(cut, over, color.gamma_multiply(DIMMED));
-        // its end, held beside the dot at the nearest, for a fade of nothing
+        // its end, held beside the dot at the nearest, for a fade of nothing;
+        // where the row cuts the bar is not its end
         let at = x_of(over).max(x_of(time) + OPEN);
-        if !view.contains(time as f32) || at > strip.right() {
+        if !view.contains(time as f32) || !view.contains(over as f32) || at > strip.right() {
             continue;
         }
         let hit = Rect::from_center_size(pos2(at, middle), Vec2::new(8.0, LANE_H + 6.0));
@@ -224,7 +228,7 @@ pub fn row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, lane: 
         }
         let selected = d.light_change() == Some(index);
         if selected || response.hovered() || response.dragged() {
-            let color = if selected { p.violet_light } else { p.on_accent };
+            let (color, _) = mark(p, selected, true);
             let mark = Rect::from_center_size(pos2(at, middle), Vec2::new(2.0, LANE_H - 4.0));
             painter.rect_filled(mark, 0.0, played(color, over));
         }
@@ -248,15 +252,8 @@ pub fn row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, lane: 
         } else if response.clicked() {
             moved = Some(index);
         }
-        let selected = d.light_change() == Some(index);
-        let (color, half) = if selected {
-            (p.violet_light, DOT + 1.5)
-        } else if response.hovered() {
-            (p.on_accent, DOT)
-        } else {
-            (p.ink, DOT)
-        };
-        painter.circle_filled(center, half, played(color, time));
+        let (color, larger) = mark(p, d.light_change() == Some(index), response.hovered());
+        painter.circle_filled(center, DOT + larger, played(color, time));
         // (its words are made for the one hovered alone)
         if !held && response.hovered() {
             response.on_hover_text(tip(d, index));
@@ -698,6 +695,51 @@ mod tests {
         strip.drag(from, Vec2::new(0.5 * scale, 0.0), Modifiers::NONE);
         close(strip.times()[2], 5.5);
         assert!(same(&strip));
+    }
+
+    /// The second at the right edge of the row.
+    fn edge(strip: &Strip) -> f64 {
+        let row = strip.frames.ctx.read_response(row_id()).expect("drawn").rect;
+        let (dot, scale) = (strip.at(dot_id(1)).x, strip.scale());
+        strip.times()[1] + f64::from((row.right() - crate::ui::director::RULER_PAD - dot) / scale)
+    }
+
+    /// Zoomed in, a dot held off its middle and taken past the edge stays at
+    /// the edge: it neither leaves the view nor runs ahead of the pointer.
+    #[test]
+    fn a_change_dragged_past_the_edge_stays_at_the_edge() {
+        let mut strip = Strip::new(lit(), 0);
+        strip.d.time = 3.0;
+        let over = strip.at(dot_id(1));
+        strip.frame(vec![Event::PointerMoved(over)]);
+        strip.frame(vec![Event::Zoom(1.5)]);
+        strip.frame(Vec::new());
+        let last = edge(&strip);
+        assert!(last < 11.0, "{last}: zoomed");
+        let from = strip.at(dot_id(2)) - Vec2::new(4.0, 0.0);
+        strip.drag(from, Vec2::new(3000.0, 0.0), Modifiers::NONE);
+        close(strip.times()[2], last);
+        assert!(strip.times()[2] <= last + 1e-3, "{} past {last}", strip.times()[2]);
+        assert!(strip.frames.ctx.read_response(dot_id(2)).is_some());
+    }
+
+    /// The end of a fade is held where it is, not where the row stops: out of
+    /// sight, it has no handle.
+    #[test]
+    fn the_end_of_a_fade_is_held_only_where_it_is() {
+        let mut strip = Strip::new(lit(), 0);
+        let last = edge(&strip);
+        let end = strip.at(end_id(2)) - Vec2::new(3.0, 0.0);
+        strip.drag(end, Vec2::new(3000.0, 0.0), Modifiers::NONE);
+        let over = |strip: &Strip| 5.0 + f64::from(strip.d.track.lights.changes()[2].fade);
+        close(over(&strip), last);
+        assert!(over(&strip) <= last + 1e-3, "{} past {last}", over(&strip));
+        assert!(strip.frames.ctx.read_response(end_id(2)).is_some());
+        strip.d.track.lights.set_fade(2, 60.0);
+        strip.settle();
+        assert!(strip.frames.ctx.read_response(end_id(2)).is_none());
+        // the part that does not play leaves the film its room on the ruler
+        close(edge(&strip), last);
     }
 
     /// A change left past the last keyframe is on the ruler all the same.
