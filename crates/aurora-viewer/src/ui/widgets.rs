@@ -441,7 +441,7 @@ fn title_in_reach(
     area: egui::Rect,
     asked: Option<egui::Pos2>,
     sized: Option<Vec2>,
-    placed: bool,
+    grip: bool,
 ) -> Option<egui::Pos2> {
     use super::layout::{TITLE_BAR_H, TITLE_GRIP, clear_of_islands, edges_for, grip_clamp, islands, keep_title_in};
     let state = egui::AreaState::load(ctx, id).filter(|s| s.size.is_some());
@@ -451,10 +451,10 @@ fn title_in_reach(
         .unwrap_or(egui::vec2(TITLE_GRIP, TITLE_BAR_H));
     let pos = asked.or_else(|| state.as_ref().map(|s| s.left_top_pos()))?;
     let edges = edges_for(ctx, id);
-    if placed {
-        // A placed window (a torn-off tab let go here) lands at the
-        // cursor: only a grip of its title must stay in the room,
-        // not the whole window inside it.
+    if grip {
+        // A cursor-placed window (a torn-off tab let go here) lands
+        // at the cursor: only a grip of its title must stay in the
+        // room, not the whole window inside it.
         return Some(grip_clamp(area, pos, size));
     }
     let mut kept = keep_title_in(area, pos, size, edges);
@@ -1689,12 +1689,16 @@ impl<'a> Floater<'a> {
         // quick drag of the left or top edge pushed the whole window back
         // by what that size exceeded, its opposite edge moving for a frame
         // (the human's report of 2026-10-16).
-        let placed_pos = ctx
-            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
-            .or(return_pos);
-        w = if resized.is_some() || reset_size.is_some() || placed_pos.is_some() {
-            // A placed window (a torn-off tab let go at the cursor)
-            // may stand partly past the edge, title grip showing.
+        // The placement exception (cursor landing, grip clamp) is
+        // only for a torn-off tab let go at the cursor
+        // (`place_floater_at_cursor`); an ordinary placement keeps
+        // the window constrained inside the room as before.
+        let placed_stored = ctx.data_mut(|d| d.remove_temp::<(egui::Pos2, bool)>(window_id.with(PLACE_POS)));
+        let placed_grip = placed_stored.is_some_and(|(_, grip)| grip);
+        let placed_pos = placed_stored.map(|(pos, _)| pos).or(return_pos);
+        w = if resized.is_some() || reset_size.is_some() || placed_grip {
+            // A cursor-placed window (a torn-off tab let go at the
+            // cursor) may stand partly past the edge, title grip showing.
             w.constrain(false)
         } else {
             // over the islands at the bottom from where it stood last frame
@@ -1724,14 +1728,7 @@ impl<'a> Floater<'a> {
         // Whatever places the window, its title bar stays in reach: egui
         // lets a window larger than its limits slide out of them by what it
         // has in excess, title first.
-        if let Some(pos) = title_in_reach(
-            ctx,
-            window_id,
-            room,
-            asked,
-            resized.map(|r| r.size()).or(reset_size),
-            placed_pos.is_some(),
-        ) {
+        if let Some(pos) = title_in_reach(ctx, window_id, room, asked, resized.map(|r| r.size()).or(reset_size), placed_grip) {
             w = w.current_pos(pos);
         }
         // `steady_size`: once shown, the body in the window's exact rect
@@ -3409,20 +3406,32 @@ pub(crate) fn drag_ghost(ctx: &egui::Context, p: &Palette, id: &str, pos: egui::
 /// Move a dependent floater without changing its size or minimized state.
 pub fn move_floater(ctx: &egui::Context, id: &str, pos: egui::Pos2) {
     super::layout::reanchor(ctx, egui::Id::unique(id));
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(PLACE_POS), pos));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(PLACE_POS), (pos, false)));
 }
 
 /// Give the floater `id` this position and size on its next frame, expanded,
 /// as if the user had moved and resized it: a demo scenario then shows the
 /// same thing whatever layout the previous run left in ui_layout.ron.
 pub fn place_floater(ctx: &egui::Context, id: &str, pos: egui::Pos2, size: Vec2) {
+    place_floater_grip(ctx, id, pos, size, false);
+}
+
+/// Like [`place_floater`], but the window lands at the cursor even
+/// mostly past an edge (only its title grip kept in the room): the
+/// torn-off tab let go at the pointer. Ordinary placements keep the
+/// whole window inside the room.
+pub fn place_floater_at_cursor(ctx: &egui::Context, id: &str, pos: egui::Pos2, size: Vec2) {
+    place_floater_grip(ctx, id, pos, size, true);
+}
+
+fn place_floater_grip(ctx: &egui::Context, id: &str, pos: egui::Pos2, size: Vec2, grip: bool) {
     let window_id = egui::Id::unique(id);
     super::layout::reanchor(ctx, window_id);
     ctx.data_mut(|d| {
         d.insert_persisted(egui::Id::unique((id, "minimized")), false);
         d.insert_persisted(window_id.with("expanded_size"), size);
         d.insert_temp(window_id.with("restore_size"), true);
-        d.insert_temp(window_id.with(PLACE_POS), pos);
+        d.insert_temp(window_id.with(PLACE_POS), (pos, grip));
     });
 }
 

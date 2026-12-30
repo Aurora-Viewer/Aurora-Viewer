@@ -1106,7 +1106,7 @@ impl Editors {
         if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
             e.tools.restore_scroll = true;
         }
-        super::widgets::place_floater(ctx, &id, pos, size);
+        super::widgets::place_floater_at_cursor(ctx, &id, pos, size);
     }
 
     /// Resolve a tab drag once every window has drawn this frame:
@@ -7344,6 +7344,14 @@ print(\"bye\")"
         assert!(
             rect.min.x <= screen.right() - 95.0,
             "but its title grip stays in reach: {rect:?} in {screen:?}"
+        );
+        // And its title bar itself intersects the screen (checked
+        // after settling frames, so the placement frame and the
+        // next frames agree).
+        let title = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), super::super::layout::TITLE_BAR_H));
+        assert!(
+            title.intersect(screen).height() > 0.0 && title.intersect(screen).width() > 0.0,
+            "the title bar shows on screen: {title:?} in {screen:?}"
         );
     }
 

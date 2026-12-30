@@ -586,10 +586,15 @@ pub(crate) fn reach_over_islands(area: Rect, rect: Rect, edges: Edges, islands: 
 /// lands at the cursor even mostly past an edge (its title remains
 /// grabbable), instead of jumping fully inside the room.
 pub(crate) fn grip_clamp(area: Rect, pos: Pos2, size: Vec2) -> Pos2 {
+    let title_h = TITLE_BAR_H.min(size.y);
     let min_x = area.left() - (size.x - TITLE_GRIP).max(0.0);
     let max_x = area.right() - TITLE_GRIP.min(size.x);
-    let min_y = area.top() - (size.y - TITLE_BAR_H).max(0.0);
-    let max_y = area.bottom() - TITLE_BAR_H.min(size.y);
+    // The title rectangle itself must stay in the area: at least
+    // `TITLE_GRIP` of its height shows at the top edge (the grip is
+    // wider than the title is tall, so there the whole title
+    // shows), never none of it above the area.
+    let min_y = area.top() - (title_h - TITLE_GRIP.min(title_h));
+    let max_y = area.bottom() - title_h;
     Pos2::new(pos.x.clamp(min_x.min(max_x), max_x), pos.y.clamp(min_y.min(max_y), max_y))
 }
 
@@ -1914,7 +1919,16 @@ mod tests {
         assert_eq!(grip_clamp(area, Pos2::new(1200.0, 100.0), size).x, 1280.0 - TITLE_GRIP);
         assert_eq!(grip_clamp(area, Pos2::new(-600.0, 100.0), size).x, -(size.x - TITLE_GRIP));
         assert_eq!(grip_clamp(area, Pos2::new(100.0, 700.0), size).y, 720.0 - TITLE_BAR_H);
-        assert_eq!(grip_clamp(area, Pos2::new(100.0, -500.0), size).y, -(size.y - TITLE_BAR_H));
+        // At the top the whole title bar stays in the area (the
+        // grip is wider than the title is tall): never above it.
+        let top = grip_clamp(area, Pos2::new(100.0, -500.0), size);
+        assert_eq!(top.y, area.top());
+        let title = Rect::from_min_size(top, Vec2::new(size.x, TITLE_BAR_H));
+        assert!(
+            title.intersect(area).height() > 0.0,
+            "the title bar shows in the area: {title:?} in {area:?}"
+        );
+        assert_eq!(title.intersect(area).width(), size.x.min(area.width()));
     }
 
     /// What shows of a title bar beside the islands crossing its height.
