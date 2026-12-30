@@ -85,6 +85,9 @@ pub enum Action {
         target: ScriptTarget,
         running: bool,
     },
+    /// Select this object in the world and open it in the Edit tool
+    /// (the breadcrumb container crumb's click).
+    SelectObject(Uuid),
     Reset(ScriptTarget),
     QueryRunning(ScriptTarget),
 }
@@ -152,7 +155,7 @@ pub struct Editor {
     /// drained into the editors' store: (when, text, is an error, the
     /// source line it names). Every `good` and `fail` word lands here
     /// beside the strip it also sets.
-    output_pending: Vec<(std::time::SystemTime, String, bool, Option<usize>)>,
+    output_pending: Vec<(std::time::SystemTime, String, bool, Option<usize>, usize, bool)>,
     compile_failed: bool,
     close_prompt: bool,
     close_after_save: bool,
@@ -182,7 +185,8 @@ impl Editor {
     /// console too.
     fn good(&mut self, text: impl Into<String>) {
         let text = text.into();
-        self.output_pending.push((std::time::SystemTime::now(), text.clone(), false, None));
+        self.output_pending
+            .push((std::time::SystemTime::now(), text.clone(), false, None, 0, false));
         self.status = text;
         self.status_tone = StatusTone::Good;
         self.tools.strip_put_away = None;
@@ -192,7 +196,8 @@ impl Editor {
     /// word, kept in the output console too.
     fn fail(&mut self, text: impl Into<String>) {
         let text = text.into();
-        self.output_pending.push((std::time::SystemTime::now(), text.clone(), true, None));
+        self.output_pending
+            .push((std::time::SystemTime::now(), text.clone(), true, None, 0, false));
         self.status = text;
         self.status_tone = StatusTone::Bad;
         self.tools.strip_put_away = None;
@@ -435,7 +440,7 @@ pub struct Editors {
     console_lines: std::collections::VecDeque<ConsoleEntry>,
     /// How far the world's console store has been read; lines at or
     /// before this moment are already here.
-    console_seen: Option<std::time::SystemTime>,
+    console_seen: Option<u64>,
     /// The console panel's own state (open, filter, scope), shared by
     /// every editor window of this session.
     console_panel: view::ConsolePanelState,
@@ -511,6 +516,12 @@ pub struct ConsoleEntry {
     /// The source line the line names (a compiler error's), counted
     /// as the source counts its lines for that editor.
     pub line: Option<usize>,
+    /// The column the line names, when the error carries one.
+    pub column: usize,
+    /// The location is in the preprocessed text, not the source:
+    /// clicking the row switches the editor to that view (the
+    /// Problems panel's handling).
+    pub processed: bool,
     /// The object that sent the line (the editor's own words carry
     /// their script's object): the panel's "this object" scope keeps
     /// only these.
@@ -769,20 +780,25 @@ impl Editors {
     fn apply_console_pick(&mut self, ctx: &egui::Context, pick: Option<view::ConsolePick>) {
         match pick {
             Some(view::ConsolePick::Clear) => self.console_lines.clear(),
-            Some(view::ConsolePick::OpenAt(target, line)) => {
+            Some(view::ConsolePick::OpenAt(target, line, column, processed)) => {
                 self.select_tab(target);
                 if let Some(line) = line
                     && let Some(e) = self.documents.iter_mut().find(|e| e.target == target)
                 {
-                    let index = line.saturating_sub(1);
-                    let mut offset = 0usize;
-                    for row in e.source.lines().take(index) {
-                        offset += row.chars().count() + 1;
-                    }
-                    let offset = offset.min(e.source.chars().count());
+                    // The Problems panel's handling: a location in the
+                    // preprocessed text switches the editor to that
+                    // view, and the offset counts lines the way the
+                    // shown text does (CRLF included).
+                    e.tools.processed = processed && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                    let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                    let at = editing::line_cursor(shown, line.saturating_sub(1), column);
                     e.tools.scroll_to_cursor = true;
                     let base = format!("script_editor_{}_{}", target.object, target.item);
-                    editing::select(ctx, egui::Id::unique((&base, "source_text")), offset..offset, true);
+                    let mut sid = egui::Id::unique((&base, "source_text"));
+                    if e.tools.processed {
+                        sid = sid.with("processed");
+                    }
+                    editing::select(ctx, sid, at..at, true);
                 }
             }
             None => {}
@@ -1647,6 +1663,11 @@ impl Editors {
         // whatever the editors do now (LLScriptEdContainer's destructor
         // keeps the file when there is no region)
         self.back_up_now(true);
+        // Session output goes with the session: the next account must
+        // not inherit this one's console history or its place in the
+        // world buffer (draft recovery below is independent).
+        self.console_lines.clear();
+        self.console_seen = None;
         self.backups.release();
         self.includes.clear();
         self.documents.retain(|e| e.dirty() || e.saving.is_some());
@@ -1668,6 +1689,7 @@ impl Editors {
         }
         self.repair_selection();
         for e in &mut self.documents {
+            e.output_pending.clear();
             e.colors.cancel(&mut e.source);
             e.loading = None;
             e.experience.loading = None;
@@ -2069,6 +2091,8 @@ impl Editors {
             error: true,
             target: Some(target),
             line: Some(5),
+            column: 9,
+            processed: false,
             object,
         });
         let line = |at, from: &str, text: &str, kind, source| crate::world::ChatLine {
@@ -2084,19 +2108,25 @@ impl Editors {
             private_history: false,
         };
         let mut lines = std::collections::VecDeque::new();
-        lines.push_back(line(
-            now + std::time::Duration::from_secs(1),
-            "Demo object",
-            "Hello from the demo script",
-            crate::world::ChatKind::Object(aurora_net::ChatType::OwnerSay),
-            object,
+        lines.push_back((
+            1,
+            line(
+                now + std::time::Duration::from_secs(1),
+                "Demo object",
+                "Hello from the demo script",
+                crate::world::ChatKind::Object(aurora_net::ChatType::OwnerSay),
+                object,
+            ),
         ));
-        lines.push_back(line(
-            now + std::time::Duration::from_secs(2),
-            "Unrelated door",
-            "Script run-time error: MEMORY ALLOCATION FAILURE",
-            crate::world::ChatKind::Object(aurora_net::ChatType::Debug),
-            Uuid::from_u128(9_999),
+        lines.push_back((
+            2,
+            line(
+                now + std::time::Duration::from_secs(2),
+                "Unrelated door",
+                "Script run-time error: MEMORY ALLOCATION FAILURE",
+                crate::world::ChatKind::Object(aurora_net::ChatType::Debug),
+                Uuid::from_u128(9_999),
+            ),
         ));
         self.console_from(&lines);
     }
@@ -2326,24 +2356,24 @@ impl Editors {
     /// errors, whoever owns the object. A line from an open script's
     /// object names that script, so clicking it shows the script.
     /// Called once a frame by the app, before the editors draw.
-    pub fn console_from(&mut self, lines: &std::collections::VecDeque<crate::world::ChatLine>) {
-        for line in lines {
-            if self.console_seen.is_some_and(|seen| line.time <= seen) {
+    pub fn console_from(&mut self, lines: &std::collections::VecDeque<(u64, crate::world::ChatLine)>) {
+        for (seq, line) in lines {
+            if self.console_seen.is_some_and(|seen| *seq <= seen) {
                 continue;
             }
-            self.console_seen = Some(line.time);
-            let target = self
-                .documents
-                .iter()
-                .find(|e| !line.source.is_nil() && e.target.object == line.source)
-                .map(|e| e.target);
+            self.console_seen = Some(*seq);
+            // A world line names only its object, not a script: it
+            // is not navigable (the first open script of that object
+            // need not be the one that spoke).
             self.push_console(ConsoleEntry {
                 time: line.time,
                 from: line.from.clone(),
                 text: line.text.clone(),
                 error: matches!(line.kind, crate::world::ChatKind::Object(aurora_net::ChatType::Debug)),
-                target,
+                target: None,
                 line: None,
+                column: 0,
+                processed: false,
                 object: line.source,
             });
         }
@@ -2428,9 +2458,19 @@ impl Editors {
                 };
                 // Each compile error is also a line of the console,
                 // naming its source line when it leads with one.
-                for text in &e.errors {
-                    e.output_pending
-                        .push((std::time::SystemTime::now(), text.clone(), true, error_line_of(text)));
+                for (index, text) in e.errors.iter().enumerate() {
+                    // The row's location is in the preprocessed text
+                    // when the error was not mapped back to the source.
+                    let processed = e.tools.diagnostics_processed && !e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                    let column = editing::error_location(text).map_or(0, |(_, column)| column);
+                    e.output_pending.push((
+                        std::time::SystemTime::now(),
+                        text.clone(),
+                        true,
+                        error_line_of(text),
+                        column,
+                        processed,
+                    ));
                 }
                 if !saved.compiled {
                     e.fail(aurora_i18n::tr!("script-saved-compile-failed"));
@@ -2579,7 +2619,7 @@ impl Editors {
         {
             let mut drained: Vec<ConsoleEntry> = Vec::new();
             for e in &mut self.documents {
-                for (time, text, error, line) in std::mem::take(&mut e.output_pending) {
+                for (time, text, error, line, column, processed) in std::mem::take(&mut e.output_pending) {
                     drained.push(ConsoleEntry {
                         time,
                         from: e.name.clone(),
@@ -2587,6 +2627,8 @@ impl Editors {
                         error,
                         target: Some(e.target),
                         line,
+                        column,
+                        processed,
                         object: e.target.object,
                     });
                 }
@@ -2738,9 +2780,20 @@ impl Editors {
                 // The rects are last frame's, which is where the press
                 // on screen still is.
                 let mut pressed_pane: Option<bool> = None;
-                if self.windows[wi].split.is_some() {
+                // Only a press that started this frame, on this window
+                // as the topmost at that point, may flip the pane: a
+                // held press keeps its origin for frames, and a covered
+                // window's cached rects must not react to a click that
+                // landed on the window above it.
+                let press_started = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+                if press_started && self.windows[wi].split.is_some() {
                     let (left_rect, right_rect) = self.pane_rects(wi);
-                    if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
+                    if let Some(origin) = ctx.input(|i| i.pointer.press_origin())
+                        && self.windows.iter().rposition(|w| {
+                            ctx.memory(|m| m.area_rect(egui::Id::unique(&w.id)))
+                                .is_some_and(|r| r.contains(origin))
+                        }) == Some(wi)
+                    {
                         let to_right = right_rect.is_some_and(|r| r.contains(origin));
                         let to_left = left_rect.is_some_and(|r| r.contains(origin));
                         if to_right != to_left {
@@ -2752,7 +2805,7 @@ impl Editors {
                                 split.right_active = to_right;
                                 flipped = true;
                             }
-                            if flipped && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+                            if flipped && press_started {
                                 // The keyboard follows a press that *started* in
                                 // the other pane: clicking its minimap or
                                 // scrollbar does not focus its text field, so
@@ -2923,6 +2976,9 @@ impl Editors {
                     Some(view::TabPick::Detach(picked)) => self.detach_tab(ctx, picked, None),
                     Some(view::TabPick::SplitRight(picked)) => self.load_into_right_pane(wi, picked),
                     None => {}
+                }
+                if std::mem::take(&mut self.documents[index].tools.container_pick) && !target.object.is_nil() {
+                    actions.push(Action::SelectObject(target.object));
                 }
                 self.apply_console_pick(ctx, console_pick);
                 if !open {
@@ -3100,6 +3156,9 @@ impl Editors {
                         );
                         console_pick = console;
                     });
+                }
+                if std::mem::take(&mut self.documents[index].tools.container_pick) && !target.object.is_nil() {
+                    actions.push(Action::SelectObject(target.object));
                 }
                 self.apply_console_pick(ctx, console_pick);
                 if let Some(name) = super::widgets::take_title_rename(ctx, &key) {
@@ -7120,6 +7179,83 @@ print(\"bye\")"
     }
 
     #[test]
+    fn a_press_on_a_covered_split_window_does_not_activate_its_pane() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(311);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(312),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(313),
+        };
+        let delta = ScriptTarget {
+            object: Uuid::from_u128(10),
+            item: Uuid::from_u128(314),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma"), (delta, "Delta")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        editors.detach_tab(&ctx, gamma, None);
+        editors.move_tab_to_pane(delta, 1, true, 0);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 2);
+        assert!(editors.windows[0].split.as_ref().expect("split").right_active);
+        assert!(editors.windows[1].split.as_ref().expect("split").right_active);
+        // Both windows stand at the same place: the later one is on top.
+        for w in [&editors.windows[0].id.clone(), &editors.windows[1].id.clone()] {
+            super::super::widgets::place_floater(&ctx, w, egui::pos2(80.0, 80.0), Vec2::new(660.0, 520.0));
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Press inside the shared left pane area.
+        let point = doc(&editors, alpha).tools.source_rect.expect("Alpha's pane").min + Vec2::new(40.0, 40.0);
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !editors.windows[1].split.as_ref().expect("split").right_active,
+            "the topmost window flipped to its left pane"
+        );
+        assert!(
+            editors.windows[0].split.as_ref().expect("split").right_active,
+            "the covered window did not react to the press"
+        );
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            editors.windows[0].split.as_ref().expect("split").right_active,
+            "the covered window stayed put"
+        );
+    }
+
+    #[test]
     fn escape_cancels_a_tab_drag() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
@@ -7971,8 +8107,8 @@ print(\"bye\")"
         let pending: Vec<(&str, Option<usize>)> = editors.documents[0]
             .output_pending
             .iter()
-            .filter(|(_, _, _, line)| line.is_some())
-            .map(|(_, text, _, line)| (text.as_str(), *line))
+            .filter(|(_, _, _, line, _, _)| line.is_some())
+            .map(|(_, text, _, line, _, _)| (text.as_str(), *line))
             .collect();
         assert_eq!(pending, [("(1, 1) Syntax error", Some(1)), ("2: Second error", Some(2))]);
         // After a frame they are in the store, target on them, beside
@@ -8018,25 +8154,32 @@ print(\"bye\")"
             private_history: false,
         };
         let mut lines = std::collections::VecDeque::new();
-        lines.push_back(line(
-            now,
-            "Door",
-            "hello owner",
-            crate::world::ChatKind::Object(aurora_net::ChatType::OwnerSay),
-            door.object,
+        lines.push_back((
+            1,
+            line(
+                now,
+                "Door",
+                "hello owner",
+                crate::world::ChatKind::Object(aurora_net::ChatType::OwnerSay),
+                door.object,
+            ),
         ));
-        lines.push_back(line(
-            now + std::time::Duration::from_secs(1),
-            "Other door",
-            "Script run-time error",
-            crate::world::ChatKind::Object(aurora_net::ChatType::Debug),
-            other,
+        lines.push_back((
+            2,
+            line(
+                now + std::time::Duration::from_secs(1),
+                "Other door",
+                "Script run-time error",
+                crate::world::ChatKind::Object(aurora_net::ChatType::Debug),
+                other,
+            ),
         ));
         editors.console_from(&lines);
         editors.console_from(&lines);
         assert_eq!(editors.console_lines.len(), 2, "each line read once");
         let first = &editors.console_lines[0];
-        assert_eq!(first.target, Some(door), "the door's line names its script");
+        assert_eq!(first.target, None, "a world line names only its object, not a script");
+        assert_eq!(first.object, door.object);
         assert!(!first.error);
         let second = &editors.console_lines[1];
         assert_eq!(second.object, other);
@@ -8219,7 +8362,7 @@ print(\"bye\")"
         open_loaded(&mut editors, target, "Gate", source);
         let mut settings = settings::ScriptSettings::default();
         settle_settings(&ctx, &mut editors, &mut settings);
-        editors.apply_console_pick(&ctx, Some(view::ConsolePick::OpenAt(target, Some(10))));
+        editors.apply_console_pick(&ctx, Some(view::ConsolePick::OpenAt(target, Some(10), 0, false)));
         frame_settings(&ctx, &mut editors, &mut settings, vec![]);
         let want: usize = source.lines().take(9).map(|l| l.chars().count() + 1).sum();
         assert_eq!(

@@ -1043,6 +1043,10 @@ impl App {
                 }
             }
         }
+        // What scripts said since the last frame joins the editors'
+        // output console before they draw (the login screen feeds
+        // the same buffer the same way).
+        self.script_editors.console_from(&self.world.script_debug.console);
         for action in self
             .script_editors
             .show(ctx, p, &mut self.settings.script_editor, &mut self.settings.build.color_picker)
@@ -1058,6 +1062,17 @@ impl App {
     pub(super) fn apply_script_action(&mut self, action: Action) {
         match action {
             Action::Debug => self.script_editors.open_debug(),
+            Action::SelectObject(object) => {
+                // The breadcrumb container's click: select the object
+                // and open it in the Edit tool, contents showing.
+                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
+                    self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+                    self.build.open_build(crate::build::Tool::Edit);
+                    self.build.tab = 4;
+                    self.build.request_contents(&self.world, idx, true);
+                    self.flush_build();
+                }
+            }
             Action::Rename { target, name } => {
                 // Permissions are rechecked when the UI action is executed.
                 if self.script_info(target).is_some_and(|info| info.can_edit) {

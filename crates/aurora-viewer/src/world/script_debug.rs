@@ -45,7 +45,11 @@ pub struct Messages {
     /// Every owner-say and run-time error line an object sends, kept
     /// whether or not the lines above route it: the script editor's
     /// console shows what the object it shows answered.
-    pub console: VecDeque<ChatLine>,
+    /// Sequence-numbered: ingestion dedupes by this, never by the
+    /// line's timestamp (equal stamps and backward clock steps made
+    /// timestamp cursors drop lines).
+    pub console: VecDeque<(u64, ChatLine)>,
+    console_seq: u64,
     /// Bumped by a line that opens the window.
     pub opens: u64,
     pub owner_say: bool,
@@ -115,7 +119,9 @@ impl Messages {
         if self.console.len() == CONSOLE_KEEP {
             self.console.pop_front();
         }
-        self.console.push_back(line);
+        self.console_seq = self.console_seq.wrapping_add(1);
+        let seq = self.console_seq;
+        self.console.push_back((seq, line));
     }
 
     /// Queues "Object: error" for the channel while the rate allows it.

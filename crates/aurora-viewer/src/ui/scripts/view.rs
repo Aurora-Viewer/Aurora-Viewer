@@ -335,6 +335,9 @@ pub(super) struct Tools {
     popup_dismissed: Option<(usize, String)>,
     popup_scroll: bool,
     prev_source: String,
+    /// The container crumb was clicked: select the script's object
+    /// in the world (consumed by the editors' frame loop).
+    pub(super) container_pick: bool,
     /// The last laid-out galley and what it depends on (the layouter
     /// is called every frame; an unchanged text reuses it whole).
     galley_cache: Option<(GalleyKey, std::sync::Arc<egui::Galley>)>,
@@ -1805,7 +1808,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let crumbs_len = crumbs.len();
     for (at, (crumb, width, text, color, line, hover)) in crumbs.into_iter().enumerate() {
         let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(width, PATH_ROW_H));
-        let clickable = line.is_some() || matches!(crumb, Crumb::Chip);
+        let clickable = line.is_some() || matches!(crumb, Crumb::Chip) || (matches!(crumb, Crumb::Container) && !e.target.object.is_nil());
         let resp = ui.interact(
             rect,
             id.with(("path_step", at, line.unwrap_or(usize::MAX))),
@@ -1889,7 +1892,12 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                     jump_to = picked;
                 }
             }
-            Crumb::Container | Crumb::Name => {}
+            Crumb::Container => {
+                if resp.clicked() && !e.target.object.is_nil() {
+                    e.tools.container_pick = true;
+                }
+            }
+            Crumb::Name => {}
         }
         x += width;
         if at + 1 < crumbs_len {
@@ -2096,7 +2104,7 @@ pub(super) enum ConsolePick {
     /// Empty the console.
     Clear,
     /// Show the script a line names, at the source line it names.
-    OpenAt(aurora_net::scripts::ScriptTarget, Option<usize>),
+    OpenAt(aurora_net::scripts::ScriptTarget, Option<usize>, usize, bool),
 }
 
 /// What a click on the document tab bar asked for.
@@ -4031,7 +4039,7 @@ fn console_panel(
                                     if resp.clicked()
                                         && let Some(target) = entry.target
                                     {
-                                        pick = Some(ConsolePick::OpenAt(target, entry.line));
+                                        pick = Some(ConsolePick::OpenAt(target, entry.line, entry.column, entry.processed));
                                     }
                                 }
                             });
@@ -7224,6 +7232,49 @@ mod tests {
             "the elided innermost keeps its tail: {}",
             innermost.0
         );
+    }
+
+    #[test]
+    fn clicking_the_container_crumb_marks_the_object_for_selection() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n";
+        for object in [uuid::Uuid::from_u128(9), uuid::Uuid::nil()] {
+            let mut e = path_editor("Door script", source, aurora_net::scripts::CompileTarget::Mono);
+            e.target.object = object;
+            e.container = "Front Door".into();
+            let mut settings = ScriptSettings::default();
+            let mut prefs = Panels::default();
+            let mut console = ConsolePanelState::default();
+            let id = Id::unique(if object.is_nil() {
+                "path_container_inv"
+            } else {
+                "path_container_obj"
+            });
+            let size = Vec2::new(800.0, 600.0);
+            let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+            warmup.textures_delta.clear();
+            let caret = line_start(source, 4) + 10;
+            editing::select(&ctx, id, caret..caret, true);
+            let mut output = None;
+            for _ in 0..3 {
+                let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+                out.textures_delta.clear();
+                output = Some(out);
+            }
+            let output = output.expect("frames");
+            let row = e.tools.path_rect.expect("the path row shows");
+            let (container_pos, _) = path_text(&output.shapes, "Front Door", row).expect("the container shows");
+            click_step(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, container_pos, &mut console);
+            assert_eq!(
+                e.tools.container_pick,
+                !object.is_nil(),
+                "the container crumb marks its object only for an object script"
+            );
+        }
     }
 
     #[test]

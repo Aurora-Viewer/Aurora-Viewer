@@ -589,6 +589,13 @@ fn lua_functions(cache: &Cache, lexed: &[super::syntax::Lexed]) -> Vec<LuaFuncti
                 function: None,
             }),
             "do" => {
+                // A completed if-expression in the loop header
+                // (`while (if c then a else b) do`) is still on the
+                // stack at its `do`: close those frames first so the
+                // `do` pairs with the loop, not a spurious block.
+                while open.last().is_some_and(|o| o.kind == Span::ExprIf) {
+                    open.pop();
+                }
                 if open.last().is_some_and(|o| o.kind == Span::ForWhile && o.do_range.is_none()) {
                     open.last_mut().expect("loop open").do_range = Some(range);
                 } else {
@@ -828,6 +835,11 @@ mod tests {
         let source = "local pick = if ready then 1 else 2\nfunction first()\n    go();\nend\nfunction second()\n    go();\nend\n";
         assert_eq!(steps(source, true, 2), [("first".to_string(), 1)]);
         assert_eq!(steps(source, true, 5), [("second".to_string(), 4)]);
+        // An if-expression in a loop header: its frame must not
+        // swallow the loop's `do` (and with it both `end`s).
+        let source = "function first()\n    while (if ready then true else false) do\n        go();\n    end\nend\nfunction second()\n    go();\nend\n";
+        assert_eq!(steps(source, true, 2), [("first".to_string(), 0)]);
+        assert_eq!(steps(source, true, 6), [("second".to_string(), 5)]);
     }
 
     #[test]

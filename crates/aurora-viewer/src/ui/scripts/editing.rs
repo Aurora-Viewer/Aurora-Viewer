@@ -819,6 +819,12 @@ pub(super) fn lua_block_match_tokens(
                 saw_else: false,
             }),
             "do" => {
+                // As in the breadcrumb walk: close completed
+                // if-expression frames so the loop's `do` pairs with
+                // the loop, not a spurious block.
+                while open.last().is_some_and(|o| o.kind == Span::ExprIf) {
+                    open.pop();
+                }
                 if open.last().is_some_and(|o| o.kind == Span::ForWhile && o.do_range.is_none()) {
                     open.last_mut().expect("loop open").do_range = Some(range);
                 } else {
@@ -1117,6 +1123,15 @@ mod tests {
         let hit = lua_block_match(text, text.find("function").unwrap() + 1).expect("the function pairs");
         assert_eq!(&text[hit[0].start..hit[0].end], "function");
         assert_eq!(hit[1].start, text.rfind("end").unwrap(), "the function's end, not a stolen one");
+        // An if-expression in the loop header does not steal the `do`.
+        let text = "local function f()\n    while (if ready then true else false) do\n        x()\n    end\nend\n";
+        let hit = lua_block_match(text, text.find("do").unwrap() + 1).expect("the loop do pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "do");
+        assert_eq!(hit[1].start, text.find("end").unwrap(), "the loop's end");
+        let hit = lua_block_match(text, text.find("while").unwrap() + 1).expect("the while pairs");
+        assert_eq!(hit[1].start, text.find("end").unwrap(), "the loop's end");
+        let hit = lua_block_match(text, text.find("function").unwrap() + 1).expect("the function pairs");
+        assert_eq!(hit[1].start, text.rfind("end").unwrap(), "the function's end");
     }
 
     #[test]
