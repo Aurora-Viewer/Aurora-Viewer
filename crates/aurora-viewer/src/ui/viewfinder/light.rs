@@ -52,7 +52,11 @@ impl Viewfinder {
                         images: f.images,
                         pick: &mut panel.placed_texture,
                     };
-                    super::placed_lights::section(ui, p, &mut panel.placed, placed, &mut textures);
+                    let asked = super::placed_lights::section(ui, p, &mut panel.placed, placed, &mut textures);
+                    // (the Director's track is never edited here)
+                    if asked.settings {
+                        out.push(Out::LightSettings);
+                    }
                 }
                 None => panel.light_only(ui, p, view, &mut actions),
             });

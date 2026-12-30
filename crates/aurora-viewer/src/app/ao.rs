@@ -573,9 +573,7 @@ impl App {
                 // AIS can fail after some operations succeeded. Reload the
                 // server's state; never replay a possibly completed creation.
                 for id in pending.refresh {
-                    if let Some(f) = self.world.inventory.folders.get_mut(&id) {
-                        f.state = FetchState::Unknown;
-                    }
+                    self.world.inventory.mark_unread([id]);
                     self.world.inventory.request(id);
                 }
             }

@@ -1318,17 +1318,16 @@ mod tests {
     #[test]
     fn rlva_shownearby_empties_the_list_and_showminimap_hides_its_map() {
         let (mut world, radar) = name_filter_world();
-        let in_any_language = |key: &'static str, text: &str| ["en", "fr", "ja"].iter().any(|l| aurora_i18n::text_in(l, key) == text);
         let settings = RadarSettings {
             show_minimap: true,
             ..Default::default()
         };
         assert!(shows_minimap(&world, &settings));
-        assert!(in_any_language("radar-empty", empty_text(&world)));
+        assert_eq!(empty_text(&world), aurora_i18n::tr!("radar-empty"));
         restrict(&mut world, "@shownearby=n,showminimap=n");
         assert!(all_rows(&world, &radar, "").is_empty());
-        assert!(in_any_language("rlva-blocked-nearby", empty_text(&world)));
-        assert!(!in_any_language("radar-empty", empty_text(&world)));
+        assert_eq!(empty_text(&world), aurora_i18n::tr!("rlva-blocked-nearby"));
+        assert_ne!(empty_text(&world), aurora_i18n::tr!("radar-empty"));
         assert!(!shows_minimap(&world, &settings));
     }
 

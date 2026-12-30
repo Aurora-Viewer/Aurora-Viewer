@@ -33,6 +33,9 @@ Assert-Tried '- [X] Validated by the human before the PR: 28/12/2026, tested on 
 Assert-Tried '- [x] Validated by the human before the PR: December 28, 2026 (SLT), macOS ARM64, Second Life AGNI.'
 Assert-Tried '- [x] Validated by the human before the PR: on 28 December, in the headset.'
 Assert-Tried '- [x] **Validated by the human before the PR:** 2026-12-28, demo mode; not tested on the grid'
+Assert-Tried '- [x] Validated by the human before the PR: demo mode (not yet on the grid), 2026-12-28: the steps above'
+Assert-Tried '- [x] Validated by the human before the PR: 28.12.2026, build 0.9.14, on the grid'
+Assert-Tried '- [x] Validated by the human before the PR: 12/28/26, on the grid'
 Assert-Tried '- [ ] Validated by the human before the PR: 2026-12-17, Linux, release build: the option gives italic emotes.'
 Assert-Tried "- [x] Validated by the human before the PR:`n  2026-12-28, on the grid,`n  the steps above."
 # tried: in the author's own words
@@ -72,8 +75,14 @@ Assert-Asked '- [ ] Validated by the human: to do, on the grid, before the merge
 Assert-Asked '- [ ] Validated by the human before the PR: 2026-12-17 in the demo on the first version; again on this one: pending' $toCome
 Assert-Asked '- This change has not been manually tested in-world or in demo mode yet.' $toCome
 Assert-Asked '- Not tested on the grid (2026-12-28).' $toCome
+# a tick and a date do not make a test that is still to come a done one
+Assert-Asked '- [x] Validated by the human before the PR: not yet tested as of 2026-12-28' $toCome
+Assert-Asked '- [x] Validated by the human before the PR: not yet tested on the grid, 2026-12-28' $toCome
+Assert-Asked '- [x] Validated in-world: pending, 2026-12-28' $toCome
+Assert-Tried '- [x] Tried by the author in the demo, not yet on the grid (2026-12-28)'
 
-# no date, or nothing about what was tried
+# no date, or nothing about what was tried; a version is not a date
+Assert-Asked '- [x] Validated by the human before the PR: yes, build 0.9.14, on the grid' $noDate
 Assert-Asked '- [x] Validated by the human before the PR: yes' $noDate
 Assert-Asked '- [x] Validated by the human before the PR: 2026-12-28' $noDetail
 Assert-Asked '- [x] Validated by the human before the PR' $noDate
@@ -119,32 +128,45 @@ function gh {
         if ("$a" -like 'body=@*') { $body = [IO.File]::ReadAllText(("$a" -replace '^body=@', '')) }
         elseif ("$a" -like 'labels*' -or "$a" -like 'state=*') { $body = "$a" }
     }
-    if ($method -ne 'GET') { $fake.Calls.Add([pscustomobject]@{ Do = "$method $path"; Body = $body }); return }
+    if ($method -ne 'GET') {
+        $fake.Calls.Add([pscustomobject]@{ Do = "$method $path"; Body = $body })
+        if ($method -eq 'DELETE' -and $fake.DeleteError) { $global:LASTEXITCODE = 1; return $fake.DeleteError }
+        return
+    }
     if ($path -like 'collaborators/*') {
         if ($fake.Permission) { return $fake.Permission }
         $global:LASTEXITCODE = 1
         return 'gh: Not Found (HTTP 404)'
     }
     if ($path -like 'issues[?]*') { if ($path -like "*labels=$($fake.Swept)&*") { return '7' } else { return } }
-    if ($path -eq 'pulls/7') { return ($fake.Pr | ConvertTo-Json -Depth 5) }
+    if ($path -eq 'pulls/7') {
+        # $fake.Later: what the author changes between the two reads
+        if ($fake.Read) { foreach ($k in $fake.Later.Keys) { $fake.Pr[$k] = $fake.Later[$k] } }
+        $fake.Read = $true
+        return ($fake.Pr | ConvertTo-Json -Depth 5)
+    }
     if ($path -eq 'issues/7/comments') { return @($fake.Comments | ForEach-Object { $_ | ConvertTo-Json -Compress }) }
 }
 $repoBefore = $env:GITHUB_REPOSITORY
 $complete = "No issue`n`n## What it is for`n`nText.`n`n## Legacy Viewer origin`n`nNo.`n`n## What changes`n`n- Text.`n`n## Tests`n`n- fmt: clean`n"
 $tried = $complete + "- [x] Validated by the human before the PR: 2027-01-02, on the grid: the steps above`n"
 # Plays one run; returns its writes, "METHOD path" each, in order.
-function Invoke-Check([string]$Body, [hashtable]$Pr = @{}, [string[]]$Labels = @(), $AskedDaysAgo = $null, [string]$Permission = 'read', [switch]$Sweep) {
+function Invoke-Check([string]$Body, [hashtable]$Pr = @{}, [string[]]$Labels = @(), $AskedDaysAgo = $null, [string]$Permission = 'read', [switch]$Sweep, [hashtable]$Later = @{}, [switch]$Twice, [string]$DeleteError = '') {
     $item = @{ number = 7; state = 'open'; draft = $false; body = $Body; created_at = '2027-01-01T00:00:00Z'; author_association = 'CONTRIBUTOR'
         user = @{ login = 'someone'; type = 'User' }; labels = @($Labels | ForEach-Object { @{ name = $_ } }) }
     foreach ($k in $Pr.Keys) { $item[$k] = $Pr[$k] }
     $fake.Pr = $item
     $fake.Permission = $Permission
+    $fake.Read = $false
+    $fake.Later = $Later
+    $fake.DeleteError = $DeleteError
     $fake.Swept = $PrViewerTestLabel
     $fake.Calls = New-Object System.Collections.Generic.List[object]
     $fake.Comments = @(@{ id = 1; created_at = '2027-01-01T00:00:00Z'; body = 'Nice.'; login = 'someone' })
     if ($null -ne $AskedDaysAgo) {
         $fake.Comments += @{ id = 9; created_at = [datetime]::UtcNow.AddDays(-$AskedDaysAgo).ToString('yyyy-MM-ddTHH:mm:ssZ'); body = "## Changes requested`n`nOld text.`n`n$PrViewerTestMarker"; login = 'github-actions[bot]' }
     }
+    if ($Twice) { $fake.Comments += @{ id = 10; created_at = $fake.Comments[1].created_at; body = $fake.Comments[1].body; login = 'github-actions[bot]' } }
     if ($Sweep) { & "$PSScriptRoot/check-pr-description.ps1" -Sweep 6>$null } else { & "$PSScriptRoot/check-pr-description.ps1" -Pr 7 6>$null }
     Assert-Pr ($LASTEXITCODE -eq 0) "The check failed (exit code $LASTEXITCODE)."
     @($fake.Calls | ForEach-Object { $_.Do })
@@ -167,8 +189,21 @@ try {
 
     # the 7 days
     Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 6.9 -Sweep) @($renew) 'not closed before the 7 days'
-    Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 7.1 -Sweep) @($renew, $ask, $shut, $forget) 'closed after them, and its old request goes'
-    Assert-Pr ($fake.Calls[1].Body.Contains('closed automatically') -and $fake.Calls[2].Body -eq 'state=closed') 'The closing comment comes before the close.'
+    Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 7.1 -Sweep) @($renew, $forget, $ask, $shut) 'closed after them, its old request first'
+    Assert-Pr ($fake.Calls[2].Body.Contains('closed automatically') -and $fake.Calls[3].Body -eq 'state=closed') 'The closing comment comes before the close.'
+    foreach ($change in @{ body = $tried }, @{ draft = $true }, @{ state = 'closed' }) {
+        Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 7.1 -Sweep -Later $change) @($renew) "changed while the sweep reads it ($($change.Keys)): not closed"
+    }
+    # a request posted twice by two runs at once: one stays, or both go
+    Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 2 -Twice) @('DELETE issues/comments/10', $renew) 'the second request goes'
+    Assert-Calls (Invoke-Check $tried -Labels $PrViewerTestLabel -AskedDaysAgo 2 -Twice) @('DELETE issues/comments/10', $forget, $unlabel) 'once tried, both go'
+    # another run deleted them first: carried on; any other error stops it
+    foreach ($sweep in $false, $true) {
+        Assert-Calls (Invoke-Check $tried -Labels $PrViewerTestLabel -AskedDaysAgo 2 -Twice -Sweep:$sweep -DeleteError 'gh: Not Found (HTTP 404)') @('DELETE issues/comments/10', $forget, $unlabel) 'already deleted: the rest is done all the same'
+    }
+    $stopped = $false
+    try { Invoke-Check $tried -Labels $PrViewerTestLabel -AskedDaysAgo 2 -DeleteError 'gh: Server Error (HTTP 500)' | Out-Null } catch { $stopped = $_.Exception.Message.Contains('HTTP 500') }
+    Assert-Pr $stopped 'A deletion that fails for another reason is reported.'
     Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel -AskedDaysAgo 30) @($renew) 'only the sweep closes, never an edit or a push'
     Assert-Calls (Invoke-Check $complete -Labels $PrViewerTestLabel) @($ask) 'reopened without its test: a new comment, a new date'
     Assert-Calls (Invoke-Check $tried -Labels $PrViewerTestLabel -AskedDaysAgo 30 -Sweep) @($forget, $unlabel) 'tried at the last minute: not closed'
@@ -184,7 +219,7 @@ try {
         Assert-Pr (-not $fake.Calls[0].Body.Contains('closed automatically')) 'The team is given no date.'
         Assert-Calls (Invoke-Check $complete -Pr $who.Pr -Permission $who.Permission -Labels $PrViewerTestLabel -AskedDaysAgo 30 -Sweep) @($renew) 'the team is never closed'
     }
-    Assert-Calls (Invoke-Check $complete -Permission '' -Labels $PrViewerTestLabel -AskedDaysAgo 30 -Sweep) @($renew, $ask, $shut, $forget) 'an author GitHub does not know as a collaborator is outside'
+    Assert-Calls (Invoke-Check $complete -Permission '' -Labels $PrViewerTestLabel -AskedDaysAgo 30 -Sweep) @($renew, $forget, $ask, $shut) 'an author GitHub does not know as a collaborator is outside'
 
     # one request at a time: the description first
     Assert-Calls (Invoke-Check 'No issue') @($ask, $label) 'an incomplete description is asked for first'

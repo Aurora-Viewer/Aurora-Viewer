@@ -86,8 +86,7 @@ fn ctrl_alt_character<'a>(
 /// outside or a modal dialog, it types its character instead of doing
 /// nothing; a text field focused there keeps it
 /// even while the palette is open in the viewer's window.
-#[cfg(any(target_os = "windows", test))]
-fn bound_in(triggered: bool, command_search: bool, palette_here: bool) -> bool {
+pub(super) fn bound_in(triggered: bool, command_search: bool, palette_here: bool) -> bool {
     triggered || (command_search && palette_here)
 }
 
@@ -125,7 +124,7 @@ impl App {
                     self.command_search_enabled() && keys.command_search_key(input, mods),
                     // an open palette closes on its key while it is drawn
                     // (`command_search_input`)
-                    main_window && ((self.command_search.is_open() && self.windows_drawn()) || self.command_search_reachable()),
+                    main_window && self.command_search_here(),
                 )
             }
             _ => false,

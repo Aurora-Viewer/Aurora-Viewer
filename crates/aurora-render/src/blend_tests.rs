@@ -498,6 +498,11 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    Some(evaluate_on_adapter(&adapter, source, inputs, texels))
+}
+
+/// The caller holds the GPU lock while selecting and using the adapter.
+pub(crate) fn evaluate_on_adapter(adapter: &wgpu::Adapter, source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Vec<f32> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("rule GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production blended rule"),
@@ -601,7 +606,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("rule readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("rule completion");
     let bytes = readback.get_mapped_range(..).expect("rule results");
-    Some(bytemuck::pod_collect_to_vec(&bytes))
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 #[test]
@@ -1123,8 +1128,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
     let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,[pipes;2],rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(
+        compact.contains("draw_sided_list(pass,[pipes;2],rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);")
+    );
     let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));
@@ -1988,7 +1995,7 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // then lies)
     for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
         assert!(
-            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }

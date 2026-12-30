@@ -51,7 +51,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
     for (section, actions) in shown {
         cx.group(section, |cx| {
             if actions.iter().any(|(action, _)| *action == Action::CommandSearch) {
-                cx.toggle(
+                cx.keywords(aurora_i18n::tr!("command-search-former-name")).toggle(
                     aurora_i18n::tr!("command-search-enable"),
                     aurora_i18n::tr!("command-search-enable-hint"),
                     &field!(command_search),
@@ -76,6 +76,9 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 if cx.searching() {
                     let keys: Vec<String> = cx.s.keybinds.get(a).iter().flatten().map(|b| b.label()).collect();
                     cx.keywords(&keys.join(" "));
+                }
+                if a == Action::CommandSearch {
+                    cx.keywords(aurora_i18n::tr!("command-search-former-name"));
                 }
                 // one link per action: the row shares `keybinds` with the others
                 cx.link_as(format_args!("keybinds.{a:?}"))

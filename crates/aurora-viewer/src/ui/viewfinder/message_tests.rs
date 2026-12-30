@@ -42,6 +42,43 @@ fn a_long_message_after_a_short_one_stays_on_one_line() {
     assert_eq!(rows(&frame(long), long), 1);
 }
 
+/// #7166: what a photo lacks, both things named, in the smallest window: it
+/// takes a second row and stays inside.
+#[test]
+fn a_message_wider_than_the_window_takes_more_rows() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+    let mut time = 0.0;
+    let mut frame = |text: &str| {
+        time += 0.1;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| message(ui.ctx(), &p, screen, text, false),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    for _ in 0..3 {
+        frame("AF-S");
+    }
+    for language in ["en", "fr", "ja"] {
+        let long = aurora_i18n::text_in(language, "picture-order-without-ray-tracing-film");
+        frame(long);
+        let output = frame(long);
+        assert!(rows(&output, long) <= 2, "{language}");
+        let line = ctx.memory(|m| m.area_rect(Id::unique("vf_message"))).expect("message shown");
+        assert!(screen.contains_rect(line), "{language}: {line:?}");
+        assert!((line.center().x - screen.center().x).abs() < 1.0, "{language}: {line:?}");
+    }
+}
+
 /// A line said during an upload (a refused file dialog, an error) is not
 /// replaced by the upload's progress, written again every frame, until its
 /// time is over.

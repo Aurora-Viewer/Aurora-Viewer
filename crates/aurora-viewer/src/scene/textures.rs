@@ -14,6 +14,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvovolume.cpp
 //     Copyright (C) 2007-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, Legacy Bake)
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -54,11 +55,12 @@ use super::texture_budget::{self, Film, Foreground, Pressure, Recovery};
 use super::texture_early::{self as early, FINISHED, Held, Moment, Picture};
 use super::texture_level;
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
-use super::texture_pack::{self, Kept, Missed, NotYet};
+use super::texture_pack::{self, Kept, Missed, NotYet, Pack};
 use super::texture_share::{Seen, Share};
 use super::texture_trace as trace;
 use super::texture_turn::{self as turn, Turn};
 use crate::ui::texture_library::texture_view::{Metadata, metadata};
+use crate::world::{HostAnswer, HostImage};
 use aurora_assets::J2kInfo;
 use aurora_assets::j2k::{MAX_DISCARD_LEVEL, Shown};
 use aurora_j2k::workshop;
@@ -66,7 +68,6 @@ use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::textures::{ReadAs, ShrinkResult};
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
-use aurora_texture_pack::Pack;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -406,7 +407,30 @@ pub enum TexSource {
     Bake {
         url: String,
     },
+    /// Bake fetched from the avatar's simulator with `RequestImage`
+    /// (`LLVOAvatar::getBakedTextureImage` of Firestorm when `getImageURL` is
+    /// empty: `FTT_HOST_BAKE`).
+    /// Not HTTP. OpenSim keeps the uploaded bake in that simulator only.
+    Host {
+        region: aurora_net::RegionHandle,
+        /// The avatar wearing it: our own is urgent (`own_bake`).
+        avatar: Uuid,
+    },
 }
+
+impl TexSource {
+    /// A bake, from the appearance service or from the simulator: left at
+    /// its level under memory pressure, except while the drawing is paused.
+    pub(super) fn is_bake(&self) -> bool {
+        matches!(self, TexSource::Bake { .. } | TexSource::Host { .. })
+    }
+}
+
+/// `DownloadPriority` of our own host bake: LLViewerTexture::
+/// processTextureStats gives a boosted texture (BOOST_AVATAR_BAKED_SELF is
+/// above BOOST_HIGH) a virtual size of 2048 × 2048, the priority the fetch
+/// sends.
+const OWN_HOST_BAKE_PRIORITY: f32 = 2048.0 * 2048.0;
 
 // LLImageGL::updatePickMask (indra/llrender/llimagegl.cpp, LGPL 2.1).
 const PICK_ALPHA_CUTOFF: u8 = 32;
@@ -699,8 +723,22 @@ struct Entry {
     /// "Refresh textures" asked: what is held of it is forgotten as soon as
     /// no read, decode or download is under way (`TextureStreamer::refresh`).
     refresh: bool,
+    /// The refresh asked for is a change of grid's (`change_grid`): the
+    /// texture is read again from the store of the new grid, and the files
+    /// of the grid left stay.
+    other_grid: bool,
     /// Bumped by each refresh: an upload decoded before it is dropped.
     epoch: u32,
+    /// A host bake acquired afresh (a new entry, or one nothing held any
+    /// more): its next want asks the simulator again even if it answered
+    /// `ImageNotInDatabase` before (`image_udp::Want::fresh`).
+    host_retry: bool,
+    /// Request generation used to reject replies from an older host bake.
+    host_generation: u64,
+    /// Its simulator is asked for the file of this host bake, since the look
+    /// that found nothing nearer and until it is no longer needed
+    /// (`host_want`).
+    host_asked: bool,
     /// What the worker that takes its download reads of it, from its first
     /// request on (`settle` follows it).
     view: Option<Arc<View>>,
@@ -820,7 +858,11 @@ impl Entry {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
+            host_retry: true,
+            host_generation: 0,
+            host_asked: false,
             view: None,
             hold: None,
             waits: false,
@@ -864,7 +906,7 @@ impl Entry {
             return;
         }
         let visible = self.users.current | self.users.previous;
-        let remote = self.users.remote_only(matches!(self.source, TexSource::Bake { .. }));
+        let remote = self.users.remote_only(self.source.is_bake());
         let mut side = if stage == Recovery::Reclaim { 128 } else { 256 };
         if remote || visible == 0 {
             side /= 2;
@@ -903,7 +945,7 @@ impl Entry {
             && !self.boosted
             && !self.keep_pixels
             && self.fixed_px == 0.0
-            && self.users.remote_only(matches!(self.source, TexSource::Bake { .. }))
+            && self.users.remote_only(self.source.is_bake())
             && self.needs_decode(self.want)
         {
             self.users.waiting.get_or_insert(now);
@@ -1208,6 +1250,45 @@ impl Entry {
         (!self.waits && self.needs_decode(self.want)) || self.wants_original()
     }
 
+    /// The want of a host bake that its simulator is asked for (`host_asked`),
+    /// each frame until its file is no longer needed: the session drops a
+    /// transfer that a frame does not want, with the packets it has. So it
+    /// lasts while a part of the file, from the disk, is decoded or waits to be
+    /// tried again, when `update` does not look at the texture.
+    fn host_want(&mut self, id: Uuid) -> Option<aurora_net::image_udp::Want> {
+        let TexSource::Host { region, .. } = self.source else {
+            self.host_asked = false;
+            return None;
+        };
+        let needed = self.busy() || (!self.waits && self.needs_decode(self.want)) || self.wants_original();
+        self.host_asked &= self.refs > 0 && !self.gone && !self.complete && needed;
+        if !self.host_asked {
+            return None;
+        }
+        let fresh = std::mem::take(&mut self.host_retry);
+        if fresh {
+            self.host_generation = next_host_generation();
+        }
+        Some(aurora_net::image_udp::Want {
+            region,
+            image: id,
+            generation: self.host_generation,
+            fresh,
+            // Always the whole file. A simulator stops at the packet of the
+            // level asked (OpenSim J2KImage m_stopPacket) while the header
+            // still counts every packet, and the bytes here are decoded only
+            // once complete. A bake is small; the Legacy Viewer's partial
+            // levels are not kept for it.
+            discard: 0,
+            priority: if self.urgent {
+                self.px_now().max(OWN_HOST_BAKE_PRIORITY)
+            } else {
+                self.px_now()
+            },
+            bake: true,
+        })
+    }
+
     /// A disk read, a decode or a download of it is under way.
     fn busy(&self) -> bool {
         self.cache_state == 1 || self.decoding || self.fetching
@@ -1243,6 +1324,16 @@ impl Entry {
         };
     }
 
+    /// Asked again from now on: what earlier answers said (missing, failing,
+    /// waiting for a retry) is forgotten.
+    fn clear_failures(&mut self) {
+        self.gone = false;
+        self.failures = 0;
+        self.retry_at = None;
+        self.last_error = None;
+        self.error_logged = false;
+    }
+
     /// Texture Refresh (destroy_texture, llviewermenu.cpp): what is held of
     /// it is forgotten and it is downloaded again, not read from the disk
     /// (its files are removed by the caller). The slot keeps showing its
@@ -1274,6 +1365,12 @@ impl Entry {
         self.asked_at = None;
         self.woken_at = None;
         self.fetch_key = 0;
+        self.host_asked = false;
+        if matches!(self.source, TexSource::Host { .. }) {
+            // (an answer already here is of before)
+            self.host_generation = next_host_generation();
+            self.host_retry = true;
+        }
         std::mem::take(&mut self.data)
     }
 
@@ -1945,9 +2042,14 @@ fn wanted(full: f32, levels: Option<u8>, e: &Entry, (in_view, away): (f32, f32))
 }
 
 /// A bake of our own avatar: its URL holds `/texture/<our agent>/` (the
-/// appearance service's `texture/<avatar>/<bake>/<texture>`, `bake_source`).
-fn own_bake(own_bakes: &str, source: &TexSource) -> bool {
-    matches!(source, TexSource::Bake { url } if !own_bakes.is_empty() && url.contains(own_bakes))
+/// appearance service's `texture/<avatar>/<bake>/<texture>`, `bake_source`),
+/// or the simulator holds it for our agent.
+fn own_bake(own_bakes: &str, own_agent: Uuid, source: &TexSource) -> bool {
+    match source {
+        TexSource::Bake { url } => !own_bakes.is_empty() && url.contains(own_bakes),
+        TexSource::Host { avatar, .. } => !own_agent.is_nil() && *avatar == own_agent,
+        TexSource::Asset => false,
+    }
 }
 
 /// Size of a texture at full resolution: that of its file, else from what
@@ -2000,6 +2102,8 @@ trait SlotTable {
     /// The slot, while it has no texels of its own, shows that instead.
     fn show_stand_in(&mut self, slot: u32, read_as: ReadAs);
     fn free(&mut self, slot: u32);
+    /// The slot shows what stands in for its texture again, whatever it showed.
+    fn show_loading(&mut self, slot: u32) -> bool;
     /// The slot, while it has no texels of its own, shows the missing grey.
     fn show_missing(&mut self, slot: u32) -> bool;
     /// A slot holding these texels, None when refused.
@@ -2034,6 +2138,10 @@ impl SlotTable for Renderer {
 
     fn free(&mut self, slot: u32) {
         self.free_texture(slot);
+    }
+
+    fn show_loading(&mut self, slot: u32) -> bool {
+        self.textures.show_loading(slot)
     }
 
     fn show_missing(&mut self, slot: u32) -> bool {
@@ -2140,6 +2248,10 @@ pub struct TextureStreamer {
     /// Uploads can outlive eviction. A newly acquired entry must not
     /// accept the previous occupant's data after a texture refresh.
     asset_epoch: u32,
+    /// The host bakes that may still be asked of a simulator
+    /// (`retarget_host_bakes`), pruned there once finished; one its simulator
+    /// does not have stays, for the avatar's next region.
+    host_bakes: HashSet<Uuid>,
     /// The textures `update` has something to do for (`Entry::has_work`),
     /// each listed once. It only visits these: walking every texture at
     /// each frame cost 0.14 to 0.17 ms for the 4,300 textures of a skybox
@@ -2399,6 +2511,10 @@ pub struct TextureStreamer {
     /// disk cache.
     forgotten: Vec<(Uuid, CacheChange)>,
     cache_writes: CacheWrites,
+    /// Those of the grids left this session, by their store
+    /// (`change_grid`): one folder has one queue, so that what a first visit
+    /// still saves never lands after a removal of the next one.
+    left_writes: HashMap<PathBuf, CacheWrites>,
     waiting_reads: Vec<WaitingReads>,
     /// What evicted textures leave to free (`evict`), handed to the trash
     /// thread by `maintain`.
@@ -2415,12 +2531,21 @@ pub struct TextureStreamer {
     /// stayed white for as long as it was used, until the next login
     /// (#2822).
     slotless_ids: Vec<Uuid>,
+    /// The textures whose slot still shows pixels of the grid left
+    /// (`change_grid`, without the renderer at hand), until
+    /// `clear_grid_left`.
+    grid_left: Vec<Uuid>,
     reslotted: Vec<Uuid>,
     last_reslot: Instant,
     /// Textures that just became unavailable (`is_unavailable`): `upload`
     /// points their slot at the missing grey, so that their faces leave the
     /// rez grid (`textures::MISSING`).
     unavailable: Vec<Uuid>,
+    /// Host bakes to ask of their simulator this frame (`TexSource::Host`).
+    host_wants: Vec<aurora_net::image_udp::Want>,
+    /// The previous frame had host bakes in flight, so an empty list still
+    /// goes out and the simulator is told to stop.
+    host_live: bool,
     /// Decoded levels the uploads are done with and download bodies once
     /// merged, freed off this thread.
     trash: Trash<Vec<u8>>,
@@ -2824,7 +2949,8 @@ impl TextureStreamer {
     }
 
     pub fn new(cache_dir: PathBuf) -> Self {
-        Self::with_pack(cache_dir, crate::cache::texture_pack())
+        let pack = crate::cache::texture_pack().map(|pack| Arc::new(Pack::new(pack, crate::cache::other_grid(&cache_dir))));
+        Self::with_pack(cache_dir, pack)
     }
 
     fn with_pack(cache_dir: PathBuf, pack: Option<Arc<Pack>>) -> Self {
@@ -2835,6 +2961,7 @@ impl TextureStreamer {
         };
         cache_writes.start_recovery(&cache_dir);
         TextureStreamer {
+            host_bakes: HashSet::new(),
             // (room for a busy region, ~14,000 textures at BackBone: a
             // table of that size growing moves every entry in one frame)
             entries: HashMap::with_capacity(28_000),
@@ -2960,6 +3087,7 @@ impl TextureStreamer {
             missing: Missing::default(),
             forgotten: Vec::new(),
             cache_writes,
+            left_writes: HashMap::new(),
             waiting_reads: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
@@ -2967,9 +3095,12 @@ impl TextureStreamer {
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
+            grid_left: Vec::new(),
             reslotted: Vec::new(),
             last_reslot: Instant::now(),
             unavailable: Vec::new(),
+            host_wants: Vec::new(),
+            host_live: false,
             trash: Trash::default(),
             alpha_changes: Vec::new(),
             first_texels: Vec::new(),
@@ -3221,6 +3352,7 @@ impl TextureStreamer {
                     .unwrap_or_default(),
                 match &e.source {
                     TexSource::Bake { .. } => ", bake service",
+                    TexSource::Host { .. } => ", host bake",
                     TexSource::Asset => "",
                 },
                 e.last_error
@@ -3425,10 +3557,14 @@ impl TextureStreamer {
             entry.begins(self.bc7, self.share.as_ref());
             entry
         });
-        if let Some(at) = gone_until {
+        // (an asset server's 404 says nothing of what a simulator has)
+        if let Some(at) = gone_until.filter(|_| !matches!(e.source, TexSource::Host { .. })) {
             restore_gone(&mut self.unavailable, id, e, at, Instant::now());
         }
-        e.urgent = own_bake(&self.own_bakes, &e.source);
+        e.urgent = own_bake(&self.own_bakes, self.own_agent, &e.source);
+        if matches!(e.source, TexSource::Host { .. }) && !e.complete {
+            self.host_bakes.insert(id);
+        }
         Self::settle(&mut self.todo, &mut self.counts, id, e);
         if slot == NO_SLOT {
             self.slotless_ids.push(id);
@@ -3509,6 +3645,11 @@ impl TextureStreamer {
         self.ui_ready.remove(id);
         match self.entries.get_mut(id) {
             Some(e) => {
+                if e.other_grid {
+                    // (forgotten already, but as the change of grid does it: the files
+                    // of this store go too)
+                    self.forgotten.push((*id, self.cache_writes.forget(*id)));
+                }
                 e.refresh = true;
                 self.uploads.recount(id, Some(e));
                 Self::settle(&mut self.todo, &mut self.counts, *id, e);
@@ -3520,6 +3661,114 @@ impl TextureStreamer {
             }
         }
         true
+    }
+
+    /// Another grid's store (`Scene::change_store`): what is held came from
+    /// the grid left, and the same id can be another texture there. Each
+    /// texture is forgotten as `refresh` does, but its files stay in the
+    /// store of its grid, and it is read again from the new one, once
+    /// something uses it. Its slot does not keep its texels meanwhile, as a
+    /// refresh does: the new grid may never give any (`clear_grid_left`).
+    /// The derived normal maps are made again from their source.
+    pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
+        let _ = std::fs::create_dir_all(cache_dir.join("tex"));
+        // the files still to remove are those of the grid left
+        let mut forgotten = std::mem::take(&mut self.forgotten);
+        for (id, _) in self.entries.iter().filter(|(_, e)| e.refresh && !e.other_grid) {
+            // (a refresh asked for there, still waiting for its turn)
+            forgotten.push((*id, self.cache_writes.forget(*id)));
+        }
+        self.cache_writes.queue(jobs, &self.cache_dir, forgotten);
+        // (the writes under way keep their own folder, and their queue)
+        let left = std::mem::take(&mut self.cache_writes);
+        // (one pack has the textures of every grid, each under its own keys)
+        let pack = left
+            .pack
+            .as_ref()
+            .map(|pack| Arc::new(pack.on(crate::cache::other_grid(&cache_dir))));
+        self.left_writes.insert(self.cache_dir.to_path_buf(), left);
+        self.cache_writes = self.left_writes.remove(&cache_dir).unwrap_or_else(|| {
+            let mut writes = CacheWrites {
+                pack,
+                ..Default::default()
+            };
+            writes.start_recovery(&cache_dir);
+            writes
+        });
+        self.cache_dir = Arc::new(cache_dir);
+        self.dirty.clear();
+        self.evicted_sizes.clear();
+        // (missing there, not here)
+        self.evicted_gone.clear();
+        // (its reads go on, but none of this grid's may join them: `advance`)
+        self.waiting_reads.clear();
+        // (judged from the other grid's pixels)
+        self.foliage_by_id.clear();
+        // (missing there, not here)
+        self.unavailable.clear();
+        self.reset_legacy_bumps();
+        // (asked of the simulators of the grid left)
+        self.host_bakes.clear();
+        for (id, e) in self.entries.iter_mut() {
+            self.grid_left.push(*id);
+            e.decoded = None;
+            e.gpu_size = (0, 0);
+            e.alpha = AlphaKind::Opaque;
+            if self.legacy_bump_entries.contains_key(id) {
+                // (one on its way was made from the grid left)
+                e.epoch = e.epoch.wrapping_add(1);
+                e.gone = false;
+                Self::settle(&mut self.todo, &mut self.counts, *id, e);
+                continue;
+            }
+            if e.fetching && e.fetch_key != 0 && !e.cancelled {
+                self.dropped.push(e.fetch_key);
+                e.cancelled = true;
+            }
+            e.refresh = true;
+            e.other_grid = true;
+            e.dirty_cache = false;
+            // (a refresh keeps it until the new one replaces it)
+            (e.sculpt, e.sculpt_part, e.sculpt_made) = (None, None, false);
+            self.uploads.recount(id, Some(e));
+            // (a bake names the appearance service or the simulator of the
+            // grid left: `acquire` gives this grid's)
+            if matches!(e.source, TexSource::Bake { .. } | TexSource::Host { .. }) {
+                e.urgent &= !own_bake(&self.own_bakes, self.own_agent, &e.source);
+                e.source = TexSource::Asset;
+            }
+            self.ui_previews.invalidate(id);
+            self.ui_ready.remove(id);
+            Self::settle(&mut self.todo, &mut self.counts, *id, e);
+        }
+    }
+
+    /// The slots of the textures held at a change of grid show their
+    /// placeholder until the new grid's texels come, however late, or for
+    /// good if it has none: never the pixels of the grid left. Before
+    /// anything of the frame is uploaded or drawn.
+    pub fn clear_grid_left(&mut self, renderer: &mut Renderer) {
+        self.clear_grid_left_in(renderer);
+    }
+
+    fn clear_grid_left_in(&mut self, table: &mut impl SlotTable) {
+        for id in std::mem::take(&mut self.grid_left) {
+            if let Some(mask) = self.pick_masks.remove(&id) {
+                self.trash.push(mask.bits);
+            }
+            // (evicted since, it gave its slot back)
+            let Some(slot) = self.entries.get(&id).map(|e| e.slot).filter(|s| *s != NO_SLOT) else {
+                continue;
+            };
+            table.show_loading(slot);
+            set_slot_alpha(
+                &mut self.alpha_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                slot,
+                AlphaKind::Opaque,
+            );
+        }
     }
 
     /// The GPU device is lost (app/gpu_recovery.rs): the slots of the old
@@ -3563,6 +3812,8 @@ impl TextureStreamer {
         self.slotless = self.entries.len();
         self.slotless_unreported = 0;
         self.slotless_ids.clear();
+        // (their new slots show the placeholder)
+        self.grid_left.clear();
         // (the scene builds everything again on the new renderer)
         self.reslotted.clear();
         // Old jobs still hold the previous device's staging pool. Never
@@ -4008,6 +4259,7 @@ impl TextureStreamer {
             return Some(*slot);
         }
         let e = self.entries.get_mut(&id)?;
+        let unheld = e.refs == 0;
         let shown = e.refs > 0 && !e.only_held();
         let read_as = if shown && e.read_as != read_as { ReadAs::Color } else { read_as };
         if e.read_as != read_as {
@@ -4023,9 +4275,95 @@ impl TextureStreamer {
         e.unused_since = None;
         if e.source == TexSource::Asset && *source != TexSource::Asset {
             e.source = source.clone();
+            e.urgent = own_bake(&self.own_bakes, self.own_agent, &e.source);
+            if matches!(source, TexSource::Host { .. }) && !e.complete {
+                // What the asset server said of it no longer counts, and its
+                // download there is dropped: its answer would mark the bake
+                // gone or retry it over HTTP.
+                if e.fetching && e.fetch_key != 0 {
+                    self.by_fetch_key.remove(&e.fetch_key);
+                    self.dropped.push(e.fetch_key);
+                }
+                e.fetching = false;
+                e.fetch_key = 0;
+                e.cancelled = false;
+                e.clear_failures();
+                e.host_retry = true;
+            }
+        } else if let (
+            TexSource::Host { region, avatar },
+            TexSource::Host {
+                region: now,
+                avatar: wearer,
+            },
+        ) = (&mut e.source, source)
+        {
+            *avatar = *wearer;
+            // (one we wear too stays urgent while something holds it)
+            e.urgent = own_bake(&self.own_bakes, self.own_agent, source) || (e.urgent && !unheld);
+            if !e.complete {
+                if *region != *now {
+                    // The avatar's simulator changed (a teleport or a
+                    // crossing): an unfinished bake is asked of the new one,
+                    // and one the old region did not have may be there.
+                    *region = *now;
+                    e.host_generation = next_host_generation();
+                    e.clear_failures();
+                } else if unheld || e.gone {
+                    // Acquired again (a rebuild, an appearance applied),
+                    // held or not: a missing bake is asked again, as
+                    // LLVOAvatar::getBakedTextureImage clears the missing
+                    // flag on each setTETexture whoever holds the texture
+                    // (llvoavatar.cpp). Rebuilds come from events, so this
+                    // is no per-frame storm.
+                    e.clear_failures();
+                    e.host_retry = true;
+                }
+            }
+        }
+        if matches!(e.source, TexSource::Host { .. }) && !e.complete {
+            self.host_bakes.insert(id);
         }
         Self::settle(&mut self.todo, &mut self.counts, id, e);
         Some(e.slot)
+    }
+
+    /// Each unfinished host bake is asked of the simulator its avatar is on
+    /// now (`region_of`, from the avatar's object), not of the one it was on
+    /// when its faces were last built: a crossing or a teleport rebuilds
+    /// them only when the new region sends the appearance again, and a
+    /// rebake held back behind the shown one is never rebuilt. One the old
+    /// region did not have is asked again there. Only the few host bakes in
+    /// flight are visited: one whose file was left to the disk (`let_go`) is
+    /// listed again when it is asked for.
+    pub fn retarget_host_bakes(&mut self, region_of: impl Fn(&Uuid) -> Option<u64>) {
+        let (entries, todo, counts) = (&mut self.entries, &mut self.todo, &mut self.counts);
+        self.host_bakes.retain(|id| {
+            let Some(e) = entries.get_mut(id) else {
+                return false;
+            };
+            // (one that leaves the list is no longer asked for: `host_want`)
+            let asked = std::mem::take(&mut e.host_asked);
+            if e.complete {
+                return false;
+            }
+            let TexSource::Host { region, avatar } = &mut e.source else {
+                return false;
+            };
+            if let Some(now) = region_of(avatar)
+                && now != *region
+            {
+                *region = now;
+                e.host_generation = next_host_generation();
+                e.clear_failures();
+                Self::settle(todo, counts, *id, e);
+            }
+            let unfinished = e.decoded.is_none() || e.needs_decode(e.want) || e.wants_original();
+            e.host_asked = asked && unfinished;
+            // (one its simulator does not have stays, a coarser part of it
+            // being enough for now: only the next region clears that)
+            unfinished || e.gone
+        });
     }
 
     fn set_local_slot(&mut self, id: Uuid, slot: u32) {
@@ -4362,7 +4700,7 @@ impl TextureStreamer {
             self.release(id);
             // (the world may go on with it, at the rank of the others)
             if let Some(entry) = self.entries.get_mut(id) {
-                entry.urgent = own_bake(&self.own_bakes, &entry.source);
+                entry.urgent = own_bake(&self.own_bakes, self.own_agent, &entry.source);
                 Self::settle(&mut self.todo, &mut self.counts, *id, entry);
             }
         }
@@ -4936,14 +5274,22 @@ impl TextureStreamer {
                 e.update_priority(true, now);
             }
             // (still on its way: there is somewhere to download it from, or
-            // what is held of it has more to give)
-            let reachable =
-                can_fetch || e.fetching || e.decoding || !e.data.is_empty() || e.cache_state != 2 || legacy_bump_entries.contains_key(id);
-            // (the avatars' bakes too: dropped with the rest in gaming mode
-            // or paused behind, a photo taken then waits for them, #4155)
+            // what is held of it has more to give; a bake comes from its own
+            // service or its simulator, never through ViewerAsset)
+            let reachable = can_fetch
+                || e.source.is_bake()
+                || e.fetching
+                || e.decoding
+                || !e.data.is_empty()
+                || e.cache_state != 2
+                || legacy_bump_entries.contains_key(id);
+            // (the avatars' bakes too, from the bake service or their
+            // simulator: dropped with the rest in gaming mode or paused
+            // behind, a photo taken then waits for them, #4155; the same
+            // sources as the drop below)
             if in_view
                 && e.refs > 0
-                && matches!(e.source, TexSource::Asset | TexSource::Bake { .. })
+                && (e.source == TexSource::Asset || e.source.is_bake())
                 && (e.decoded.is_none_or(|d| d > e.want) || e.provisional(e.want))
                 && !e.gone
                 && e.failures <= 3
@@ -5163,7 +5509,118 @@ impl TextureStreamer {
     fn url_for(&self, id: &Uuid, e: &Entry, viewer_asset: Option<&str>) -> Option<String> {
         match &e.source {
             TexSource::Bake { url } => Some(url.clone()),
+            // The simulator is asked over UDP (`note_host_image`), never HTTP.
+            TexSource::Host { .. } => None,
             TexSource::Asset => viewer_asset.map(|base| asset_url(base, "texture_id", id)),
+        }
+    }
+
+    /// Host-bake requests gathered by the last `update`. `Some` when the list
+    /// is non-empty, or when the previous frame had one, so a bake that
+    /// dropped out is cancelled.
+    pub fn take_host_wants(&mut self) -> Option<Vec<aurora_net::image_udp::Want>> {
+        let wants = std::mem::take(&mut self.host_wants);
+        let live = !wants.is_empty();
+        let send = live || self.host_live;
+        self.host_live = live;
+        send.then_some(wants)
+    }
+
+    /// What the session says of a host bake.
+    pub fn host_image_told(&mut self, told: HostImage) {
+        let HostImage {
+            id,
+            region,
+            generation,
+            answer,
+        } = told;
+        match answer {
+            HostAnswer::File(bytes) => self.note_host_image(id, region, generation, Some(bytes)),
+            HostAnswer::Missing => self.note_host_image(id, region, generation, None),
+            HostAnswer::Reopened => self.reopen_host_image(id, region, generation),
+        }
+    }
+
+    /// A bake its simulator did not have (`note_host_image`), whose region
+    /// is on another circuit now: asked again there.
+    fn reopen_host_image(&mut self, id: Uuid, region: u64, generation: u64) {
+        let Some(e) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let asked = matches!(&e.source, TexSource::Host { region: current, .. } if *current == region);
+        if !asked || e.host_generation != generation || !e.gone {
+            return;
+        }
+        e.clear_failures();
+        e.host_retry = true;
+        Self::settle(&mut self.todo, &mut self.counts, id, e);
+    }
+
+    /// Bytes of a host bake, or `None` when the simulator does not have it.
+    /// Missing is sticky: no ten-minute retry (that retry is the HTTP 404
+    /// path). The bytes take the same decode path as a finished HTTP body.
+    fn note_host_image(&mut self, id: Uuid, region: u64, generation: u64, bytes: Option<Vec<u8>>) {
+        let Some(e) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let TexSource::Host { region: current, .. } = &e.source else {
+            return;
+        };
+        if *current != region || e.host_generation != generation {
+            return;
+        }
+        e.fetching = false;
+        let mut unavailable = false;
+        let mut dirty = false;
+        match bytes {
+            None => {
+                let was = e.unavailable();
+                e.gone = true;
+                e.retry_at = None;
+                e.failures = e.failures.max(1);
+                unavailable = !was && e.unavailable();
+                // (it may have left the list, its last wish being coarse)
+                self.host_bakes.insert(id);
+                // ImageNotInDatabase, or packets that never added up (the
+                // session's own line says which)
+                log::info!("texture {id} host bake missing: the simulator does not have it, or its packets never added up");
+            }
+            Some(bytes) => {
+                // (the failure of a decode of what the cache held is not
+                // this file's)
+                self.load.fetched_bytes += bytes.len() as u64;
+                self.load.replies += 1;
+                e.source_changed();
+                let old = std::mem::replace(&mut e.data, Arc::new(bytes));
+                if let Ok(old) = Arc::try_unwrap(old)
+                    && !old.is_empty()
+                {
+                    self.trash.push(old);
+                }
+                e.complete = true;
+                if !e.refresh {
+                    BakeWatch::notify(&mut self.bake_watch, &id);
+                }
+                e.gone = false;
+                e.retry_at = None;
+                e.failures = 0;
+                e.last_error = None;
+                e.error_logged = false;
+                e.info = aurora_assets::j2k_info(&e.data);
+                e.want_for_its_size();
+                e.file_came();
+                if !e.dirty_cache {
+                    e.dirty_cache = true;
+                    dirty = true;
+                }
+            }
+        }
+        Self::settle(&mut self.todo, &mut self.counts, id, e);
+        if unavailable {
+            self.unavailable.push(id);
+        }
+        if dirty {
+            self.dirty.push(id);
         }
     }
 
@@ -5248,12 +5705,14 @@ impl TextureStreamer {
             asset_epoch,
             trash,
             legacy_bump_entries,
+            host_wants,
+            host_bakes,
             ..
         } = self;
         let bc7 = *bc7;
         let pack = cache_writes.pack.clone().filter(|_| *uses_pack);
         let shop = &*shop.get_or_insert_with(|| {
-            let (shop, results) = Shop::new(jobs, meter, cache_dir);
+            let (shop, results) = Shop::new(jobs, meter);
             shop.stage_in(staging.as_ref());
             // (not those of a test for the other tests)
             if !cfg!(test) {
@@ -5322,7 +5781,14 @@ impl TextureStreamer {
                     {
                         trash.push(old);
                     }
-                    forgotten.push((id, cache_writes.forget(id)));
+                    if std::mem::take(&mut e.other_grid) {
+                        e.cache_state = 0;
+                    } else {
+                        forgotten.push((id, cache_writes.forget(id)));
+                    }
+                    if matches!(e.source, TexSource::Host { .. }) {
+                        host_bakes.insert(id);
+                    }
                 }
                 if e.refs == 0 {
                     return;
@@ -5501,7 +5967,7 @@ impl TextureStreamer {
                         let picture = match &early {
                             Some(held) => {
                                 // (as late as can be when nobody may ask for it)
-                                let comes = (viewer_asset.is_some() && !e.only_held()) || matches!(e.source, TexSource::Bake { .. });
+                                let comes = (viewer_asset.is_some() && !e.only_held()) || e.source.is_bake();
                                 let (late, rests) = (moment.late || !comes, moment.rests || !comes);
                                 held.next(e.want, e.shown(), Moment { late, rests, ..moment })
                             }
@@ -5562,8 +6028,20 @@ impl TextureStreamer {
                     }
                 }
                 // 2. fetch more
+                // LLVOAvatar::getBakedTextureImage (Firestorm, llvoavatar.cpp): no
+                // appearance URL, so the bake is RequestImage to the object
+                // host, not ViewerAsset. fetching stays false: a host bake's
+                // priority is sent again as the view changes (`host_want`).
+                if matches!(e.source, TexSource::Host { .. }) {
+                    if !e.gone && !e.complete {
+                        e.host_asked = true;
+                        host_bakes.insert(id);
+                    }
+                    return;
+                }
                 let Some(url) = (match &e.source {
                     TexSource::Bake { url } => Some(url.clone()),
+                    TexSource::Host { .. } => None,
                     TexSource::Asset => viewer_asset.map(|base| asset_url(base, "texture_id", &id)),
                 }) else {
                     return;
@@ -5640,6 +6118,9 @@ impl TextureStreamer {
                 *todo = listed;
             }
         }
+        for id in host_bakes.iter() {
+            host_wants.extend(entries.get_mut(id).and_then(|e| e.host_want(*id)));
+        }
         // (those that show the most first have the room of a memory that is
         // short)
         if share.as_ref().is_some_and(|share| share.cut() > f32::NEG_INFINITY) {
@@ -5681,7 +6162,7 @@ impl TextureStreamer {
                 .filter(|_| kept.is_none() && !small && !cache_writes.invalidating.contains_key(&id))
                 .filter(|info| early::enough(info, &e.data, e.complete, discard))
                 .zip(pack.clone());
-            let retry = kept.is_none() && e.decode_attempt == DecodeAttempt::Retry;
+            let retry = (kept.is_none() && e.decode_attempt == DecodeAttempt::Retry).then(|| cache_dir.clone());
             let source = kept.map_or_else(|| DecodeSource::File(e.data.clone()), DecodeSource::Record);
             let job = DecodeJob {
                 id,
@@ -5907,6 +6388,7 @@ impl TextureStreamer {
                 }
                 let source = match e.source {
                     TexSource::Bake { .. } => " (bake service)",
+                    TexSource::Host { .. } => " (host bake)",
                     TexSource::Asset => "",
                 };
                 if e.error_logged {
@@ -6031,7 +6513,8 @@ impl TextureStreamer {
                 if from == FINISHED && discard <= e.want {
                     e.rejected = 0;
                 }
-                match sculpt {
+                // (a map of the grid left would shape the sculpts of this one)
+                match sculpt.filter(|_| !e.other_grid) {
                     Some((map, true)) => {
                         (e.sculpt, e.sculpt_part, e.sculpt_made) = (Some(map), None, true);
                         self.generation += 1;
@@ -6079,8 +6562,9 @@ impl TextureStreamer {
                 self.decodes = self.decodes.saturating_sub(1);
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.decode_over();
-                    if e.decode_attempt == DecodeAttempt::Superseded {
-                        // The failed result belongs to an older prefix.
+                    if e.decode_attempt == DecodeAttempt::Superseded || e.other_grid {
+                        // The failed result belongs to an older prefix, or to
+                        // the file of the grid left (nothing to remove here).
                         // Do not make the new source wait for its retry.
                         e.decode_attempt = DecodeAttempt::First;
                         Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -6115,6 +6599,10 @@ impl TextureStreamer {
                         e.decode_attempt = DecodeAttempt::First;
                         e.data = Arc::default();
                         e.complete = false;
+                        if matches!(e.source, TexSource::Host { .. }) {
+                            self.host_bakes.insert(id);
+                            e.host_retry = true;
+                        }
                         e.info = None;
                         e.dirty_cache = false;
                         e.kept = None;
@@ -6364,6 +6852,9 @@ impl TextureStreamer {
     pub fn demo_reread(&mut self, id: &Uuid) {
         if let Some(e) = self.entries.get_mut(id) {
             drop(e.forget(next_asset_epoch(&mut self.asset_epoch)));
+            if matches!(e.source, TexSource::Host { .. }) {
+                self.host_bakes.insert(*id);
+            }
             self.uploads.recount(id, Some(e));
             e.cache_state = 0;
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
@@ -6723,6 +7214,11 @@ impl TextureStreamer {
                 continue;
             };
             if e.data.is_empty() {
+                e.dirty_cache = false;
+                continue;
+            }
+            if e.other_grid {
+                // the last bytes of the grid left: not for this store
                 e.dirty_cache = false;
                 continue;
             }
@@ -7518,6 +8014,13 @@ fn owned_levels<'a>(levels: Vec<(u32, u32, Vec<u8>)>) -> Vec<Level<'a>> {
     levels.into_iter().map(|(w, h, level)| (w, h, Cow::Owned(level))).collect()
 }
 
+/// The number of a new request of a host bake, never given before: neither
+/// an entry evicted since nor one refreshed takes the answer to an older one.
+fn next_host_generation() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 fn next_asset_epoch(epoch: &mut u32) -> u32 {
     *epoch = epoch.wrapping_add(1);
     *epoch
@@ -8219,8 +8722,9 @@ struct DecodeWork {
     source: DecodeSource,
     /// `Entry::epoch`.
     epoch: u32,
-    /// Decoded once already without success: a second failure condemns the data.
-    retry: bool,
+    /// Decoded once already without success: a second failure condemns the data,
+    /// in this store (that of the grid it was filed on, #7068).
+    retry: Option<Arc<PathBuf>>,
     /// `Entry::filed`.
     number: u64,
     /// Made of a part of a download on its way.
@@ -8818,7 +9322,7 @@ mod tests {
             bytes: Arc::new(vec![0; bytes]),
             whole: false,
             jpeg: PathBuf::new(),
-            pack: Some(cache.pack()),
+            pack: Some(cache.textures()),
             decoded,
             size: Some((512, 512)),
             cache_pending: false,
@@ -8863,7 +9367,7 @@ mod tests {
             bytes: bytes.clone(),
             whole: true,
             jpeg: PathBuf::new(),
-            pack: Some(cache.pack()),
+            pack: Some(cache.textures()),
             decoded,
             size: None,
             cache_pending: false,
@@ -9118,7 +9622,11 @@ mod tests {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
+            host_retry: false,
+            host_generation: 0,
+            host_asked: false,
             view: None,
             hold: None,
             waits: false,
@@ -10462,11 +10970,11 @@ mod tests {
         let bake = |avatar: Uuid| TexSource::Bake {
             url: format!("https://appearance.example/texture/{avatar}/head/{}", Uuid::from_u128(7)),
         };
-        assert!(own_bake(&s.own_bakes, &bake(me)));
-        assert!(!own_bake(&s.own_bakes, &bake(Uuid::from_u128(0xB2))));
-        assert!(!own_bake(&s.own_bakes, &TexSource::Asset));
+        assert!(own_bake(&s.own_bakes, s.own_agent, &bake(me)));
+        assert!(!own_bake(&s.own_bakes, s.own_agent, &bake(Uuid::from_u128(0xB2))));
+        assert!(!own_bake(&s.own_bakes, s.own_agent, &TexSource::Asset));
         // before login, nothing is ours
-        assert!(!own_bake("", &bake(me)));
+        assert!(!own_bake("", Uuid::nil(), &bake(me)));
     }
 
     #[test]
@@ -10650,7 +11158,20 @@ mod tests {
             ..entry(Some(0), 200.0)
         };
         let streamer = |stepped_back: bool| {
-            let mut s = pressed(texture_budget::MAX_PRESSURE, vec![(1, entry(Some(0), 200.0)), (2, bake())]);
+            let mut s = pressed(
+                texture_budget::MAX_PRESSURE,
+                vec![
+                    (1, entry(Some(0), 200.0)),
+                    (2, bake()),
+                    (
+                        3,
+                        Entry {
+                            source: host(0xB0),
+                            ..entry(Some(0), 200.0)
+                        },
+                    ),
+                ],
+            );
             let t0 = Instant::now();
             // (gaming mode counts as minimised, `press`)
             s.background.update(t0, true, true, false);
@@ -10664,29 +11185,50 @@ mod tests {
         assert!(gaming.wants_dropped());
         let object = lowered(&gaming, 1).expect("the object's texture is lowered");
         assert_eq!(lowered(&gaming, 2), Some(object), "the bake to the same last level");
+        assert_eq!(lowered(&gaming, 3), Some(object), "a host bake too");
         let minimised = streamer(false);
         assert!(!minimised.wants_dropped());
         assert!(lowered(&minimised, 1).is_some());
         assert_eq!(lowered(&minimised, 2), None, "a minimised window keeps its bakes");
+        assert_eq!(lowered(&minimised, 3), None, "its host bakes too");
         // a photo ends gaming mode: the next pass no longer drops
         gaming.stepped_back = false;
         gaming.recompute_wants();
         assert!(!gaming.wants_dropped());
         // and, back in front, a bake in view still at its last level counts
-        // among the textures the photo waits for
+        // among the textures the photo waits for, whether it comes from the
+        // bake service or from its simulator
         let mut photo = pressed(
             0,
-            vec![(
-                2,
-                Entry {
-                    source: TexSource::Bake { url: String::new() },
-                    ..entry(Some(object), 200.0)
-                },
-            )],
+            vec![
+                (
+                    2,
+                    Entry {
+                        source: TexSource::Bake { url: String::new() },
+                        ..entry(Some(object), 200.0)
+                    },
+                ),
+                (
+                    3,
+                    Entry {
+                        source: host(0xB0),
+                        ..entry(Some(object), 200.0)
+                    },
+                ),
+            ],
         );
         photo.can_fetch = true;
         photo.recompute_wants();
-        assert_eq!(photo.pending_in_view(), 1);
+        assert_eq!(photo.pending_in_view(), 2);
+        // neither comes through ViewerAsset: they count without it, even
+        // with nothing held of them yet
+        photo.can_fetch = false;
+        for e in photo.entries.values_mut() {
+            e.decoded = None;
+            e.cache_state = 2;
+        }
+        photo.recompute_wants();
+        assert_eq!(photo.pending_in_view(), 2);
     }
 
     #[test]
@@ -11357,6 +11899,7 @@ mod tests {
         pub(super) left: Vec<u32>,
         freed: Vec<u32>,
         missing: Vec<u32>,
+        loading: Vec<u32>,
         /// `create` refuses every texture; this says whether video memory
         /// was short (else refused for good: size, table full).
         memory_short: bool,
@@ -11387,6 +11930,12 @@ mod tests {
         fn free(&mut self, slot: u32) {
             self.freed.push(slot);
             self.left.push(slot);
+        }
+
+        fn show_loading(&mut self, slot: u32) -> bool {
+            self.own_texels.retain(|s| *s != slot);
+            self.loading.push(slot);
+            true
         }
 
         fn show_missing(&mut self, slot: u32) -> bool {
@@ -12206,7 +12755,7 @@ mod tests {
                 bc7: true,
                 harmed: false,
                 nonblocking_rgba: false,
-                cache: Some((info, cache.pack())),
+                cache: Some((info, cache.textures())),
             };
             let made = decoded(job, &data[..from.min(data.len())], None, &DecodeMeter::default());
             assert!(matches!(made, JobResult::Texture { from: made, .. } if made == from));
@@ -12238,7 +12787,7 @@ mod tests {
                 bc7: true,
                 harmed: false,
                 nonblocking_rgba: false,
-                cache: Some((aurora_assets::j2k_info(&data).unwrap(), cache.pack())),
+                cache: Some((aurora_assets::j2k_info(&data).unwrap(), cache.textures())),
             };
             let order = workshop::Order {
                 want: want_of(&mut job, is_tried),
@@ -12697,7 +13246,7 @@ mod tests {
             let (fetcher, _results) = Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
             let (jobs, results) = Jobs::new();
             RefreshBench {
-                s: TextureStreamer::with_pack(dir.clone(), cache.as_ref().map(|c| c.pack())),
+                s: TextureStreamer::with_pack(dir.clone(), cache.as_ref().map(|c| c.textures())),
                 dir,
                 jobs,
                 results,
@@ -12887,7 +13436,7 @@ mod tests {
         }
 
         fn restart(&mut self, id: Uuid) {
-            self.s = TextureStreamer::with_pack(self.dir.clone(), self.cache.as_ref().map(|c| c.pack()));
+            self.s = TextureStreamer::with_pack(self.dir.clone(), self.cache.as_ref().map(|c| c.textures()));
             assert!(self.s.preview_source(&id).cache_pending);
             let until = Instant::now() + Duration::from_secs(60);
             while !self.s.cache_writes.recovery_ready() {
@@ -13505,7 +14054,7 @@ mod tests {
         let b = RefreshBench::with_pack();
         let id = Uuid::new_v4();
         let [full, part] = b.files(id);
-        let pack = b.cache().pack();
+        let pack = b.cache().textures();
         let read = || match read_job(&b.dir, Some(&pack), &CacheRead::new(id, &entry(None, 0.0))) {
             JobResult::TextureCache { data, complete, .. } => (data, complete),
             _ => panic!("a read"),
@@ -13683,7 +14232,7 @@ mod tests {
         assert_eq!(b.shows(id), [(0, true)]);
         assert_eq!(held(&b), 0);
         // the pack has it no more: it comes from the network again
-        texture_pack::forget(&b.cache().pack(), &id);
+        texture_pack::forget(&b.cache().textures(), &id);
         b.lowered(id, 2);
         assert_eq!(b.answers(id, &file), 0);
         assert_eq!(b.shows(id), [(0, false)]);
@@ -13797,7 +14346,7 @@ mod tests {
         assert!(e.data.len() == file.len() && e.dirty_cache && b.s.dirty == [id]);
         // it works again
         let pack = b.cache.replace(texture_pack::Bench::new());
-        b.s.cache_writes.pack = Some(b.cache().pack());
+        b.s.cache_writes.pack = Some(b.cache().textures());
         b.housekeeping();
         assert!(b.s.entries[&id].data.is_empty() && b.s.dirty.is_empty());
         assert!(b.cache().file(id).is_some_and(|(bytes, whole)| whole && bytes == file));
@@ -13846,7 +14395,7 @@ mod tests {
         let (before, there) = look(&b);
         assert!(there && b.s.missing.asked.lock().is_empty());
         // the cache is emptied
-        texture_pack::forget(&b.cache().pack(), &id);
+        texture_pack::forget(&b.cache().textures(), &id);
         assert_eq!(look(&b), (before, false));
         assert_eq!(b.answers(id, &file), 0);
         let (after, there) = look(&b);
@@ -13860,7 +14409,7 @@ mod tests {
         assert_eq!(look(&b), (after, true));
         assert!(b.s.missing.asked.lock().is_empty());
         // the disk loses it again, and another window looks just before it comes
-        texture_pack::forget(&b.cache().pack(), &id);
+        texture_pack::forget(&b.cache().textures(), &id);
         assert_eq!(look(&b), (after, false));
         b.answers(id, &file);
         let before = look(&b).0;
@@ -13871,7 +14420,7 @@ mod tests {
         // what comes the next time is no picture, though a record has told its
         // size: there is nothing to look at again
         b.housekeeping();
-        texture_pack::forget(&b.cache().pack(), &id);
+        texture_pack::forget(&b.cache().textures(), &id);
         assert_eq!(look(&b), (after, false));
         b.answers(id, b"no picture");
         assert!(b.s.entries[&id].complete && b.s.entries[&id].info.is_some());
@@ -13979,7 +14528,7 @@ mod tests {
             bytes: Arc::default(),
             whole: false,
             jpeg: PathBuf::new(),
-            pack: Some(cache.pack()),
+            pack: Some(cache.textures()),
             decoded: Some(decoded),
             size: Some((512, 512)),
             cache_pending: false,
@@ -13996,7 +14545,7 @@ mod tests {
         // a small picture takes the finest that they give, or the record, and
         // the file is asked for
         for (record, bytes, size) in [(None, part, 64), (Some(4), part, 64), (Some(4), 400, 32), (Some(3), 400, 64)] {
-            texture_pack::forget(&cache.pack(), &id);
+            texture_pack::forget(&cache.textures(), &id);
             cache.keep_file(id, &file[..bytes], false);
             if let Some(finest) = record {
                 cache.keep(id, &file, finest, false);
@@ -14012,7 +14561,7 @@ mod tests {
         }
         // nor do those in memory that no picture was made of yet: the window
         // follows the small one that they finish
-        texture_pack::forget(&cache.pack(), &id);
+        texture_pack::forget(&cache.textures(), &id);
         for (bytes, size) in [(part, 64), (file.len(), 256)] {
             let source = PreviewSource {
                 bytes: Arc::new(file[..bytes].to_vec()),
@@ -14030,7 +14579,7 @@ mod tests {
         };
         for damaged in [true, false] {
             for (once, size) in [(true, None), (false, Some([64, 64]))] {
-                texture_pack::forget(&cache.pack(), &id);
+                texture_pack::forget(&cache.textures(), &id);
                 if damaged {
                     cache.keep(id, &file, 0, false);
                     cache.damage(id, &file, 0);
@@ -14067,7 +14616,7 @@ mod tests {
             bytes: Arc::new(bytes.to_vec()),
             whole: true,
             jpeg: PathBuf::new(),
-            pack: Some(cache.pack()),
+            pack: Some(cache.textures()),
             decoded: Some(0),
             size: Some((64, 64)),
             cache_pending: false,
@@ -14081,7 +14630,7 @@ mod tests {
         cache.keep_file(id, &file, true);
         assert_eq!(source(&[]).uploaded(&id), expected);
         assert!(!source(&[]).has_record(&id) && source(&[]).recorded(&id).is_none());
-        texture_pack::forget_file(&cache.pack(), &id);
+        texture_pack::forget_file(&cache.textures(), &id);
         cache.keep(id, &file, 0, false);
         assert_eq!(source(&[]).uploaded(&id), expected);
         assert!(source(&[]).has_record(&id));
@@ -15287,6 +15836,468 @@ mod tests {
     }
 
     #[test]
+    fn a_host_bake_is_not_fetched_over_http() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x2860);
+        let mut e = entry(None, 100.0);
+        e.source = TexSource::Host {
+            region: 42,
+            avatar: Uuid::from_u128(0xB0),
+        };
+        e.host_retry = true;
+        e.want = 3;
+        e.cache_state = 2;
+        e.queued = true;
+        b.s.entries.insert(id, e);
+        b.s.todo.push(id);
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let e = &b.s.entries[&id];
+        assert_eq!(e.fetch_key, 0);
+        assert!(b.s.by_fetch_key.is_empty());
+        assert!(!e.fetching);
+        let wants = b.s.take_host_wants().expect("a host bake is asked of its simulator");
+        assert_eq!(wants.len(), 1);
+        assert_eq!(wants[0].region, 42);
+        assert_eq!(wants[0].image, id);
+        assert!(wants[0].bake);
+        // a new entry asks afresh once, then no more
+        assert!(wants[0].fresh);
+        assert_eq!(wants[0].priority, b.s.entries[&id].px_now());
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let next = b.s.take_host_wants().expect("still wanted");
+        assert!(!next[0].fresh);
+        // the whole file, whatever level the view wants: a simulator stops at
+        // the level asked and the bytes are decoded only once complete
+        assert_eq!(wants[0].discard, 0);
+        let generation = wants[0].generation;
+        b.s.note_host_image(id, 42, generation - 1, None);
+        assert!(!b.s.entries[&id].gone, "an older request's reply is ignored");
+        b.s.note_host_image(id, 43, generation, None);
+        assert!(!b.s.entries[&id].gone, "another region's reply is ignored");
+        b.s.note_host_image(id, 42, generation, None);
+        let e = &b.s.entries[&id];
+        assert!(e.gone);
+        assert!(e.retry_at.is_none());
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let again = b.s.take_host_wants().unwrap_or_default();
+        assert!(again.is_empty());
+        assert_eq!(b.s.entries[&id].fetch_key, 0);
+        assert!(b.s.refresh(&id));
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let refreshed = b.s.take_host_wants().expect("refresh asks again");
+        assert!(refreshed[0].fresh);
+        assert!(refreshed[0].generation > generation);
+        assert!(b.s.host_bakes.contains(&id), "invalidation re-registers the host bake");
+    }
+
+    fn host(avatar: u128) -> TexSource {
+        TexSource::Host {
+            region: 42,
+            avatar: Uuid::from_u128(avatar),
+        }
+    }
+
+    #[test]
+    fn our_own_host_bakes_are_urgent_and_sent_at_the_boosted_priority() {
+        let mut b = RefreshBench::new();
+        let me = Uuid::from_u128(0xA1);
+        b.s.set_agent(&me);
+        assert!(own_bake(&b.s.own_bakes, b.s.own_agent, &host(0xA1)));
+        assert!(!own_bake(&b.s.own_bakes, b.s.own_agent, &host(0xB2)));
+        assert!(!own_bake("", Uuid::nil(), &host(0)));
+        let id = Uuid::from_u128(0x2861);
+        let e = Entry {
+            source: host(0xA1),
+            urgent: true,
+            want: 3,
+            cache_state: 2,
+            queued: true,
+            ..entry(None, 100.0)
+        };
+        b.s.entries.insert(id, e);
+        b.s.todo.push(id);
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let wants = b.s.take_host_wants().expect("our bake is asked of the simulator");
+        assert_eq!(wants[0].priority, OWN_HOST_BAKE_PRIORITY);
+    }
+
+    #[test]
+    fn a_paused_window_lowers_host_bakes_like_the_other_bakes() {
+        let reduced = |paused: bool| {
+            let bake = Entry {
+                source: TexSource::Bake { url: String::new() },
+                ..entry(Some(0), 20.0)
+            };
+            let host_bake = Entry {
+                source: host(0xB2),
+                ..entry(Some(0), 20.0)
+            };
+            let mut s = pressed(1, vec![(1, bake), (2, host_bake)]);
+            if paused {
+                s.background.update(Instant::now(), false, false, true);
+                assert!(s.background.paused());
+            }
+            s.recompute_wants();
+            let mut ids: Vec<u128> = s.reductions.iter().map(|r| r.id.as_u128()).collect();
+            ids.sort_unstable();
+            ids
+        };
+        // left alone under pressure, as the boosted textures
+        assert!(reduced(false).is_empty());
+        // paused behind, the bakes go, from the simulator as from the service
+        assert_eq!(reduced(true), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_texture_that_becomes_a_host_bake_forgets_its_http_state() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let me = Uuid::from_u128(0xA1);
+        s.set_agent(&me);
+        let id = Uuid::from_u128(0x2862);
+        let e = Entry {
+            gone: true,
+            failures: 2,
+            retry_at: Some(Instant::now() + Duration::from_secs(600)),
+            last_error: Some("status 404".into()),
+            fetching: true,
+            fetch_key: 77,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, e);
+        s.by_fetch_key.insert(77, id);
+        assert!(s.acquire_known(&mut Slots::default(), id, &host(0xA1), ReadAs::Color).is_some());
+        let e = &s.entries[&id];
+        assert_eq!(e.source, host(0xA1));
+        assert!(!e.gone && e.failures == 0 && e.retry_at.is_none() && e.last_error.is_none());
+        assert!(!e.fetching && e.fetch_key == 0);
+        assert!(e.urgent, "our own bake");
+        assert!(e.host_retry);
+        // its HTTP download is dropped, and its answer, if it comes, ignored
+        assert!(s.by_fetch_key.is_empty());
+        assert_eq!(s.dropped, vec![77]);
+    }
+
+    #[test]
+    fn a_missing_host_bake_is_asked_again_once_acquired_afresh() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2863);
+        let missing = |refs: u32| Entry {
+            source: host(0xB2),
+            gone: true,
+            failures: 1,
+            refs,
+            ..entry(None, 100.0)
+        };
+        // still held (the avatar built again, an appearance applied): asked
+        // again too, as getBakedTextureImage clears the missing flag on each
+        // setTETexture, whoever holds the texture
+        s.entries.insert(id, missing(1));
+        assert!(s.acquire_known(&mut Slots::default(), id, &host(0xB2), ReadAs::Color).is_some());
+        assert!(!s.entries[&id].gone && s.entries[&id].host_retry);
+        // nothing held it any more: asked again
+        s.entries.insert(id, missing(0));
+        assert!(s.acquire_known(&mut Slots::default(), id, &host(0xB2), ReadAs::Color).is_some());
+        let e = &s.entries[&id];
+        assert!(!e.gone && e.failures == 0 && e.host_retry);
+        // its avatar's region changed: asked of the new one
+        s.entries.insert(id, missing(1));
+        let moved = TexSource::Host {
+            region: 43,
+            avatar: Uuid::from_u128(0xB2),
+        };
+        assert!(s.acquire_known(&mut Slots::default(), id, &moved, ReadAs::Color).is_some());
+        let e = &s.entries[&id];
+        assert!(!e.gone && e.source == moved);
+    }
+
+    /// The region is on another circuit: what the first one did not have is
+    /// asked again, once, and only for the want it answered.
+    #[test]
+    fn a_missing_host_bake_is_reopened_for_its_own_want_only() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2865);
+        let missing = Entry {
+            source: host(0xB2),
+            host_generation: 4,
+            gone: true,
+            failures: 1,
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, missing);
+        s.reopen_host_image(id, 43, 4);
+        s.reopen_host_image(id, 42, 3);
+        assert!(s.entries[&id].gone, "another region's, or an older want's");
+        s.reopen_host_image(id, 42, 4);
+        let e = &s.entries[&id];
+        assert!(!e.gone && e.failures == 0 && e.host_retry);
+    }
+
+    /// The whole file arrived while a part of it, read from the cache, was
+    /// decoding: that decode's failure does not hold the file back.
+    #[test]
+    fn a_host_bake_is_not_delayed_by_the_failure_of_an_older_decode() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2866);
+        let partial = Entry {
+            source: host(0xB2),
+            decoding: true,
+            data: Arc::new(vec![1; 10]),
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, partial);
+        s.decodes = 1;
+        s.note_host_image(id, 42, 0, Some(vec![2; 20]));
+        s.on_job(JobResult::TextureFailed { id, rejection: None });
+        let e = &s.entries[&id];
+        assert!(e.complete && e.failures == 0 && e.retry_at.is_none());
+    }
+
+    /// A shown bake whose file was left to the disk is no longer visited; if
+    /// a finer level is wanted and the disk has it no more, it is asked for
+    /// and follows its avatar again.
+    #[test]
+    fn a_host_bake_asked_again_after_its_file_was_let_go_follows_its_avatar() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x2868);
+        let mut e = Entry {
+            source: host(0xB2),
+            want: 2,
+            ..entry(Some(2), 100.0)
+        };
+        e.complete = true;
+        e.data = Arc::new(vec![1; 10]);
+        drop(e.let_go(Some(2)));
+        assert!(!e.complete);
+        b.s.entries.insert(id, e);
+        b.s.host_bakes.insert(id);
+        b.s.retarget_host_bakes(|_| Some(42));
+        assert!(b.s.host_bakes.is_empty());
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.want, e.cache_state, e.queued) = (0, 2, true);
+        b.s.todo.push(id);
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let wants = b.s.take_host_wants().expect("the finer level");
+        assert_eq!((wants[0].region, wants[0].discard), (42, 0));
+        b.s.retarget_host_bakes(|_| Some(43));
+        assert!(b.s.host_bakes.contains(&id));
+        assert!(matches!(b.s.entries[&id].source, TexSource::Host { region: 43, .. }));
+    }
+
+    /// A part of a bake from the disk, enough for now, whose simulator does
+    /// not have the bake: the avatar's next region is asked once a finer level
+    /// is wanted.
+    #[test]
+    fn a_missing_host_bake_shown_in_part_still_follows_its_avatar() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x286A);
+        let e = Entry {
+            source: host(0xB2),
+            want: 2,
+            cache_state: 2,
+            ..entry(Some(2), 100.0)
+        };
+        b.s.entries.insert(id, e);
+        b.s.host_bakes.insert(id);
+        let (region, generation) = match &b.s.entries[&id] {
+            Entry {
+                source: TexSource::Host { region, .. },
+                host_generation,
+                ..
+            } => (*region, *host_generation),
+            _ => unreachable!(),
+        };
+        // coarse enough: left, then the answer comes
+        b.s.retarget_host_bakes(|_| Some(region));
+        assert!(b.s.host_bakes.is_empty());
+        b.s.host_image_told(HostImage {
+            id,
+            region,
+            generation,
+            answer: HostAnswer::Missing,
+        });
+        b.s.retarget_host_bakes(|_| Some(region));
+        assert!(b.s.entries[&id].gone && b.s.host_bakes.contains(&id));
+        b.s.retarget_host_bakes(|_| Some(region + 1));
+        assert!(!b.s.entries[&id].gone);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.want, e.queued) = (0, true);
+        b.s.todo.push(id);
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let wants = b.s.take_host_wants().expect("asked of the new region");
+        assert_eq!((wants[0].region, wants[0].discard), (region + 1, 0));
+    }
+
+    /// Its transfer goes on while a part of its file, from the disk, is
+    /// decoded or waits to be tried again: left out of one frame's wants, it
+    /// would start again from nothing. It ends once nothing finer is needed.
+    #[test]
+    fn a_host_bake_is_still_asked_for_while_a_part_of_it_decodes() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x2869);
+        let e = Entry {
+            source: host(0xB2),
+            want: 1,
+            cache_state: 2,
+            queued: true,
+            ..entry(None, 100.0)
+        };
+        b.s.entries.insert(id, e);
+        b.s.todo.push(id);
+        let wants = |b: &mut RefreshBench| {
+            b.s.retarget_host_bakes(|_| Some(42));
+            b.s.update(&b.jobs, &b.fetcher, None);
+            b.s.take_host_wants().unwrap_or_default()
+        };
+        let first = wants(&mut b);
+        assert_eq!(first.len(), 1);
+        b.s.entries.get_mut(&id).unwrap().decoding = true;
+        let decoding = wants(&mut b);
+        assert_eq!((decoding.len(), decoding[0].generation), (1, first[0].generation));
+        assert!(!decoding[0].fresh);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.decoding, e.retry_at) = (false, Some(Instant::now() + Duration::from_secs(60)));
+        assert_eq!(wants(&mut b).len(), 1, "waiting to be tried again");
+        // all of it asked for (an export), a level of it shown: still followed
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.decoded, e.made_from, e.original, e.decoding) = (Some(1), FINISHED, true, true);
+        assert_eq!(wants(&mut b).len(), 1);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.original, e.decoding) = (false, false);
+        assert!(wants(&mut b).is_empty(), "shown as finely as wanted");
+        assert!(!b.s.entries[&id].host_asked);
+    }
+
+    /// A bake asked again on its region's new circuit may be missing there
+    /// too, in the same frame: the last word counts.
+    #[test]
+    fn what_is_said_of_a_host_bake_is_taken_in_its_order() {
+        let id = Uuid::from_u128(0x286A);
+        let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (region, generation) = (42, 4);
+        world.apply(aurora_net::NetEvent::HostImageReopened { id, region, generation });
+        world.apply(aurora_net::NetEvent::HostImage {
+            id,
+            region,
+            generation,
+            bytes: None,
+        });
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let missing = Entry {
+            source: host(0xB2),
+            host_generation: generation,
+            gone: true,
+            failures: 1,
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, missing);
+        for told in world.take_host_images() {
+            s.host_image_told(told);
+        }
+        assert!(s.entries[&id].gone);
+    }
+
+    /// An answer that was already here when its entry was evicted, or
+    /// refreshed, is not taken for that of the next request.
+    #[test]
+    fn a_host_bake_never_takes_the_answer_to_an_older_request() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x286B);
+        let ask = |s: &mut TextureStreamer| {
+            let e = s.entries.get_mut(&id).expect("entry");
+            (e.host_asked, e.want, e.refs) = (true, 0, 1);
+            e.host_want(id).expect("asked for").generation
+        };
+        s.acquire_in(&mut Slots::default(), id, host(0xB2));
+        let evicted = ask(&mut s);
+        s.entries.remove(&id);
+        s.acquire_in(&mut Slots::default(), id, host(0xB2));
+        let refreshed = ask(&mut s);
+        s.note_host_image(id, 42, evicted, None);
+        assert!(!s.entries[&id].gone, "the evicted entry's answer");
+        drop(s.entries.get_mut(&id).expect("entry").forget(1));
+        s.note_host_image(id, 42, refreshed, Some(vec![1; 20]));
+        assert!(!s.entries[&id].complete, "the answer of before the refresh");
+        let now = ask(&mut s);
+        s.note_host_image(id, 42, now, None);
+        assert!(s.entries[&id].gone, "its own answer");
+    }
+
+    /// An asset server's 404 kept from an evicted entry does not mark the
+    /// same bake missing at its simulator.
+    #[test]
+    fn a_new_host_bake_does_not_take_an_evicted_404() {
+        for (source, gone) in [(TexSource::Asset, true), (host(0xB2), false)] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            let id = Uuid::from_u128(0x2867);
+            s.evicted_gone.insert(id, Instant::now() + Duration::from_secs(600));
+            s.acquire_in(&mut Slots::default(), id, source);
+            assert_eq!(s.entries[&id].gone, gone);
+            assert!(s.evicted_gone.is_empty());
+        }
+    }
+
+    /// A bake still in flight follows its avatar to another simulator with
+    /// no rebuild of its faces (a rebake held back behind the shown one): it
+    /// is asked there, even after the old region said it had none.
+    #[test]
+    fn an_unfinished_host_bake_follows_its_avatar_without_a_rebuild() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2864);
+        let avatar = Uuid::from_u128(0xB2);
+        s.entries.insert(
+            id,
+            Entry {
+                source: host(0xB2),
+                gone: true,
+                failures: 1,
+                refs: 1,
+                ..entry(None, 100.0)
+            },
+        );
+        s.host_bakes.insert(id);
+        let TexSource::Host { region: before, .. } = s.entries[&id].source else {
+            unreachable!()
+        };
+        // same region: nothing changes
+        s.retarget_host_bakes(|_| Some(before));
+        assert!(s.entries[&id].gone);
+        // its avatar crossed: asked of the new region, its failures forgotten
+        s.retarget_host_bakes(|a| (*a == avatar).then_some(before + 1));
+        let e = &s.entries[&id];
+        assert_eq!(
+            e.source,
+            TexSource::Host {
+                region: before + 1,
+                avatar
+            }
+        );
+        assert!(!e.gone && e.failures == 0);
+        // an unknown region (the avatar out of view) keeps the last one
+        s.retarget_host_bakes(|_| None);
+        assert_eq!(
+            s.entries[&id].source,
+            TexSource::Host {
+                region: before + 1,
+                avatar
+            }
+        );
+        // finished: no longer visited
+        s.entries.get_mut(&id).unwrap().complete = true;
+        s.retarget_host_bakes(|_| Some(before + 2));
+        assert!(!s.host_bakes.contains(&id));
+        assert_eq!(
+            s.entries[&id].source,
+            TexSource::Host {
+                region: before + 1,
+                avatar
+            }
+        );
+    }
+
+    #[test]
     fn a_refresh_forgets_the_texture_and_its_files() {
         let mut b = RefreshBench::with_pack();
         let id = Uuid::from_u128(0x7e57);
@@ -15301,6 +16312,282 @@ mod tests {
         // the slot still holds the texels until the new ones come
         assert_eq!(e.slot, 9);
         assert!(b.gone(id));
+    }
+
+    /// The next grid reads its own store, and the files of the one left stay
+    /// in theirs (#7068).
+    #[test]
+    fn another_grid_forgets_the_texture_but_leaves_its_files() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e59);
+        b.loaded(id);
+        b.s.evicted_gone
+            .insert(Uuid::from_u128(1), Instant::now() + Duration::from_secs(600));
+        b.s.entries.get_mut(&id).expect("entry").source = TexSource::Bake {
+            url: "https://bakes.example/texture/a/head/b".into(),
+        };
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.entries[&id].source, TexSource::Asset, "never asked of the grid left");
+        assert_eq!(b.s.readable_epoch(&id), None, "nothing of it is given meanwhile");
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.complete && !e.refresh && !e.other_grid);
+        // (read from the new store: `update` has just asked for it)
+        assert_eq!((e.decoded, e.cache_state, e.epoch), (None, 1, 1));
+        assert!(b.s.evicted_gone.is_empty(), "missing there, perhaps not here");
+        assert!(b.s.forgotten.is_empty());
+        assert!(b.files(id).iter().all(|f| f.exists()));
+        assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    /// A host bake is asked of a simulator of the grid left: no longer, and
+    /// a late answer of that one is ignored.
+    #[test]
+    fn another_grid_asks_no_simulator_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let me = Uuid::from_u128(0xA1);
+        b.s.set_agent(&me);
+        let id = Uuid::from_u128(0x2864);
+        b.s.entries.insert(id, entry(None, 100.0));
+        assert!(b.s.acquire_known(&mut Slots::default(), id, &host(0xA1), ReadAs::Color).is_some());
+        assert!(b.s.host_bakes.contains(&id) && b.s.entries[&id].urgent);
+        let TexSource::Host { region, .. } = b.s.entries[&id].source else {
+            panic!("a host bake");
+        };
+        let generation = b.s.entries[&id].host_generation;
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert_eq!(b.s.entries[&id].source, TexSource::Asset);
+        assert!(b.s.host_bakes.is_empty() && !b.s.entries[&id].urgent);
+        b.s.note_host_image(id, region, generation, Some(vec![1; 64]));
+        assert!(b.s.entries[&id].data.is_empty(), "an answer of the grid left");
+        b.update();
+        assert!(b.s.host_bakes.is_empty() && !b.s.entries[&id].host_asked);
+    }
+
+    /// One pack has the textures of every grid (#7068).
+    #[test]
+    fn another_grid_never_reads_the_record_of_the_one_left() {
+        let mut b = RefreshBench::with_pack();
+        let id = Uuid::from_u128(0x7e63);
+        b.loaded(id);
+        let there = |b: &RefreshBench| {
+            let pack = b.s.cache_writes.pack.as_ref().expect("a pack");
+            (
+                texture_pack::find(pack, &id, &[]).is_some(),
+                texture_pack::file(pack, &id).is_some(),
+            )
+        };
+        assert_eq!(there(&b), (true, true));
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert_eq!(there(&b), (false, false));
+        b.update();
+        assert_eq!((b.s.entries[&id].kept, b.s.entries[&id].decoded), (None, None));
+        // a refresh there takes nothing of the first one's
+        assert!(b.s.refresh(&id));
+        b.update();
+        b.s.change_grid(b.dir.clone(), &b.jobs);
+        assert_eq!(there(&b), (true, true));
+    }
+
+    /// To another grid and back while the first visit's save still waits:
+    /// what is removed since goes after it, on the same queue.
+    #[test]
+    fn the_writes_of_a_grid_stay_in_order_across_a_visit_elsewhere() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e62);
+        // (an even last byte: the first queue, however many workers)
+        let lane = |s: &TextureStreamer| s.cache_writes.lanes[0].clone();
+        // (a write under way, which never ends)
+        let first = lane(&b.s);
+        first.lock().unwrap().running = true;
+        let mut writes = Vec::new();
+        assert!(b.s.cache_writes.save_source(id, true, &Arc::new(vec![1; 100]), None, &mut writes));
+        b.s.cache_writes.queue(&b.jobs, &b.dir, writes);
+
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(!Arc::ptr_eq(&lane(&b.s), &first), "the other grid does not wait for it");
+        b.s.change_grid(b.dir.clone(), &b.jobs);
+        assert!(b.s.refresh(&id));
+        let forgotten = std::mem::take(&mut b.s.forgotten);
+        b.s.cache_writes.queue(&b.jobs, &b.dir, forgotten);
+        let waiting = first.lock().unwrap();
+        let order: Vec<_> = waiting.batches.iter().flatten().map(|(id, change)| (*id, change)).collect();
+        assert!(
+            matches!(order[..], [(a, CacheChange::Save(..)), (b, CacheChange::Forget(..))] if a == id && b == id),
+            "{} waiting",
+            order.len()
+        );
+    }
+
+    /// The slot is handed out again for the same id: it must not show the
+    /// other grid's pixels, whether or not this one ever gives any.
+    #[test]
+    fn another_grid_never_shows_the_pixels_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let mut table = Slots {
+            left: vec![42, 41, 40],
+            ..Default::default()
+        };
+        let ids = [0x7e60, 0x7e61].map(Uuid::from_u128);
+        let slots = ids.map(|id| b.s.acquire_in(&mut table, id, TexSource::Asset));
+        let normal = b.s.reserve_legacy_bump(&mut table, ids[0], 9).expect("normal");
+        let normal_slot = b.s.entries[&normal].slot;
+        for id in [ids[0], ids[1], normal] {
+            let e = b.s.entries.get_mut(&id).expect("entry");
+            (e.decoded, e.gpu_size, e.alpha) = (Some(0), (64, 64), AlphaKind::Blend);
+            table.own_texels.push(e.slot);
+        }
+        let epoch = b.s.entries[&normal].epoch;
+        // the first is let go by the logout, the second stays in use
+        b.s.release(&ids[0]);
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert_ne!(b.s.entries[&normal].epoch, epoch, "a normal on its way is of the grid left");
+        b.s.clear_grid_left_in(&mut table);
+        table.loading.sort_unstable();
+        let mut all = [slots[0], slots[1], normal_slot];
+        all.sort_unstable();
+        assert_eq!(table.loading, all);
+        assert!(table.own_texels.is_empty());
+        assert_eq!(
+            b.s.acquire_in(&mut table, ids[0], TexSource::Asset),
+            slots[0],
+            "the same slot, shown as loading"
+        );
+        for id in [ids[0], ids[1], normal] {
+            let e = &b.s.entries[&id];
+            assert_eq!((e.decoded, e.gpu_size, e.alpha), (None, (0, 0), AlphaKind::Opaque));
+        }
+        // once only: what this grid uploads stays
+        b.s.clear_grid_left_in(&mut table);
+        assert_eq!(table.loading.len(), 3);
+    }
+
+    #[test]
+    fn another_grid_never_takes_the_sculpt_map_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5b);
+        b.loaded(id);
+        b.s.test_sculpt_map(id);
+        let map = b.s.sculpt_map(&id).expect("map");
+        // decoded for the grid left, done after the change
+        b.s.entries.get_mut(&id).expect("entry").decoding = true;
+        b.s.waiting_reads.push(WaitingReads {
+            queue: Default::default(),
+            age: 0,
+        });
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(b.s.sculpt_map(&id).is_none());
+        assert!(b.s.waiting_reads.is_empty(), "no read of this grid joins those of the other");
+        let pixels = vec![(1, 1, vec![255; 4])];
+        let late = texture_result(id, 0, pixels, (AlphaKind::Opaque, false), Some(map), None);
+        b.s.on_job(late);
+        assert!(b.s.sculpt_map(&id).is_none());
+        // (nor its first bytes)
+        b.s.test_sculpt_part(id);
+        assert!(b.s.sculpt_part(&id).is_none());
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(!e.other_grid && e.sculpt.is_none() && e.data.is_empty());
+    }
+
+    /// The workers outlive a change of grid.
+    #[test]
+    fn a_file_that_cannot_be_decoded_is_rejected_in_the_store_of_its_grid() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e64);
+        b.loaded(id);
+        b.update();
+        assert!(b.s.shop.is_some(), "made on the first grid");
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        b.update();
+        // the bytes of this grid fail twice
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        // (its file is read: what comes back is the decode)
+        (e.cache_state, e.decoding, e.failures) = (2, true, 0);
+        b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+        b.s.entries.get_mut(&id).expect("entry").retry_at = None;
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let retry = b.finished();
+        let record = rejection_of(&retry).expect("a second failure");
+        assert!(record.published && record.marker.path.starts_with(&next));
+        assert!(!b.dir.join(CacheWrites::REJECTED).exists(), "nothing for the grid left");
+    }
+
+    #[test]
+    fn a_file_rejected_for_the_grid_left_is_not_rejected_for_this_one() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5c);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.decoding = true;
+        e.failures = 0;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        b.s.on_job(JobResult::TextureFailed {
+            id,
+            rejection: Some(record),
+        });
+        assert!(b.s.forgotten.is_empty() && !b.s.cache_writes.invalidating.contains_key(&id));
+        let e = &b.s.entries[&id];
+        assert!(!e.decoding && e.failures == 0 && e.retry_at.is_none());
+    }
+
+    /// "Refresh textures" around a change of grid still removes the files of
+    /// the grid it was asked on, and those only.
+    #[test]
+    fn a_refresh_asked_around_a_change_of_grid_keeps_its_store() {
+        for before in [true, false] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::from_u128(0x7e5d);
+            b.loaded(id);
+            // under way: neither the refresh nor the change can end yet
+            b.s.entries.get_mut(&id).expect("entry").decoding = true;
+            if before {
+                assert!(b.s.refresh(&id));
+            }
+            b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+            if !before {
+                assert!(b.s.refresh(&id));
+            }
+            assert_eq!(b.s.forgotten.len(), usize::from(!before));
+            assert_eq!(b.s.cache_writes.invalidating.contains_key(&id), !before);
+            let until = Instant::now() + Duration::from_secs(10);
+            while b.jobs.pending() > 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(b.files(id).iter().all(|f| f.exists() != before));
+        }
+    }
+
+    #[test]
+    fn another_grid_never_stores_the_last_download_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5a);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.fetching = true;
+        e.fetch_key = 78;
+        b.s.by_fetch_key.insert(78, id);
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.dropped, [78], "cancelled");
+        // sent already, it ends all the same
+        b.s.on_fetch(FetchResult {
+            key: 78,
+            status: 200,
+            complete: true,
+            offset: 0,
+            total: None,
+            data: Ok(vec![4, 5, 6, 7]),
+            cancelled: false,
+        });
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.dirty_cache);
+        assert_eq!(std::fs::read_dir(next.join("tex")).expect("folder").count(), 0);
     }
 
     #[test]
@@ -15445,7 +16732,7 @@ mod legacy_bump_cache_tests {
             bytes: Arc::new(Vec::new()),
             whole: false,
             jpeg: PathBuf::new(),
-            pack: Some(cache.pack()),
+            pack: Some(cache.textures()),
             decoded: Some(0),
             size: Some((16, 16)),
             cache_pending: false,

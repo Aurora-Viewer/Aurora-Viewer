@@ -161,7 +161,7 @@ fn a_probe_inside_a_wall_moves_out_through_its_nearest_back_face() {
             -BACK_SCALE * t
         })
         .collect();
-    let (offset, inside) = relocate(Vec3::ZERO, &w, spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &w, spacing, false);
     assert!(inside);
     // out of the box by half the least distance to a face
     let out = offset.abs().max_element();
@@ -173,21 +173,79 @@ fn a_probe_inside_a_wall_moves_out_through_its_nearest_back_face() {
 fn a_probe_too_near_a_face_moves_away_and_one_far_from_all_goes_back() {
     let spacing = 1.5;
     // 0.1 m before the wall, under MIN_FRONT (0.3 m): away from it, along -x
-    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing, false);
     assert!(!inside);
     assert!(offset.x < -0.05, "{offset}");
     assert!((offset / spacing).length() < MAX_OFFSET);
     // with nothing near, a moved probe goes back to its grid point
     let far = vec![MISS; FIXED_RAYS as usize];
-    let (back, inside) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing);
+    let (back, inside) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing, false);
     assert!(!inside);
     assert_eq!(back, Vec3::ZERO);
+    // once settled it stays, and still leaves a face too near
+    let (kept, _) = relocate(Vec3::new(0.3, 0.0, 0.0), &far, spacing, true);
+    assert_eq!(kept, Vec3::new(0.3, 0.0, 0.0));
+    let (offset, _) = relocate(Vec3::ZERO, &wall_rays(Vec3::ZERO, 0.1), spacing, true);
+    assert!(offset.x < -0.05, "{offset}");
     // behind an endless one-sided wall, half its rays meet the back: the
     // probe counts as inside (the wall closes the space it looks into) and
     // goes through to the front, as RTXGI's do
-    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::new(1.0, 0.0, 0.0), 0.5), spacing);
+    let (offset, inside) = relocate(Vec3::ZERO, &wall_rays(Vec3::new(1.0, 0.0, 0.0), 0.5), spacing, false);
     assert!(inside);
     assert!(offset.x < -0.5, "{offset}");
+}
+
+/// The `w` of a probe's fixed rays at `p` in a closed room of 10 by 8 by
+/// 3 m around a cube of 1 m on its floor.
+fn furnished_room_rays(p: Vec3) -> Vec<f32> {
+    let (room_lo, room_hi) = (Vec3::new(-5.0, -4.0, 0.0), Vec3::new(5.0, 4.0, 3.0));
+    let (cube_lo, cube_hi) = (Vec3::new(-0.5, -0.5, 0.0), Vec3::new(0.5, 0.5, 1.0));
+    // (the distances to a box along a ray, in and out)
+    let slabs = |lo: Vec3, hi: Vec3, d: Vec3| {
+        let (a, b) = ((lo - p) / d, (hi - p) / d);
+        (a.min(b).max_element(), a.max(b).min_element())
+    };
+    (0..FIXED_RAYS)
+        .map(|i| {
+            let d = fibonacci(i, FIXED_RAYS);
+            let (into, out_of) = slabs(cube_lo, cube_hi, d);
+            let wall = slabs(room_lo, room_hi, d).1;
+            match (into <= out_of, into > 0.0, out_of > 0.0) {
+                (true, true, _) => into,
+                (true, false, true) => -BACK_SCALE * out_of,
+                _ => wall,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_probe_beside_an_object_comes_to_rest() {
+    let spacing = SPACING[0];
+    let mut restless = Vec::new();
+    // grid points all around the cube, 0.13 m apart
+    for i in 0..15 * 15 * 11 {
+        let cell = Vec3::new((i % 15) as f32, (i / 15 % 15) as f32, (i / 225) as f32);
+        let home = Vec3::new(-0.93, -0.91, 0.07) + cell * 0.13;
+        let mut offset = Vec3::ZERO;
+        let mut last_move = 0;
+        for update in 0..400 {
+            let (next, _) = relocate(offset, &furnished_room_rays(home + offset), spacing, update >= SETTLED);
+            if next != offset {
+                last_move = update;
+            }
+            offset = next;
+        }
+        if last_move >= 100 {
+            restless.push(home);
+        }
+    }
+    assert!(
+        restless.is_empty(),
+        "{} probes never rest, the first at {}",
+        restless.len(),
+        restless[0]
+    );
 }
 
 #[test]
@@ -195,7 +253,7 @@ fn a_probe_never_moves_past_its_ellipsoid() {
     let spacing = 1.5;
     let start = Vec3::new(0.6, 0.0, 0.0);
     let w = vec![-BACK_SCALE * 0.6; FIXED_RAYS as usize];
-    let (offset, inside) = relocate(start, &w, spacing);
+    let (offset, inside) = relocate(start, &w, spacing, false);
     assert!(inside);
     // 0.6 + 0.6 + 0.15 m would be past 0.45 spacings: it stays
     assert_eq!(offset, start);
@@ -611,7 +669,7 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
     let w13: Vec<f32> = rays[RAYS as usize..(RAYS + FIXED_RAYS) as usize].iter().map(|r| r[3]).collect();
     let w12: Vec<f32> = rays[..FIXED_RAYS as usize].iter().map(|r| r[3]).collect();
     for (got, w) in [(offsets[0], &w12), (offsets[1], &w13)] {
-        let (want, _) = relocate(Vec3::ZERO, w, SPACING[0]);
+        let (want, _) = relocate(Vec3::ZERO, w, SPACING[0], false);
         assert!(close(Vec3::from_slice(&got[..3]), want, 1e-4), "{got:?} vs {want}");
     }
     assert!(Vec3::from_slice(&offsets[1][..3]).length() > 0.3);
