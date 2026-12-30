@@ -2200,9 +2200,13 @@ fn a_row_found_by_another_word_is_lit_only_where_enter_changes_nothing() {
             } else {
                 waiting += 1;
             }
-            // (nothing to press: greyed or no control at all; and three check
-            // boxes in a row, held back as switches are)
-            let idle = !did && (b.search.list.nothing_to_press(row.id) || row.key.ends_with(":windows_stop_left"));
+            // (nothing to press: greyed or no control at all; and a switch
+            // that is not alone in its row, held back as any switch is though
+            // Enter only goes to it: three check boxes, voice with its button)
+            let not_alone = [":windows_stop_left", ":audio.voice_enabled"]
+                .iter()
+                .any(|key| row.key.ends_with(key));
+            let idle = !did && (not_alone || b.search.list.nothing_to_press(row.id));
             if is_lit == did && !(idle && !is_lit) {
                 wrong.push(format!("{} by {word}: lit {is_lit}, Enter does something {did}", row.key));
             }
