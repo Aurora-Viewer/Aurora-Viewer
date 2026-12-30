@@ -58,8 +58,8 @@
 
 // Default portable precision; `rt_shadows.rs::denoise_source(true)` switches
 // these aliases to native `f16` (with `enable f16;`) when the device supports
-// `wgpu::Features::SHADER_F16`. Depth, variance/moments, `dithered`, and
-// `cs_atrous_shares` ray counts remain `f32` throughout.
+// `wgpu::Features::SHADER_F16`. Depth, variance/moments, GI history sums,
+// `dithered` and `cs_atrous_shares` ray counts remain `f32` throughout.
 alias h1 = f32;
 alias h2 = vec2<f32>;
 alias h3 = vec3<f32>;
@@ -201,8 +201,8 @@ fn geometry_weight(n: h3, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> h1 {
 // the edges sparkled, most of all with the view moving. Such a pixel takes
 // the pixels at its depth whatever they face, by as much as it lacks its
 // own: the light on an edge is between the lights of the faces it joins.
-fn alone(friends: h1) -> h1 {
-    return clamp(h1(1.0) - friends / h1(ALONE), h1(0.0), h1(1.0));
+fn alone(friends: f32) -> f32 {
+    return clamp(1.0 - friends / ALONE, 0.0, 1.0);
 }
 
 fn tiles_wide() -> u32 {
@@ -246,7 +246,7 @@ fn variance_at(p: vec2<i32>) -> f32 {
             }
         }
         // (the pixel itself weighs 1)
-        let mix_in = vec2<f32>(1.0, f32(alone(h1(w_sum.x - 1.0))));
+        let mix_in = vec2<f32>(1.0, alone(w_sum.x - 1.0));
         let weight = dot(w_sum, mix_in);
         if (weight > 0.0) {
             let mean1 = dot(m1, mix_in) / weight;
@@ -337,11 +337,13 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
 
     // of its surface, and of the others at its depth (`alone`); the
     // variances' sums: own by own, own by other, other by other
-    var sum = h3(0.0);
-    var sum_other = h3(0.0);
-    var w_sum = h2(0.0);
+    // The first pass feeds the next frame. Dithering cannot recover
+    // the brightness lost if the running sums have already rounded.
+    var sum = vec3<f32>(0.0);
+    var sum_other = vec3<f32>(0.0);
+    var w_sum = vec2<f32>(0.0);
     var variance = vec3<f32>(0.0);
-    var friends = h1(0.0);
+    var friends = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = p + vec2<i32>(x, y) * step;
@@ -349,35 +351,32 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
                 continue;
             }
             let cq = textureLoad(input, q, 0);
-            let cq_rgb = h3(cq.rgb);
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(h1(0.5), h1(1.0), x == 0) * select(h1(0.5), h1(1.0), y == 0);
             let stops = geometry_stops(n, g.z, slope, gq, pixels);
-            let w_luma = h1(exp(-abs(f32(luma(cq_rgb)) - l) / sigma));
-            let w = k * stops.y * w_luma * h2(stops.x, h1(1.0) - stops.x);
-            let w_f = vec2<f32>(w);
-            sum += cq_rgb * w.x;
-            sum_other += cq_rgb * w.y;
-            variance += cq.a * vec3<f32>(w_f.x * w_f.x, w_f.x * w_f.y, w_f.y * w_f.y);
+            let w_luma = h1(exp(-abs(f32(luma(h3(cq.rgb))) - l) / sigma));
+            let w = vec2<f32>(k * stops.y * w_luma * h2(stops.x, h1(1.0) - stops.x));
+            sum += cq.rgb * w.x;
+            sum_other += cq.rgb * w.y;
+            variance += cq.a * vec3<f32>(w.x * w.x, w.x * w.y, w.y * w.y);
             w_sum += w;
             if (x != 0 || y != 0) {
-                friends += k * stops.x * stops.y;
+                friends += f32(k * stops.x * stops.y);
             }
         }
     }
     let lack = alone(friends);
-    let lack_f = f32(lack);
-    let weight = f32(w_sum.x) + lack_f * f32(w_sum.y);
+    let weight = w_sum.x + lack * w_sum.y;
     if (weight <= 1e-6) {
         textureStore(output, p, c);
         return;
     }
-    var value = vec3<f32>(sum + sum_other * lack) / weight;
+    var value = (sum + sum_other * lack) / weight;
     if (params.mode.y > 0.5) {
         value = dithered(value, vec2<u32>(id.xy), u32(params.mode.y));
     }
-    let spread = variance.x + 2.0 * lack_f * variance.y + lack_f * lack_f * variance.z;
+    let spread = variance.x + 2.0 * lack * variance.y + lack * lack * variance.z;
     textureStore(output, p, vec4<f32>(value, spread / (weight * weight)));
 }
 
