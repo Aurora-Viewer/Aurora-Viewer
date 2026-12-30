@@ -29,16 +29,12 @@ impl State {
         if self.source == source {
             return;
         }
-        let mut prefix = self.source.bytes().zip(source.bytes()).take_while(|(a, b)| a == b).count();
+        let mut prefix = super::syntax::common_prefix_bytes(self.source.as_bytes(), source.as_bytes());
         while !source.is_char_boundary(prefix) {
             prefix -= 1;
         }
-        let mut suffix = self.source[prefix..]
-            .bytes()
-            .rev()
-            .zip(source[prefix..].bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let room = self.source.len().min(source.len()) - prefix;
+        let mut suffix = super::syntax::common_suffix_bytes(self.source.as_bytes(), source.as_bytes(), room);
         while !source.is_char_boundary(source.len() - suffix) {
             suffix -= 1;
         }

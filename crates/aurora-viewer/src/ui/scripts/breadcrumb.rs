@@ -260,7 +260,12 @@ impl Cache {
             self.functions = functions;
             self.blocks = Vec::new();
         } else {
-            let blocks = lsl_blocks(self);
+            // Blocks that closed before the edit are final; rescan
+            // from the edit with the brace stack rebuilt up to it
+            // (Lua keeps the full function scan: its span stack
+            // cannot be seeded from the functions list alone).
+            let retained: Vec<Block> = self.blocks.iter().filter(|b| b.close < prefix_chars).cloned().collect();
+            let blocks = lsl_blocks_from(self, prefix_chars, retained);
             self.blocks = blocks;
             self.functions = Vec::new();
         }
@@ -397,8 +402,14 @@ fn block_header(chars: &[char], code: &[bool], strings: &[bool], open: usize) ->
 /// block is ignored; blocks still open at the end run to the end of
 /// the text.
 fn lsl_blocks(cache: &Cache) -> Vec<Block> {
+    lsl_blocks_from(cache, 0, Vec::new())
+}
+
+/// [`lsl_blocks`] resuming at char `from`: the brace stack before it
+/// is rebuilt by a bare scan (no headers computed), and `retained`
+/// blocks (already closed before `from`) are kept as they are.
+fn lsl_blocks_from(cache: &Cache, from: usize, mut blocks: Vec<Block>) -> Vec<Block> {
     let mut stack: Vec<usize> = Vec::new();
-    let mut blocks: Vec<Block> = Vec::new();
     let record = |open: usize, close: usize, blocks: &mut Vec<Block>| {
         let (text, first_word) = block_header(&cache.chars, &cache.code, &cache.strings, open);
         if let Some(first) = first_word
@@ -412,7 +423,20 @@ fn lsl_blocks(cache: &Cache) -> Vec<Block> {
             });
         }
     };
-    for index in 0..cache.chars.len() {
+    let from = from.min(cache.chars.len());
+    for index in 0..from {
+        if !cache.code[index] {
+            continue;
+        }
+        match cache.chars[index] {
+            '{' => stack.push(index),
+            '}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    for index in from..cache.chars.len() {
         if !cache.code[index] {
             continue;
         }

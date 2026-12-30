@@ -683,6 +683,28 @@ impl Style {
 
 /// Tokenization and formats are cached per document, including skin/font changes.
 /// egui separately caches the shaped galley for the resulting layout job.
+/// The shared byte prefix of `a` and `b`, by chunked compares.
+pub(super) fn common_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
+    let mut n = 0;
+    while n + 32 <= a.len().min(b.len()) && a[n..n + 32] == b[n..n + 32] {
+        n += 32;
+    }
+    n += a[n..].iter().zip(&b[n..]).take_while(|(x, y)| x == y).count();
+    n
+}
+
+/// The shared byte suffix of `a` and `b`, at most `within` bytes.
+pub(super) fn common_suffix_bytes(a: &[u8], b: &[u8], within: usize) -> usize {
+    let mut n = 0;
+    while n + 32 <= within && a[a.len() - n - 32..a.len() - n] == b[b.len() - n - 32..b.len() - n] {
+        n += 32;
+    }
+    while n < within && a[a.len() - 1 - n] == b[b.len() - 1 - n] {
+        n += 1;
+    }
+    n
+}
+
 #[derive(Default)]
 pub(super) struct Highlighter {
     style: Option<Style>,
