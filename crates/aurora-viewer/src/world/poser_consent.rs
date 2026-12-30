@@ -84,8 +84,13 @@ pub fn distance(world: &World, peer: Uuid) -> Option<f32> {
     let b = crate::scene::Scene::object_transform(world, other, now, 0)?;
     Some(a.0.distance(b.0))
 }
+/// How near someone new has to stand to be asked, in metres: the question is
+/// for the people around you, not for a whole region. Once they accepted, no
+/// distance ends it (`State::can_pose`).
+const ASK_RANGE: f32 = 50.0;
+/// Whether someone stands near enough to be asked.
 pub fn nearby(world: &World, peer: Uuid) -> bool {
-    present(world, peer) && distance(world, peer).is_some_and(|d| d <= 50.0)
+    present(world, peer) && distance(world, peer).is_some_and(|d| d <= ASK_RANGE)
 }
 pub fn name(world: &World, peer: Uuid) -> String {
     world
@@ -168,13 +173,31 @@ impl State {
             Status::Ask
         }
     }
-    /// The avatars whose owners accepted our request, nearby or not
+    /// The avatars whose owners accepted our request, loaded or not
     /// (`can_pose` says whether one may be posed now).
     pub fn accepted_peers(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.accepted.keys().copied()
     }
+    /// Whether they may be posed now: they accepted, and their avatar is
+    /// loaded, in the region and not muted. However far they stand, like
+    /// every subject of the poser (its `eligibility_reason`).
     pub fn can_pose(&self, world: &World, peer: Uuid) -> bool {
-        self.accepted.contains_key(&peer) && nearby(world, peer)
+        self.accepted.contains_key(&peer) && present(world, peer)
+    }
+    /// The people offered for posing, the nearest first, with their distance:
+    /// those near enough to be asked, and those who accepted wherever they
+    /// stand in the region. No distance when it is not known (seated on
+    /// something not loaded): last.
+    pub fn listed(&self, world: &World) -> Vec<(Uuid, Option<f32>)> {
+        let mut people: Vec<_> = world
+            .objects
+            .avatars()
+            .map(|(_, o)| o.full_id)
+            .filter(|id| !world.is_local_copy(id) && (nearby(world, *id) || self.can_pose(world, *id)))
+            .map(|id| (id, distance(world, id)))
+            .collect();
+        people.sort_by(|a, b| a.1.unwrap_or(f32::MAX).total_cmp(&b.1.unwrap_or(f32::MAX)));
+        people
     }
     pub fn cancel(&mut self, peer: Uuid) {
         if let Some(r) = self.outgoing.remove(&peer) {

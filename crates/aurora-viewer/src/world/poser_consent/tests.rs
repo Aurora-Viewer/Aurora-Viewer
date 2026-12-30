@@ -223,7 +223,75 @@ fn malformed_or_untrusted_messages_never_grant_consent_and_no_viewer_is_spoken_t
     }
 }
 #[test]
-fn mutes_distance_and_withdrawal_revoke_access() {
+fn a_consent_holds_at_any_distance_but_asking_needs_fifty_metres() {
+    let (mut world, peer, mut state) = fixture();
+    let now = Instant::now();
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    let near = world.objects.get(index).unwrap().position;
+    let away = |world: &mut World, metres: f32| {
+        world.objects.get_mut(index).unwrap().position = near + glam::Vec3::X * metres;
+    };
+    // someone new, too far to be asked
+    away(&mut world, 60.0);
+    assert!(!state.request(&world, peer, now));
+    assert!(state.listed(&world).is_empty(), "nor offered");
+    // walking away before the answer still ends the question
+    away(&mut world, 0.0);
+    assert!(state.request(&world, peer, now));
+    away(&mut world, 60.0);
+    state.sync(&world, now);
+    assert!(matches!(state.status(peer), Status::NoAnswer));
+    // accepted: still posable and still offered from the region's far end
+    away(&mut world, 0.0);
+    state.sync(&world, now + COOLDOWN);
+    assert!(state.request(&world, peer, now + COOLDOWN));
+    let id = state.outgoing[&peer].id;
+    state.receive(&world, &wire(id, PoseKind::Accept, peer), now + COOLDOWN);
+    sent(&mut state);
+    for metres in [60.0, 200.0] {
+        away(&mut world, metres);
+        state.sync(&world, now + COOLDOWN);
+        assert!(state.can_pose(&world, peer), "{metres} m");
+        assert!(state.notice.is_none() && sent(&mut state).is_empty(), "{metres} m: nothing ended");
+        let listed = state.listed(&world);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].0 == peer && listed[0].1.is_some_and(|d| d > metres - 5.0));
+    }
+    // unloaded, there is nothing to pose
+    world.objects.remove_idx(index);
+    assert!(!state.can_pose(&world, peer));
+    assert!(state.listed(&world).is_empty());
+}
+#[test]
+fn people_are_offered_nearest_first_with_an_unknown_distance_last() {
+    let (mut world, peer, mut state) = fixture();
+    let now = Instant::now();
+    assert!(state.request(&world, peer, now));
+    let id = state.outgoing[&peer].id;
+    state.receive(&world, &wire(id, PoseKind::Accept, peer), now);
+    world.apply(NetEvent::ObjectUpdates {
+        handle: 1,
+        objects: demo::poser::crowd(),
+    });
+    // the one who accepted goes past the others, one of whom goes too far to be asked
+    let peer_index = world.objects.index_of_uuid(&peer).unwrap();
+    world.objects.get_mut(peer_index).unwrap().position.x += 90.0;
+    let gone = demo::poser::crowd_id(0);
+    let gone_index = world.objects.index_of_uuid(&gone).unwrap();
+    world.objects.get_mut(gone_index).unwrap().position.x += 80.0;
+    let listed = state.listed(&world);
+    let ids: Vec<_> = listed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), demo::poser::CROWD.len(), "four to ask, and the one who accepted");
+    assert!(!ids.contains(&gone) && !ids.contains(&world.agent_id));
+    assert_eq!(ids.last(), Some(&peer));
+    assert!(listed.windows(2).all(|w| w[0].1 <= w[1].1), "nearest first");
+    // seated on something not loaded: no distance, still offered, last
+    world.objects.get_mut(peer_index).unwrap().parent_id = 4_040_404;
+    let listed = state.listed(&world);
+    assert_eq!(listed.last(), Some(&(peer, None)));
+}
+#[test]
+fn mutes_and_withdrawal_revoke_access_from_any_distance() {
     let (mut world, peer, mut state) = fixture();
     let now = Instant::now();
     assert!(state.request(&world, peer, now));
@@ -232,11 +300,12 @@ fn mutes_distance_and_withdrawal_revoke_access() {
     let index = world.objects.index_of_uuid(&peer).unwrap();
     let original = world.objects.get(index).unwrap().position;
     world.objects.get_mut(index).unwrap().position += glam::Vec3::splat(100.0);
-    assert!(!state.can_pose(&world, peer));
-    // Stop is still heard region-wide when the resident is beyond 50 m.
+    assert!(state.can_pose(&world, peer));
+    // Stop is heard region-wide when the resident is beyond 50 m.
     state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now);
-    assert!(state.accepted.is_empty());
-    world.objects.get_mut(index).unwrap().position = original;
+    assert!(state.accepted.is_empty() && !state.can_pose(&world, peer));
+    state.accepted.insert(peer, id);
+    assert!(state.can_pose(&world, peer));
     use crate::world::mutes::{Mute, MuteType};
     world
         .mutes
@@ -250,6 +319,10 @@ fn mutes_distance_and_withdrawal_revoke_access() {
             0,
         )
         .unwrap();
+    assert!(!state.can_pose(&world, peer), "a mute ends it from far away too");
+    state.sync(&world, now);
+    assert!(state.accepted.is_empty());
+    world.objects.get_mut(index).unwrap().position = original;
     assert!(!state.request(&world, peer, now));
 }
 #[test]

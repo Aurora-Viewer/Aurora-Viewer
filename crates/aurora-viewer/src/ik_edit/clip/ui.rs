@@ -922,25 +922,7 @@ impl Editor {
             self.clip.mirror_wanted = Some(std::time::Instant::now());
             self.clip.error = None;
         }
-        let mut peers: Vec<(Uuid, String, f32)> = world
-            .objects
-            .iter()
-            .filter(|(_, object)| {
-                object.is_avatar()
-                    && object.full_id != world.agent_id
-                    && !world.is_local_copy(&object.full_id)
-                    && poser_consent::nearby(world, object.full_id)
-            })
-            .map(|(_, object)| {
-                let id = object.full_id;
-                (
-                    id,
-                    poser_consent::name(world, id),
-                    poser_consent::distance(world, id).unwrap_or(f32::MAX),
-                )
-            })
-            .collect();
-        peers.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let peers = world.poser_consent.listed(world);
         if peers.is_empty() {
             ui.label(egui::RichText::new(aurora_i18n::tr!("poser-nearby-none")).color(palette.muted));
         } else {
@@ -964,9 +946,14 @@ impl Editor {
             ui.label(egui::RichText::new(aurora_i18n::text(hint)).color(color));
         }
         let mut chosen = None;
-        for (id, name, distance) in peers.into_iter().take(12) {
+        for (place, (id, distance)) in peers.into_iter().enumerate() {
+            let status = world.poser_consent.status(id);
+            // the twelve nearest, and whoever accepted farther down the list
+            if place >= 12 && status != Status::Accepted {
+                continue;
+            }
+            let name = poser_consent::name(world, id);
             ui.horizontal(|ui| {
-                let status = world.poser_consent.status(id);
                 let (icon, label, enabled) = match status {
                     Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), true),
                     Status::Pending => ("clock-filled", aurora_i18n::tr!("poser-asked"), false),
@@ -987,7 +974,8 @@ impl Editor {
                         _ => {}
                     }
                 }
-                ui.add(egui::Label::new(format!("{name} · {distance:.0} m")).truncate());
+                let label = distance.map_or_else(|| name.clone(), |d| format!("{name} · {d:.0} m"));
+                ui.add(egui::Label::new(label).truncate());
             });
         }
         if let Some(id) = chosen

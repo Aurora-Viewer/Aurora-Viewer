@@ -37,12 +37,11 @@ fn animesh_root(world: &World, index: usize, object: &crate::world::objects::Obj
     object.extra.extended_mesh_flags.unwrap_or(0) & aurora_prim::extra::EXTENDED_MESH_ANIMATED != 0
         && Scene::skeleton_owner(world, index).is_some_and(|(owner, root)| owner == object.full_id && root == index)
 }
+/// Why a subject may not be posed now, or None. No distance is asked of an
+/// animesh of yours nor of someone who accepted, as in Firestorm and Alchemy
+/// (`FSFloaterPoser::couldAnimateAvatar`, fsfloaterposer.cpp): the region is
+/// the limit.
 pub(super) fn eligibility_reason(world: &World, id: Uuid) -> Option<&'static str> {
-    eligibility_reason_from(world, id, own_position(world))
-}
-/// `eligibility_reason` with your position already known (`own_position`):
-/// the cheap tests first, the object's own transform last.
-pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Vec3>) -> Option<&'static str> {
     if id == world.agent_id {
         return id.is_nil().then_some("not-owned");
     }
@@ -67,13 +66,7 @@ pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Ve
     if object.key.region != own.key.region || Some(object.key.region) != world.main_region {
         return Some("other-region");
     }
-    if world.mutes.is_muted_id(&id) {
-        return Some("muted");
-    }
-    if !distance_from(world, index, own_at).is_some_and(|d| d <= 50.0) {
-        return Some("too-far");
-    }
-    None
+    world.mutes.is_muted_id(&id).then_some("muted")
 }
 /// Whether an object is yours to pose. The simulator leaves OwnerID empty
 /// in most object updates and fills it only with ObjectProperties (a
@@ -193,8 +186,26 @@ impl Editor {
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
     }
-    /// Who else a click can pose: those already posed, and the nearby
-    /// avatars who accepted, before they are chosen once in the menu.
+    /// The people and animesh whose skeleton the poser and the animation
+    /// editor need wherever the camera looks from: those posed, and those who
+    /// accepted. The scene stops posing an avatar a little past the draw
+    /// distance (`Scene::watched` says for whom it does not); without a
+    /// skeleton the subject would have no frame, and the window nothing to
+    /// show.
+    pub fn subjects_in_use(&self, world: &World) -> Vec<Uuid> {
+        if !self.poser.active && !self.clip.active {
+            return Vec::new();
+        }
+        let consent = &world.poser_consent;
+        let posed = self.poser.sessions.keys().copied().filter(|_| self.poser.active);
+        consent
+            .accepted_peers()
+            .filter(|peer| consent.can_pose(world, *peer))
+            .chain(posed)
+            .collect()
+    }
+    /// Who else a click can pose: those already posed, and the avatars who
+    /// accepted, before they are chosen once in the menu.
     pub(super) fn poseable_others(&self, world: &World) -> Vec<Uuid> {
         let mut ids: Vec<Uuid> = self.poser.sessions.keys().copied().collect();
         ids.extend(
@@ -606,9 +617,9 @@ impl Editor {
     }
     /// The subject menu, in the People list's look (its rows: the round
     /// picture, the name over the account name, the face lit under the
-    /// pointer): you and your animesh, then the nearby avatars with their
-    /// distance and a square button for the consent (Ask, Asked, Accepted,
-    /// Refused), and the privacy setting.
+    /// pointer): you and your animesh, then the nearby avatars, and those who
+    /// accepted farther away, with their distance and a square button for the
+    /// consent (Ask, Asked, Accepted, Refused), and the privacy setting.
     pub(super) fn subject_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
         self.poser
             .subject_name_requested
@@ -660,7 +671,7 @@ impl Editor {
             }
             // a rigged mesh still loading has no pose yet: the poser would
             // open on nothing (`Frame::subject`), so it waits in the log
-            let reason = eligibility_reason_from(world, id, own_at).or_else(|| (!has_frame(world, id)).then_some("no-pose"));
+            let reason = eligibility_reason(world, id).or_else(|| (!has_frame(world, id)).then_some("no-pose"));
             match reason {
                 None => {
                     self.request_subject_name(world, id);
@@ -692,16 +703,9 @@ impl Editor {
             }
         }
         ui.add_space(4.0);
-        menu::section(ui, p, aurora_i18n::text("poser-nearby-section"));
-        let mut peers: Vec<(Uuid, f32)> = world
-            .objects
-            .avatars()
-            .map(|(_, o)| o.full_id)
-            .filter(|id| *id != world.agent_id && poser_consent::nearby(world, *id))
-            .map(|id| (id, poser_consent::distance(world, id).unwrap_or(f32::MAX)))
-            .collect();
+        menu::section(ui, p, aurora_i18n::text("poser-avatars-section"));
         // nearest first, as Near you
-        peers.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let peers = world.poser_consent.listed(world);
         for (peer, distance) in &peers {
             let peer = *peer;
             let status = world.poser_consent.status(peer);
@@ -710,10 +714,12 @@ impl Editor {
                 .get(&peer)
                 .map_or_else(|| poser_consent::name(world, peer), |n| n.display(&names.options));
             let account = names.get(&peer).map(|n| n.username.clone()).filter(|u| *u != name);
-            let away = aurora_i18n::tr!("poser-distance", distance = aurora_i18n::number(f64::from(*distance), 1)).to_string();
             let detail = Detail {
                 text: account.unwrap_or_default(),
-                end: Some((away, range_color(p, *distance))),
+                end: distance.map(|d| {
+                    let away = aurora_i18n::tr!("poser-distance", distance = aurora_i18n::number(f64::from(d), 1)).to_string();
+                    (away, range_color(p, d))
+                }),
             };
             let ready = self.poser.bridge == QueryState::Ready;
             let consent = match status {

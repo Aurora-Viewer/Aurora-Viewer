@@ -9,6 +9,13 @@ pub fn peer() -> ObjectUpdate {
     object.name_values = "FirstName STRING RW SV Nova\nLastName STRING RW SV Aurora".into();
     object
 }
+/// AURORA_DEMO_POSER=consent-far: the same resident, 80 m from you.
+pub fn peer_far() -> ObjectUpdate {
+    let mut object = peer();
+    let (x, y) = (212.0, 126.0);
+    object.position = Vec3::new(x, y, floor_at(x, y) + 0.84);
+    object
+}
 
 /// AURORA_DEMO_POSER=compact-crowd: five more residents around you, each
 /// with a display name and an account (short to long), who all accept.

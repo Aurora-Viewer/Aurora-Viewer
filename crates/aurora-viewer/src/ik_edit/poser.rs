@@ -930,7 +930,10 @@ impl Editor {
             self.commit_poser_manipulation(rig, &frame, false);
         }
         if frame == 510
-            && (mode == "poser-animesh" || mode == "poser-consent-accept" || mode == "poser-consent-withdraw")
+            && matches!(
+                mode,
+                "poser-animesh" | "poser-consent-accept" | "poser-consent-withdraw" | "poser-consent-far"
+            )
             && let Some(frame) = self.editor_frame(world)
         {
             let rig = &world.avatar_lib.rig;

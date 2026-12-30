@@ -14551,6 +14551,8 @@ impl App {
                 .ik_editor
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
+            let in_use = self.ik_editor.subjects_in_use(&self.world);
+            self.scene.watched.extend(in_use);
             self.outfit_portrait_pose();
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {

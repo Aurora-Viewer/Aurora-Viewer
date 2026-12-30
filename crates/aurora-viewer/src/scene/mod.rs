@@ -1449,8 +1449,9 @@ pub struct Scene {
     /// When each skeleton was last posed (an impostor keeps its pose
     /// between pictures).
     posed_at: FastMap<Uuid, Instant>,
-    /// Skeletons another view shows moving (Inspect's 3D): posed every frame,
-    /// however far they are.
+    /// Skeletons another view shows moving (Inspect's 3D), and the subjects
+    /// of the poser and the animation editor (`Editor::subjects_in_use`):
+    /// posed every frame, however far they are.
     pub watched: HashSet<Uuid>,
     /// The 3D drawing is paused this frame (gaming mode, busy_pause.rs,
     /// `App::scene_paused`): nobody's skeleton is shown, so only ours and
