@@ -156,6 +156,8 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
     let mut args = aurora_i18n::Args::new();
     args.set("channel", POSE_STOP_CHANNEL.to_string());
     for language in ["en", "fr", "ja"] {
+        let stop = aurora_i18n::format_in(language, "poser-consent-dialog-stop", &args);
+        args.set("stop", stop.clone());
         let text = |key| aurora_i18n::format_in(language, key, &args);
         for key in ["poser-consent-dialog-question", "poser-consent-dialog-accepted"] {
             let t = text(key);
@@ -166,6 +168,10 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
         let accepted = text("poser-consent-dialog-accepted");
         let (_, by_im) = accepted.split_once(&format!("/{POSE_STOP_CHANNEL} stop")).unwrap();
         assert!(by_im.contains("IM") && by_im.contains("stop"), "{language}: {accepted}");
+        // both texts name the button as it is written on it
+        for key in ["poser-consent-dialog-accepted", "poser-consent-stopped-by-im"] {
+            assert!(text(key).contains(&stop), "{language} {key}");
+        }
         assert!(text("poser-consent-dialog-stopped").len() <= POSE_NOTICE_BYTES, "{language}");
         let labels = ["poser-consent-dialog-yes", "poser-consent-dialog-no", "poser-consent-dialog-stop"].map(text);
         assert!(labels.iter().all(|l| l.len() <= POSE_LABEL_BYTES), "{language}: {labels:?}");
@@ -343,14 +349,39 @@ fn stop_in_an_im_ends_the_consent_from_any_distance_and_is_answered_once() {
     assert_eq!(world.poser_consent.notice, Some("poser-consent-ended"));
     assert_eq!(sent(&mut world.poser_consent), [(id, peer, false)], "our bridge forgets it");
     // an ordinary message: Firestorm labels an automatic one "busy response"
-    let answer = aurora_i18n::tr!("poser-consent-stopped-by-im").to_owned();
+    let answer = stopped_by_im();
     assert_eq!(ims_sent(&mut world), [(peer, 0, answer.clone())]);
     // their message is shown as any other, then our answer
     let lines: Vec<_> = world.social.session_mut(peer).lines.iter().map(|l| l.text.clone()).collect();
     assert_eq!(lines, ["stop", answer.as_str()]);
+    // our answer does not hide their message from the notices
+    let [received] = std::mem::take(&mut world.im_messages)
+        .try_into()
+        .ok()
+        .expect("one message received");
+    assert!(world.message_flashes_conversations(&received));
+    world.attention.clear();
+    world.message_attention(&received);
+    let notice = world.attention.pop().and_then(|a| a.notice).expect("told to the system");
+    assert_eq!(notice.body, "stop");
     // nothing left to stop: an ordinary message
     world.apply(NetEvent::InstantMessage(stop));
     assert!(ims_sent(&mut world).is_empty());
+}
+#[test]
+fn stop_in_an_im_works_past_the_range_of_nearby_chat() {
+    let (mut world, peer, _) = accepted();
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    world.objects.get_mut(index).unwrap().position.x += 40.0;
+    assert!(distance(&world, peer).is_some_and(|d| d > 20.0));
+    let mut state = std::mem::take(&mut world.poser_consent);
+    state.sync(&world, Instant::now());
+    world.poser_consent = state;
+    assert_eq!(world.poser_consent.status(peer), Status::Accepted, "still held out there");
+    let stop = im(&world, peer, "stop");
+    world.apply(NetEvent::InstantMessage(stop));
+    assert_eq!(world.poser_consent.status(peer), Status::Ask);
+    assert_eq!(ims_sent(&mut world), [(peer, 0, stopped_by_im())]);
 }
 #[test]
 fn only_the_word_stop_from_the_resident_who_accepted_ends_the_consent() {
@@ -362,6 +393,7 @@ fn only_the_word_stop_from_the_resident_who_accepted_ends_the_consent() {
         "((stop))",
         "/2525 stop",
         "/2525 Stop",
+        "\u{ff53}\u{ff54}\u{ff4f}\u{ff50}\u{ff01}",
     ] {
         assert!(says_stop(text), "{text}");
     }
@@ -425,7 +457,7 @@ fn only_the_word_stop_from_the_resident_who_accepted_ends_the_consent() {
 }
 #[test]
 fn no_filter_nor_rlva_restriction_of_ours_keeps_them_from_stopping() {
-    let answer = aurora_i18n::tr!("poser-consent-stopped-by-im");
+    let answer = &*stopped_by_im();
     let lines = |world: &mut World, peer| -> Vec<String> { world.social.session_mut(peer).lines.iter().map(|l| l.text.clone()).collect() };
     // friends only: the message is dropped, not the stop, and what we sent
     // them shows

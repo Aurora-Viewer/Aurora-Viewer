@@ -368,11 +368,12 @@ posing has stopped, and our IM says they can close it.
 
 No data goes from our viewer to theirs: only sentences the resident reads,
 no message between viewers, no probe (Second Life's shared experience
-policy; AGENTS.md, "No data of our own in shared places"). The answers come from the resident's own avatar key
-(dialog buttons and chat), which no object can speak as; the viewer checks
-the worn bridge root, owner and region before reading the private owner-say
-tag, and needs the matching request ID and peer. No answer after 60 seconds
-expires the request; refusal and timeout impose a 10-minute cooldown. Muted
+policy; AGENTS.md, "No data of our own in shared places"). The answers come
+from the resident's own avatar key (dialog buttons and chat), which no object
+can speak as; the viewer checks the worn bridge root, owner and region before
+reading the private owner-say tag, and needs the matching request ID and
+peer. No answer after 60 seconds expires the request; refusal and timeout
+impose a 10-minute cooldown. Muted
 residents cannot be asked. Their Stop, our Cancel, either leaving the region,
 a teleport or a logout end the consent; the bridge forgets every consent on
 a region change too.
@@ -430,6 +431,7 @@ Human checks: edit each tab and channel, use presets and undo, save/reload
 each load mode, enable BVH and inspect its import, confirm overwrite, prepare
 an animation import, switch subjects, and test both close behaviours. On a
 grid, use two accounts (the posed one on any viewer) to verify bridge
-reprovisioning, the dialog's Yes / No, Stop and `/2525 stop`, mute, timeout,
-region departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
+reprovisioning, the dialog's Yes / No, Stop and `/2525 stop`, `stop` in an IM
+from more than 20 m away with the dialog closed, mute, timeout, region
+departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
 overrides. The agent never logs into a grid or performs an upload.

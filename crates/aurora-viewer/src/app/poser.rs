@@ -223,6 +223,9 @@ impl App {
                         binary_bucket: Vec::new(),
                         timestamp: 0,
                     }));
+                    // their message and our answer, in the conversation
+                    self.panels.chat = true;
+                    self.chat_ui.selected = Some(peer);
                 }
             }
         }

@@ -107,17 +107,36 @@ pub fn dialog() -> PoseDialog {
         &tr!("poser-consent-dialog-question", channel = channel.clone()),
         tr!("poser-consent-dialog-yes"),
         tr!("poser-consent-dialog-no"),
-        &tr!("poser-consent-dialog-accepted", channel = channel),
+        &tr!(
+            "poser-consent-dialog-accepted",
+            channel = channel,
+            stop = tr!("poser-consent-dialog-stop")
+        ),
         tr!("poser-consent-dialog-stop"),
         tr!("poser-consent-dialog-stopped"),
     )
 }
+/// What we answer to a `stop` sent by IM. It names the dialog by its button,
+/// as the button is written on their screen.
+fn stopped_by_im() -> String {
+    use aurora_i18n::tr;
+    tr!("poser-consent-stopped-by-im", stop = tr!("poser-consent-dialog-stop"))
+}
 /// Whether an instant message is the resident's word to stop: `stop` alone,
 /// in any case, whatever punctuation is around it (`Stop!`, `((stop))`). The
 /// chat command typed in the IM by mistake counts too: the Second Life viewer
-/// and Alchemy send it as typed. Firestorm sends an IM that starts with a
-/// channel to nearby chat instead, so the word alone is what we ask for.
+/// and Alchemy send it as typed. Firestorm and Aurora send an IM that starts
+/// with a channel to nearby chat instead, so the word alone is what we ask
+/// for. Full-width letters, as a Japanese keyboard types them, count as well.
 fn says_stop(text: &str) -> bool {
+    let text: String = text
+        .chars()
+        .map(|c| match c {
+            // the full-width forms of ! to ~, in the same order
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
     let text = text.trim();
     let command = format!("/{POSE_STOP_CHANNEL}");
     text.strip_prefix(command.as_str())
@@ -149,8 +168,7 @@ impl World {
             return None;
         }
         // RLVa @sendim: we may not write to them; the consent ended anyway
-        self.rlva_allows_im("sendim", peer)
-            .then(|| aurora_i18n::tr!("poser-consent-stopped-by-im").to_owned())
+        self.rlva_allows_im("sendim", peer).then(stopped_by_im)
     }
 }
 impl State {
@@ -234,7 +252,7 @@ impl State {
             self.send(Out::Forget { request: id, peer });
         }
     }
-    /// The resident stops without the dialog (an instant message), loaded or
+    /// The resident stops without the dialog (an instant message), near us or
     /// not: false when we hold no consent of theirs.
     fn stop(&mut self, peer: Uuid) -> bool {
         if !self.accepted.contains_key(&peer) {

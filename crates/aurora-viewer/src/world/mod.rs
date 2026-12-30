@@ -7527,8 +7527,10 @@ impl World {
 
     /// The line `m` just added to its conversation, when a resident wrote
     /// it (no system lines, no objects, nothing of ours or of the blocked).
+    /// A line of ours after it is the viewer's own answer (`on_im`).
     fn resident_line(&self, m: &ImMessage) -> Option<&ChatLine> {
-        let line = self.social.ims.iter().find(|s| s.other == m.session).and_then(|s| s.lines.back())?;
+        let session = self.social.ims.iter().find(|s| s.other == m.session)?;
+        let line = session.lines.iter().rev().find(|l| !l.kind.is_own())?;
         (!line.source.is_nil() && line.source != self.agent_id && line.kind == ChatKind::Im && !self.mutes.is_muted_id(&line.source))
             .then_some(line)
     }
