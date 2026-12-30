@@ -40,6 +40,33 @@ fn edit_then_cancel_restores_the_latest_authoritative_appearance() {
 }
 
 #[test]
+fn resetting_one_parameter_restores_exact_original_without_touching_others() {
+    let (_, mut state) = fixture();
+    let draft = state.draft.as_mut().expect("draft");
+    let other = catalog::PARAMS.iter().find(|p| p.id == 34).expect("body thickness");
+    let original = draft.original_value(height());
+    let other_value = if draft.value(other) == other.max { other.min } else { other.max };
+    draft.set(other, other_value);
+    draft.set(height(), if original == height().max { height().min } else { height().max });
+    assert!(draft.param_changed(height()));
+    assert_eq!(draft.original_value(height()), original);
+    assert!(draft.reset_param(height()));
+    assert!(!draft.param_changed(height()));
+    assert_eq!(draft.value(height()), original);
+    assert_eq!(draft.value(other), other_value);
+    assert!(draft.dirty());
+    assert!(!draft.reset_param(height()));
+    assert!(draft.reset_param(other));
+    assert!(!draft.dirty());
+    draft.original.params.remove(&height().id);
+    draft.edited.params.remove(&height().id);
+    draft.set(height(), height().max);
+    assert!(draft.reset_param(height()));
+    assert!(!draft.edited.params.contains_key(&height().id));
+    assert!(!draft.dirty(), "a missing original parameter stays missing");
+}
+
+#[test]
 fn bounds_and_nonfinite_input_do_not_corrupt_the_shape() {
     let (_, mut state) = fixture();
     let draft = state.draft.as_mut().expect("draft");

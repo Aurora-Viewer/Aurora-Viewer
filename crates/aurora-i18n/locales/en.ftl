@@ -14433,6 +14433,7 @@ shape-help = Change your shape, preview the result and save it to inventory.
 shape-demo-name = Aurora Shape
 shape-preview-loading = Preparing preview…
 shape-reset = Revert changes
+shape-reset-parameter = Restore original value
 shape-param-1-label = Brow size
 shape-param-1-min = Small
 shape-param-1-max = Large

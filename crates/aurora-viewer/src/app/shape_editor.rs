@@ -232,6 +232,11 @@ impl App {
             if mode == "male" {
                 draft.edited.params.insert(80, 1.0);
             }
+            if matches!(mode.as_str(), "ghost" | "ghost-compact")
+                && let Some(param) = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 33)
+            {
+                draft.set(param, param.min + (param.max - param.min) * 0.82);
+            }
             if mode == "dirty" {
                 draft.edited.params.insert(33, 2.0);
                 self.shape_ui.close_confirmation = true;
@@ -246,6 +251,9 @@ impl App {
                 aurora_i18n::tr!("shape-save-unconfirmed"),
                 aurora_i18n::tr!("shape-save-interrupted")
             );
+        }
+        if mode == "ghost-compact" {
+            self.shape_ui.hints = false;
         }
         self.shape_ui.changed(&mut self.world);
         // AURORA_DEMO_SHAPE_XML=<file>: the Import button's path without its dialog.

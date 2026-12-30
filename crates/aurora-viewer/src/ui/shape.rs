@@ -224,6 +224,51 @@ fn category_wheel(
     None
 }
 
+/// Match egui's slider handle geometry: its center travels between the
+/// inset edges of the rail, not the ends of the full widget.
+fn shape_handle_rect(track: egui::Rect, shape: egui::style::HandleShape, percent: f32) -> egui::Rect {
+    let radius = track.height() / 2.5;
+    let aspect = match shape {
+        egui::style::HandleShape::Circle => 1.0,
+        egui::style::HandleShape::Rect { aspect_ratio } => aspect_ratio,
+    };
+    let half = Vec2::new(radius * aspect, radius);
+    let x = egui::lerp(track.left() + half.x..=track.right() - half.x, (percent / 100.0).clamp(0.0, 1.0));
+    egui::Rect::from_center_size(egui::pos2(x, track.center().y), half * 2.0)
+}
+
+/// A faint visual reference, never a second interactive control.
+/// Clip the ghost away from the live handle when their positions are close.
+fn paint_original_handle(ui: &egui::Ui, track: &egui::Response, original: f32, current: f32) {
+    if (original - current).abs() < 0.001 {
+        return;
+    }
+    let shape = ui.visuals().handle_shape;
+    let ghost = shape_handle_rect(track.rect, shape, original);
+    let live = shape_handle_rect(track.rect, shape, current).expand(ui.style().interact(track).expansion.max(0.0) + 1.0);
+    let mut clip = ui.clip_rect();
+    if ghost.center().x < live.center().x {
+        clip.max.x = clip.max.x.min(live.left());
+    } else {
+        clip.min.x = clip.min.x.max(live.right());
+    }
+    if !clip.is_positive() || !clip.intersects(ghost) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(clip);
+    let visuals = &ui.visuals().widgets.inactive;
+    let fill = visuals.bg_fill.gamma_multiply(0.16);
+    let stroke = egui::Stroke::new(1.0, visuals.fg_stroke.color.gamma_multiply(0.30));
+    match shape {
+        egui::style::HandleShape::Circle => {
+            painter.circle(ghost.center(), ghost.height() * 0.5, fill, stroke);
+        }
+        egui::style::HandleShape::Rect { .. } => {
+            painter.rect(ghost, visuals.corner_radius, fill, stroke, egui::StrokeKind::Inside);
+        }
+    }
+}
+
 pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, controls: AppearanceControls) -> (Vec<Action>, Vec<i32>) {
     let closed_by_save = std::mem::take(&mut st.closed_by_save);
     if !st.open {
@@ -478,7 +523,34 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                                 row.set_clip_rect(rect.intersect(parent.clip_rect()));
                                 row.spacing_mut().item_spacing.y = 3.0;
                                 let ui = &mut row;
-                                ui.label(RichText::new(label).strong().color(p.ink));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let text = RichText::new(label).strong().color(p.ink);
+                                    let width = egui::WidgetText::from(text.clone())
+                                        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                                        .size()
+                                        .x;
+                                    let label_width = width.min((ui.available_width() - 20.0).max(0.0));
+                                    let label_height = ui.text_style_height(&egui::TextStyle::Body);
+                                    ui.add_sized(Vec2::new(label_width, label_height), egui::Label::new(text).truncate());
+                                    let button = ui.scope(|ui| {
+                                        widgets::icon_button_sized(
+                                            ui,
+                                            p,
+                                            "arrow-back-up",
+                                            aurora_i18n::tr!("shape-reset-parameter"),
+                                            modify && !busy && draft.param_changed(param),
+                                            16.0,
+                                        )
+                                    });
+                                    #[cfg(test)]
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(egui::Id::unique(("shape-reset-test", param.id)), button.response.rect)
+                                    });
+                                    if button.inner && modify && !busy && draft.reset_param(param) {
+                                        changed = true;
+                                    }
+                                });
                                 if st.hints {
                                     ui.horizontal(|ui| {
                                         for (max, text) in [(false, min_label), (true, max_label)] {
@@ -531,9 +603,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                                 }
                                 let old = draft.value(param);
                                 let mut percent = (old - param.min) / (param.max - param.min) * 100.0;
+                                let original = (draft.original_value(param) - param.min) / (param.max - param.min) * 100.0;
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(100.0);
                                     let a = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false));
+                                    paint_original_handle(ui, &a, original, percent);
                                     let b = ui.add_sized(
                                         Vec2::new(62.0, 22.0),
                                         egui::DragValue::new(&mut percent)
@@ -799,6 +873,64 @@ mod tests {
         });
         actions
     }
+    #[test]
+    fn individual_reset_works_in_both_preview_modes() {
+        for hints in [true, false] {
+            let (mut world, mut state) = crate::shape_editor::tests::fixture();
+            state.hints = hints;
+            let height = catalog::PARAMS.iter().find(|p| p.id == 33).unwrap();
+            let other = catalog::PARAMS.iter().find(|p| p.id == 34).unwrap();
+            state.filter = height.labels().0.to_string();
+            let draft = state.draft.as_mut().unwrap();
+            let original = draft.original_value(height);
+            draft.set(height, if original == height.max { height.min } else { height.max });
+            let other_value = if draft.value(other) == other.max { other.min } else { other.max };
+            draft.set(other, other_value);
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                draw(&ctx, &mut world, &mut state, vec![]);
+            }
+            let at = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("shape-reset-test", height.id))))
+                .expect("reset button in filtered row")
+                .center();
+            for pressed in [true, false] {
+                draw(
+                    &ctx,
+                    &mut world,
+                    &mut state,
+                    vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let draft = state.draft.as_ref().unwrap();
+            assert_eq!(draft.value(height), original);
+            assert!(!draft.param_changed(height));
+            assert_eq!(draft.value(other), other_value);
+            assert!(draft.dirty());
+        }
+    }
+
+    #[test]
+    fn ghost_uses_same_insets_as_native_slider() {
+        let track = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(300.0, 24.0));
+        let shape = egui::style::HandleShape::Rect { aspect_ratio: 0.6 };
+        let left = shape_handle_rect(track, shape, 0.0);
+        let right = shape_handle_rect(track, shape, 100.0);
+        let middle = shape_handle_rect(track, shape, 50.0);
+        assert!((left.left() - track.left()).abs() < 0.001);
+        assert!((right.right() - track.right()).abs() < 0.001);
+        assert_eq!(middle.center(), track.center());
+        assert_eq!(shape_handle_rect(track, shape, -10.0), left);
+    }
+
     fn escape() -> egui::Event {
         egui::Event::Key {
             key: egui::Key::Escape,

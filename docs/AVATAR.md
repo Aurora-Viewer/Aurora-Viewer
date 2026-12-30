@@ -14,6 +14,11 @@ and height units are remembered. Scroll the wheel over the categories to move
 between them. Hints use the worn head, including rigged and static mesh heads,
 and retain their images while new assets are prepared.
 
+A faint marker shows the original value of an edited slider. Use the restore
+arrow next to that parameter's label to return only that value to its saved
+baseline, without discarding other adjustments. The arrow is disabled for an
+unchanged or read-only parameter and while a save is pending.
+
 Changes are previewed locally until **Save**. **Save As** preserves the original
 and wears the confirmed copy; Copy permission is required. **Cancel** restores
 the current server appearance. Closing a modified shape offers Save, Discard or

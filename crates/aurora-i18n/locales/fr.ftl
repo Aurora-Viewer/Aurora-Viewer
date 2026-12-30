@@ -14450,6 +14450,7 @@ shape-help = Modifiez votre silhouette, prévisualisez le résultat et enregistr
 shape-demo-name = Silhouette Aurora
 shape-preview-loading = Préparation de l’aperçu…
 shape-reset = Rétablir les valeurs
+shape-reset-parameter = Rétablir la valeur initiale
 shape-param-1-label = Taille du front
 shape-param-1-min = Moins
 shape-param-1-max = Plus
