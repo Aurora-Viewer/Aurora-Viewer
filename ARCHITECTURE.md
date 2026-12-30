@@ -2169,7 +2169,11 @@ texture streamer also supplies a compact CPU alpha mask for object clicks;
 terrain navigation, HUDs and transparent holes remain usable.
 `watchdog.rs` tracks attachment items across object replacement, restores a
 locked lost inventory item after SaveAssetIntoInventory (15-second fallback,
-30-second retries), and rolls back a wear whose actual point is locked.
+30-second retries), and rolls back a wear whose actual point is locked. It
+checks the locks of what is worn once a frame, and after a message of commands
+only when something came on or went off: a scripted wardrobe sends hundreds of
+messages at once (#7458). The walks of #RLV (`inventory.rs`, `SharedCache`)
+are kept until the inventory changes, whatever locks come and go.
 Replacement adds first, then removes only unlocked predecessors, preserving
 locked COF links. Its internal actor authorizes only the exact pending item
 and point or rejected predecessor. `temporary.rs` applies point/source locks
