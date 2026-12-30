@@ -1580,20 +1580,16 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         let (active_fill, active_color) = bar_control_colors(p, true, active, resp.hovered());
         let color = if active { active_color } else { color };
         // The active step's face reaches back to the centre of the
-        // chevron before it and forward to the view switch, so the
-        // selection reads as one tab joined to that chevron with no
-        // blank stretch after it (the chevron is redrawn over the
-        // fill below).
+        // chevron before it, so the selection reads as one tab joined
+        // to that chevron (the chevron is redrawn over the fill below).
+        // It ends at its own text: the row's remaining space stays
+        // plain, as it does after the last muted step.
         let mut face = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
         );
         if active && at > 0 {
             face.min.x -= PATH_SEP_W / 2.0;
-        }
-        if active {
-            let switch_left = row.right() - edge_pad - right_w;
-            face.max.x = face.max.x.max(switch_left);
         }
         painter.rect_filled(face, 0.0, active_fill.unwrap_or_else(|| p.raised.gamma_multiply(0.24)));
         if active && at > 0 {
