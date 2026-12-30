@@ -2027,6 +2027,9 @@ impl Editors {
                 e.tools.help.visit("llSay");
             }
             "preprocessor" | "processed" | "object-preprocessor" | "preprocessor-error" | "optimizations" => {
+                if mode == "optimizations" {
+                    super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1100.0, 780.0));
+                }
                 settings.preprocessor = true;
                 e.processor_settings.clone_from(settings);
                 // The demo's passes go on this editor's snapshot only,

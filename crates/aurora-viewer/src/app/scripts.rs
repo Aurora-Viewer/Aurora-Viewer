@@ -565,7 +565,10 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
-                    if matches!(mode.as_str(), "large" | "large-no-aids" | "large-no-wrap") {
+                    if matches!(
+                        mode.as_str(),
+                        "large" | "large-no-aids" | "large-no-wrap" | "live-diagnostics" | "optimizations"
+                    ) {
                         self.script_editors.demo_wide_window(&self.egui_ctx);
                     }
                     let source: String = if mode == "live-diagnostics" {
