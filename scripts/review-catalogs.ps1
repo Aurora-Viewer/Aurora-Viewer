@@ -23,14 +23,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$previous = (Resolve-Path -LiteralPath $PreviousEnglish).Path
+$previous = (Resolve-Path -LiteralPath $PreviousEnglish).ProviderPath
+# A failed `git show ... > file` leaves an empty file, against which every
+# translated message would count as changed.
+if ((Get-Item -LiteralPath $previous).Length -eq 0) {
+    throw "The previous English file is empty: $previous"
+}
 $current = if ($CurrentEnglish) {
-    (Resolve-Path -LiteralPath $CurrentEnglish).Path
+    (Resolve-Path -LiteralPath $CurrentEnglish).ProviderPath
 } else {
     Join-Path $repo 'crates/aurora-i18n/locales/en.ftl'
 }
 $catalogs = @(Get-ChildItem -LiteralPath $CatalogDirectory -Filter '*.ftl' -File |
-    Where-Object { $_.BaseName -notin 'en', 'en-GB', 'en-AU', 'fr', 'ja' } | Sort-Object Name)
+    Where-Object { $_.Extension -eq '.ftl' -and $_.BaseName -notin 'en', 'en-GB', 'en-AU', 'fr', 'ja' } | Sort-Object Name)
 if ($catalogs.Count -eq 0) {
     throw 'No translated Fluent files were found.'
 }
@@ -41,7 +46,12 @@ try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     Push-Location $repo
     try {
-        $build = & cargo build --quiet --locked -p aurora-i18n --example catalog_delta --message-format=json-render-diagnostics
+        # Windows PowerShell 5.1 turns redirected stderr of a native program
+        # into error records, which 'Stop' would throw on.
+        $build = & {
+            $ErrorActionPreference = 'Continue'
+            & cargo build --quiet --locked -p aurora-i18n --example catalog_delta --message-format=json-render-diagnostics
+        }
         if ($LASTEXITCODE -ne 0) { throw "Building catalog_delta failed with exit $LASTEXITCODE." }
     } finally {
         Pop-Location
@@ -54,7 +64,10 @@ try {
     $null = New-Item -ItemType Directory -Path $reports -Force
     foreach ($catalog in $catalogs) {
         $report = Join-Path $reports ($catalog.BaseName + '.txt')
-        $worklist = & $artifact.executable $previous $current $catalog.FullName
+        $worklist = & {
+            $ErrorActionPreference = 'Continue'
+            & $artifact.executable $previous $current $catalog.FullName
+        }
         if ($LASTEXITCODE -ne 0) { throw "Checking $($catalog.Name) failed with exit $LASTEXITCODE." }
         Set-Content -LiteralPath $report -Encoding UTF8 -Value $worklist
         Write-Output $report

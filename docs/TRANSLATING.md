@@ -115,7 +115,8 @@ To write the worklists of all community catalogues of a folder at once, use
 It builds `catalog_delta` once and writes one `<language>.txt` per
 catalogue, skipping the English catalogues, `fr` and `ja`.
 `-CurrentEnglish` compares with a saved English file instead of the one in
-the checkout.
+the checkout. The same `-PreviousEnglish` serves every catalogue of the
+folder, so a rewording made before it is not listed.
 
 Translate missing messages, review changed English against the existing
 translation, and remove obsolete keys. The output contains English source
