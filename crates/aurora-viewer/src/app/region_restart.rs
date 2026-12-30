@@ -521,9 +521,6 @@ impl App {
             destinations: &destinations,
         };
         let actions = alert::show(ctx, p, &mut self.region_restart.ui, &view);
-        if over_photo {
-            alert::keep_over_windows(ctx, &self.region_restart.ui);
-        }
         for action in actions {
             self.region_restart_action(action);
         }

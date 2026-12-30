@@ -236,6 +236,8 @@ pub struct RestartUi {
     expanded_in_dnd: bool,
     /// The alert's layer, for the order of the notification layers.
     pub layer: Option<egui::LayerId>,
+    /// The window it stands on over the photo mode (`keep_over_windows`).
+    over: Option<egui::LayerId>,
 }
 
 impl RestartUi {
@@ -358,24 +360,38 @@ fn alert_top(screen: Rect, top_room: f32) -> f32 {
 }
 
 /// Over the photo mode, the windows (the poser's, the inventory's…) are
-/// raised to the alert's layer, where the last one clicked would cover it for
-/// the rest of the count: it comes back above the one that does, as it is
-/// above the windows everywhere else. Only then, never at every frame, and
-/// never while a menu or a dialog is open: raised at the frame one opens, it
-/// would stay above it.
-pub fn keep_over_windows(ctx: &egui::Context, st: &RestartUi) {
-    let Some(alert) = st.layer.filter(|_| !menu::menu_or_dialog_open(ctx)) else {
+/// raised to the alert's layer, and the one in use comes to the front, at
+/// every frame while it is dragged: the alert is attached right above the
+/// window it stands on, wherever that one goes. Not raised to the front
+/// itself: a menu or a dialog that opens would come under it.
+/// Called once they are all drawn.
+pub fn keep_over_windows(ctx: &egui::Context, st: &mut RestartUi) {
+    let Some(alert) = st.layer else {
+        st.over = None;
         return;
     };
-    let covered = ctx.memory(|m| {
-        m.area_rect(alert.id).is_some_and(|rect| {
-            m.layer_ids().skip_while(|l| *l != alert).skip(1).any(|l| {
-                l.order == alert.order && m.areas().visible_last_frame(&l) && m.area_rect(l.id).is_some_and(|r| r.intersects(rect))
-            })
-        })
-    });
-    if covered {
-        ctx.move_to_top(alert);
+    // (over a menu or a dialog, the window stays the one it was)
+    if !menu::menu_or_dialog_open(ctx) {
+        // the one pressed comes to the front at the end of this very frame
+        let pressed = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed()));
+        let pressed = pressed.and_then(|pos| ctx.layer_id_at(pos));
+        st.over = ctx.memory(|m| {
+            let rect = m.area_rect(alert.id)?;
+            // (not one that shows since this frame: a dialog is known as one
+            // from the next)
+            let under = |l: &egui::LayerId| {
+                *l != alert
+                    && l.order == alert.order
+                    && m.areas().visible_last_frame(l)
+                    && m.area_rect(l.id).is_some_and(|r| r.intersects(rect))
+            };
+            let window = pressed.filter(under).or_else(|| m.layer_ids().filter(under).last())?;
+            // (a button beside a window is a layer of its own, attached to it)
+            Some(m.areas().parent_layer(window).unwrap_or(window))
+        });
+    }
+    if let Some(window) = st.over {
+        ctx.memory_mut(|m| m.areas_mut().set_sublayer(window, alert));
     }
 }
 
@@ -1192,95 +1208,136 @@ mod tests {
         assert_eq!(top(480.0, 164.0), 164.0);
     }
 
-    /// The photo mode's frames: the alert, then what is drawn after it.
-    /// Returns the visible layers, from the back.
-    fn photo_frame(ctx: &egui::Context, st: &mut RestartUi, after: impl Fn(&egui::Context)) -> Vec<egui::LayerId> {
-        let theme = crate::theme::Theme::default();
-        theme.apply(ctx, 1.0);
-        let (p, a, destinations) = (theme.palette(), alert(300), Destinations::default());
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
-            ..Default::default()
-        };
-        crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-            let view = View {
-                alert: &a,
-                manager: false,
-                pill_only: true,
-                top_room: 164.0,
-                still: true,
-                frozen: false,
-                destinations: &destinations,
-            };
-            show(ui.ctx(), &p, st, &view);
-            keep_over_windows(ui.ctx(), st);
-            after(ui.ctx());
-        }));
-        ctx.memory(|m| m.layer_ids().filter(|l| m.areas().visible_last_frame(l)).collect())
+    /// The photo mode's frames, on a screen of 1600 x 900: the alert, a
+    /// window raised to its layer that covers it, and a dialog or a menu.
+    struct PhotoFrames {
+        ctx: egui::Context,
+        st: RestartUi,
+        time: f64,
     }
 
-    #[test]
-    fn a_window_clicked_over_the_photo_mode_does_not_cover_the_alert() {
-        let ctx = egui::Context::default();
-        let mut st = RestartUi::default();
-        let window = egui::LayerId::new(egui::Order::Foreground, Id::unique("a window raised over the photo mode"));
-        let mut frame = |clicked: bool| {
-            let layers = photo_frame(&ctx, &mut st, |ctx| {
-                egui::Area::new(window.id)
-                    .order(window.order)
-                    .fixed_pos(Pos2::ZERO)
-                    .show(ctx, |ui| ui.allocate_space(Vec2::new(1500.0, 800.0)));
-                if clicked {
-                    ctx.move_to_top(window);
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Open {
+        Nothing,
+        Dialog,
+        Menu,
+    }
+
+    impl PhotoFrames {
+        fn new() -> PhotoFrames {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let mut frames = PhotoFrames {
+                ctx,
+                st: RestartUi::default(),
+                time: 0.0,
+            };
+            for _ in 0..3 {
+                frames.frame(Vec::new(), Open::Nothing);
+            }
+            frames
+        }
+
+        /// The places, from the back, of the window, the alert, and the
+        /// dialog or the menu while open.
+        fn frame(&mut self, events: Vec<egui::Event>, open: Open) -> (usize, usize, Option<usize>) {
+            let (window, over) = (Id::unique("a window"), Id::unique("a dialog or a menu"));
+            let (p, a, destinations) = (crate::theme::Theme::default().palette(), alert(300), Destinations::default());
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let st = &mut self.st;
+            crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx();
+                let view = View {
+                    alert: &a,
+                    manager: false,
+                    pill_only: true,
+                    top_room: 164.0,
+                    still: true,
+                    frozen: false,
+                    destinations: &destinations,
+                };
+                show(ctx, &p, st, &view);
+                egui::Area::new(window)
+                    .order(egui::Order::Foreground)
+                    .default_pos(Pos2::new(500.0, 100.0))
+                    .show(ctx, |ui| ui.allocate_space(Vec2::new(700.0, 600.0)));
+                match open {
+                    Open::Nothing => egui::Popup::close_all(ctx),
+                    Open::Dialog => {
+                        egui::Modal::new(over).show(ctx, |ui| ui.allocate_space(Vec2::splat(700.0)));
+                    }
+                    Open::Menu => {
+                        egui::Popup::open_id(ctx, over);
+                        egui::Popup::new(over, ctx.clone(), Pos2::new(500.0, 100.0), egui::LayerId::background())
+                            .open_memory(None)
+                            .show(|ui| ui.allocate_space(Vec2::splat(600.0)));
+                    }
                 }
-            });
-            (layers.last().copied(), st.layer)
+                keep_over_windows(ctx, st);
+            }));
+            let place = |id: Id| {
+                self.ctx.memory(|m| {
+                    m.layer_ids()
+                        .filter(|l| m.areas().visible_last_frame(l))
+                        .position(|l| l.order == egui::Order::Foreground && l.id == id)
+                })
+            };
+            let alert = self.st.layer.and_then(|l| place(l.id));
+            (place(window).expect("the window"), alert.expect("the alert"), place(over))
+        }
+    }
+
+    /// The press brings the window to the front, and a drag does at every
+    /// frame: the alert never goes behind it, not even for one.
+    #[test]
+    fn a_window_clicked_or_dragged_over_the_photo_mode_never_covers_the_alert() {
+        let mut frames = PhotoFrames::new();
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
         };
-        frame(false);
-        assert_eq!(frame(true).0, Some(window), "the click brings the window to the front");
-        let (top, alert) = frame(false);
-        assert_eq!(top, alert, "the alert comes back above it");
+        let at = Pos2::new(600.0, 600.0);
+        let mut check = |what: &str, events: Vec<egui::Event>| {
+            let (window, alert, _) = frames.frame(events, Open::Nothing);
+            assert!(alert > window, "{what}");
+        };
+        check("at rest", Vec::new());
+        check("pointed at", vec![egui::Event::PointerMoved(at)]);
+        check("pressed", vec![button(at, true)]);
+        for step in 1..6 {
+            let to = at + Vec2::splat(8.0 * step as f32);
+            check("dragged", vec![egui::Event::PointerMoved(to)]);
+        }
+        check("released", vec![button(at + Vec2::splat(40.0), false)]);
+        check("after", Vec::new());
     }
 
     /// Opened again too: a layer that comes back starts where it was, under
     /// an alert raised at that same frame.
     #[test]
     fn a_dialog_or_a_menu_opened_over_the_photo_mode_stays_above_the_alert() {
-        #[derive(Clone, Copy, Debug)]
-        enum What {
-            Dialog,
-            Menu,
-        }
-        for what in [What::Dialog, What::Menu] {
-            let ctx = egui::Context::default();
-            let mut st = RestartUi::default();
-            let id = Id::unique("a dialog or a menu");
-            let layer = egui::LayerId::new(egui::Order::Foreground, id);
-            let mut frame = |open: bool| {
-                let layers = photo_frame(&ctx, &mut st, |ctx| match what {
-                    What::Dialog if open => {
-                        egui::Modal::new(id).show(ctx, |ui| ui.allocate_space(Vec2::splat(700.0)));
-                    }
-                    What::Menu if open => {
-                        egui::Popup::open_id(ctx, id);
-                        egui::Popup::new(id, ctx.clone(), Pos2::ZERO, egui::LayerId::background())
-                            .open_memory(None)
-                            .show(|ui| ui.allocate_space(Vec2::new(1500.0, 800.0)));
-                    }
-                    What::Dialog => {}
-                    What::Menu => egui::Popup::close_all(ctx),
-                });
-                let place = |wanted: Option<egui::LayerId>| layers.iter().position(|l| Some(*l) == wanted);
-                (place(Some(layer)), place(st.layer))
-            };
+        for open in [Open::Dialog, Open::Menu] {
+            let mut frames = PhotoFrames::new();
             for time in ["first", "second"] {
-                for _ in 0..3 {
-                    frame(false);
-                }
                 for n in 0..4 {
-                    let (above, alert) = frame(true);
-                    assert!(above.is_some() && alert.is_some(), "{what:?}, {time} time, frame {n}: both drawn");
-                    assert!(above > alert, "{what:?}, {time} time, frame {n}");
+                    let (window, alert, over) = frames.frame(Vec::new(), open);
+                    let over = over.expect("the dialog or the menu");
+                    assert!(
+                        over > alert && alert > window,
+                        "{open:?}, {time} time, frame {n}: {window} {alert} {over}"
+                    );
+                }
+                for n in 0..3 {
+                    let (window, alert, _) = frames.frame(Vec::new(), Open::Nothing);
+                    assert!(alert > window, "{open:?} closed, {time} time, frame {n}");
                 }
             }
         }

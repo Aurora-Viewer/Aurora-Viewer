@@ -22643,6 +22643,8 @@ impl App {
                     self.build_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    // the restart's countdown above the window it stands on
+                    ui::region_restart::keep_over_windows(&ctx, &mut self.region_restart.ui);
                     // (the windows outside the viewer's stay as they are, and
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
