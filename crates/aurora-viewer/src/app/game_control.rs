@@ -77,6 +77,9 @@ pub struct State {
     cursor_rest: (f32, f32),
     /// Clicks of the controller waiting for the event loop.
     pub synthetic: Vec<(MouseButton, bool)>,
+    /// The cursor's move waiting with them, when the real cursor is not
+    /// ours to move (window_show.rs `stays_behind`).
+    pointer: Option<winit::dpi::PhysicalPosition<f64>>,
     hide: CursorHide,
     /// A binding popup of the preferences waits for an input: nothing is
     /// sent and the controller drives nothing (isWaitingForInputChannel).
@@ -446,9 +449,12 @@ impl App {
         let x = (self.cursor_pos.0 + dx).clamp(0.0, size.width as f32);
         let y = (self.cursor_pos.1 + dy).clamp(0.0, size.height as f32);
         if (x, y) != self.cursor_pos {
-            let _ = g
-                .window
-                .set_cursor_position(winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
+            let at = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+            if crate::window_show::stays_behind() {
+                self.game_control.pointer = Some(at);
+            } else {
+                let _ = g.window.set_cursor_position(at);
+            }
             self.cursor_pos = (x, y);
             self.last_input = now;
         }
@@ -467,15 +473,24 @@ impl App {
         gc.mouse_bits = bits;
     }
 
-    /// The clicks of the controller, handed to the window as real ones.
+    /// The clicks of the controller, handed to the window as real ones, and
+    /// the cursor's move the system was not asked for.
     pub(super) fn game_control_dispatch(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        if self.game_control.synthetic.is_empty() {
+        let pointer = self.game_control.pointer.take();
+        if self.game_control.synthetic.is_empty() && pointer.is_none() {
             return;
         }
         let Some(id) = self.gfx.as_ref().map(|g| g.window.id()) else {
             self.game_control.synthetic.clear();
             return;
         };
+        if let Some(position) = pointer {
+            let event = WindowEvent::CursorMoved {
+                device_id: winit::event::DeviceId::dummy(),
+                position,
+            };
+            winit::application::ApplicationHandler::window_event(self, event_loop, id, event);
+        }
         for (button, pressed) in std::mem::take(&mut self.game_control.synthetic) {
             let event = WindowEvent::MouseInput {
                 device_id: winit::event::DeviceId::dummy(),

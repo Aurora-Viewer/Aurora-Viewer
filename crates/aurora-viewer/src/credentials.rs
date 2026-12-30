@@ -79,21 +79,50 @@ pub fn store_entries(grid: &str, username: &str) -> [(&'static str, String); 2] 
     [(SERVICE, account.clone()), (MFA_SERVICE, account)]
 }
 
+/// Whether this run leaves what the user keeps in the store alone: the
+/// isolated update tests, and the demo, whose made-up logins may carry a
+/// real user name (never saved over, removed or shown).
+fn out_of_reach() -> bool {
+    static DEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let demo = std::env::var_os("AURORA_DEMO").is_some();
+        if demo {
+            log::info!("credential store: the saved logins, the proxy's credentials and GitHub's authorization are not used in the demo");
+        }
+        demo
+    });
+    *DEMO || aurora_updater::test_environment().is_some()
+}
+
+/// The running viewer's one way to an entry that holds something of the
+/// user's (a login, the proxy's, GitHub's authorization): none when it is
+/// out of reach. (The cache's key and the removal from this computer have
+/// their own: `cache_key.rs`, `uninstall/system.rs`.)
+pub(crate) fn open_entry(service: &str, account: &str) -> keyring::Result<Option<keyring::Entry>> {
+    if out_of_reach() {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if let Some(opened) = tests::OPENED.get() {
+        // the test of this function: noted, and the store not touched
+        opened.lock().expect("the list of entries").push(service.to_owned());
+        return Ok(None);
+    }
+    keyring::Entry::new(service, account).map(Some)
+}
+
 fn service_entry(service: &str, grid: &str, username: &str) -> Option<keyring::Entry> {
     service_entry_or_refused(service, grid, username).ok().flatten()
 }
 
-/// The entry, none when nothing may be kept (the tests, no user name), or
+/// The entry, none when nothing may be kept (`open_entry`, no user name), or
 /// `Err` when the store cannot be reached (on Linux, a Secret Service that
 /// does not start): a read then says the store refused, not that nothing
 /// is kept.
 fn service_entry_or_refused(service: &str, grid: &str, username: &str) -> Result<Option<keyring::Entry>, ()> {
-    if aurora_updater::test_environment().is_some() || username.trim().is_empty() {
+    if username.trim().is_empty() {
         return Ok(None);
     }
-    keyring::Entry::new(service, &account(grid, username))
-        .map(Some)
-        .map_err(|e| log::warn!("credential store unavailable: {e}"))
+    open_entry(service, &account(grid, username)).map_err(|e| log::warn!("credential store unavailable: {e}"))
 }
 
 /// Keeps this account's authorization, on the worker: its answer comes
@@ -1844,12 +1873,10 @@ pub fn proxy_store_entry() -> (&'static str, &'static str) {
 }
 
 fn proxy_entry() -> Option<keyring::Entry> {
-    if aurora_updater::test_environment().is_some() {
-        return None;
-    }
-    keyring::Entry::new(PROXY_SERVICE, PROXY_ACCOUNT)
+    open_entry(PROXY_SERVICE, PROXY_ACCOUNT)
         .map_err(|_| log::warn!("credential store unavailable for the proxy"))
         .ok()
+        .flatten()
 }
 
 fn proxy_secret() -> Option<ProxySecret> {
@@ -3340,6 +3367,54 @@ mod tests {
     fn requests_are_stamped_in_their_order() {
         let stamps: Vec<u64> = (0..100).map(|_| stamp()).collect();
         assert!(stamps.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    /// The services `open_entry` was asked for, once a test process of its
+    /// own set the list: the system's store is not touched there.
+    pub(super) static OPENED: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+
+    /// Set in the processes the next test starts.
+    const DOOR_ALONE: &str = "AURORA_TEST_CREDENTIAL_DOOR";
+
+    /// In a demo nothing opens an entry of the user's; outside it, the same
+    /// calls open each of them. In processes of their own: the demo is a
+    /// variable of the whole process. The proxy's and GitHub's entries have
+    /// no made-up name, so they are only read here: a caller that went
+    /// around `open_entry` again would reach the real ones.
+    #[test]
+    fn the_demo_opens_none_of_the_users_entries() {
+        if std::env::var_os(DOOR_ALONE).is_some() {
+            OPENED.set(std::sync::Mutex::default()).expect("set once");
+            let (grid, user) = ("test-grid", "aurora-selftest");
+            request_read(grid, user, true, true, true);
+            store(grid, user, "$1$00000000000000000000000000000000");
+            forget(grid, user);
+            store_mfa(grid, user, &MfaAuthorization::renewed("synthetic-mfa".into(), None, now()));
+            forget_mfa(grid, user);
+            assert!(finish_for_exit(std::time::Duration::from_secs(60)), "the requests end");
+            assert_eq!(proxy_username(), None);
+            assert!(!crate::crash::github::Session::new(false).connected());
+            let opened: std::collections::BTreeSet<_> = OPENED.get().expect("set above").lock().expect("the list").drain(..).collect();
+            println!("opened: {opened:?}");
+            return;
+        }
+        let path = format!("{}::the_demo_opens_none_of_the_users_entries", module_path!());
+        let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        let all = "opened: {\"Aurora Viewer\", \"Aurora Viewer GitHub\", \"Aurora Viewer MFA\", \"Aurora Viewer Proxy\"}";
+        for (demo, expected) in [(false, all), (true, "opened: {}")] {
+            let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+            command
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(DOOR_ALONE, "1")
+                .env_remove("AURORA_DEMO");
+            if demo {
+                command.env("AURORA_DEMO", "1");
+            }
+            let run = command.output().expect("the test binary starts");
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success(), "demo {demo}: {out}\n{}", String::from_utf8_lossy(&run.stderr));
+            assert!(out.contains(expected), "demo {demo}, expected {expected}: {out}");
+        }
     }
 
     /// Real round trip through the system store (run by hand:

@@ -147,7 +147,7 @@ pub struct DiskInfo {
     pub limit: u64,
     pub last_trim: Option<(SystemTime, usize, u64)>,
     /// Found in the cache, as a share of the reads (%), with the reads:
-    /// textures (JPEG 2000), textures already compressed, meshes, region
+    /// textures (JPEG 2000), textures made from their record, meshes, region
     /// objects.
     pub hits: [Option<(f32, u64)>; 4],
 }

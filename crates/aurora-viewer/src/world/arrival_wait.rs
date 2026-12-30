@@ -52,16 +52,18 @@ impl super::World {
     }
 
     /// Stop waiting: the world is usable again and the resident knows why
-    /// nothing arrived. The caller tells the session (`ArrivalGivenUp`).
-    pub fn give_up_arrival(&mut self) {
+    /// nothing arrived. The caller tells the session (`ArrivalGivenUp`), and the
+    /// application what is given back: a teleport that failed.
+    pub fn give_up_arrival(&mut self) -> Option<NetEvent> {
         self.arrival_wait_since = None;
         self.movement_complete = true;
         self.crossing = false;
         let reason = aurora_i18n::tr!("world-arrival-not-confirmed");
         if self.teleporting {
-            self.apply(NetEvent::viewer_teleport_failed(reason));
+            self.apply(NetEvent::viewer_teleport_failed(reason))
         } else {
             self.system_notice(reason, super::notice_topics::Topic::Teleport);
+            None
         }
     }
 }

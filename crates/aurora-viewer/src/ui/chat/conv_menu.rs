@@ -40,6 +40,7 @@ use uuid::Uuid;
 
 /// The menu of the entry `resp` of a conversation (None: the nearby chat).
 pub(super) fn attach(resp: &egui::Response, p: &Palette, world: &World, actions: &mut Vec<ConvAction>, conversation: Option<Uuid>) {
+    let p = &p.window();
     menu::context_menu(resp, p, |ui| items(ui, p, world, actions, conversation));
 }
 

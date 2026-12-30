@@ -35,6 +35,7 @@ mod rights;
 pub(super) mod rows;
 mod sidebar;
 mod smart_bar;
+pub(crate) use smart_bar::Draft as SmartDraft;
 pub(super) mod tabs;
 mod toolbar;
 
@@ -406,7 +407,7 @@ pub(super) fn contents(
     // In the split view each pane is an explorer, without the column below
     // the medium width (Dolphin's split view keeps its places panel aside).
     let width = Layout::for_width(ui.available_width());
-    let narrow = st.other_pane.is_some() && width == Layout::Compact;
+    let narrow = st.split && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
     st.aurora = Some(Frame {
         layout,
@@ -1731,15 +1732,14 @@ mod tests {
         let row = h.row(8100);
         h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
         let before = h.st.selected;
-        let name = |h: &Harness| h.st.selected.map(|id| rules::name(&h.inv, id)).unwrap_or_default();
-        h.run(vec![egui::Event::Text("i".into())]);
+        let name = |h: &Harness| h.st.selected.map(|id| rules::name(&h.inv, id).to_lowercase()).unwrap_or_default();
+        // the letter "Instructions" starts with
+        let instructions = aurora_i18n::tr!("world-inventory-demo-instructions").to_lowercase();
+        let letter = instructions.chars().next().expect("a name");
+        assert!(!name(&h).starts_with(letter), "another name than {}", name(&h));
+        h.run(vec![egui::Event::Text(letter.into())]);
         h.frames(2);
-        assert!(
-            name(&h).to_lowercase().starts_with('i'),
-            "typed i: {} (before {:?})",
-            name(&h),
-            before
-        );
+        assert!(name(&h).starts_with(letter), "typed {letter}: {} (before {:?})", name(&h), before);
     }
 
     #[test]
@@ -2048,6 +2048,54 @@ mod tests {
             h.st.search.clear();
             h.prefs.show_details = false;
             h.frames(2);
+        }
+    }
+
+    /// The tabs share the pane's scroll area, not their place in it.
+    #[test]
+    fn each_tab_s_list_comes_back_to_its_own_place() {
+        let mut h = Harness::new(WIDE_SIZE);
+        let (folder, small) = (Uuid::from_u128(8000), Uuid::from_u128(8001));
+        let like = h.inv.items[&Uuid::from_u128(8101)].clone();
+        for n in 0..200u128 {
+            let mut item = like.clone();
+            item.id = Uuid::from_u128(0x5c_0000 + n);
+            item.name = format!("Scrolled {n:03}");
+            item.parent = folder;
+            h.inv.folders.get_mut(&folder).expect("the folder").items.push(item.id);
+            h.inv.items.insert(item.id, item);
+        }
+        h.inv.generation += 1;
+        let offset = |h: &Harness| h.st.list_shown.expect("the list").offset;
+        for view in [view::ExplorerView::List, view::ExplorerView::Gallery] {
+            h.prefs.explorer.view = view;
+            for search in ["", "Scrolled"] {
+                h.st = InventoryUi::default();
+                h.frames(2);
+                h.st.browse = folder;
+                h.st.search = search.into();
+                h.frames(4);
+                h.st.tab_place = Some(700.0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}");
+
+                // the same folder, so as long a list: at its top
+                assert!(tabs::open(&mut h.st, &h.prefs, folder, true));
+                h.frames(3);
+                assert_eq!(offset(&h), 0.0, "{view:?} {search:?}: a new tab");
+                // and one too short to be scrolled there
+                assert!(tabs::open(&mut h.st, &h.prefs, small, true));
+                h.frames(3);
+
+                tabs::switch(&mut h.st, &h.prefs, 0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}: back");
+                // gone through before anything is drawn
+                tabs::switch(&mut h.st, &h.prefs, 1);
+                tabs::switch(&mut h.st, &h.prefs, 0);
+                h.frames(3);
+                assert_eq!(offset(&h), 700.0, "{view:?} {search:?}: passed by");
+            }
         }
     }
 
@@ -2926,6 +2974,28 @@ mod tests {
         } else {
             h.st.flat.position(COPIED)
         }
+    }
+
+    /// In the split view a pane searches the folder it shows: a word found
+    /// only elsewhere lists nothing, and the pane stays in its folder.
+    #[test]
+    fn a_split_pane_searches_the_folder_it_shows() {
+        let (parent, folder, note) = (Uuid::from_u128(8000), Uuid::from_u128(8001), Uuid::from_u128(8103));
+        let results = |split: bool, browse: Uuid| {
+            let mut h = Harness::new(800.0);
+            assert_eq!(h.inv.items[&note].parent, parent, "the note is beside the folder, not in it");
+            h.st.split = split;
+            h.st.browse = browse;
+            h.frames(4);
+            h.st.search = h.inv.items[&note].name.to_string();
+            h.frames(6);
+            assert_eq!(h.st.browse, browse, "the pane stays in its folder");
+            h.st.view.results.clone()
+        };
+
+        assert!(results(false, folder).contains(&note), "one window searches the whole inventory");
+        assert!(results(true, parent).contains(&note), "found in the folder shown");
+        assert!(!results(true, folder).contains(&note), "not found from a folder it is not in");
     }
 
     #[test]

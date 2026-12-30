@@ -55,6 +55,21 @@ pub(crate) fn sharpening(strength: f32, cas: bool, spatial_upscale: bool) -> (f3
     if spatial_upscale { (0.0, strength) } else { (strength, 0.0) }
 }
 
+/// How the upscale reads the reduced world: the format of the view it reads
+/// through, whether the shader decodes sRGB itself, and whether it encodes
+/// its result. The filter works on linear colours and reads twelve to sixteen
+/// texels per pixel: where the window's format has an sRGB twin the GPU
+/// decodes them (the same conversion, done by the texture unit), and the
+/// shader keeps the one conversion back. Nearest pixels (RLVa) are copied as
+/// stored.
+pub(crate) fn reading(format: wgpu::TextureFormat, smooth: bool) -> (wgpu::TextureFormat, bool, bool) {
+    if !smooth {
+        return (format, false, false);
+    }
+    let twin = format.add_srgb_suffix();
+    (twin, !twin.is_srgb(), !format.is_srgb())
+}
+
 pub(crate) struct Scaled {
     pub smooth: bool,
     pub texture: wgpu::Texture,
@@ -66,15 +81,30 @@ pub(crate) struct Scaled {
 
 impl Scaled {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32), smooth: bool) -> Self {
-        let (texture, view) = crate::renderer::make_view(
-            device,
-            "RLVa reduced scene",
-            size.0,
-            size.1,
+        let (read_format, decode, encode) = reading(format, smooth);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RLVa reduced scene"),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
             format,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: if read_format == format {
+                &[]
+            } else {
+                std::slice::from_ref(&read_format)
+            },
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let read = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(read_format),
+            ..Default::default()
+        });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RLVa resolution"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/rlva_resolution.wgsl").into()),
@@ -94,7 +124,8 @@ impl Scaled {
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &[
                         ("spatial_upscale", f64::from(smooth)),
-                        ("encoded_input", f64::from(!format.is_srgb())),
+                        ("decode_input", f64::from(decode)),
+                        ("encode_output", f64::from(encode)),
                     ],
                     ..Default::default()
                 },
@@ -122,7 +153,7 @@ impl Scaled {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(&read),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -187,6 +218,18 @@ mod tests {
         assert_eq!(render_size((1441, 1001), 4, 75), (360, 250));
         assert_eq!(render_size((1, 0), u32::MAX, 0), (1, 1));
         assert_eq!(pixel((1728, 1056), (3456, 2112), (1728, 1056)), (864, 528));
+    }
+
+    #[test]
+    fn the_gpu_decodes_the_reduced_world_where_its_format_has_an_srgb_twin() {
+        use wgpu::TextureFormat as F;
+        // (the format the filter reads through, the shader decodes, the shader encodes)
+        assert_eq!(reading(F::Bgra8Unorm, true), (F::Bgra8UnormSrgb, false, true));
+        assert_eq!(reading(F::Rgba8Unorm, true), (F::Rgba8UnormSrgb, false, true));
+        assert_eq!(reading(F::Bgra8UnormSrgb, true), (F::Bgra8UnormSrgb, false, false));
+        assert_eq!(reading(F::Rgba16Float, true), (F::Rgba16Float, true, true));
+        // nearest pixels (RLVa) copy the stored values as they are
+        assert_eq!(reading(F::Bgra8Unorm, false), (F::Bgra8Unorm, false, false));
     }
 
     #[test]
