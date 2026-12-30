@@ -1147,6 +1147,34 @@ fn a_conversation_the_photo_mode_hides_is_not_in_sight() {
     }
 }
 
+/// A message told while the photo mode hid its conversation is read on the
+/// frame the window shows it again: with the read entries put away between
+/// the window and the notices, as `App::draw_ui` does, no card starts.
+#[test]
+fn a_message_shown_again_as_the_photo_mode_ends_starts_no_card() {
+    use crate::ui::notification_center::{CenterUi, Moment, update};
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    h.settle();
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "are you there?"));
+    let message = crate::ui_sound::ImMessage {
+        kind: crate::ui_sound::ImKind::Private,
+        session: JANE,
+        new_session: false,
+        mention: false,
+    };
+    h.world.notify_message(&message, false);
+    let cards = |h: &Harness| {
+        let mut center = CenterUi::default();
+        update(&h.world.notifications, &mut center, Moment::default(), 30.0);
+        center.peek.len()
+    };
+    assert_eq!(cards(&h), 1, "news while the window is hidden");
+    h.frame(Vec::new());
+    h.world.acknowledge_read_messages();
+    assert_eq!(cards(&h), 0, "read in the window that shows again");
+}
+
 /// The nearby chat drags out of the window into its own (#910); the chat
 /// island's button then shows and hides that window alone.
 #[test]

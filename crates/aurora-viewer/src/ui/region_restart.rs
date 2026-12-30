@@ -210,8 +210,9 @@ pub struct View<'a> {
     pub manager: bool,
     /// Do not disturb, mouselook, the photo's full frame: a pill only.
     pub pill_only: bool,
-    /// Over the photo mode (`alert_top`).
-    pub over_photo: bool,
+    /// The least room above it: what the photo mode's viewfinder keeps at the
+    /// top of the picture (`viewfinder::top_room`), else 0.
+    pub top_room: f32,
     /// "Reduce animations".
     pub still: bool,
     /// The demo's frozen pulse, for screenshots (the mockup's still states).
@@ -349,17 +350,25 @@ fn tint(rect: Rect, lv: Color32, top: f32, bottom: f32) -> Shape {
     Shape::mesh(m)
 }
 
-/// Over the photo mode, the least room above the alert: the viewfinder's top
-/// bar, its text line (`viewfinder::message`, 64 down) and the self-timer
-/// (`Viewfinder::countdown`, from 96 to 154).
-const UNDER_PHOTO_TIMER: f32 = 164.0;
-
 /// Where the alert stands: in the top third, and over the photo mode never
-/// on the viewfinder's text line nor on its self-timer, where all but a high
-/// window would bring it.
-fn alert_top(screen: Rect, over_photo: bool) -> f32 {
-    let room = if over_photo { UNDER_PHOTO_TIMER } else { 0.0 };
-    screen.top() + (screen.height() * TOP).max(room)
+/// on the viewfinder's text line nor on its self-timer (`View::top_room`),
+/// where all but a high window would bring it.
+fn alert_top(screen: Rect, top_room: f32) -> f32 {
+    screen.top() + (screen.height() * TOP).max(top_room)
+}
+
+/// Over the photo mode, the windows (the poser's, the inventory's…) are
+/// raised to the alert's layer, where the last one clicked would cover it for
+/// the rest of the count: it stays above them, as everywhere else. Not above
+/// its own landmark menu, nor above a dialog, which would no longer be the
+/// top one and take no click (as `App::poser_consent_ui`).
+pub fn keep_over_windows(ctx: &egui::Context, st: &RestartUi) {
+    if let Some(layer) = st.layer
+        && !st.menu_open
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
+    {
+        ctx.move_to_top(layer);
+    }
 }
 
 /// The alert: the card, or its pill. Returns what was clicked.
@@ -375,9 +384,12 @@ pub fn show(ctx: &egui::Context, p: &Palette, st: &mut RestartUi, v: &View<'_>) 
         st.expanded_in_dnd = false;
     }
     let pill = a.live() && (a.minimized || (v.pill_only && !st.expanded_in_dnd));
+    if pill {
+        st.menu_open = false;
+    }
     let screen = ctx.content_rect();
     let width = WIDTH.min(screen.width() - 16.0);
-    let top = alert_top(screen, v.over_photo);
+    let top = alert_top(screen, v.top_room);
     // dropped in, trembling, fading out
     let (mut dy, mut alpha, mut dx) = (0.0, 1.0, 0.0);
     if !v.still {
@@ -1164,14 +1176,56 @@ mod tests {
     }
 
     #[test]
-    fn over_the_photo_mode_the_alert_stands_under_the_viewfinders_line_and_timer() {
-        let top = |height: f32, over_photo: bool| alert_top(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), over_photo);
+    fn the_alert_stands_in_the_top_third_or_under_the_room_kept_at_the_top() {
+        let top = |height: f32, room: f32| alert_top(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), room);
+        assert_eq!(top(900.0, 0.0), 153.0);
         // room enough: where it always stands
-        assert_eq!(top(1200.0, true), top(1200.0, false));
-        // its usual place would be on the self-timer, then on the text line
-        assert_eq!((top(900.0, false), top(900.0, true)), (153.0, 164.0));
-        assert!((top(480.0, false) - 81.6).abs() < 0.01);
-        assert_eq!(top(480.0, true), 164.0);
+        assert_eq!(top(1200.0, 164.0), top(1200.0, 0.0));
+        // its usual place would be on the viewfinder's self-timer, then on
+        // its text line
+        assert_eq!(top(900.0, 164.0), 164.0);
+        assert_eq!(top(480.0, 164.0), 164.0);
+    }
+
+    #[test]
+    fn a_window_clicked_over_the_photo_mode_does_not_cover_the_alert() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let a = alert(300);
+        let destinations = Destinations::default();
+        let window = egui::LayerId::new(egui::Order::Foreground, Id::unique("a window raised over the photo mode"));
+        let frame = |st: &mut RestartUi, clicked: bool| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let view = View {
+                    alert: &a,
+                    manager: false,
+                    pill_only: true,
+                    top_room: 164.0,
+                    still: true,
+                    frozen: false,
+                    destinations: &destinations,
+                };
+                show(ui.ctx(), &p, st, &view);
+                egui::Area::new(window.id).order(window.order).show(ui.ctx(), |ui| ui.label("-"));
+                if clicked {
+                    ui.ctx().move_to_top(window);
+                } else {
+                    keep_over_windows(ui.ctx(), st);
+                }
+            }));
+            ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground))
+        };
+        let mut st = RestartUi::default();
+        assert_eq!(frame(&mut st, true), Some(window));
+        assert_eq!(frame(&mut st, false), st.layer, "back above the window");
+        // its own landmark menu stays above it
+        ctx.move_to_top(window);
+        st.menu_open = true;
+        keep_over_windows(&ctx, &st);
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {}));
+        assert_eq!(ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)), Some(window));
     }
 
     /// Never more than one breath a second: far under three flashes.

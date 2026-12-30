@@ -470,8 +470,10 @@ impl App {
     }
 
     /// Draw the alert (or Firestorm's box) and act on its clicks. Over the
-    /// photo mode too, where the alert is its pill until a click opens it;
-    /// Firestorm keeps its box beside its snapshot window.
+    /// photo mode too, where the count is its pill until a click opens it (at
+    /// 0, cancelled or left behind, the card tells it, as in mouselook);
+    /// Firestorm keeps its box beside its snapshot window
+    /// (LLFloaterRegionRestarting is an ordinary floater).
     pub(super) fn show_region_restart(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         let Some(a) = self.world.region_restart.alert.clone() else {
             self.region_restart.ui.layer = None;
@@ -513,12 +515,15 @@ impl App {
             alert: &a,
             manager,
             pill_only: self.world.status.dnd || self.camera.mouselook() || over_photo,
-            over_photo,
+            top_room: if over_photo { crate::ui::viewfinder::top_room(ctx) } else { 0.0 },
             still: self.settings.reduce_motion,
             frozen: demo.as_ref().is_some_and(|d| d.still),
             destinations: &destinations,
         };
         let actions = alert::show(ctx, p, &mut self.region_restart.ui, &view);
+        if over_photo {
+            alert::keep_over_windows(ctx, &self.region_restart.ui);
+        }
         for action in actions {
             self.region_restart_action(action);
         }
