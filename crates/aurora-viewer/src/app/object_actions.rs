@@ -135,14 +135,14 @@ impl App {
     /// `rlva_click_target`); cursorFromObject under @buy shows the hand on a
     /// prim with a touch script and the plain cursor otherwise.
     pub(super) fn hover_cursor_action(&self, idx: usize, point: Option<Vec3>, ray: Option<(Vec3, Vec3)>) -> Option<Action> {
-        if self.ctrl {
-            // as the press will (`press_target`); a HUD does not take it
-            if self.world.objects.worn_on_hud(idx) {
+        if self.ctrl && !self.viewfinder_passes_ctrl() {
+            // as the press will (`press_target`): a HUD does not take it, and
+            // the poser keeps it over a handle or a part it opens
+            if self.world.objects.worn_on_hud(idx) || self.ik_editor.manipulator_owns_pointer() {
                 return None;
             }
             let target = interaction::touch_target(&self.world, idx)?;
-            let (region, prim) = (target.clicked.region, target.clicked.local_id);
-            return self.world.rlva_can_touch_at(region, prim, point).then_some(target.action);
+            return rlva_hover_action(&self.world, target, idx, point, None);
         }
         let action = interaction::cursor_action(&self.world, idx, &self.interactions.props)?;
         if !self.world.rlva.enabled() {
@@ -925,6 +925,32 @@ mod tests {
                 assert_eq!(left(&world, idx, near), None, "{restriction}, click action {code}");
                 assert_eq!(shown(&world, idx, near), None, "{restriction}, cursor on click action {code}");
             }
+        }
+    }
+
+    /// With Ctrl held, the cursor and the press agree on the touch of an
+    /// object set to sit: both kept, or both refused.
+    #[test]
+    fn rlva_keeps_the_ctrl_touch_and_its_cursor_together() {
+        let near = Vec3::new(100.0, 120.5, 30.0);
+        for (restriction, kept) in [
+            ("@sit=n", true),
+            ("@interact=n", false),
+            ("@fartouch:0.2=n", false),
+            ("@touchall=n", false),
+            ("@touchworld=n", false),
+        ] {
+            let (mut world, idx) = rlva_prim(interaction::code::SIT, HANDLE_TOUCH);
+            restrict(&mut world, restriction);
+            let target = interaction::touch_target(&world, idx).expect("a touch script");
+            let touch = kept.then_some(Action::Touch);
+            let click = rlva_click_target(&world, target, idx, Some(near), None).map(|t| t.action);
+            assert_eq!(click, touch, "{restriction}");
+            assert_eq!(
+                rlva_hover_action(&world, target, idx, Some(near), None),
+                touch,
+                "{restriction}, cursor"
+            );
         }
     }
 

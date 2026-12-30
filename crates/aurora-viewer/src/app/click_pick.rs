@@ -347,18 +347,16 @@ fn interface_under(ctx: &egui::Context, pos: egui::Pos2, held: bool) -> bool {
 
 impl App {
     /// The rigged meshes a left click and the hover cursor act on
-    /// (scene/drawn.rs): the three preferences, for the plain click only.
-    /// With Alt, Ctrl or Shift held the click reaches what it reached
-    /// before them; a demo script asks for every kind without touching the
-    /// saved settings.
+    /// (scene/drawn.rs): the three preferences, for the plain click and for
+    /// Ctrl's touch, which must land where the plain click does. With Alt or
+    /// Shift held the click reaches what it reached before them; a demo
+    /// script asks for every kind without touching the saved settings.
     pub(super) fn rigged_clicks(&self) -> crate::scene::drawn::RiggedClicks {
         use crate::scene::drawn::RiggedClicks;
         if self.clicks.demo_clickable() {
             RiggedClicks::ALL
-        } else if self.alt || self.ctrl || self.shift {
-            RiggedClicks::MODIFIER_CLICK
         } else {
-            self.settings.rigged_clicks()
+            self.settings.rigged_clicks().with_modifiers(self.alt, self.shift)
         }
     }
 
