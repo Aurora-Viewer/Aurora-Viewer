@@ -1615,10 +1615,10 @@ mod tests {
         let f = agent.control_flags(&i, false);
         use aurora_net::control;
         assert_eq!(
-            f & (control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_POS),
-            control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_POS
+            f & (control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_NEG),
+            control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_NEG
         );
-        assert_eq!(f & (control::AT_NEG | control::LEFT_POS | control::YAW_POS | control::PITCH_NEG), 0);
+        assert_eq!(f & (control::AT_NEG | control::LEFT_POS | control::YAW_POS | control::PITCH_POS), 0);
         assert_eq!(agent.control_flags(&i, true) & (control::YAW_NEG | control::YAW_POS), 0);
         i.joystick_mouselook_yaw = true;
         assert_ne!(agent.control_flags(&i, true) & control::YAW_NEG, 0);

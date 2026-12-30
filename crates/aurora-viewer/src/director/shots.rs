@@ -497,7 +497,8 @@ pub fn lay(d: &mut Director, shot: &Shot, made: &Made, anchor: Option<Vec3>) -> 
     let count = made.keys.len();
     let replace = shot.replace || d.track.is_empty();
     if replace {
-        d.track.clear();
+        // (its lights stay: a shot is a path of the camera)
+        d.track.clear_path();
         d.track.ease_ends = false;
     }
     if made.curved {

@@ -5463,6 +5463,11 @@ impl App {
                         }
                     }
                     Err(reason) => {
+                        // (a change of the user's own says nothing of the
+                        // forced wears on their way)
+                        if !actor.is_nil() {
+                            self.world.rlva_force_failed();
+                        }
                         self.appearance_ui.attachments.clear();
                         self.inventory_ui.message.clone_from(&reason);
                         self.appearance_ui.message = reason;
@@ -16301,6 +16306,7 @@ impl App {
                         || v.starts_with("delete-")
                         || v.starts_with("aurora-delete-")
                         || v.starts_with("aurora-menu-")
+                        || v.ends_with("folder-colors-menu")
                         || v.starts_with("bulk-")
                 }))
         {
@@ -23349,7 +23355,8 @@ impl App {
                 let synthetic_toolbar = demo_toolbar.is_some();
                 // a web page, a media face or the Director with the keyboard
                 // got the native keys: their history, not the interface's
-                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_keys();
+                let stepped = self.director.stepped();
+                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_undo() && !stepped;
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
@@ -28708,7 +28715,9 @@ impl ApplicationHandler for App {
                         | "aurora-smart"
                         | "aurora-smart-wide"
                         | "folder-colors"
+                        | "folder-colors-menu"
                         | "aurora-folder-colors"
+                        | "aurora-folder-colors-menu"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
                         | "aurora-folder-colors-subfolders"
