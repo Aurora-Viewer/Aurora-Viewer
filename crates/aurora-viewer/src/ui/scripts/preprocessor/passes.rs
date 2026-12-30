@@ -2218,28 +2218,48 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
     None
 }
 
+/// What deleting the statement starting at `start` must leave
+/// behind: nothing at a block boundary, an empty statement where
+/// the statement was an unbraced body (`if (..) stmt;`, `else
+/// stmt;`, `while (..) stmt;`, `do stmt;`). `None` outside a
+/// statement position (mid-expression), where nothing may go.
+fn stmt_replacement(tokens: &[Token], start: usize) -> Option<&'static str> {
+    if start == 0 {
+        return Some("");
+    }
+    match tokens[start - 1].text.as_str() {
+        ";" | "{" | "}" => Some(""),
+        ")" | "else" | "do" => Some(";"),
+        _ => None,
+    }
+}
+
 /// The token range of a whole simple assignment statement to the local
-/// whose name is at `reference`, when removing it leaves valid code.
-fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, usize)> {
+/// whose name is at `reference`, when removing it leaves valid code,
+/// and what to leave in its place. Compound division is never
+/// removable: `x /= 0` traps at run time, and deleting it would
+/// suppress that error.
+fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, usize, &'static str)> {
     if matches!(tokens.get(reference.wrapping_sub(1)).map(|t| t.text.as_str()), Some("++" | "--"))
         && tokens.get(reference + 1).is_some_and(|t| t.text == ";")
     {
-        return Some((reference - 1, reference + 1));
+        let start = reference - 1;
+        return stmt_replacement(tokens, start).map(|replacement| (start, reference + 1, replacement));
     }
     if matches!(tokens.get(reference + 1).map(|t| t.text.as_str()), Some("++" | "--"))
         && tokens.get(reference + 2).is_some_and(|t| t.text == ";")
     {
-        return Some((reference, reference + 2));
+        return stmt_replacement(tokens, reference).map(|replacement| (reference, reference + 2, replacement));
     }
     if matches!(
         tokens.get(reference + 1).map(|t| t.text.as_str()),
-        Some("=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=")
+        Some("=" | "+=" | "-=" | "*=" | "&=" | "|=" | "^=")
     ) && reference > 0
         && matches!(tokens[reference - 1].text.as_str(), ";" | "{" | "}")
     {
         let semi = statement_semi(tokens, reference)?;
         if pure_expr(tokens, reference + 2, semi) {
-            return Some((reference, semi));
+            return Some((reference, semi, ""));
         }
     }
     None
@@ -2305,7 +2325,8 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                         }
                     }
                     if !remaining {
-                        mine.push((tokens[decl.stmt_start_tok].start, tokens[decl.stmt_end_tok].end, String::new()));
+                        let slot = stmt_replacement(&tokens, decl.stmt_start_tok).unwrap_or("");
+                        mine.push((tokens[decl.stmt_start_tok].start, tokens[decl.stmt_end_tok].end, slot.to_owned()));
                     }
                     edits.extend(mine);
                     continue;
@@ -2319,7 +2340,9 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                     let mut removable = true;
                     for reference in &assignments {
                         match removable_assignment(&tokens, *reference) {
-                            Some((start_tok, semi_tok)) => statements.push((tokens[start_tok].start, tokens[semi_tok].end, String::new())),
+                            Some((start_tok, semi_tok, replacement)) => {
+                                statements.push((tokens[start_tok].start, tokens[semi_tok].end, replacement.to_owned()))
+                            }
                             None => {
                                 removable = false;
                                 break;
@@ -2328,7 +2351,8 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                     }
                     if removable {
                         edits.extend(statements);
-                        edits.push((tokens[decl.stmt_start_tok].start, tokens[decl.stmt_end_tok].end, String::new()));
+                        let slot = stmt_replacement(&tokens, decl.stmt_start_tok).unwrap_or("");
+                        edits.push((tokens[decl.stmt_start_tok].start, tokens[decl.stmt_end_tok].end, slot.to_owned()));
                         continue;
                     }
                 }
@@ -3174,6 +3198,24 @@ mod tests {
         let branched =
             "default { state_entry() { integer tally_value = 1; if (tally_value) { tally_value = 2; } llSay(0, (string)tally_value); } }";
         assert!(local_constants(branched).contains("= 1;"), "{}", local_constants(branched));
+    }
+
+    #[test]
+    fn dead_locals_keep_unbraced_bodies_and_dividing_assignments() {
+        // Deleting an unbraced if body must leave a statement slot.
+        let source = "default { state_entry() { integer unused_value = 0; integer counter_value = llGetListLength([]); if (counter_value) unused_value++; else llSay(0, \"x\"); llSay(0, (string)counter_value); } }";
+        let result = local_constants(source);
+        assert!(result.contains("if (counter_value) ; else"), "{result}");
+        assert!(!result.contains("unused_value++"), "{result}");
+        // A dividing compound assignment traps when removed: keep it.
+        let source = "default { state_entry() { integer unused_value = 1; unused_value /= 0; llSay(0, \"hi\"); } }";
+        let result = local_constants(source);
+        assert!(result.contains("unused_value /= 0;"), "{result}");
+        // An increment inside another expression is not a statement.
+        let source =
+            "default { state_entry() { integer unused_value = 1; integer kept_value = unused_value++; llSay(0, (string)kept_value); } }";
+        let result = local_constants(source);
+        assert!(result.contains("unused_value++"), "{result}");
     }
 
     #[test]
