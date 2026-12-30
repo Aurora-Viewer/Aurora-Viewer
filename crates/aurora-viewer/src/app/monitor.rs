@@ -353,6 +353,7 @@ impl App {
                 gpu_by_pass: self.perf.gpu_by_pass,
                 render_thread: r.render_thread.then_some(self.perf.render_thread_shown),
                 held_fps: self.held_to(),
+                fps_target: self.perf.fps_target,
             },
             memory,
             page_faults_per_s,
