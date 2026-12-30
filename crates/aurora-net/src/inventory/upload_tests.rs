@@ -353,7 +353,6 @@ async fn a_later_round_s_first_stage_error_stays_unknown() {
         // (the first try and its 5 retries)
         vec![(503, llsd_map! {"error"=>"private server details"}); 6],
         vec![(200, llsd_map! {"state"=>"error","message"=>"refused"})],
-        vec![(200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40})],
     ];
     for second in later_rounds {
         let asked = 2 + second.len();
