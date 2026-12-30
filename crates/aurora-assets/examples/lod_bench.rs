@@ -10,12 +10,13 @@
 //!        [<folder of .mesh files>]
 //!        lod_bench --model <file.glb|.gltf|.dae> [--errors e1,e2,...]
 //!        [--relief <widths>] [--only <model name>]
-//!        lod_bench --lighten [--errors e1,e2,...] [--runs N]
+//!        lod_bench --lighten [--workers N] [--errors e1,e2,...] [--runs N]
 //!        [--only <name>] [--model <file> | <folder>]
 //!
 //! `--lighten` times the viewer's dense mesh setting with its own weights
 //! and normal smoothing, including the decision to keep the original.
-//! Times cover the CPU work on decoded faces after one warm-up per error,
+//! `--workers` (1 to 4) includes the owner and assumes the others are idle.
+//! Times cover elapsed work on decoded faces after one warm-up per error,
 //! excluding disk, GPU work and deallocation of the returned level.
 //!
 //! With `--model`: each model of the file as the viewer gets it once
@@ -502,10 +503,15 @@ fn best_of<T>(runs: usize, mut f: impl FnMut() -> T) -> (f64, T) {
 fn bench_lighten(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize) {
     let triangles: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
     let runs = runs.max(1);
-    println!("\n{name}: {triangles} triangles, {runs} runs per error");
+    let workers = rayon::current_num_threads();
+    println!("\n{name}: {triangles} triangles, {runs} runs per error, pool size {workers}");
     for &error in errors {
         let mut times = Vec::new();
-        let run = || aurora_assets::mesh_lod::repair::lighten(std::hint::black_box(faces), error);
+        let run = || {
+            aurora_assets::mesh_lod::repair::lighten_with_helpers(std::hint::black_box(faces), error, || {
+                rayon::current_num_threads().saturating_sub(1)
+            })
+        };
         let result = run().map(|l| (l.triangles, l.error));
         for _ in 0..runs {
             let start = Instant::now();
@@ -617,10 +623,19 @@ fn main() {
     let mut relief = 10.0f32;
     let mut by_error = false;
     let mut lighten = false;
+    let mut workers = 1usize;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--lighten" => lighten = true,
+            "--workers" => {
+                i += 1;
+                let Some(count) = args.get(i).and_then(|v| v.parse().ok()).filter(|n| (1..=4).contains(n)) else {
+                    eprintln!("--workers expects a number from 1 to 4");
+                    std::process::exit(1);
+                };
+                workers = count;
+            }
             "--runs" => {
                 i += 1;
                 runs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(runs);
@@ -673,12 +688,23 @@ fn main() {
         // objects farther away. Include both accepted and rejected levels.
         errors = vec![0.0002, 0.0004, 0.0008, 0.0016, 0.004];
     }
+    let pool = if lighten {
+        match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+            Ok(pool) => Some(pool),
+            Err(error) => {
+                eprintln!("Cannot start {workers} workers: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     let measure = |name: &str, faces: &[MeshFace], by_error: bool| {
         if only.as_deref().is_some_and(|o| !name.contains(o)) {
             return;
         }
-        if lighten {
-            bench_lighten(name, faces, &errors, runs);
+        if let Some(pool) = &pool {
+            pool.install(|| bench_lighten(name, faces, &errors, runs));
         } else if by_error {
             bench_model(name, faces, &errors, runs, sample_count, &options, relief);
         } else {

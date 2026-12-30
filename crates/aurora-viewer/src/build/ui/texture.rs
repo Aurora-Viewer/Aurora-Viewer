@@ -312,17 +312,22 @@ impl BuildTool {
             return self.ui.legacy_pending.get(&(id, face)).and_then(|(_, m)| m.clone());
         }
         self.ui.legacy_pending.remove(&(id, face));
+        self.ui.legacy_requests.remove(&(id, face));
         current.map(|m| (*m).clone())
     }
 
     /// Change the Blinn-Phong material of the selected faces (LLSelectedTEMaterial::
     /// set*): remove only the default material, preserving UVs of empty maps.
+    /// Nothing is changed while the material of one of them is loading.
     pub(super) fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
         self.edit_legacy_faces(env, world, sel, |_, m| f(m));
     }
 
     /// `edit_legacy` with the index of each face in `sel`.
     fn edit_legacy_faces(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(usize, &mut LegacyMaterial)) {
+        if self.edit_must_wait(env.scene, world, sel) {
+            return;
+        }
         let mut puts = Vec::new();
         for (k, s) in sel.iter().enumerate() {
             let default = default_legacy_for_face(env, world, s);
@@ -473,12 +478,26 @@ pub(super) fn selected(tool: &BuildTool, world: &World) -> Vec<Sel> {
         .collect()
 }
 
+/// While the Blinn-Phong material of a selected face is loading: ask for it,
+/// and say on the Blinn-Phong tab why its controls are greyed. The line is
+/// under the window, so that nothing moves when it comes and goes.
+fn show_material_loading(ui: &egui::Ui, tool: &mut BuildTool, world: &World, env: &mut Env, sel: &[Sel]) {
+    let loading = tool.ask_for_materials(env.scene, world, sel);
+    let text = aurora_i18n::tr!("build-material-loading");
+    let free = tool.status.is_empty() && tool.ui.status_notice.as_ref().is_none_or(|(shown, _)| shown == text);
+    if loading && tool.ui.tex_tab == 0 && free {
+        let until = ui.input(|i| i.time) + 0.5;
+        tool.ui.status_notice = Some((text.into(), until));
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     if super::legacy::active(ui) {
         legacy_texture::show(ui, p, tool, world, s, env);
         return;
     }
     let sel = selected(tool, world);
+    show_material_loading(ui, tool, world, env, &sel);
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 52.0).max(120.0);
@@ -528,7 +547,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 aurora_i18n::tr!("build-ui-texture-copy-texture-settings-to-clipboard"),
                 copy_allowed(tool, world, &sel),
             ) {
-                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                copy_to_clipboard(tool, env, world, &sel);
             }
         });
     });
@@ -1342,6 +1361,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
     let spec = spec.filter(|n| !n.is_nil());
     let water = sel.iter().all(|x| is_hide_water(&x.te, legacy[0].as_ref()));
     let editable = !water;
+    let known = !tool.materials_loading(env.scene, world, sel);
     // the same squares as the PBR maps
     let size = 56.0;
     let (col, _) = same(sel.iter().map(|x| [x.te.color[0], x.te.color[1], x.te.color[2]]));
@@ -1380,7 +1400,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     Some((
                         super::ColorTarget::Specular,
                         spec_rgb,
-                        editable && spec.is_some(),
+                        editable && known && spec.is_some(),
                         aurora_i18n::tr!("build-material-specular-tint"),
                         aurora_i18n::tr!("build-material-tint-needs-specular"),
                     )),
@@ -1388,7 +1408,8 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             ] {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = TINT_GAP;
-                    material_map(ui, p, tool, world, env, id, mixed, caption, target, editable, size);
+                    let enabled = editable && (known || target == PickTarget::Diffuse);
+                    material_map(ui, p, tool, world, env, id, mixed, caption, target, enabled, size);
                     if let Some((target, rgb, enabled, tip, hint)) = tint {
                         tint_strip(ui, p, tool, world, env, target, rgb, enabled, tip, hint, size);
                     }
@@ -1456,14 +1477,14 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     current,
                     &alpha_modes(),
                     combo_width,
-                    editable && has_alpha && transp_zero,
+                    editable && known && has_alpha && transp_zero,
                 ) {
                     tool.set_alpha_mode(env, world, sel, m);
                 }
             });
             let (cut, cut_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.alpha_cutoff as i32).unwrap_or(127)));
             let mut cut = cut.unwrap_or(127) as f32;
-            ui.add_enabled_ui(editable && mode == Some(alpha_mode::MASK), |ui| {
+            ui.add_enabled_ui(editable && known && mode == Some(alpha_mode::MASK), |ui| {
                 row(ui, p, aurora_i18n::tr!("build-ui-texture-mask-cutoff"), label_width, |ui| {
                     if spin(ui, &mut cut, 1.0, 0.0..=255.0, 0, field_width, cut_mixed).commit {
                         tool.edit_legacy(env, world, sel, |x| x.alpha_cutoff = cut as u8);
@@ -1482,7 +1503,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                 bump
             };
             row(ui, p, aurora_i18n::tr!("build-ui-texture-bumpiness"), label_width, |ui| {
-                if let Some(b) = combo(ui, "bumpiness", shown, &items, combo_width, editable)
+                if let Some(b) = combo(ui, "bumpiness", shown, &items, combo_width, editable && known)
                     && b != BUMPY_TEXTURE
                 {
                     tool.edit_faces(world, |f, _, _| {
@@ -1507,7 +1528,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             // Labels of panel_tools_texture.xml: "Shininess" for this menu,
             // "Glossiness" for the specular exponent below.
             row(ui, p, aurora_i18n::tr!("build-ui-texture-shininess"), label_width, |ui| {
-                if let Some(v) = combo(ui, "shininess", shown, &items, combo_width, editable)
+                if let Some(v) = combo(ui, "shininess", shown, &items, combo_width, editable && known)
                     && v != SHINY_TEXTURE
                 {
                     tool.edit_faces(world, |f, _, _| {
@@ -1523,7 +1544,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             let (env_i, env_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.env_intensity).unwrap_or(0)));
             let mut g = gl.unwrap_or(51) as f32;
             let mut en = env_i.unwrap_or(0) as f32;
-            ui.add_enabled_ui(editable && spec.is_some(), |ui| {
+            ui.add_enabled_ui(editable && known && spec.is_some(), |ui| {
                 row(ui, p, aurora_i18n::tr!("build-legacy-glossiness"), label_width, |ui| {
                     if spin(ui, &mut g, 1.0, 0.0..=255.0, 0, field_width, gl_mixed).commit {
                         tool.edit_legacy(env, world, sel, |m| m.specular_exp = g as u8);
@@ -1710,6 +1731,9 @@ fn bp_transforms(
         v[4] = v[4].to_degrees();
         let decimals = s.decimal_precision.min(7) as usize;
 
+        // the diffuse repeats too, when the other maps follow them
+        let alone = ch == 0 && !s.sync_materials && !tool.ui.planar_align;
+        let editable = editable && (alone || !tool.materials_loading(env.scene, world, sel));
         let axes = if super::legacy::active(ui) { ["U", "V"] } else { ["H", "V"] };
         let write = uv_controls(ui, p, &mut v, mixed, decimals, editable, axes);
 
@@ -2046,6 +2070,9 @@ pub(super) fn update_planar_align(tool: &mut BuildTool, sel: &[Sel]) -> bool {
 /// The check box changed: turned on, it aligns the faces at once
 /// (FSPanelFace::onCommitPlanarAlign).
 pub(super) fn set_planar_align(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel], on: bool) {
+    if on && tool.edit_must_wait(env.scene, world, sel) {
+        return;
+    }
     tool.ui.planar_align = on;
     if on {
         tool.align_planar_faces(world, env, sel, AlignLayer::All);
@@ -2122,6 +2149,15 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
         .collect()
 }
 
+/// "Copy". While the Blinn-Phong material of a face is loading, what was
+/// copied before stays: Paste would remove the target's material.
+pub(super) fn copy_to_clipboard(tool: &mut BuildTool, env: &Env, world: &World, sel: &[Sel]) {
+    if tool.edit_must_wait(env.scene, world, sel) {
+        return;
+    }
+    tool.ui.face_clipboard = Some(copy_faces(tool, env, world, sel));
+}
+
 /// "Paste" (FSPanelFace::onPasteFaces): the copied faces in order onto
 /// the selected ones; a single copied face goes on all of them. The ids
 /// follow LLPanelFace::onPasteTexture: a limited one needs its inventory
@@ -2141,6 +2177,19 @@ pub(super) fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env
     };
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.usable(&world.inventory))) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-not-in-inventory"), Topic::Items);
+        return;
+    }
+    // a map the source may not give stays the target's: it has to be known
+    let keeps: Vec<Sel> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let c = pick(*i);
+            c.legacy.is_some() && (c.normal_kept || c.specular_kept)
+        })
+        .map(|(_, s)| *s)
+        .collect();
+    if tool.edit_must_wait(env.scene, world, &keeps) {
         return;
     }
     // handleDropMaterialProtections asks for a target's contents first
@@ -2491,6 +2540,9 @@ impl BuildTool {
     /// Faces whose geometry is not loaded yet, or that are not planar, stay
     /// as they are, like calcAlignedPlanarTE's `false`.
     pub(super) fn align_planar_faces(&mut self, world: &mut World, env: &Env, sel: &[Sel], layer: AlignLayer) {
+        if layer != AlignLayer::Diffuse && self.edit_must_wait(env.scene, world, sel) {
+            return;
+        }
         let Some(r) = self.align_reference(world, sel) else { return };
         let now = std::time::Instant::now();
         let faces: Vec<Option<PlanarFace>> = sel

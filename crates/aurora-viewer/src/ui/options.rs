@@ -611,6 +611,9 @@ pub struct OptionsUi {
     pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// It is put aside while the video memory is full
+    /// (`RenderStats::ray_tracing_aside`), set by the app at each frame.
+    pub ray_tracing_aside: bool,
     /// Until when one more GPU loss closes the viewer, after a recovery on
     /// the safe graphics (app/gpu_recovery.rs `close_risk_until`): raising
     /// the graphics level asks first (#6169).
@@ -910,6 +913,26 @@ impl OptionsUi {
     pub fn open_lights(&mut self) {
         self.open(Page::Graphics, 1);
         self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
+    /// Opens Preferences › Graphics on a setting that makes room in the video
+    /// memory (the notice that ray tracing is paused), under the name its row
+    /// has now.
+    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting, s: &Settings) {
+        use crate::room_setting::RoomSetting as Room;
+        let setting = setting.shown(self.dlss_mode_shown(s));
+        let tab = match setting {
+            Room::TextureMemory => pages::graphics::QUALITY_TAB,
+            Room::DlssMode | Room::FsrMode => pages::graphics::IMAGE_TAB,
+            Room::RenderScale => pages::graphics::SMOOTHNESS_TAB,
+        };
+        self.open(Page::Graphics, tab);
+        self.reveal = Some((Page::Graphics, tab, setting.name()));
+    }
+
+    /// Whether the mode that sizes the world is named DLSS's in Preferences.
+    pub fn dlss_mode_shown(&self, s: &Settings) -> bool {
+        pages::graphics::dlss_mode_shown(self.dlss, s)
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).

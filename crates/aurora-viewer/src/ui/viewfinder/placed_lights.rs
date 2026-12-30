@@ -9,9 +9,17 @@
 //! light stands beside the camera or behind it, where no handle can be
 //! grabbed without losing the framing. The light open here also has the
 //! build tools' move handles while it is in view (`app::placed_lights`).
+//!
+//! With the Director open on a track that has light changes, the window works
+//! on the track's own lights ([`OnTrack`]): what is set of how strong a light
+//! is and of its colour belongs to the light change selected, and has a mark
+//! and an x to leave it as it was; the rest is the light's, for the whole
+//! track.
 
 mod head;
 
+use crate::director::lights::MAX_CHANGES;
+use crate::director::lights::desk::{Marks, Side};
 use crate::snapshot::gobos;
 use crate::snapshot::placed_lights::cloud;
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Space, Stage, Stays, Tint};
@@ -66,6 +74,47 @@ pub struct PlacedView {
     /// The photo mode is open.
     pub photo: bool,
     pub lens: Lens,
+    /// The lights are those of the Director's track, laid in the place of the
+    /// user's own.
+    pub track: Option<OnTrack>,
+}
+
+/// The Director's track whose lights the page is about
+/// (`director::lights::desk`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OnTrack {
+    /// The light change they are edited for, and its time (seconds). None:
+    /// they are only looked at, as they are at the playhead.
+    pub change: Option<(usize, f64)>,
+    /// What that change sets.
+    pub marks: Marks,
+    /// How many lights the track has, around or not.
+    pub lights: usize,
+    /// How many of the user's own around are not among them.
+    pub lacking: usize,
+    /// It has as many light changes as it can.
+    pub full: bool,
+    /// How many times something was undone, or done again.
+    pub steps: u32,
+}
+
+/// What the page asks of the track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackAsk {
+    /// A light change at the playhead.
+    AddChange,
+    /// The user's own lights around, copied into the track.
+    TakeMine,
+    /// The change leaves that side of the light of this slot as it was.
+    Unset(u8, Side),
+}
+
+/// What the page asks of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Asked {
+    /// The settings of the lights and of their shadows (`App::light_settings`).
+    pub settings: bool,
+    pub track: Option<TrackAsk>,
 }
 
 impl PlacedView {
@@ -191,13 +240,14 @@ impl TexturePick {
 
 /// The window of the lights, in the world and in the Avatar Studio.
 pub const WINDOW: &str = "studio_lights";
+/// The area that takes the pointer for the handles of a light in the world.
+pub const HANDLES: &str = "vf_placed_handles";
 /// As wide inside as the light panel, which the page is drawn for.
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(384.0, 560.0);
 /// Under the Studio's bar.
 const WINDOW_TOP: f32 = 104.0;
 
 /// The page in a window of its own, at the right of the stage the first time.
-/// True as for [`section`].
 pub fn window(
     ctx: &egui::Context,
     p: &Palette,
@@ -205,13 +255,13 @@ pub fn window(
     lights: &mut PlacedLights,
     view: &PlacedView,
     textures: &mut Textures,
-) -> bool {
+) -> Asked {
     let screen = ctx.content_rect();
     let left = (screen.right() - WINDOW_SIZE.x - 16.0).max(screen.left());
     let pos = egui::pos2(left, screen.top() + WINDOW_TOP);
     let mut floater = widgets::Floater::new(WINDOW, tr!("photo-placed-title"), pos, WINDOW_SIZE);
     floater.min_size = egui::vec2(340.0, 200.0);
-    let mut settings = false;
+    let mut asked = Asked::default();
     floater.show(ctx, p, open, |ui| {
         let width = widgets::scrolled_width(ui);
         crate::ui::scroll_area::ScrollArea::vertical()
@@ -219,10 +269,10 @@ pub fn window(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(width);
-                settings = section(ui, p, lights, view, textures);
+                asked = section(ui, p, lights, view, textures);
             });
     });
-    settings
+    asked
 }
 
 /// What the page shows and chooses a spot's texture with.
@@ -238,22 +288,50 @@ enum Ask {
     Remove,
     /// To stay with something else, from where it is.
     Stay(Stays),
+    /// The light change to leave that side of it as it was.
+    Unset(Side),
 }
+
+/// The side of the x of a row that a light change sets.
+const UNSET: f32 = 18.0;
 
 /// A line under what it tells of.
 fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(11.0).color(p.muted)).wrap());
 }
 
-/// The page. True when it asks for the settings of the lights and of their
-/// shadows (`App::light_settings`).
-pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> bool {
-    let mut settings = false;
+/// The page, and what it asks for.
+pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> Asked {
+    // (each set of lights has controls of its own: a slider held, or a number
+    // being typed, does not go on into the light in the same place of another
+    // one as the page changes from the one to the other; nor into the same one
+    // after something was undone, which it would do again)
+    let set = view.track.map(|track| (track.change.map(|(index, _)| index), track.steps));
+    ui.push_id(("studio_lights_of", set), |ui| page(ui, p, lights, view, textures))
+        .inner
+}
+
+fn page(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) -> Asked {
+    let mut asked = Asked::default();
     ui.spacing_mut().item_spacing.y = 6.0;
+    let track = view.track;
+    // (without a light change, the track's lights are only looked at)
+    let edits = track.is_none_or(|t| t.change.is_some());
+    // what the change sets, for the marks: at the Start, all is what they are
+    let marks = track.filter(|t| t.change.is_some_and(|(i, _)| i > 0)).map(|t| t.marks);
     ui.add_enabled_ui(!view.locked, |ui| {
+        if let Some(track) = &track {
+            asked.track = track_head(ui, p, track);
+        }
         let around = lights.here(&view.stage).count();
-        settings = header(ui, p, lights, view, around);
-        if around == 0 {
+        // (a track has eight at most, those out of view included)
+        let count = track.map_or(around, |t| t.lights);
+        asked.settings = header(ui, p, lights, view, count, edits);
+        if track.is_some() {
+            if count == 0 {
+                hint(ui, p, tr!("studio-lights-track-empty"));
+            }
+        } else if around == 0 {
             hint(
                 ui,
                 p,
@@ -271,7 +349,7 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
         elsewhere(ui, p, lights, view);
         // (above the lights' rows: it is there without any. In the world
         // alone no picture is made: its lamps stay)
-        if view.studio() || view.photo {
+        if track.is_none() && (view.studio() || view.photo) {
             let only = if view.studio() {
                 tr!("avatar-studio-lights-only-hint")
             } else {
@@ -287,26 +365,28 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
                 continue;
             };
             let slot = light.slot;
-            let open = lights.selected == Some(slot);
+            let open = edits && lights.selected == Some(slot);
+            let marks = marks.map(|marks| [Side::Strength, Side::Color].map(|side| marks.get(slot, side)));
             let seen = view.seen_from(&space);
             let row = card(ui, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 let distance = light.orbit(seen.eye).distance;
-                if let Some(press) = head::show(ui, p, light, distance, open) {
+                let head = ui.add_enabled_ui(edits, |ui| head::show(ui, p, light, distance, open));
+                if let Some(press) = head.inner {
                     pressed = Some((slot, press));
                 }
-                if open && let Some(ask) = opened(ui, p, light, view, &seen, room, textures) {
+                if open && let Some(ask) = opened(ui, p, light, view, &seen, room, marks, textures) {
                     asked_of = Some((slot, ask));
                 }
             });
-            let asked = ui.data_mut(|d| {
-                let asked = d.get_temp::<u8>(reveal_id()) == Some(slot);
-                if asked {
+            let revealed = ui.data_mut(|d| {
+                let revealed = d.get_temp::<u8>(reveal_id()) == Some(slot);
+                if revealed {
                     d.remove::<u8>(reveal_id());
                 }
-                asked
+                revealed
             });
-            if asked {
+            if revealed {
                 // (the head, then as much of the rest as there is room for)
                 let room = ui.clip_rect().height();
                 let part = row.with_max_y(row.bottom().min(row.top() + room));
@@ -329,12 +409,41 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
         match asked_of {
             Some((slot, Ask::Remove)) => lights.remove(slot),
             Some((slot, Ask::Stay(stays))) => lights.stay(&view.stage, slot, stays),
+            Some((slot, Ask::Unset(side))) => asked.track = Some(TrackAsk::Unset(slot, side)),
             None => {}
         }
     })
     .response
     .on_disabled_hover_text(tr!("rlva-blocked"));
-    settings
+    asked
+}
+
+/// Over the lights of a track: which light change they are edited for and the
+/// user's own that the track does not have; or that they are only looked at,
+/// and the way to change them.
+fn track_head(ui: &mut egui::Ui, p: &Palette, track: &OnTrack) -> Option<TrackAsk> {
+    let Some((index, time)) = track.change else {
+        hint(ui, p, tr!("studio-lights-track-view"));
+        let add = ui.add_enabled_ui(!track.full, |ui| widgets::flat_button(ui, p, tr!("director-light-change")));
+        let add = add
+            .inner
+            .on_hover_text(tr!("director-light-change-tip"))
+            .on_disabled_hover_text(tr!("director-light-full", most = MAX_CHANGES));
+        return add.clicked().then_some(TrackAsk::AddChange);
+    };
+    let title = RichText::new(crate::ui::director_lights::title(index, time));
+    ui.add(egui::Label::new(title.font(super::bold(ui.ctx(), 12.5)).color(p.violet_light)).wrap());
+    if track.lacking == 0 {
+        return None;
+    }
+    hint(ui, p, &tr!("studio-lights-track-lacking", count = track.lacking));
+    let room = track.lights < placed::MAX;
+    let take = ui.add_enabled_ui(room, |ui| widgets::flat_button(ui, p, tr!("studio-lights-track-take")));
+    let take = take
+        .inner
+        .on_hover_text(tr!("studio-lights-track-take-tip"))
+        .on_disabled_hover_text(tr!("photo-placed-most", most = placed::MAX));
+    take.clicked().then_some(TrackAsk::TakeMine)
 }
 
 fn reveal_id() -> egui::Id {
@@ -387,12 +496,16 @@ fn group_dyn(ui: &mut egui::Ui, p: &Palette, title: &str, body: &mut dyn FnMut(&
 }
 
 /// The lights left in other places of the world, which none of the rows is
-/// for, and the way to take them away.
+/// for, and the way to take them away. Those of a track played far from where
+/// it was made are told of, and stay.
 fn elsewhere(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView) {
     let count = lights.elsewhere(&view.stage);
     let asked = egui::Id::unique("studio_lights_remove_elsewhere");
-    if count == 0 {
+    // (a question asked about one's own is not one about the track's)
+    if count == 0 || view.track.is_some() {
         ui.data_mut(|d| d.remove_temp::<bool>(asked));
+    }
+    if count == 0 {
         return;
     }
     ui.horizontal(|ui| {
@@ -401,6 +514,9 @@ fn elsewhere(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &P
                 .size(11.0)
                 .color(p.muted),
         );
+        if view.track.is_some() {
+            return;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::flat_button(ui, p, tr!("studio-lights-elsewhere-remove")).clicked() {
                 ui.data_mut(|d| d.insert_temp(asked, true));
@@ -427,7 +543,9 @@ fn elsewhere(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &P
 }
 
 /// The open light's settings, under its head, and what they ask for. `room`:
-/// one more light can be kept on.
+/// one more light can be kept on. `marks`: which of its two sides the light
+/// change of the track sets.
+#[allow(clippy::too_many_arguments)]
 fn opened(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -435,6 +553,7 @@ fn opened(
     view: &PlacedView,
     seen: &Seen,
     room: bool,
+    marks: Option<[bool; 2]>,
     textures: &mut Textures,
 ) -> Option<Ask> {
     let mut ask = None;
@@ -447,12 +566,18 @@ fn opened(
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         type_row(ui, p, light, view, seen);
-        keep_row(ui, p, light, room);
-        group(ui, p, tr!("photo-section-light"), |ui| shine_rows(ui, p, light, textures));
+        let track = view.track.is_some();
+        // (the lights of a track shine with it)
+        if !track {
+            keep_row(ui, p, light, room);
+        }
+        group(ui, p, tr!("photo-section-light"), |ui| {
+            ask = shine_rows(ui, p, light, marks, track, textures).map(Ask::Unset);
+        });
         group(ui, p, tr!("photo-placed-position"), |ui| {
-            ask = stays_row(ui, p, light, view).map(Ask::Stay);
+            ask = stays_row(ui, p, light, view).map(Ask::Stay).or(ask);
             place_rows(ui, p, light, seen);
-            if place_buttons(ui, p, light, seen) {
+            if place_buttons(ui, p, light, seen, track) {
                 ask = Some(Ask::Remove);
             }
         });
@@ -467,7 +592,7 @@ fn keep_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, room: bool)
     let told = if light.stays == Stays::Studio {
         tr!("studio-lights-keep-hint-studio")
     } else {
-        tr!("studio-lights-keep-films-hint")
+        tr!("studio-lights-keep-anytime-hint")
     };
     ui.add_enabled_ui(room || light.keep, |ui| {
         level_switch(ui, p, tr!("studio-lights-keep"), told, &mut light.keep);
@@ -506,8 +631,8 @@ fn stays_row(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, view: &PlacedV
 }
 
 /// Bring it to the camera, or a cloud behind the subject, aim it, take it away
-/// (true).
-fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Seen) -> bool {
+/// (true), out of the whole `track` for one of its own.
+fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: &Seen, track: bool) -> bool {
     let buttons = |ui: &mut egui::Ui| {
         if light.kind == Kind::Bokeh {
             if widgets::flat_button(ui, p, tr!("photo-placed-behind"))
@@ -537,9 +662,14 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: 
         }
     };
     ui.horizontal(|ui| {
-        // (the bin alone at the right: there is no undo)
+        // (the bin alone at the right: there is no undo, but in a track)
+        let tip = if track {
+            tr!("studio-lights-track-remove")
+        } else {
+            tr!("photo-placed-remove")
+        };
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            let remove = widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true);
+            let remove = widgets::icon_button(ui, p, "trash-filled", tip, true);
             ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), buttons);
             remove
         })
@@ -548,19 +678,30 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, seen: 
     .inner
 }
 
-/// How many lights there are `around`, "Add light", and the way to the
-/// settings they share with the lights of the world: true when it is taken.
-fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, around: usize) -> bool {
+/// How many lights there are (`count`), "Add light" where they can be edited,
+/// and the way to the settings they share with the lights of the world: true
+/// when it is taken.
+fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, count: usize, edits: bool) -> bool {
     let mut settings = false;
     ui.horizontal(|ui| {
-        let count = tr!("photo-placed-count", count = around, most = placed::MAX);
-        ui.label(RichText::new(count).color(p.muted));
+        let told = tr!("photo-placed-count", count = count, most = placed::MAX);
+        ui.label(RichText::new(told).color(p.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // (at the Start of a track, a light added is on from there)
+            let tip = match view.track.and_then(|t| t.change) {
+                Some((1.., _)) => tr!("studio-lights-track-add-tip"),
+                _ => tr!("studio-lights-add-tip"),
+            };
+            let (room, why) = if edits {
+                (count < placed::MAX, tr!("photo-placed-most", most = placed::MAX).to_string())
+            } else {
+                (false, tr!("studio-lights-track-view").to_owned())
+            };
             let add = ui
-                .add_enabled_ui(around < placed::MAX, |ui| widgets::flat_button(ui, p, tr!("photo-placed-add")))
+                .add_enabled_ui(room, |ui| widgets::flat_button(ui, p, tr!("photo-placed-add")))
                 .inner
-                .on_hover_text(tr!("studio-lights-add-tip"))
-                .on_disabled_hover_text(tr!("photo-placed-most", most = placed::MAX));
+                .on_hover_text(tip)
+                .on_disabled_hover_text(why);
             let side = add.rect.height();
             settings = widgets::icon_button_sized(ui, p, "settings-filled", tr!("studio-lights-settings"), true, side);
             if add.clicked()
@@ -641,29 +782,88 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
     }
 }
 
-/// What the light is like.
-fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures: &mut Textures) {
+/// A row of a side of the light that a light change can set (`said`: whether
+/// it does): its label is marked then, and an x at the end of the row leaves
+/// it as it was (true). The x has its room before too: no control moves at the
+/// first touch.
+fn said_row(ui: &mut egui::Ui, p: &Palette, label: &str, said: Option<Said>, control: impl FnOnce(&mut egui::Ui)) -> bool {
+    let marked = said.is_some_and(|said| said.set);
+    let named = Palette {
+        ink: if marked { p.violet_light } else { p.ink },
+        ..*p
+    };
+    let mut unset = false;
+    level_row(ui, &named, label, None, |ui| {
+        // (right to left)
+        match said {
+            Some(Said { set: true, x: true }) => {
+                unset = widgets::icon_button_sized(ui, p, "x", tr!("studio-lights-track-unset"), true, UNSET);
+            }
+            Some(_) => {
+                ui.allocate_exact_size(egui::Vec2::splat(UNSET), egui::Sense::hover());
+            }
+            None => {}
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), control);
+    });
+    unset
+}
+
+/// What a light change does with the side of a row.
+#[derive(Debug, Clone, Copy)]
+struct Said {
+    /// It sets it.
+    set: bool,
+    /// The row has the x (the colour and the warmth are one side, with one).
+    x: bool,
+}
+
+/// What the light is like, and the side a light change is to leave as it was.
+/// `marks`: the sides it sets.
+fn shine_rows(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    light: &mut PlacedLight,
+    marks: Option<[bool; 2]>,
+    track: bool,
+    textures: &mut Textures,
+) -> Option<Side> {
+    let said = |side: Side, x: bool| {
+        marks.map(|marks| Said {
+            set: marks[side as usize],
+            x,
+        })
+    };
+    let mut unset = None;
     let mut percent = light.brightness * 100.0;
     let brightness = *placed::BRIGHTNESS.start() * 100.0..=*placed::BRIGHTNESS.end() * 100.0;
-    if slider(ui, p, tr!("photo-placed-brightness"), &mut percent, brightness, "%", 0) {
+    let mut changed = false;
+    if said_row(ui, p, tr!("photo-placed-brightness"), said(Side::Strength, true), |ui| {
+        changed = slider_in(ui, p, None, &mut percent, brightness, ("%", 0));
+    }) {
+        unset = Some(Side::Strength);
+    } else if changed {
         light.brightness = percent / 100.0;
     }
-    level_row(ui, p, tr!("photo-placed-color"), None, |ui| {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let [r, g, b] = placed::tint_srgb(light.tint);
-            let mut color = [r, g, b, 255];
-            if widgets::color_button(ui, p, "placed_light_color", &mut color, false)
-                .on_hover_text(tr!("photo-placed-color-tip"))
-                .changed()
-            {
-                light.tint = Tint::Rgb([color[0], color[1], color[2]]);
-            }
-        });
-    });
-    warmth_row(ui, p, light);
+    if said_row(ui, p, tr!("photo-placed-color"), said(Side::Color, true), |ui| {
+        let [r, g, b] = placed::tint_srgb(light.tint);
+        let mut color = [r, g, b, 255];
+        if widgets::color_button(ui, p, "placed_light_color", &mut color, false)
+            .on_hover_text(tr!("photo-placed-color-tip"))
+            .changed()
+        {
+            light.tint = Tint::Rgb([color[0], color[1], color[2]]);
+        }
+    }) {
+        unset = Some(Side::Color);
+    }
+    warmth_row(ui, p, light, said(Side::Color, false));
+    if track {
+        hint(ui, p, tr!("studio-lights-track-whole"));
+    }
     if light.kind == Kind::Bokeh {
         cloud_rows(ui, p, &mut light.cloud);
-        return;
+        return unset;
     }
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
     if light.kind == Kind::Softbox {
@@ -675,6 +875,7 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
     if light.kind == Kind::Spot {
         texture_rows(ui, p, light, textures);
     }
+    unset
 }
 
 /// What a cloud of bokeh lights is like, under its brightness and its colour.
@@ -700,27 +901,25 @@ fn cloud_rows(ui: &mut egui::Ui, p: &Palette, cloud: &mut cloud::Cloud) {
 /// The colour as a lamp's, from warm to cool, in a row of its own: beside the
 /// swatch it passed for a slider of the colour chosen there. With such a
 /// colour it has no value, and waits in the middle; moved, it takes its place.
-fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight) {
+fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, said: Option<Said>) {
     let (mut kelvin, own) = match light.tint {
         Tint::Kelvin(k) => (k, false),
         Tint::Rgb(_) => (placed::DAYLIGHT, true),
     };
-    level_row(ui, p, tr!("photo-knob-warmth"), None, |ui| {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            slider_room(ui, p);
-            let mut slider = egui::Slider::new(&mut kelvin, placed::KELVIN)
-                .fixed_decimals(0)
-                .clamping(egui::SliderClamping::Edits)
-                .custom_parser(aurora_i18n::parse_number);
-            slider = if own {
-                slider.custom_formatter(|_, _| "–".to_owned())
-            } else {
-                slider.suffix(" K")
-            };
-            if ui.add(slider).on_hover_text(tr!("studio-lights-warmth-tip")).changed() {
-                light.tint = Tint::Kelvin(kelvin);
-            }
-        });
+    said_row(ui, p, tr!("photo-knob-warmth"), said, |ui| {
+        slider_room(ui, p);
+        let mut slider = egui::Slider::new(&mut kelvin, placed::KELVIN)
+            .fixed_decimals(0)
+            .clamping(egui::SliderClamping::Edits)
+            .custom_parser(aurora_i18n::parse_number);
+        slider = if own {
+            slider.custom_formatter(|_, _| "–".to_owned())
+        } else {
+            slider.suffix(" K")
+        };
+        if ui.add(slider).on_hover_text(tr!("studio-lights-warmth-tip")).changed() {
+            light.tint = Tint::Kelvin(kelvin);
+        }
     });
 }
 
@@ -793,6 +992,23 @@ fn slider_row(
     (unit, decimals): (&str, usize),
 ) -> bool {
     let mut changed = false;
+    level_row(ui, p, label, None, |ui| {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            changed = slider_in(ui, p, tip, value, range, (unit, decimals));
+        });
+    });
+    changed
+}
+
+/// The slider of such a row and its value, in the room there is.
+fn slider_in(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tip: Option<&str>,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    (unit, decimals): (&str, usize),
+) -> bool {
     // (a hair under zero, as a new light may be around its subject, would
     // read "-0")
     let mut shown = if value.abs() < 0.5 * 0.1f32.powi(decimals as i32) {
@@ -800,25 +1016,20 @@ fn slider_row(
     } else {
         *value
     };
-    level_row(ui, p, label, None, |ui| {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            slider_room(ui, p);
-            let slider = egui::Slider::new(&mut shown, range)
-                .fixed_decimals(decimals)
-                .suffix(unit)
-                .clamping(egui::SliderClamping::Edits)
-                .custom_parser(aurora_i18n::parse_number);
-            let mut moved = ui.add(slider);
-            if let Some(tip) = tip {
-                moved = moved.on_hover_text(tip);
-            }
-            changed = moved.changed();
-        });
-    });
-    if changed {
+    slider_room(ui, p);
+    let slider = egui::Slider::new(&mut shown, range)
+        .fixed_decimals(decimals)
+        .suffix(unit)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number);
+    let mut moved = ui.add(slider);
+    if let Some(tip) = tip {
+        moved = moved.on_hover_text(tip);
+    }
+    if moved.changed() {
         *value = shown;
     }
-    changed
+    moved.changed()
 }
 
 #[cfg(test)]
@@ -843,6 +1054,7 @@ mod tests {
         world_out: false,
         photo: true,
         lens: Lens::Discs,
+        track: None,
     };
     const FLOOR: Vec3 = Vec3::new(128.0, 128.0, 23.0);
     /// The Avatar Studio's window.
@@ -1078,6 +1290,8 @@ mod tests {
         texts: Vec<(String, egui::Rect)>,
         /// It asked for the settings of the lights, in any frame.
         settings: bool,
+        /// What it asked of the track, frame after frame.
+        track: Vec<TrackAsk>,
     }
 
     impl Page {
@@ -1095,6 +1309,7 @@ mod tests {
                 sight: egui::Rect::NOTHING,
                 texts: Vec::new(),
                 settings: false,
+                track: Vec::new(),
             }
         }
 
@@ -1118,6 +1333,7 @@ mod tests {
                 sight,
                 texts,
                 settings,
+                track,
             } = self;
             let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 ui.set_width(360.0);
@@ -1128,7 +1344,9 @@ mod tests {
                 };
                 let area = crate::ui::scroll_area::ScrollArea::vertical().max_height(*room);
                 let out = area.show(ui, |ui| {
-                    *settings |= section(ui, p, lights, view, &mut textures);
+                    let asked = section(ui, p, lights, view, &mut textures);
+                    *settings |= asked.settings;
+                    track.extend(asked.track);
                     ui.min_rect().width()
                 });
                 (*width, *sight) = (out.inner, out.inner_rect);
@@ -1235,6 +1453,256 @@ mod tests {
         }
         lights.lights[1].kind = Kind::Spot;
         Page::new(lights, 1.0)
+    }
+
+    /// The window on the Director's track, the second change selected.
+    const CHANGE: OnTrack = OnTrack {
+        change: Some((2, 5.0)),
+        marks: Marks::NONE,
+        lights: 3,
+        lacking: 0,
+        full: false,
+        steps: 0,
+    };
+
+    fn on(track: OnTrack) -> PlacedView {
+        PlacedView {
+            track: Some(track),
+            ..WORLD
+        }
+    }
+
+    fn twice(page: &mut Page, view: &PlacedView) {
+        page.frame(view, Vec::new());
+        page.frame(view, Vec::new());
+    }
+
+    /// The lights of a track shine with it, and with it alone.
+    #[test]
+    fn a_track_shows_neither_keep_on_nor_only() {
+        let mut page = three();
+        twice(&mut page, &VIEW);
+        assert!(page.has(tr!("studio-lights-keep")) && page.has(tr!("photo-placed-only")));
+        assert!(!page.has(tr!("studio-lights-track-whole")));
+        for change in [0, 2] {
+            let view = on(OnTrack {
+                change: Some((change, 5.0)),
+                ..CHANGE
+            });
+            twice(&mut page, &view);
+            assert!(!page.has(tr!("studio-lights-keep")) && !page.has(tr!("photo-placed-only")));
+            assert!(page.has(tr!("studio-lights-track-whole")) && page.has(tr!("photo-placed-reach")));
+            // which change it is, at the top
+            let title = crate::ui::director_lights::title(change, 5.0);
+            let head = page.text(|t| t == title);
+            assert!(head.bottom() < page.text(|t| t == tr!("photo-placed-add")).top(), "{change}");
+        }
+    }
+
+    /// Only looked at, the track's lights are closed rows that no press moves,
+    /// and the page offers a change to set them in.
+    #[test]
+    fn without_a_change_nothing_can_be_moved() {
+        let mut page = three();
+        let view = on(OnTrack { change: None, ..CHANGE });
+        twice(&mut page, &view);
+        assert!(page.has(tr!("studio-lights-track-view")) && page.has(&tr!("photo-placed-number", number = 3)));
+        assert!(!page.has(tr!("photo-placed-brightness")), "the row of the third is closed");
+        let before = page.lights.clone();
+        for id in [head::eye_id(0), head::head_id(1)] {
+            let at = page.at(id).center();
+            page.press_in(&view, at);
+        }
+        let add = page.text(|t| t == tr!("photo-placed-add")).center();
+        page.press_in(&view, add);
+        assert_eq!(page.lights, before);
+        assert!(page.track.is_empty());
+        let change = page.text(|t| t == tr!("director-light-change")).center();
+        page.press_in(&view, change);
+        assert_eq!(page.track, [TrackAsk::AddChange]);
+        // as many changes as there can be: no other
+        page.track.clear();
+        page.press_in(
+            &on(OnTrack {
+                change: None,
+                full: true,
+                ..CHANGE
+            }),
+            change,
+        );
+        assert!(page.track.is_empty());
+    }
+
+    /// A side the change sets has a mark and an x beside it, from the first
+    /// touch on: the x asks for it to be left as it was.
+    #[test]
+    fn the_mark_and_its_x_come_with_the_first_touch() {
+        use crate::director::Director;
+        use crate::director::lights::desk::{clear_away, lay};
+        let own = three().lights;
+        let mut d = Director::default();
+        for x in [0.0, 5.0] {
+            d.add_key(crate::camera::track::Pose::from_view(Vec3::X * x, Vec3::X, Vec3::Z, 1.0));
+        }
+        assert_eq!(d.add_light_change(&own.lights), Some(1));
+        let mut page = Page::new(PlacedLights::default(), 1.0);
+        let mut open = Some(0);
+        // a press on the page as the app shows it: the lights laid there, then
+        // what was done to them written in the track
+        let mut press = |page: &mut Page, d: &mut Director, at: Option<egui::Pos2>| {
+            let view = on(OnTrack {
+                change: Some((1, 3.0)),
+                marks: d.track.lights.marks(1),
+                ..CHANGE
+            });
+            let laid = lay(d, open, &mut page.lights);
+            match at {
+                Some(at) => page.press_in(&view, at),
+                None => twice(page, &view),
+            }
+            clear_away(laid, d, &mut open, &mut page.lights);
+        };
+        press(&mut page, &mut d, None);
+        let marks = |d: &Director| [Side::Strength, Side::Color].map(|side| d.track.lights.marks(1).get(0, side));
+        // (the x stands at the end of the rows of the well)
+        let x_of = |page: &Page, label: &str| {
+            let row = page.text(|t| t == label);
+            egui::pos2(page.sight.right() - 25.0, row.center().y)
+        };
+        let (brightness, color) = (tr!("photo-placed-brightness"), tr!("photo-placed-color"));
+        // nothing to leave yet: no x there
+        for label in [brightness, color] {
+            let at = x_of(&page, label);
+            press(&mut page, &mut d, Some(at));
+        }
+        assert!(page.track.is_empty());
+        assert_eq!(marks(&d), [false, false], "drawn or missed, it sets nothing");
+        // the slider of the brightness, then its x
+        let row = page.text(|t| t == brightness);
+        let slider = egui::pos2(page.sight.left() + 190.0, row.center().y);
+        press(&mut page, &mut d, Some(slider));
+        assert_eq!(marks(&d), [true, false]);
+        press(&mut page, &mut d, None);
+        assert_eq!(x_of(&page, brightness).y, row.center().y, "no row moved");
+        let at = x_of(&page, color);
+        press(&mut page, &mut d, Some(at));
+        assert!(page.track.is_empty(), "the colour is not set");
+        let at = x_of(&page, brightness);
+        press(&mut page, &mut d, Some(at));
+        assert_eq!(page.track, [TrackAsk::Unset(0, Side::Strength)]);
+    }
+
+    /// A slider held as the page goes on to other lights (another light change,
+    /// the user's own) moves none of these: the hand was on the ones before. Nor
+    /// the same ones as something is undone, which would not last.
+    #[test]
+    fn a_slider_held_lets_go_as_the_lights_change() {
+        let to = |change| on(OnTrack { change, ..CHANGE });
+        for next in [to(Some((3, 7.0))), WORLD, on(OnTrack { steps: 1, ..CHANGE })] {
+            let mut page = three();
+            page.lights.selected = Some(0);
+            let first = to(CHANGE.change);
+            twice(&mut page, &first);
+            let row = page.text(|t| t == tr!("photo-placed-brightness"));
+            let at = egui::pos2(page.sight.left() + 190.0, row.center().y);
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            };
+            page.frame(&first, vec![egui::Event::PointerMoved(at)]);
+            page.frame(&first, vec![press]);
+            page.frame(&first, vec![egui::Event::PointerMoved(at + egui::vec2(10.0, 0.0))]);
+            let before = page.lights.clone();
+            page.frame(&first, vec![egui::Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+            assert_ne!(page.lights, before, "it is held");
+            let before = page.lights.clone();
+            for by in [30.0, 40.0] {
+                page.frame(&next, vec![egui::Event::PointerMoved(at + egui::vec2(by, 0.0))]);
+            }
+            assert_eq!(page.lights, before);
+        }
+    }
+
+    /// At the Start everything is what the lights are: no mark.
+    #[test]
+    fn the_start_has_no_x() {
+        let mut page = three();
+        page.lights.selected = Some(0);
+        let start = on(OnTrack {
+            change: Some((0, 0.0)),
+            ..CHANGE
+        });
+        twice(&mut page, &start);
+        let row = page.text(|t| t == tr!("photo-placed-brightness"));
+        for x in [15.0, 25.0, 35.0] {
+            page.press_in(&start, egui::pos2(page.sight.right() - x, row.center().y));
+        }
+        assert!(page.track.is_empty());
+    }
+
+    /// What a new Start had no room for is told beside "Take mine".
+    #[test]
+    fn ten_lights_around_say_that_two_are_not_in_the_track() {
+        let mut page = three();
+        let told = tr!("studio-lights-track-lacking", count = 2);
+        let view = |lights, lacking| on(OnTrack { lights, lacking, ..CHANGE });
+        twice(&mut page, &view(3, 0));
+        assert!(!page.has(&told) && !page.has(tr!("studio-lights-track-take")));
+        for (lights, asked) in [(placed::MAX, vec![]), (6, vec![TrackAsk::TakeMine])] {
+            twice(&mut page, &view(lights, 2));
+            assert!(page.has(&told));
+            assert!(page.has(&tr!("photo-placed-count", count = lights, most = placed::MAX)));
+            let take = page.text(|t| t == tr!("studio-lights-track-take")).center();
+            page.press_in(&view(lights, 2), take);
+            assert_eq!(page.track, asked, "{lights} in the track");
+        }
+        // nor is there room for a new one, though three alone are around
+        let before = page.lights.lights.len();
+        for (lights, more) in [(placed::MAX, 0), (3, 1)] {
+            twice(&mut page, &view(lights, 0));
+            let add = page.text(|t| t == tr!("photo-placed-add")).center();
+            page.press_in(&view(lights, 0), add);
+            assert_eq!(page.lights.lights.len(), before + more);
+        }
+    }
+
+    /// Played far from where it was made, a track says where its lights are,
+    /// and none of them is taken away from there.
+    #[test]
+    fn a_track_far_away_tells_of_its_lights_and_removes_none() {
+        let mut page = three();
+        let mut far = on(CHANGE);
+        far.stage.near.z += 1000.0;
+        twice(&mut page, &far);
+        assert!(page.has(&tr!("studio-lights-elsewhere", count = 3)));
+        assert!(!page.has(tr!("studio-lights-elsewhere-remove")) && !page.has(tr!("studio-lights-track-empty")));
+        page.lights.lights.clear();
+        twice(&mut page, &on(OnTrack { lights: 0, ..CHANGE }));
+        assert!(page.has(tr!("studio-lights-track-empty")));
+    }
+
+    /// The question whether to remove one's own lights elsewhere goes with them:
+    /// a yes given once the window has the track's would take those away.
+    #[test]
+    fn a_question_about_ones_own_lights_is_not_put_to_the_track() {
+        let mut page = three();
+        let mut own = WORLD;
+        own.stage.near.z += 1000.0;
+        twice(&mut page, &own);
+        let pos = page.text(|t| t == tr!("studio-lights-elsewhere-remove")).center();
+        page.press_in(&own, pos);
+        page.frame(&own, Vec::new());
+        assert!(page.has(tr!("studio-lights-elsewhere-text")));
+        let mut track = on(CHANGE);
+        track.stage.near.z += 1000.0;
+        twice(&mut page, &track);
+        assert!(!page.has(tr!("studio-lights-elsewhere-text")));
+        page.key(&track, egui::Key::Enter);
+        twice(&mut page, &own);
+        assert!(!page.has(tr!("studio-lights-elsewhere-text")), "nor does it come back");
+        assert_eq!(page.lights.lights.len(), 3);
     }
 
     #[test]
@@ -1434,6 +1902,17 @@ mod tests {
                     (l.tilt, l.turn, l.roll) = (-90.0, -90.0, -180.0);
                 }
                 let mut page = Page::new(lights, text);
+                // (a track's page too, its rows with their marks)
+                for change in [None, Some((0, 0.0)), Some((199, 3599.9))] {
+                    let track = OnTrack {
+                        change,
+                        marks: Marks::ALL,
+                        lacking: 64,
+                        ..CHANGE
+                    };
+                    twice(&mut page, &on(track));
+                    assert!(page.width <= 360.5, "{language}, {kind:?}, text {text}, {change:?}: {}", page.width);
+                }
                 page.frame(&VIEW, Vec::new());
                 page.frame(&VIEW, Vec::new());
                 assert!(page.width <= 360.5, "{language}, {kind:?}, text {text}: {}", page.width);
@@ -1683,9 +2162,10 @@ mod tests {
     /// does not move.
     #[test]
     fn a_light_is_kept_on_and_follows_the_avatar_by_a_click() {
-        for (view, own, back) in [
-            (WORLD, Stays::Place, tr!("studio-lights-stays-place")),
-            (STAGE, Stays::Studio, tr!("avatar-studio-title")),
+        let (anytime, studio) = (tr!("studio-lights-keep-anytime-hint"), tr!("studio-lights-keep-hint-studio"));
+        for (view, own, back, told) in [
+            (WORLD, Stays::Place, tr!("studio-lights-stays-place"), anytime),
+            (STAGE, Stays::Studio, tr!("avatar-studio-title"), studio),
         ] {
             let mut lights = PlacedLights::default();
             lights.show(own == Stays::Studio);
@@ -1709,7 +2189,8 @@ mod tests {
             press(&mut page, back);
             assert_eq!(page.lights.lights[0].stays, own);
             assert!(at(&page.lights).distance(place) < 1e-3);
-            let row = page.text(|t| t == tr!("studio-lights-keep"));
+            // (in the middle of its row, as tall as what it is told by)
+            let row = page.text(|t| t == tr!("studio-lights-keep")).union(page.text(|t| t == told));
             let switch = egui::pos2(page.at(head::head_id(0)).right() - 26.0, row.center().y);
             for keep in [true, false] {
                 page.press_in(&view, switch);

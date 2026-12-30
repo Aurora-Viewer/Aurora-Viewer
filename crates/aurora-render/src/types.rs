@@ -859,6 +859,10 @@ pub struct DrawLists {
     pub blend_glow: Vec<bool>,
     /// Per `blend` entry: select the unculled twin only for double-sided faces.
     pub blend_double_sided: Vec<bool>,
+    /// Per `blend` entry: the avatar it belongs to is marked with water or
+    /// snow. Filled as the frame is handed over, with the marks its palettes
+    /// went out with; empty where nobody is.
+    pub blend_weather: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
     pub shadow_casters: Vec<ShadowCaster>,
@@ -1083,6 +1087,7 @@ impl DrawLists {
         self.blend_under_water.clone_from(&src.blend_under_water);
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
+        self.blend_weather.clone_from(&src.blend_weather);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
@@ -1191,6 +1196,7 @@ impl DrawLists {
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
+        self.blend_weather.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
         self.lens_lights.clear();
@@ -2093,6 +2099,9 @@ pub struct RenderSettings {
     /// The precision of the normals they read.
     pub normal_precision: NormalPrecision,
     pub ray_tracing: RayTracing,
+    /// Set by the renderer alone (rt_aside.rs): `ray_tracing` is what the user
+    /// asks, and nothing is traced while the video memory has no room for it.
+    pub ray_tracing_aside: bool,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
     /// The reflection probes' irradiance captures keep the cloud cover's
@@ -2210,6 +2219,7 @@ impl Default for RenderSettings {
             ssr: false,
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
+            ray_tracing_aside: false,
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
@@ -3478,8 +3488,9 @@ pub struct RenderStats {
     pub blend_early_discard: bool,
     /// The frame lit each pixel of its solid faces once (shade_once.rs).
     pub shade_once: bool,
-    /// Triangles of the solid faces in view and not hidden (a frame or two
-    /// late), which that choice follows.
+    /// Triangles of the solid faces in view and not hidden, without those
+    /// drawn apart for the water or snow on them (a frame or two late), which
+    /// that choice follows.
     pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
@@ -3591,6 +3602,9 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// Ray tracing is put aside: the video memory has room for the world but
+    /// not for its targets, and it is tried again (rt_aside.rs).
+    pub ray_tracing_aside: bool,
     /// wgpu refused to show the window again after DLSS frame generation,
     /// try after try (renderer.rs `configure_first`): nothing more can be
     /// drawn to it, the viewer closes.
@@ -4153,6 +4167,7 @@ mod tests {
         scene.blend_under_double_sided.push(true);
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
+        scene.blend_weather.extend([false, true, true]);
         scene.blend_depth = 1;
         scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
@@ -4227,6 +4242,7 @@ mod tests {
         assert_eq!(packet.blend_under_double_sided, [true]);
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
+        assert_eq!(packet.blend_weather, [false, true, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));

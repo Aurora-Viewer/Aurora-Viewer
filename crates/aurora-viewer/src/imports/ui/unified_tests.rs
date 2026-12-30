@@ -2238,6 +2238,85 @@ fn the_footers_message_never_runs_under_its_price_or_its_button() {
     }
 }
 
+/// Upload all greyed by the balance says so beside the price, with the quick
+/// import's sentence, and only then.
+#[test]
+fn a_balance_too_low_is_said_beside_the_price() {
+    let short = aurora_i18n::tr!("import-insufficient-balance");
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    f.imports.entries.remove(0);
+    let texture = f.imports.entries[0].id;
+    f.imports.active = Some(texture);
+    let price = |f: &mut Fixture, cost: i32| {
+        for large in [false, true] {
+            f.imports.cost_overrides.insert((Kind::Texture, large), cost);
+        }
+    };
+    // (the sentence shown, Upload all enabled)
+    let look = |f: &mut Fixture, balance: Option<i32>| {
+        f.world.balance = balance;
+        let output = f.settle();
+        let (.., enabled) = f
+            .ctx
+            .data(|d| d.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")))
+            .expect("the upload button");
+        (has_text(&output, short), enabled)
+    };
+    price(&mut f, 40);
+    assert_eq!(look(&mut f, Some(39)), (true, false), "one L$ short");
+    assert_eq!(look(&mut f, Some(40)), (false, true), "just enough");
+    assert_eq!(look(&mut f, None), (false, false), "not known yet");
+    // nothing chosen: nothing to pay
+    f.imports.entries[0].selected = false;
+    assert_eq!(look(&mut f, Some(39)), (false, false), "unchecked");
+    f.imports.entries[0].selected = true;
+    // what went wrong comes first
+    let error = "Something went wrong";
+    f.imports.message = error.into();
+    assert_eq!(look(&mut f, Some(39)), (false, false), "another message");
+    assert!(has_text(&f.settle(), error));
+    f.imports.message.clear();
+    price(&mut f, 0);
+    assert_eq!(look(&mut f, Some(0)), (false, true), "free");
+}
+
+#[test]
+fn a_balance_too_low_has_its_line_over_the_price_beside_an_expanded_preview() {
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    f.imports.entries.truncate(1);
+    let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+        panic!("mesh")
+    };
+    let quote = quote_with(2.31);
+    let cost = quote.cost;
+    draft.quote = Some(quote);
+    f.imports.active = Some(f.imports.entries[0].id);
+    f.settle();
+    f.imports.preview_expanded = true;
+    let mut rows = |balance: i32| {
+        f.world.balance = Some(balance);
+        for key in ["import_footer_message", "import_footer_price"] {
+            f.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(key)));
+        }
+        for _ in 0..30 {
+            f.frame(Vec::new());
+        }
+        let message = f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_footer_message")));
+        (message, f.rect("import_footer_price"), f.rect("import_options_button"))
+    };
+    let (message, price, options) = rows(cost - 1);
+    let message = message.expect("the sentence");
+    let case = format!("{message:?}, {price:?}, {options:?}");
+    assert!(message.height() > 10.0 && message.width() > 80.0, "it can be read: {case}");
+    assert!(message.bottom() <= price.top() + 1.0, "over the price: {case}");
+    assert!(price.bottom() <= options.top(), "both over Options: {case}");
+    let (message, after, _) = rows(cost);
+    assert!(message.is_none(), "enough");
+    assert!((after.top() - price.top()).abs() < 1.0, "the price stays: {after:?}, {case}");
+}
+
 #[test]
 fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
     let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";

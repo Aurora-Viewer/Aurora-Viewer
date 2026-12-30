@@ -418,7 +418,7 @@ impl History {
 /// The windows with a history of their own: Ctrl+Z is theirs while one is
 /// in front of the editor, or has the system's focus in its own window
 /// outside the viewer's. Not the Director: its keyboard follows the last
-/// click, not its place (`App::director_has_keys`, the `keys` of
+/// click, not its place (`App::director_has_undo`, the `keys` of
 /// `track_history`), and one in front without it would leave Ctrl+Z to no
 /// history.
 const OWN_HISTORY: [&str; 7] = [
