@@ -424,28 +424,18 @@ pub fn clearable_search_box_with_id(
 
 /// `clearable_search_box` with a second in-field button just before the
 /// clear one, drawn and shown like it (only while filled, so an empty
-/// field keeps its whole hint): its Tabler `icon` and `tip`, also its name
-/// for screen readers. True when clicked.
+/// field keeps its whole hint): its Tabler icon and its tip, also its name
+/// for screen readers. None while it has nothing to act on. True when
+/// clicked.
 pub fn clearable_search_box_with(
     ui: &mut egui::Ui,
     p: &Palette,
     text: &mut String,
     hint: &str,
     width: f32,
-    icon: &str,
-    tip: &str,
+    button: Option<(&str, &str)>,
 ) -> (egui::Response, bool) {
-    icon_field_inner(
-        ui,
-        p,
-        "search-filled",
-        text,
-        hint,
-        width,
-        Field::ClearableSearch,
-        None,
-        Some((icon, tip)),
-    )
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, None, button)
 }
 
 /// A plain filter input with the same clear button as `clearable_search_box`.

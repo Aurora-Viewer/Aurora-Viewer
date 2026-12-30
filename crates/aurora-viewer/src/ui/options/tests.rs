@@ -488,6 +488,11 @@ fn the_search_fields_link_icon_copies_the_search_once_there_is_one() {
     assert_eq!(button_at(&last.1, clear), None);
     let hint = aurora_i18n::tr!("ui-options-search-settings");
     assert!(!crate::ui::widgets::elide_tests::painted(&last.0, hint).cut, "{hint}");
+    // spaces only: the "x" clears them, but there is no link to copy
+    st.query = "  ".into();
+    let last = frame(&mut st, Vec::new());
+    assert_eq!(button_at(&last.1, copy), None);
+    assert!(button_at(&last.1, clear).is_some());
     // a search: the icon just before the "x", on its line
     st.query = "# of lines".into();
     let last = frame(&mut st, Vec::new());

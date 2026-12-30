@@ -3147,14 +3147,15 @@ fn sidebar(
         // clear "x" and shown like it while there is a search, and an entry
         // of its right-click menu (below)
         let copy = aurora_i18n::tr!("ui-options-copy-search-link");
+        // (no icon for a search of spaces only: it has no link to copy)
+        let has_link = crate::slapp::preferences_search_link(&st.query).is_some();
         let (field, copy_clicked) = super::widgets::clearable_search_box_with(
             ui,
             p,
             &mut st.query,
             aurora_i18n::tr!("ui-options-search-settings"),
             width,
-            "link",
-            copy,
+            has_link.then_some(("link", copy)),
         );
         if copy_clicked && let Some(link) = crate::slapp::preferences_search_link(&st.query) {
             ui.ctx().copy_text(link);
