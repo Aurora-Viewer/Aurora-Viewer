@@ -1499,6 +1499,11 @@ pub struct Settings {
     pub pie_opacity_override: bool,
     /// Opacity of the pie menu when overridden (PieMenuOpacity, 0.85).
     pub pie_opacity: f32,
+    /// Command Search takes `command_search_opacity` instead of the
+    /// menus' opacity (off). Aurora's own.
+    pub command_search_opacity_override: bool,
+    /// Opacity of Command Search when overridden (0.85).
+    pub command_search_opacity: f32,
     /// The entry of a conversation that receives a message while another
     /// is shown flashes in violet, then stays tinted until read
     /// (FSFloaterIMContainer::startFlashingTab, FlashCount / FlashPeriod;
@@ -1754,6 +1759,12 @@ pub struct Settings {
     pub contact_markers: bool,
     pub contact_marker_anchor: MarkerAnchor,
     pub name_tag_show_seconds: f32,
+    /// Name tags that cover each other slide apart, on both styles
+    /// (LLHUDNameTag::updateAll; on, as Firestorm always does it).
+    /// Behind its cog: the tags kept inside the screen (on). How far a tag
+    /// slides and how fast are fixed (`nameplate::declutter::REACH`, `EASE`).
+    pub name_tag_declutter: bool,
+    pub name_tag_keep_on_screen: bool,
     /// Avatar name tags drawn as before the name plates (`ui::nameplate`):
     /// lines of text on a flat tag, in the tag colors of the preferences.
     pub classic_name_tags: bool,
@@ -1777,7 +1788,7 @@ pub struct Settings {
     pub plate_click: PlateClick,
     pub plate_shift_click: PlateClick,
     pub plate_ctrl_click: PlateClick,
-    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Favorites…)
+    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Picks…)
     /// instead of the header and cards of `ui/profile/aurora.rs`; group
     /// profiles in the classic window too (`ui/group_profile.rs`).
     pub classic_profiles: bool,
@@ -1799,6 +1810,11 @@ pub struct Settings {
     /// The full-width top and bottom bars of Firestorm instead of the glass
     /// islands of `ui/bars/islands.rs`.
     pub classic_bars: bool,
+    /// Keyboard search for viewer actions, enabled by default.
+    pub command_search: bool,
+    /// Its menus stand under the empty field, to browse them; off by
+    /// default, it opens as the field alone. The toggle in the field.
+    pub command_search_menus: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2554,6 +2570,11 @@ pub struct Settings {
     /// Rebindable keyboard / mouse controls.
     #[serde(default = "legacy_keybindings")]
     pub keybinds: crate::keybinds::KeyBindings,
+    /// A copy of Command Search's two keys, written with every save. An
+    /// Aurora from before the palette writes its own whole shortcut table,
+    /// without it, when a shortcut is changed there, but keeps this value,
+    /// from which the keys come back (`sanitized`).
+    pub(crate) command_search_keys: Option<[Option<crate::keybinds::Binding>; 2]>,
     /// Read the former single-key setting once; new files use HudDrag's two slots.
     #[serde(rename = "hud_drag_key", skip_serializing)]
     pub(crate) legacy_hud_drag_key: Option<crate::keybinds::HoldKey>,
@@ -2686,7 +2707,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 58;
+const SETTINGS_VERSION: u32 = 61;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3334,6 +3355,8 @@ impl Default for Settings {
             minimap_opacity: crate::ui::surface_opacity::MINIMAP,
             pie_opacity_override: false,
             pie_opacity: crate::ui::surface_opacity::PIE,
+            command_search_opacity_override: false,
+            command_search_opacity: crate::ui::surface_opacity::COMMAND_SEARCH,
             flash_unread_conversations: true,
             conversation_unread_mark: UnreadMark::Tick,
             chat_latest_button: true,
@@ -3421,6 +3444,8 @@ impl Default for Settings {
             contact_markers: true,
             contact_marker_anchor: MarkerAnchor::AboveName,
             name_tag_show_seconds: 10.0,
+            name_tag_declutter: true,
+            name_tag_keep_on_screen: true,
             classic_name_tags: false,
             classic_profiles: false,
             profile_rights: true,
@@ -3428,6 +3453,8 @@ impl Default for Settings {
             pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
+            command_search: true,
+            command_search_menus: false,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -3667,6 +3694,7 @@ impl Default for Settings {
             media: Default::default(),
             colors: ColorSettings::default(),
             keybinds: Default::default(),
+            command_search_keys: None,
             legacy_hud_drag_key: None,
             settings_version: SETTINGS_VERSION,
             newer_file: None,
@@ -4200,6 +4228,13 @@ impl Settings {
         {
             self.keybinds.set(crate::keybinds::Action::HudDrag, 0, Some(key.into_binding()));
         }
+        if let Some(keys) = self.command_search_keys.take()
+            && !self.keybinds.map.iter().any(|(a, _)| *a == crate::keybinds::Action::CommandSearch)
+        {
+            for (slot, key) in keys.into_iter().enumerate() {
+                self.keybinds.set(crate::keybinds::Action::CommandSearch, slot, key);
+            }
+        }
         self.keybinds = std::mem::take(&mut self.keybinds).sanitized();
         if self.settings_version < 10
             && self.keybinds.get(crate::keybinds::Action::HudDrag) == [Some(crate::keybinds::HoldKey::Alt.into_binding()), None]
@@ -4591,6 +4626,22 @@ impl Settings {
             // former empty slot; the user's own shortcuts stay
             self.keybinds.add_second_huds_key();
         }
+        // version 59 (Command Search: `command_search`, its opacity and its
+        // shortcut) migrates nothing: its number tells an earlier Aurora,
+        // version 58 included, which reads it as newer, to keep these values
+        // when it saves. An earlier Aurora that changes a shortcut writes its
+        // own whole table, without Command Search; its key comes back from
+        // `command_search_keys`, which it keeps. Version 60
+        // (`command_search_menus`) migrates nothing either, for the same
+        // reason: version 59 is in a beta without it
+        if self.settings_version < 61 && self.chat_style == ChatStyle::Legacy {
+            // the Lines style's plain text messages (#6086) are on for a
+            // new install, as in Firestorm; an earlier file that has the
+            // Lines style keeps the header strips it shows, and the
+            // Preferences switch turns them on. A file with another style
+            // never had them, so it takes the new default
+            self.conversation_options.plain_text = false;
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4843,6 +4894,7 @@ impl Settings {
             (&mut self.console_opacity, crate::ui::surface_opacity::CONSOLE),
             (&mut self.minimap_opacity, crate::ui::surface_opacity::MINIMAP),
             (&mut self.pie_opacity, crate::ui::surface_opacity::PIE),
+            (&mut self.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH),
         ] {
             *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { default };
         }
@@ -5026,6 +5078,8 @@ impl Settings {
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
         }
+        // of the keys that are saved, so after the holds gave theirs back
+        copy.command_search_keys = Some(copy.keybinds.get(crate::keybinds::Action::CommandSearch));
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
@@ -5458,6 +5512,7 @@ impl Settings {
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
+            ray_tracing_aside: false,
             rt_tuning: self.rt_tuning(),
             // (no setting: as the Second Life viewer's captures)
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(true),
@@ -5829,6 +5884,36 @@ mod tests {
         let restored: Settings = serde_json::from_slice(&saved).expect("restore preferences");
         assert_eq!(restored.audio.output_device, "Speakers");
         assert_eq!(restored.audio.voice_output_device, "Headset");
+    }
+
+    #[test]
+    fn command_search_defaults_on_and_keeps_an_explicit_disabled_choice() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.command_search);
+        let disabled: super::Settings = serde_json::from_str(r#"{"command_search":false}"#).unwrap();
+        assert!(!disabled.command_search);
+        let saved = serde_json::to_string(&disabled).unwrap();
+        let restored: super::Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.command_search);
+        // its own opacity is off for older preferences, and a value out of
+        // range is held to it
+        assert!(!old.command_search_opacity_override);
+        assert_eq!(old.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
+        let broken: super::Settings = serde_json::from_str(r#"{"command_search_opacity":7.0}"#).unwrap();
+        assert_eq!(broken.sanitized().command_search_opacity, 1.0);
+    }
+
+    #[test]
+    fn command_search_opens_without_its_menus_and_keeps_the_choice() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.command_search_menus);
+        let shown = super::Settings {
+            command_search_menus: true,
+            ..old
+        };
+        let saved = serde_json::to_string(&shown).unwrap();
+        let restored: super::Settings = serde_json::from_str(&saved).unwrap();
+        assert!(restored.sanitized().command_search_menus);
     }
 
     #[test]
@@ -7016,6 +7101,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn name_tag_declutter_is_on_by_default() {
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert!(old.name_tag_declutter && old.name_tag_keep_on_screen);
+    }
+
     /// The views that replace the image: the last one turned on stays.
     #[test]
     fn one_debug_view_replaces_the_image_at_a_time() {
@@ -7608,6 +7699,59 @@ mod tests {
         }
     }
 
+    /// Command Search came with version 59, after the second key of Show /
+    /// hide HUDs (58): a file a version 58 build saved is an older one here,
+    /// not a newer one to keep as it is, so it takes Command Search's
+    /// defaults, and version 58's own migration does not run again.
+    #[test]
+    fn a_shortcut_change_in_an_earlier_aurora_keeps_the_command_search_key() {
+        use crate::keybinds::{Action, Input};
+        let mut settings = Settings::default();
+        let chosen = crate::keybinds::Binding {
+            input: Input::key(winit::keyboard::KeyCode::F8),
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        settings.keybinds.set(Action::CommandSearch, 0, Some(chosen.clone()));
+        let mut file = serde_json::to_value(settings.to_saved_holding(None)).unwrap();
+        // that build rewrites the shortcut table without the action it does
+        // not know, and keeps the values it does not know
+        let table = file["keybinds"]["map"].as_array_mut().unwrap();
+        let before = table.len();
+        table.retain(|entry| entry[0] != "CommandSearch");
+        assert_eq!(table.len(), before - 1);
+        let read: Settings = serde_json::from_value(file).unwrap();
+        assert_eq!(read.sanitized().keybinds.get(Action::CommandSearch)[0], Some(chosen));
+    }
+
+    #[test]
+    fn a_file_saved_at_version_58_takes_command_search_as_older() {
+        // main's second Show / hide HUDs key is version 58: back at 58, a
+        // version 58 build would read this file as its own and drop the
+        // palette's values on save
+        const _: () = assert!(SETTINGS_VERSION > 58);
+        use crate::keybinds::Action::ShowHuds;
+        let mut saved = Settings {
+            settings_version: 58,
+            ..Settings::default()
+        };
+        saved.keybinds.set(ShowHuds, 1, None);
+        let mut file = serde_json::to_value(&saved).expect("synthetic settings");
+        let fields = file.as_object_mut().expect("settings object");
+        for key in ["command_search", "command_search_opacity", "command_search_opacity_override"] {
+            assert!(fields.remove(key).is_some(), "{key}");
+        }
+        let (s, newer) = Settings::read_document(file, Path::new("settings.json"), b"{}").expect("readable settings");
+        assert!(newer.is_none(), "a version 58 file is older here");
+        let s = s.sanitized();
+        assert!(s.command_search);
+        assert!(!s.command_search_opacity_override);
+        assert_eq!(s.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
+        assert!(s.keybinds.get(ShowHuds)[1].is_none(), "the cleared second key stays");
+        assert_eq!(s.settings_version, SETTINGS_VERSION);
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -7641,6 +7785,40 @@ mod tests {
         }
         let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "colors": { "map_friend": indigo } }));
         assert_eq!(again.colors.map_friend, indigo);
+    }
+
+    /// The Lines style's plain text messages are on for a new install since
+    /// version 61 (#6086): an earlier file with the Lines style keeps its
+    /// header strips, one with another style takes the new default, and a
+    /// choice saved since stays.
+    #[test]
+    fn plain_text_messages_are_on_for_new_installs_only() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().conversation_options.plain_text);
+        for version in [0, 50, 53, 55, 56, 57, 58, 59, 60] {
+            let lines = read(serde_json::json!({ "settings_version": version, "chat_style": "Legacy" }));
+            assert!(!lines.conversation_options.plain_text, "Lines, version {version}");
+            let saved = read(serde_json::json!({
+                "settings_version": version,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": true },
+            }));
+            assert!(!saved.conversation_options.plain_text, "Lines with the key, version {version}");
+            let other = read(serde_json::json!({ "settings_version": version, "chat_style": "Aurora" }));
+            assert!(other.conversation_options.plain_text, "Aurora, version {version}");
+        }
+        for chosen in [false, true] {
+            let current = read(serde_json::json!({
+                "settings_version": SETTINGS_VERSION,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": chosen },
+            }));
+            assert_eq!(current.conversation_options.plain_text, chosen);
+        }
+        assert_eq!(
+            read(serde_json::json!({ "settings_version": 60 })).settings_version,
+            SETTINGS_VERSION
+        );
     }
 
     /// The one interface scale became two (version 49): the bars start at

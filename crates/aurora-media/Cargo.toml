@@ -8,6 +8,7 @@ publish.workspace = true
 description = "Media plugin host for Aurora Viewer: drives SLPlugin media plugins (CEF web, LibVLC video) like LLPluginProcessParent / LLPluginClassMedia."
 
 [dependencies]
+aurora-child = { version = "0.1.0", path = "../aurora-child" }
 aurora-llsd = { version = "0.1.0", path = "../aurora-llsd" }
 log = "0.4.34"
 # The same native picker as the viewer, for CEF's blocking pick_file request.

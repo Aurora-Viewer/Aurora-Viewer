@@ -100,6 +100,9 @@ pub enum BarAction {
     Portals,
     CheckUpdates,
     ReportBug,
+    /// The toolbar's Command Search button: opens the palette, as its
+    /// shortcut does (`App::command_search_button`).
+    CommandSearch,
     /// The bug button's right click: the viewer's version to the clipboard,
     /// silently, for a report or a chat.
     CopyVersion,
@@ -1178,7 +1181,7 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
-fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
+pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
     if menu::command(ui, p, "toolbar-interface-edit")
         .item(super::toolbar::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
     {
@@ -1847,6 +1850,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
         }
+        // Aurora's own: lights for a picture, or to keep on
+        window_entry(ui, p, panels, action, "studio_lights");
         // the Director (camera tracks and films), Aurora's own, beside the
         // photo: it was only on the toolbar
         if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
@@ -2335,6 +2340,13 @@ fn build_options_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction, op
         "copy-filled",
         aurora_i18n::tr!("build-options-copyable-only"),
         &mut o.copyable_only,
+    );
+    // (menu_viewer.xml: Select Invisible Objects, then Select Reflection Probes)
+    menu::command(ui, p, "build-options-invisible").toggle_tip(
+        "ghost-3-filled",
+        aurora_i18n::tr!("build-options-invisible"),
+        &mut o.invisible,
+        aurora_i18n::tr!("build-options-invisible-tip"),
     );
     menu::command(ui, p, "build-compact-probes").toggle("sphere", aurora_i18n::tr!("build-compact-probes"), &mut o.probes);
     menu::command(ui, p, "build-compact-surrounding").toggle("focus-2", aurora_i18n::tr!("build-compact-surrounding"), &mut o.surrounding);
@@ -3242,6 +3254,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
     let toggle = |id: &str, open: &mut bool| super::widgets::toggle_floater(ctx, id, open);
     match cmd {
         "report_bug" => return BarAction::ReportBug,
+        "command_search" => return BarAction::CommandSearch,
         "location_bar" => return BarAction::ToggleAddressBar,
         "conversations" => toggle("conversations", &mut panels.chat),
         "people" => {
@@ -3311,6 +3324,8 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "director" => toggle(super::director::WINDOW, &mut panels.director),
         // Aurora's own: the second camera's window
         "second_camera" => toggle(super::second_camera::WINDOW, &mut panels.second_camera),
+        // Aurora's own: the studio lights without the photo mode
+        "studio_lights" => toggle(super::viewfinder::placed_lights::WINDOW, &mut panels.studio_lights),
         // Floater.ToggleOrBringToFront settings_debug
         "settings_debug" => toggle(super::debug_settings::WINDOW, &mut panels.debug_settings),
         // Avatar.TogglePicks: our profile on its Picks tab
@@ -3446,6 +3461,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "quickprefs" => panels.quick_prefs,
         "director" => panels.director,
         "second_camera" => panels.second_camera,
+        "studio_lights" => panels.studio_lights,
         "settings_debug" => panels.debug_settings,
         "preferences" => panels.settings,
         "move" => panels.movement_controls,
@@ -5515,6 +5531,9 @@ mod tests {
             ("quickprefs", super::super::quick_prefs::WINDOW, |p| p.quick_prefs),
             ("director", super::super::director::WINDOW, |p| p.director),
             ("second_camera", super::super::second_camera::WINDOW, |p| p.second_camera),
+            ("studio_lights", super::super::viewfinder::placed_lights::WINDOW, |p| {
+                p.studio_lights
+            }),
             ("settings_debug", super::super::debug_settings::WINDOW, |p| p.debug_settings),
             ("statistics", "perf", |p| p.perf),
             ("voice", super::super::voice_controls::WINDOW, |p| p.voice_controls),

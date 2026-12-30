@@ -341,13 +341,9 @@ pub fn mux_arguments(video: &Path, audio: &Path, encoder: &str, out: &Path) -> V
 /// Run ffmpeg with `args` to its end (off the frame thread): what it said
 /// of a failure.
 pub fn run_to_end(program: &Path, args: &[OsString]) -> Result<(), String> {
-    let output = quiet(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut command = quiet(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let output = aurora_child::output(&mut command).map_err(|e| format!("{}: {e}", program.display()))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -395,11 +391,13 @@ impl Tool {
     /// Ask the program at `path` for its encoders. Runs it: off the frame
     /// thread. The error is what could not be done, for the log.
     pub fn probe(path: &Path) -> Result<Tool, String> {
-        let output = quiet(path)
+        let mut command = quiet(path);
+        command
             .args(["-hide_banner", "-encoders"])
             .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = aurora_child::output(&mut command).map_err(|e| format!("{}: {e}", path.display()))?;
         if !output.status.success() {
             return Err(format!("{}: {}", path.display(), output.status));
         }
@@ -555,13 +553,13 @@ fn run(sink: Sink, frames: &Receiver<Frame>) -> Outcome {
             write_frames(frames, std::io::BufWriter::new(file))
         }
         Sink::Ffmpeg(program, args) => {
-            let mut child = quiet(&program)
+            let mut command = quiet(&program);
+            command
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("{}: {e}", program.display()))?;
+                .stderr(Stdio::piped());
+            let mut child = aurora_child::spawn(&mut command).map_err(|e| format!("{}: {e}", program.display()))?;
             let written = match child.stdin.take() {
                 Some(input) => write_frames(frames, input),
                 None => Err("no input".to_owned()),
