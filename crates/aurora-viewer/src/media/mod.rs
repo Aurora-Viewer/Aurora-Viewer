@@ -44,7 +44,7 @@
 //!
 //! Plugins run out of process through `aurora-media` (SLPlugin + the CEF
 //! plugin of Aurora's pack, `pack.rs`, or of a folder chosen in the
-//! preferences; video has a plugin of its own on macOS and Linux).
+//! preferences), which shows the pages and plays video and sound.
 //!
 //! Derived from indra/newview (llviewermedia.cpp, llviewerparcelmedia.cpp,
 //! llviewerparcelmediaautoplay.cpp, llviewermediafocus.cpp, llvovolume.cpp),
@@ -288,15 +288,6 @@ impl MediaImpl {
     /// Time-based media (video and sound), with pause and play.
     pub fn is_time_media(&self) -> bool {
         self.plugin.as_ref().is_some_and(MediaPlugin::is_time_media)
-    }
-
-    /// What plays or shows this media, as the resource monitor names it.
-    pub fn engine(&self) -> &'static str {
-        match self.plugin.as_ref().map(|p| p.plugin_name.as_str()) {
-            Some("media_plugin_libvlc") => "libvlc",
-            Some("media_plugin_gstreamer") => "GStreamer",
-            _ => "CEF",
-        }
     }
 
     /// navigateTo: a new URL; the plugin is kept when its type still fits.
@@ -642,13 +633,11 @@ pub fn browser_settings(cache_dir: &std::path::Path, language: &str, media: &Med
             .as_ref()
             .map(|endpoint| (endpoint.host().to_string(), endpoint.port())),
         browser_refused: proxy_refusal(aurora_proxy::rule().browser_allowed()),
-        // where the browser plays video too, it takes its proxy with it
-        video_refused: proxy_refusal(aurora_proxy::rule().video_allowed()),
     }
 }
 
-/// Why a media plugin may not start behind the proxy. Stricter than the
-/// Legacy Viewer, whose browser (without its HTTP proxy) and video plugin
+/// Why the browser may not start behind the proxy. Stricter than
+/// Firestorm, whose browser (without its HTTP proxy) and video plugin
 /// connect directly and show the real address: off while a proxy is on,
 /// unless the user turns direct media on (Preferences › Network › Proxy), and
 /// always while the proxy settings cannot be used.
@@ -667,10 +656,10 @@ fn proxy_refusal(allowed: bool) -> Option<String> {
 fn page_stop_text(stop: PageStop) -> String {
     use aurora_i18n::tr;
     match stop {
-        PageStop::NoSandbox => tr!("media-page-no-protection").to_string(),
+        PageStop::NoSandbox => tr!("media-video-no-protection").to_string(),
         PageStop::Administrator => tr!("media-video-administrator").to_string(),
         PageStop::OtherPlugins => tr!("media-video-other-plugins").to_string(),
-        PageStop::NotStarted => tr!("media-page-not-started").to_string(),
+        PageStop::NotStarted => tr!("media-video-not-started").to_string(),
         PageStop::Memory => tr!("media-page-memory").to_string(),
     }
 }
@@ -702,7 +691,7 @@ impl Failure {
     /// not a change of the system.
     pub fn ended(p: &MediaPlugin, stop: PageStop) -> Failure {
         if stop == PageStop::NoSandbox && p.plugins_too_old() {
-            return aurora_i18n::tr!("media-page-old-plugins").to_string().into();
+            return aurora_i18n::tr!("media-video-old-plugins").to_string().into();
         }
         stop.into()
     }

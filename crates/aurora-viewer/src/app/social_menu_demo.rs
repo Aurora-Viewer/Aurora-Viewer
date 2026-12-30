@@ -1,5 +1,6 @@
 //! AURORA_DEMO_SOCIAL_MENU: the steps of "Invite to group", "Add to contact
-//! set" and "Block particles" on the demo's resident (demo_social_menu.rs).
+//! set", "Block particles" and "Share" on the demo's resident
+//! (demo_social_menu.rs).
 use super::*;
 use crate::demo::social_menu::{RESIDENT, Step};
 use crate::ui::context::CtxAction;
@@ -38,6 +39,7 @@ impl App {
                 );
             }
             (600, Step::Card) => self.on_ctx_action(CtxAction::GiveCallingCard(RESIDENT)),
+            (600, Step::Share) => self.on_ctx_action(CtxAction::Share(RESIDENT)),
             (600, Step::CardOffer) => {
                 self.world.apply(crate::demo::social_menu::card_offer());
             }

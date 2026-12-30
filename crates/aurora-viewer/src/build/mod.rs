@@ -74,6 +74,14 @@
 //   [Alchemy] newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//     with changes by Beq Janus (FIRE-29279, a region's own prim sizes)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -382,6 +390,11 @@ pub struct BuildSettings {
     pub land_brush_force: f32,
     /// Actual-root pivot: primary linkset root, or primary prim in linked editing.
     pub actual_root: bool,
+    /// SelectInvisibleObjects (on, saved; Build › Options): with the build
+    /// floater open, every pick takes invisible faces and texture holes too,
+    /// the selection clicks and the other tools' picks
+    /// (`Scene::set_pick_transparent`, #6696).
+    pub select_invisible: bool,
     /// SelectReflectionProbes: off at each start (settings.xml, Persist=0).
     #[serde(skip)]
     pub select_probes: bool,
@@ -752,6 +765,7 @@ pub struct MenuOptions {
     pub movable_only: bool,
     pub locked_only: bool,
     pub copyable_only: bool,
+    pub invisible: bool,
     pub probes: bool,
     pub surrounding: bool,
     pub group_owned: bool,
@@ -768,6 +782,7 @@ impl MenuOptions {
             movable_only: s.select_movable_only,
             locked_only: s.select_locked_only,
             copyable_only: s.select_copyable_only,
+            invisible: s.select_invisible,
             probes: s.select_probes,
             surrounding: s.select_surrounding,
             group_owned: s.select_group_owned,
@@ -783,6 +798,7 @@ impl MenuOptions {
         s.select_movable_only = self.movable_only;
         s.select_locked_only = self.locked_only;
         s.select_copyable_only = self.copyable_only;
+        s.select_invisible = self.invisible;
         s.select_probes = self.probes;
         s.select_surrounding = self.surrounding;
         s.select_group_owned = self.group_owned;
@@ -1188,6 +1204,7 @@ impl Default for BuildSettings {
             land_brush_size: 2.0,
             land_brush_force: 1.0,
             actual_root: false,
+            select_invisible: true,
             select_probes: false,
             select_owned_only: false,
             select_movable_only: false,
@@ -1762,7 +1779,7 @@ pub fn worn_by_other(world: &World, mut idx: usize) -> bool {
 }
 
 /// An object of a kind that can be selected: a prim or a tree, in the world
-/// or worn by an avatar.
+/// or worn by an avatar, whose whole chain of parents is known.
 fn selectable_kind(world: &World, idx: usize) -> bool {
     let mut i = idx;
     for _ in 0..64 {
@@ -1792,7 +1809,10 @@ fn selectable_kind(world: &World, idx: usize) -> bool {
                 }
                 i = p;
             }
-            None => return true,
+            // an orphan: its parent (a linkset's root, or the avatar that
+            // wears it) has not arrived ("Can't select orphans" in
+            // LLSelectMgr::canSelectObject, LLViewerObject::isOrphaned)
+            None => return false,
         }
     }
     false
@@ -3486,6 +3506,7 @@ impl BuildTool {
         self.advance_link(world, now);
         if let Some(scene) = scene {
             self.follow_new_pictures(world, scene);
+            self.follow_color_materials(world, scene);
         }
         self.update_material_preview(world, s);
         // "Place on surface" lives in the Edit tool of the open tools
@@ -3940,6 +3961,10 @@ impl BuildTool {
         let Some(point) = hit else {
             return;
         };
+        if place::on_attachment(world, target) {
+            world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
+            return;
+        }
         if s.select_limit().is_some_and(|max| point.distance(world.agent.position) > max) || !world.rlva_can_place_at(point) {
             self.status = aurora_i18n::tr!("build-mod-too-far-away-to-create-an-object-here").into();
             return;

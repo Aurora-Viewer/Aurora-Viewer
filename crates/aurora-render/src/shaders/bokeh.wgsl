@@ -65,6 +65,11 @@ const GLINT: f32 = 0.6;
 // How far around a point it is looked at what it stands among (half pixels of the
 // window): farther than its own blur, whose grain would show in the disc.
 const AROUND: f32 = 100.0;
+// How much the colour of a pixel beside a lamp, which holds none of its light,
+// counts in the lamp's.
+const BESIDE: f32 = 0.02;
+// How far apart two colours of the same brightness are to be of two things.
+const UNLIKE: f32 = 0.3;
 // How much a disc hides what is behind it at most (`through`): 1 - e^-3.
 const FULL: f32 = 3.0;
 
@@ -82,7 +87,8 @@ struct Points {
     @location(0) color: vec4<f32>,
     // their middle (half pixels from the tile's corner), their circle (pixels
     // of the image, positive in front of the focus), how far they go around
-    // their middle (half pixels)
+    // their middle (half pixels), -1 less that where no light was found but
+    // beside a lamp
     @location(1) place: vec4<f32>,
 };
 
@@ -126,6 +132,13 @@ fn lamp_at(px: vec2<i32>) -> vec4<f32> {
     return lamp;
 }
 
+// How much of the scene's light is in the pixel `px` of the image itself.
+fn lamp_in(px: vec2<i32>) -> f32 {
+    let share = (vec2<f32>(px) + 0.5) / vec2<f32>(textureDimensions(t_full));
+    let lamp = textureLoad(t_lights, vec2<i32>(share * vec2<f32>(textureDimensions(t_lights))), 0);
+    return max(lamp.r, smoothstep(DIM, LIT, lamp.g));
+}
+
 // Around the half pixel `at`: how bright it is, blurred (t_b), and how much of it
 // is lights.
 fn around_it(at: vec2<f32>) -> vec2<f32> {
@@ -158,6 +171,7 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
     var light: array<f32, 2>;
     var most: array<f32, 2>;
     var wide: array<f32, 2>;
+    var held: array<f32, 2>;
     var around = vec2<f32>(0.0);
     for (var i = 0; i < tile * tile; i++) {
         let at = vec2<i32>(i % tile, i / tile);
@@ -208,7 +222,8 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         for (var j = 0; j < 4; j++) {
             // (its alpha is its glow: what glows without a face of its own, as
             // particles do, is in no mask)
-            let c = textureLoad(t_full, min(px * 2 + vec2<i32>(j & 1, j >> 1u), last), 0);
+            let here = min(px * 2 + vec2<i32>(j & 1, j >> 1u), last);
+            let c = textureLoad(t_full, here, 0);
             let peak = largest(c.rgb);
             if (!(peak > DIM && c.r + c.g + c.b < 65504.0)) {
                 continue;
@@ -220,7 +235,15 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
             let known = max(shines, smoothstep(0.02, 0.1, c.a)) * apart * smoothstep(DIM, LIT, peak);
             let glint = GLINT * smoothstep(4.0, 10.0, min(peak, 64.0) / around.x) * smoothstep(1.0, 2.0, peak);
             let w = 0.25 * lit * blurred * share(max(known, glint));
-            color[side] += c.rgb * (w / peak);
+            // Its colour is that of the lamp's own pixels. Those beside it are
+            // looked at for the light of a thin one, which falls between the
+            // pixels of its mask, but a bright sky there is none: a small amber
+            // lamp before it had a disc of its blue.
+            let in_mask = lamp_in(here);
+            let its = max(max(in_mask, smoothstep(0.02, 0.1, c.a)), smoothstep(1.0, 2.0, peak / around.x));
+            color[side] += c.rgb * (w / peak) * mix(BESIDE, 1.0, its);
+            // (faint glass is a lamp as well, whatever is beside it)
+            held[side] = max(held[side], select(its, 1.0, in_mask > 0.05));
             place[side] += vec3<f32>(vec2<f32>(at) + 0.5, own) * w;
             light[side] += w;
             wide[side] += dot(vec2<f32>(at) + 0.5, vec2<f32>(at) + 0.5) * w;
@@ -238,7 +261,9 @@ fn fs_points(@builtin(position) clip: vec4<f32>) -> Points {
         let middle = place[side] / w;
         // (half the side of a square whose points are as far from its middle)
         let half_side = sqrt(max(wide[side] / w - dot(middle.xy, middle.xy), 0.0) * 1.5);
-        o.place = vec4<f32>(middle, half_side);
+        // (negative where only what is beside a lamp was found: `disc` looks at the
+        // lamp whether this is a part of it)
+        o.place = vec4<f32>(middle, select(half_side, -1.0 - half_side, held[side] < 0.25));
     }
     return o;
 }
@@ -252,6 +277,11 @@ struct Disc {
     // the lens's bright rim it shows, and half the width of its edge
     @location(2) @interpolate(flat) size: vec4<f32>,
 };
+
+// Whether two colours are of two things: how bright each is does not count.
+fn unlike(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return largest(abs(a / max(largest(a), 1e-6) - b / max(largest(b), 1e-6))) > UNLIKE;
+}
 
 // t_a and t_b: the points and their places. t_c: the half-resolution image.
 fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
@@ -274,6 +304,11 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     var around = 0.0;
     var most = 0.0;
     var apart = 0.0;
+    // (of the lamps right beside a tile that holds none itself: one it is a part
+    // of, and one it is not)
+    let beside = place.w < 0.0;
+    var kin = false;
+    var stranger = false;
     for (var i = 0; i < 9; i++) {
         let other = tile + vec2<i32>(i % 3, i / 3) - 1;
         if (any(other < vec2<i32>(0)) || any(other >= vec2<i32>(tiles))) {
@@ -284,10 +319,23 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
             continue;
         }
         let light = textureLoad(t_a, other, 0);
+        if (beside != (at.w < 0.0)) {
+            let differs = unlike(light.rgb, color.rgb);
+            kin = kin || !differs;
+            stranger = stranger || differs;
+            // what is beside this lamp and of another colour takes no part in it
+            if (differs) {
+                continue;
+            }
+        }
         let way = vec2<f32>(other - tile) * bokeh.look.z + at.xy - place.xy;
         around += light.a;
         apart += light.a * dot(way, way);
         most = max(most, largest(light.rgb));
+    }
+    if (beside && stranger && !kin) {
+        o.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return o;
     }
     let spread = bokeh.look.x / area;
     let amount = spread * color.a * FULL / (spread * around + FULL);
@@ -295,7 +343,7 @@ fn disc(vi: u32, tile_index: u32, side: f32) -> Disc {
     // The edge of a lamp's disc is as wide as the lamp. A lamp over several
     // tiles is several discs side by side: with an edge each as wide as its part
     // of it, they add up to one; with clean ones, they showed as many outlines.
-    let edge = max(place.w, 0.5);
+    let edge = max(select(place.w, -1.0 - place.w, beside), 0.5);
     let at = corner * (radius + edge + 1.0);
     let half_size = vec2<f32>(textureDimensions(t_c));
     let uv = (vec2<f32>(tile) * bokeh.look.z + place.xy + at) / half_size;

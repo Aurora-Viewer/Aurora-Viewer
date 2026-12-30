@@ -124,7 +124,9 @@ impl World {
         // is no longer on its way, and a new forced wear of the same object
         // is a new request (LLAttachmentsMgr::onAttachmentArrived forgets
         // the request at the arrival, llattachmentsmgr.cpp).
+        // (nor does a batch that fails later put it back)
         self.rlva.requested_wears.remove(&item);
+        self.rlva.batch_wears.retain(|(worn, _)| *worn != item);
         let mut gone: std::collections::BTreeSet<Uuid> = self
             .objects
             .subtree(idx)

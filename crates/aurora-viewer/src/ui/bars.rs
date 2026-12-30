@@ -50,6 +50,7 @@ pub mod dock;
 pub mod favorites;
 mod graphics;
 pub mod islands;
+pub(crate) use islands::fps_color;
 pub(crate) mod location_popup;
 mod location_suggest;
 pub(crate) mod place;
@@ -2341,6 +2342,13 @@ fn build_options_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction, op
         aurora_i18n::tr!("build-options-copyable-only"),
         &mut o.copyable_only,
     );
+    // (menu_viewer.xml: Select Invisible Objects, then Select Reflection Probes)
+    menu::command(ui, p, "build-options-invisible").toggle_tip(
+        "ghost-3-filled",
+        aurora_i18n::tr!("build-options-invisible"),
+        &mut o.invisible,
+        aurora_i18n::tr!("build-options-invisible-tip"),
+    );
     menu::command(ui, p, "build-compact-probes").toggle("sphere", aurora_i18n::tr!("build-compact-probes"), &mut o.probes);
     menu::command(ui, p, "build-compact-surrounding").toggle("focus-2", aurora_i18n::tr!("build-compact-surrounding"), &mut o.surrounding);
     menu::command(ui, p, "build-options-group-owned").toggle(
@@ -3005,13 +3013,7 @@ pub fn top_bars(
                         }
                     }
                     let shown_fps = islands::shown_fps(st);
-                    let fps_col = if shown_fps >= 50.0 {
-                        p.teal
-                    } else if shown_fps >= 25.0 {
-                        p.amber
-                    } else {
-                        p.danger
-                    };
+                    let fps_col = fps_color(p, shown_fps, st.fps_target);
                     // frame generation's tag follows the frames shown
                     if st.fg_rates.is_some() {
                         super::perf::fg_tag(ui, p, 12.0, fps_col);
@@ -4378,6 +4380,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "command_search" {
+            toolbar.command_search_active
         } else if b.command == "defaultchatbar" {
             toolbar.chat_bar_active
         } else if b.command == "name_tags" {
