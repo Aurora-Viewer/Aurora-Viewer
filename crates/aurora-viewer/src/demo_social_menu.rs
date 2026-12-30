@@ -1,5 +1,5 @@
 //! AURORA_DEMO_SOCIAL_MENU: a resident's "Invite to group", "Add to
-//! contact set" and "Block particles" (app/social_menu_demo.rs runs the
+//! contact set", "Block particles" and "Share" (app/social_menu_demo.rs runs the
 //! steps). The violet wolf stands in for the resident: not blocked in this
 //! scenario, owner of the plaza's fountain, and our abilities in "Aurora
 //! Builders" include inviting (an officer's).
@@ -24,6 +24,8 @@ pub enum Step {
     Card,
     /// The wolf offers us his calling card.
     CardOffer,
+    /// "Share": the wolf's conversation and the inventory.
+    Share,
 }
 
 pub fn step() -> Option<Step> {
@@ -36,6 +38,7 @@ pub fn step() -> Option<Step> {
         "particles" => Step::Particles,
         "card" => Step::Card,
         "card-offer" => Step::CardOffer,
+        "share" => Step::Share,
         _ => return None,
     })
 }
