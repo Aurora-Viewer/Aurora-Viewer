@@ -521,7 +521,7 @@ fn every_setting_is_listed_once_where_it_lives() {
     }
     // every path Preferences describes has a row of that name here
     let labels: std::collections::HashSet<&str> = index.iter().map(|r| r.row.label.as_str()).collect();
-    for (path, label, _) in options::describe_settings() {
+    for (path, label, ..) in options::describe_settings() {
         assert!(labels.contains(label.as_str()), "{path} ({label}) is not in the palette");
     }
     assert!(index.len() > 500, "only {} rows", index.len());
@@ -1040,10 +1040,15 @@ fn every_other_name_leads_to_what_it_names() {
     let mut wrong = Vec::new();
     for (prefix, key, languages) in all {
         let label = || aurora_i18n::lookup(key).unwrap_or_default();
+        // (a sub-menu is no row of its own: what it holds is)
+        let inside = format!("/{key}/");
+        let is_command = |id: &str| crate::ui::toolbar::commands::key(id) == key;
         let named: Vec<(String, rank::Text)> = match prefix {
             "menu-keywords" => commands
                 .iter()
-                .filter(|(id, ..)| id.starts_with("menu:") && crate::ui::toolbar::commands::key(id) == key)
+                .filter(|(id, ..)| {
+                    id.starts_with("menu:") && (is_command(id) || !commands.iter().any(|(id, ..)| is_command(id)) && id.contains(&inside))
+                })
                 .map(|(id, _, text)| (id.clone(), text.clone()))
                 .collect(),
             "page-keywords" => commands
@@ -1191,7 +1196,7 @@ fn a_command_is_called_without_what_its_menu_writes_behind_it() {
 fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
     let mut b = Bench::new();
     b.idle(60);
-    b.type_in(in_language("slopes", "valeurs", "地図"));
+    b.type_in(in_language("slopes", "valeurs", "傾斜"));
     assert!(!b.search.list.names().is_empty(), "it is listed");
     assert_eq!(b.search.lit(), None);
     let before = saved(&b);
