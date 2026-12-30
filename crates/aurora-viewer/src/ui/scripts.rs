@@ -2018,7 +2018,10 @@ impl Editors {
                     }
                 }
             }
-            "preferences" | "word-wrap-preferences" => self.panels.preferences.open = true,
+            "preferences" | "word-wrap-preferences" => {
+                super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1000.0, 780.0));
+                self.panels.preferences.open = true;
+            }
             "help" => {
                 e.tools.help.open = true;
                 e.tools.help.visit("llSay");
@@ -2059,6 +2062,7 @@ impl Editors {
                 // Only the master switch: the page shows the profile's
                 // own pass choices, so the capture stops mutating them.
                 settings.preprocessor = true;
+                super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1000.0, 780.0));
                 self.panels.preferences.open_optimizations();
             }
             _ => {}
@@ -2094,8 +2098,9 @@ impl Editors {
     }
 
     /// Splits the active window: its first tab on the left, its second
-    /// on the right (the split demo).
-    pub fn demo_split(&mut self) {
+    /// on the right (the split demo), in a wide window so the panes
+    /// and their breadcrumbs read at a glance in captures.
+    pub fn demo_split(&mut self, ctx: &egui::Context) {
         let wi = self.active_window.min(self.windows.len().saturating_sub(1));
         let Some(tabs) = self.windows.get(wi).map(|w| w.tabs.clone()) else {
             return;
@@ -2103,8 +2108,15 @@ impl Editors {
         if tabs.len() < 2 {
             return;
         }
+        super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1100.0, 780.0));
         self.windows[wi].selected = Some(tabs[0]);
         self.load_into_right_pane(wi, tabs[1]);
+    }
+
+    /// Puts the shared editor window wide and tall for the large
+    /// demo's captures (the `large` latency shape).
+    pub fn demo_wide_window(&self, ctx: &egui::Context) {
+        super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1100.0, 780.0));
     }
 
     pub fn demo_aids_caret(&mut self, ctx: &egui::Context) {

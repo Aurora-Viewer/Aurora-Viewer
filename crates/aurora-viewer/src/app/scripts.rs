@@ -565,6 +565,9 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
+                    if matches!(mode.as_str(), "large" | "large-no-aids" | "large-no-wrap") {
+                        self.script_editors.demo_wide_window(&self.egui_ctx);
+                    }
                     let source: String = if mode == "live-diagnostics" {
                         LIVE_DIAGNOSTICS_DEMO_SOURCE.to_owned()
                     } else if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
@@ -745,7 +748,7 @@ impl App {
             if matches!(mode.as_str(), "split" | "lua-tabs") {
                 // The first two tabs side by side in the one window
                 // (the Lua tab on the right for lua-tabs).
-                self.script_editors.demo_split();
+                self.script_editors.demo_split(&self.egui_ctx);
             }
             if mode == "tabs-detach"
                 && let Some(target) = self.script_editors.documents.get(1).map(|e| e.target)
