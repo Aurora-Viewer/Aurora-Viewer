@@ -1494,6 +1494,13 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
+    /// Build is open with Select invisible objects on: every pick takes
+    /// every face, invisible ones and texture holes included (`picking.rs`,
+    /// `set_pick_transparent`).
+    build_transparent: bool,
+    /// Build is open with the Grab tool, whose own click always takes every
+    /// face (`set_pick_transparent`).
+    grab_transparent: bool,
     /// The lens draws discs this frame: the lights are listed for it
     /// (`DrawLists::lens_lights`, lens_lights.rs).
     pub lens_lights: bool,
@@ -2163,6 +2170,13 @@ fn tex_anim_record(
 /// Inside a pass, the object's id picks the rank (`RiggedLayer::tie`): two
 /// layers that lie on each other keep the same winner everywhere.
 ///
+/// An aux channel drawn opaque or masked (a universal layer that fills the
+/// whole channel leaves the bake with no alpha) comes over the add-on's own
+/// opaque face it lies on, which would otherwise hide it: rank 3 opaque, 4
+/// masked. At rank 3 a masked face lying on it still shows over it, as in
+/// the Legacy Viewer's later pass: masked faces are drawn after the opaque
+/// ones and pass equal depths.
+///
 /// One difference is kept: a masked skin stays under an opaque layer lying
 /// on it (#3054), where the Legacy Viewer's later masked pass would show the
 /// skin through the layer.
@@ -2171,6 +2185,12 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
     match pass {
         Pass::Blend if layer.skin => 5,
         Pass::Blend => 6 + tie,
+        // An add-on's aux channel drawn opaque or masked, lying on the
+        // add-on's own opaque face: over every opaque layer. Opaque, it
+        // stays under the masked ones (rank 3, drawn later, passes an equal
+        // depth), as in the Second Life viewer's order of the passes.
+        Pass::Mask | Pass::MaskTwoSided if layer.overlay => 4,
+        _ if layer.overlay => 3,
         _ if layer.skin => 0,
         Pass::Mask | Pass::MaskTwoSided => 3 + tie,
         Pass::Opaque | Pass::OpaqueTwoSided | Pass::Hidden => 1 + tie,
@@ -2184,6 +2204,11 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
 pub struct RiggedLayer {
     /// The face shows a bake.
     pub skin: bool,
+    /// The bake is an aux channel (aux 1 to 3), which add-ons lay over
+    /// their own skin. The left arm and left leg channels are not: they are
+    /// the skin of an asymmetric body's own limbs, and stay under the worn
+    /// layers like the rest of the body's (#3054).
+    pub overlay: bool,
     /// 0 or 1, from the object's id: which of the two ranks of its pass.
     pub tie: u8,
 }
@@ -2192,9 +2217,26 @@ impl RiggedLayer {
     pub fn new(skin: bool, object: &Uuid) -> Self {
         Self {
             skin,
+            overlay: false,
             tie: (object.as_u128() % 2) as u8,
         }
     }
+
+    /// The layer of a face showing `tex`: a bake (`skin`), and an overlay
+    /// when that bake is an aux channel.
+    pub fn for_texture(tex: &Uuid, object: &Uuid) -> Self {
+        let slot = avatar::bake_slot_for(tex).map(|(i, _)| i);
+        Self {
+            overlay: slot.is_some_and(is_overlay_bake_slot),
+            ..Self::new(slot.is_some(), object)
+        }
+    }
+}
+
+/// The texture-entry slots of the aux bakes (aux1 to aux3 42..=44,
+/// `avatar::BAKES`; leftarm 40 and leftleg 41 are limbs).
+fn is_overlay_bake_slot(slot: usize) -> bool {
+    (42..=44).contains(&slot)
 }
 
 /// Layer rank to write on a face's record once its pass is known: a rigged
@@ -2260,6 +2302,15 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
     for matrix in out.iter_mut().take(anim::ANCHOR_BASE) {
         *matrix = (local * Mat4::from_cols_array_2d(matrix)).to_cols_array_2d();
     }
+}
+
+/// Where a region gives its Blinn-Phong materials.
+pub fn materials_cap<'a>(world: &'a World, region: &aurora_net::RegionHandle) -> Option<legacy_mat::RegionCap<'a>> {
+    let region = world.regions.get(region)?;
+    region.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
+        url,
+        limits: region.materials_limits,
+    })
 }
 
 impl Scene {
@@ -2641,6 +2692,8 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
+            build_transparent: false,
+            grab_transparent: false,
             lens_lights: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
@@ -3296,6 +3349,7 @@ impl Scene {
     /// share when little comes; `hidden`: a screen hides the world; `screen`:
     /// the rate of the screen, if the frames wait for it.
     pub fn share_frame(&mut self, renderer: &Renderer, usual: std::time::Duration, hidden: bool, screen: Option<f32>) {
+        self.lod_hold.end_frame();
         let frame = arrival_share::Frame {
             usual,
             waiting: self.stats.sync_backlog + self.job_rx.len() + self.geom_waiting.len() + self.removals.len(),
@@ -3438,6 +3492,7 @@ impl Scene {
                 }
                 JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
                 JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryDeferred { key, build } => self.geometry_deferred(key, build),
                 JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
                 JobResult::MeshCache { id, grid, arrival } => self.meshes.on_cache(id, grid, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
@@ -6000,12 +6055,7 @@ impl Scene {
             let local_specular = o.local_texture(fi, crate::world::objects::LocalTextureSlot::Specular);
             if mat_id.is_none() && (!tf.material_id.is_nil() || local_normal.is_some() || local_specular.is_some()) {
                 g.material_ids.push(tf.material_id);
-                let cap = world.regions.get(&o.key.region).and_then(|r| {
-                    r.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
-                        url,
-                        limits: r.materials_limits,
-                    })
-                });
+                let cap = materials_cap(world, &o.key.region);
                 let loaded = (!tf.material_id.is_nil())
                     .then(|| self.legacy_mats.get(&tf.material_id, cap))
                     .flatten();
@@ -6070,7 +6120,7 @@ impl Scene {
             }
             // texture (with bake-on-mesh redirection); without a bake wearer
             // the placeholder stays, an ordinary texture asset
-            let skin_face = avatar::bake_slot_for(&base_tex).is_some();
+            let face_layer = RiggedLayer::for_texture(&base_tex, &o.full_id);
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
@@ -6217,7 +6267,7 @@ impl Scene {
                 rez_glow: false,
                 system: None,
                 // (its rank is written once its pass is known, finish_faces)
-                layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
+                layer: rigged.then_some(face_layer),
                 first_person_hidden: false,
             });
         }
@@ -9712,6 +9762,45 @@ mod layer_rank_tests {
                 assert!(rank(skin, &id, Pass::Blend) > rank(true, &id, under));
             }
         }
+    }
+
+    #[test]
+    fn an_opaque_aux_bake_covers_the_add_on_face_it_lies_on() {
+        // #3461, opaque case: a universal layer filling AUX3 leaves the bake
+        // with no alpha, so the add-on's AUX3 face (face 1) is drawn opaque
+        // over its own opaque skin (face 0)
+        for (_, name, bake) in avatar::BAKES {
+            for id in IDS {
+                let layer = RiggedLayer::for_texture(&bake, &id);
+                assert!(layer.skin, "{name}");
+                let overlay = ["aux1", "aux2", "aux3"].contains(&name);
+                assert_eq!(layer.overlay, overlay, "{name}");
+                for pass in [Pass::Opaque, Pass::OpaqueTwoSided, Pass::Mask, Pass::MaskTwoSided] {
+                    let r = rigged_layer_rank(layer, pass);
+                    if overlay {
+                        for under in [Pass::Opaque, Pass::OpaqueTwoSided] {
+                            assert!(r > rank(false, &id, under), "{name} {pass:?} over {under:?}");
+                        }
+                        // still under the blended layers
+                        assert!(r < rank(false, &id, Pass::Blend), "{name} {pass:?}");
+                        // and, opaque, under the masked ones, which are drawn
+                        // later and pass an equal depth
+                        if matches!(pass, Pass::Opaque | Pass::OpaqueTwoSided) {
+                            for over in IDS {
+                                assert!(r <= rank(false, &over, Pass::Mask), "{name} {pass:?} under a masked {over}");
+                            }
+                        }
+                    } else {
+                        // the body's own skin, an asymmetric one's left limbs
+                        // included, stays under every layer (#3054)
+                        assert_eq!(r, 0, "{name} {pass:?}");
+                    }
+                }
+            }
+        }
+        // a face with its own texture is no bake
+        let own = RiggedLayer::for_texture(&Uuid::from_u128(42), &IDS[1]);
+        assert!(!own.skin && !own.overlay);
     }
 
     #[test]
