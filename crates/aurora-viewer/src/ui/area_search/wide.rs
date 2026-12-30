@@ -382,10 +382,17 @@ fn beacon_toggle(
     } else {
         widgets::ActionKind::Flat
     };
-    if widgets::action_button_if(&mut child, p, icon, shown, kind, at.size(), env.beacons_allowed)
-        .on_hover_text(aurora_i18n::tr!("area-search-object-beacons-tip"))
-        .clicked()
-    {
+    let response = widgets::action_button_if(&mut child, p, icon, shown, kind, at.size(), env.beacons_allowed);
+    // Keep an accessible name and toggle state when only the icon fits.
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            env.beacons_allowed && child.is_enabled(),
+            state.object_beacons,
+            label,
+        )
+    });
+    if response.on_hover_text(aurora_i18n::tr!("area-search-object-beacons-tip")).clicked() {
         state.toggle_header_beacons();
         ui.ctx().request_repaint();
     }

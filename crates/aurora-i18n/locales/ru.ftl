@@ -15676,7 +15676,3 @@ game-control-action-boom-down = Опустить камеру ↓
 game-control-action-escape = Esc
 picker-local-newest = Сначала новые
 picker-local-name = Имя А–Я
-
-area-search-object-beacons = Маячки объектов
-area-search-object-beacons-tip = Показать или скрыть маячки до 64 ближайших найденных объектов
-area-search-selected-beacons = Маячки выбранных объектов
