@@ -364,9 +364,9 @@ impl World {
     }
 
     /// A line of the viewer on what to do in a conversation now ("Drag
-    /// items here"): shown and kept in memory, never unread, not written to
-    /// the transcript (LLIMModel::addMessage with `log2file` off), and not
-    /// repeated while it is still the last line.
+    /// items here"): shown and kept in memory, no news by itself, not
+    /// written to the transcript (LLIMModel::addMessage with `log2file` off),
+    /// and not repeated while it is still the last line.
     pub fn conversation_hint(&mut self, session: Uuid, text: &str) {
         self.ensure_transcript(session);
         let s = self.session_lines(session);
@@ -381,6 +381,11 @@ impl World {
             SystemTime::now(),
         ));
         s.clock.pushed_back();
+        // the "New" line of a conversation opened with unread lines counts
+        // them back from the last one: this one is after them
+        if s.unread > 0 {
+            s.unread += 1;
+        }
         trim(&mut s.lines, &mut s.clock);
     }
 
@@ -1946,27 +1951,34 @@ mod tests {
         clean(&w, &root);
     }
 
-    /// "Share" says where to drop: on screen only, once, never unread.
+    /// "Share" says where to drop: on screen only, once, and what was unread
+    /// above it still is.
     #[test]
     fn a_hint_stays_out_of_the_transcript_and_is_not_repeated() {
         let root = temp();
         let jane = Uuid::from_u128(2);
         let mut w = world(&root, Uuid::from_u128(1));
         w.on_im(im(jane, "Jane Doe", "hello"));
-        let (lines, unread) = (w.social.ims[0].lines.len(), w.social.ims[0].unread);
+        let lines = w.social.ims[0].lines.len();
         w.conversation_hint(jane, "drag here");
         w.conversation_hint(jane, "drag here");
         let s = &w.social.ims[0];
         assert_eq!(s.lines.len(), lines + 1);
         assert!(s.lines.back().unwrap().kind == ChatKind::System);
         assert_eq!(s.lines.back().unwrap().text, "drag here");
-        assert_eq!(s.unread, unread);
+        // counted back from the end, the first unread line is hers
+        assert_eq!(s.lines[s.lines.len() - s.unread].text, "hello");
         settle(&mut w);
         assert!(file_texts(&w, "Jane Doe").iter().all(|(_, text)| !text.contains("drag here")));
         // said again once something else came in between
         w.on_im(im(jane, "Jane Doe", "what is it?"));
         w.conversation_hint(jane, "drag here");
         assert_eq!(w.social.ims[0].lines.len(), lines + 3);
+        // a conversation that was read stays read
+        w.on_im(im(jane, "Jane Doe", "thanks"));
+        w.social.session_mut(jane).unread = 0;
+        w.conversation_hint(jane, "drag here");
+        assert_eq!(w.social.ims[0].unread, 0);
         clean(&w, &root);
     }
 
