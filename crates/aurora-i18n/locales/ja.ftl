@@ -18513,3 +18513,5 @@ command-search-enable-hint = ショートカットでスピード検索を開き
 command-search-menus = 何も入力していないときにメニューを表示する
 ui-options-opacity-command-search-override = スピード検索の不透明度を上書きする
 ui-options-opacity-command-search-override-hint = オフのとき、スピード検索は「メニュー」のスライダーに従います。オンのとき、下のスライダーでスピード検索だけの不透明度を設定します。
+
+ui-bars-quick-places-unavailable = ワールドの場所検索は利用できません

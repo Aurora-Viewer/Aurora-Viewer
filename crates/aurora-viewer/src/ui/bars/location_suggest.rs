@@ -42,6 +42,12 @@ pub enum Target {
     /// TeleportLandmarkRequest with the landmark's asset
     /// (LLAgent::teleportViaLandmark).
     Landmark(Uuid),
+    /// Search service result, in its server-provided relevance order.
+    Online {
+        teleport: String,
+        region: String,
+        traffic: Option<u64>,
+    },
     /// TeleportLocationRequest to a place of the teleport history
     /// (LLAgent::teleportViaLocation).
     Place {
@@ -61,6 +67,7 @@ impl Suggestion {
     pub fn action(&self) -> BarAction {
         match &self.target {
             Target::Landmark(asset) => BarAction::TeleportLandmark(*asset),
+            Target::Online { teleport, .. } => BarAction::TeleportTo(teleport.clone()),
             Target::Place { region, handle, position } => BarAction::TeleportPlace {
                 region: region.clone(),
                 handle: *handle,
@@ -72,6 +79,7 @@ impl Suggestion {
     fn icon(&self) -> &'static str {
         match self.target {
             Target::Landmark(_) => "map-pin-filled",
+            Target::Online { .. } => "map-pin-filled",
             Target::Place { .. } => "history",
         }
     }
@@ -207,7 +215,7 @@ pub const DEMO_FRAME: u64 = 320;
 /// `pick`'s, again for each new list.
 #[derive(Clone, Default)]
 pub struct Picker {
-    key: Option<(String, usize, u64)>,
+    key: Option<(String, usize, u64, u64, bool)>,
     list: std::sync::Arc<[Suggestion]>,
     chosen: usize,
     /// The row the arrows chose, for this text.
@@ -226,10 +234,35 @@ impl Picker {
     /// The list for `text` (empty when `enabled` is false: the location
     /// hidden, the SLURL the field opens with).
     pub fn refresh(&mut self, landmarks: &std::sync::Arc<[Named]>, history: &[TpEntry], text: &str, enabled: bool) {
+        self.refresh_with_places(landmarks, history, text, enabled, &[], false);
+    }
+
+    /// The first relevance-ranked result precedes the
+    /// matching inventory landmarks follow in their existing dictionary order.
+    pub fn refresh_with_places(
+        &mut self,
+        landmarks: &std::sync::Arc<[Named]>,
+        history: &[TpEntry],
+        text: &str,
+        enabled: bool,
+        remote: &[crate::world::search::web_places::Place],
+        online: bool,
+    ) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for place in remote {
+            place.id.hash(&mut h);
+            place.name.hash(&mut h);
+            place.teleport.hash(&mut h);
+            place.traffic.hash(&mut h);
+        }
+        let history = if online { &[][..] } else { history };
         let key = (
             if enabled { text.to_owned() } else { String::new() },
             std::sync::Arc::as_ptr(landmarks).cast::<u8>() as usize,
             history_print(history),
+            h.finish(),
+            online,
         );
         if self.key.as_ref() == Some(&key) {
             return;
@@ -238,7 +271,23 @@ impl Picker {
             // new text: the arrows' choice was for the old one
             self.explicit = None;
         }
-        self.list = suggestions(landmarks, history, &key.0).into();
+        let mut rows = Vec::new();
+        if enabled && online {
+            for place in remote.iter().take(1) {
+                if let Some(location) = crate::slurl::parse(&place.teleport) {
+                    rows.push(Suggestion {
+                        label: place.name.clone(),
+                        target: Target::Online {
+                            teleport: place.teleport.clone(),
+                            region: location.region,
+                            traffic: place.traffic,
+                        },
+                    });
+                }
+            }
+        }
+        rows.extend(suggestions(landmarks, history, &key.0));
+        self.list = rows.into();
         self.chosen = self
             .explicit
             .as_ref()
@@ -314,7 +363,7 @@ const ROW_HEIGHT: f32 = 26.0;
 
 /// The rows, the chosen one lit and scrolled into view when the arrows
 /// `moved` it; the row clicked, if any.
-pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool, status: Option<&str>) -> Option<usize> {
     let mut clicked = None;
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("location_suggestions")
@@ -322,8 +371,30 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(status) = status {
+                ui.label(egui::RichText::new(status).size(12.0).color(p.muted));
+                if !list.is_empty() {
+                    menu::separator(ui, p);
+                }
+            }
             for (i, s) in list.iter().enumerate() {
-                let row = menu::suggestion_row(ui, p, s.icon(), &s.label, "", i == chosen);
+                if i > 0 && !matches!(&s.target, Target::Online { .. }) && matches!(&list[i - 1].target, Target::Online { .. }) {
+                    menu::separator(ui, p);
+                }
+                let detail = match &s.target {
+                    Target::Online {
+                        region,
+                        traffic: Some(traffic),
+                        ..
+                    } => format!(
+                        "{region} · {}: {}",
+                        aurora_i18n::tr!("search-col-traffic"),
+                        aurora_i18n::integer(*traffic as i64)
+                    ),
+                    Target::Online { region, .. } => region.clone(),
+                    _ => String::new(),
+                };
+                let row = menu::suggestion_row(ui, p, s.icon(), &s.label, &detail, i == chosen);
                 if i == chosen && moved {
                     row.scroll_to_me(None);
                 }
@@ -337,7 +408,16 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
 
 /// The rows in a list of their own under `field` (the Legacy bars' location
 /// field); the row clicked, if any.
-pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+pub fn list_area(
+    ui: &egui::Ui,
+    p: &Palette,
+    id: egui::Id,
+    field: Rect,
+    list: &[Suggestion],
+    chosen: usize,
+    moved: bool,
+    status: Option<&str>,
+) -> Option<usize> {
     let p = &p.window();
     crate::ui::bar_scale::mark_local(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
@@ -350,7 +430,7 @@ pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(field.width().max(240.0));
                 ui.set_max_width(field.width().max(240.0));
-                rows(ui, p, list, chosen, moved)
+                rows(ui, p, list, chosen, moved, status)
             })
             .inner
         })
@@ -387,6 +467,19 @@ mod tests {
         list.iter().map(|s| s.label.as_str()).collect()
     }
 
+    #[test]
+    fn online_relevance_result_precedes_inventory_landmarks() {
+        let lms: std::sync::Arc<[Named]> = named(&[("Aurora Landmark", 9)]).into();
+        let history = [place("Aurora History", "Demo", 7)];
+        let view = crate::world::search::QuickPlacesView::demo();
+        let mut picker = Picker::default();
+        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true);
+        assert_eq!(labels(picker.list()), ["Aurora Demo Place 1", "Aurora Landmark"]);
+        assert!(matches!(picker.list()[0].target, Target::Online { traffic: Some(9000), .. }));
+        assert!(matches!(picker.list()[1].target, Target::Landmark(_)));
+        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true);
+        assert!(picker.list().is_empty(), "old server results must not follow changed text");
+    }
     #[test]
     fn dictionary_order_follows_the_legacy_viewer() {
         let mut v = vec!["store 10", "Store 2", "beach", "Beach", "Abc", "abc 1", "Zoo"];

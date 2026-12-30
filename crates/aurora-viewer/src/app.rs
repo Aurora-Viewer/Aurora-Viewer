@@ -12563,6 +12563,20 @@ impl App {
         let cookie = self.media.openid.cookie();
         self.world.search.poll_web_places(self.net.runtime(), cookie.as_ref());
         let now = Instant::now();
+        let access = self.world.agent_access();
+        let input = self
+            .panels
+            .nav_edit
+            .as_deref()
+            .filter(|_| !self.demo && !self.world.rlva.has("showloc"));
+        self.world.search.poll_quick_places(
+            self.net.runtime(),
+            cookie.as_ref(),
+            input,
+            self.settings.search.aurora_ratings.ratings(),
+            access,
+            now,
+        );
         if self.world.movement_complete
             && let Some(source) = self.demo_place.take()
         {
@@ -22979,6 +22993,11 @@ impl App {
                     tp_forward: self.world.tp_history.forward_name(),
                     tp_session: self.world.tp_history.session(),
                     landmarks: location_landmarks,
+                    quick_places: if self.demo && ui::bars::demo::get().locations {
+                        crate::world::search::QuickPlacesView::demo()
+                    } else {
+                        self.world.search.quick_places_view()
+                    },
                     status: self.world.status.modes(),
                     local_env: self.world.eep.has_local(),
                     env_keys: self.env_keys(),

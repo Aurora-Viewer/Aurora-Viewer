@@ -15676,3 +15676,5 @@ game-control-action-boom-down = Опустить камеру ↓
 game-control-action-escape = Esc
 picker-local-newest = Сначала новые
 picker-local-name = Имя А–Я
+
+ui-bars-quick-places-unavailable = Общий поиск мест недоступен

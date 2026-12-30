@@ -18836,3 +18836,5 @@ command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button 
 command-search-menus = Show the menus while nothing is typed
 ui-options-opacity-command-search-override = Override Quick Find’s opacity
 ui-options-opacity-command-search-override-hint = Off, Quick Find follows the Menus slider. On, the slider below sets its opacity alone.
+
+ui-bars-quick-places-unavailable = World Places search unavailable

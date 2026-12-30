@@ -18850,3 +18850,5 @@ command-search-enable-hint = Son raccourci ouvre la recherche éclair. Un bouton
 command-search-menus = Afficher les menus tant que rien n’est saisi
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche éclair
 ui-options-opacity-command-search-override-hint = Désactivé, la recherche éclair suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.
+
+ui-bars-quick-places-unavailable = La recherche mondiale de lieux est indisponible

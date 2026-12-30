@@ -365,6 +365,8 @@ pub struct StatusInfo<'a> {
     pub tp_session: crate::world::tphistory::Session<'a>,
     /// The landmarks the location field suggests by name.
     pub landmarks: std::sync::Arc<[crate::world::landmarks::Named]>,
+    /// Independent, relevance-ranked suggestion from the Places service.
+    pub quick_places: crate::world::search::QuickPlacesView,
     pub maturity: &'a str,
     pub position: glam::Vec3,
     pub fps: f32,
@@ -2798,7 +2800,19 @@ fn location_field_scoped(
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test
     let (list_id, picker_key) = (id.with("suggestions"), id.with("picker"));
     let mut picker = location_suggest::Picker::load(ui.ctx(), picker_key);
-    picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
+    let online = id == egui::Id::unique("nav_location_edit") && !st.location_hidden && st.quick_places.enabled;
+    if online {
+        picker.refresh_with_places(
+            &st.landmarks,
+            st.tp_session.items,
+            text,
+            *text != slurl,
+            st.quick_places.places_for(text),
+            true,
+        );
+    } else {
+        picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
+    }
     // the arrows and Enter go to the list before the field takes them
     let (mut take, moved) = if !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
         picker.keys(ui, id)
@@ -2831,13 +2845,35 @@ fn location_field_scoped(
         ui.ctx().request_repaint();
         return None;
     }
-    picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
-    if !picker.list().is_empty()
-        && let Some(i) = location_suggest::list_area(ui, p, list_id, resp.rect, picker.list(), picker.chosen(), moved)
+    if online {
+        picker.refresh_with_places(
+            &st.landmarks,
+            st.tp_session.items,
+            text,
+            *text != slurl,
+            st.quick_places.places_for(text),
+            true,
+        );
+    } else {
+        picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
+    }
+    use crate::world::search::QuickPhase;
+    let status = if online && *text != slurl {
+        match st.quick_places.phase_for(text) {
+            QuickPhase::Waiting => Some(aurora_i18n::tr!("search-searching")),
+            QuickPhase::Ready if st.quick_places.places_for(text).is_empty() => Some(aurora_i18n::tr!("search-no-results")),
+            QuickPhase::Failed => Some(aurora_i18n::tr!("ui-bars-quick-places-unavailable")),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if (!picker.list().is_empty() || status.is_some())
+        && let Some(i) = location_suggest::list_area(ui, p, list_id, resp.rect, picker.list(), picker.chosen(), moved, status)
     {
         take = picker.list().get(i).cloned();
     }
-    let has_list = !picker.list().is_empty();
+    let has_list = !picker.list().is_empty() || status.is_some();
     picker.store(ui.ctx(), picker_key);
     if let Some(s) = take {
         panels.nav_edit = None;

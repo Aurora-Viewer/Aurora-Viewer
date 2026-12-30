@@ -670,6 +670,7 @@ impl Request {
 }
 
 mod native_places;
+pub use native_places::{QuickPhase, QuickPlacesView};
 
 pub struct Search {
     web: native_places::State,
