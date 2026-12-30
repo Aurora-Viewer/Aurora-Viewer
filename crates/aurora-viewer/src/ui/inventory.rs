@@ -1669,21 +1669,28 @@ impl InventoryUi {
         if self.result_view() {
             return;
         }
+        self.drop_stale_pending();
+        // a copied folder still waiting is not selected yet, and is shown: the
+        // selection it replaces would cancel it (`PendingSelect`)
+        let waiting = self.pending_select.as_ref().map(|pending| pending.id);
+        // a reveal counts while its entry is still selected: one that never
+        // came does not keep the selection out of sight
+        let asked = self.reveal.filter(|id| self.selection.contains(id));
         // (the row last chosen may be out of the selection: any other
         // selected is revealed then, as `controls::after_search`)
         let main = self.selected.filter(|id| self.selection.contains(id));
-        let id = match self.reveal {
-            // still to come, its path not opened yet
-            Some(_) if !self.reveal_path.is_empty() => return,
+        let id = match waiting {
             Some(id) => id,
-            None => match main.or_else(|| self.selection.iter().min().copied()) {
+            // still to come, its path not opened yet
+            None if asked.is_some() && !self.reveal_path.is_empty() => return,
+            None => match asked.or(main).or_else(|| self.selection.iter().min().copied()) {
                 Some(id) => id,
                 None => return,
             },
         };
         let base = aurora::base(inv, self);
         let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
-        if listed && (compact || !rules::under(inv, self.browse, id)) {
+        if listed && (compact || waiting.is_some() || !rules::under(inv, self.browse, id)) {
             self.reveal_item(inv, id);
             // the tree keeps every selected row in sight (not the explorer:
             // a path through the revealed folder would go into it)

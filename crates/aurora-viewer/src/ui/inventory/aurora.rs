@@ -3196,6 +3196,40 @@ mod tests {
         assert!(h.st.visible.contains(&kept));
     }
 
+    /// A link to an entry that never comes does not keep what is selected
+    /// afterwards out of sight in the narrow window.
+    #[test]
+    fn a_reveal_that_never_comes_does_not_hide_the_next_selection() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        h.st.show_original(&h.inv, Uuid::from_u128(99_999_999));
+        h.frames(4);
+        // as a click on a row, which leaves the pending reveal
+        let item = Uuid::from_u128(30_000_100);
+        h.st.selected = Some(item);
+        h.st.selection = [item].into();
+        widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(DEFAULT_SIZE.x, 720.0));
+        h.frames(20);
+        assert!(h.st.visible.contains(&item));
+    }
+
+    /// The layout changing while "Copy to inventory"'s folder waits to be
+    /// selected shows that folder, not the selection it is about to replace.
+    #[test]
+    fn a_change_of_layout_keeps_the_waiting_copied_folder() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let item = Uuid::from_u128(30_000_100);
+        h.st.selected = Some(item);
+        h.st.selection = [item].into();
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
+        // its row drawn, the selection still held back by input
+        h.st.reveal = None;
+        for compact in [true, false] {
+            h.st.reveal_in_new_layout(&h.inv, compact);
+            assert_eq!(h.st.reveal, Some(COPIED), "compact {compact}");
+            assert!(h.st.pending_select.is_some(), "compact {compact}");
+        }
+    }
+
     /// An explorer in the selection's own folder shows it again when the
     /// window is wide again, wherever it is by then.
     #[test]
