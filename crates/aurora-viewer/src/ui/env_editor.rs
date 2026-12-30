@@ -788,6 +788,10 @@ impl EnvEditorUi {
             TexSlot::Normal => (Some(eep::DEFAULT_WATER_NORMAL), false),
         };
         self.picker.open_with_defaults(label, id, default, none);
+        if slot == TexSlot::Normal {
+            // LLPanelSettingsWaterMainTab::postBuild
+            self.picker.blank_is_flat_normal();
+        }
         // Local settings cannot be saved or applied (WLLocalTextureFixedBlock).
         self.picker.allow_local = true;
         self.picking = Some(slot);
@@ -1317,6 +1321,21 @@ mod tests {
 
     fn sky(name: &str) -> SettingsDoc {
         SettingsDoc::snapshot_sky(&SkyFrame::default(), name)
+    }
+
+    #[test]
+    fn the_water_waves_alone_have_a_flat_blank() {
+        use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE};
+        let mut ui = EnvEditorUi::default();
+        for (slot, blank) in [
+            (TexSlot::Normal, BLANK_NORMAL),
+            (TexSlot::Cloud, BLANK_TEXTURE),
+            (TexSlot::Sun, BLANK_TEXTURE),
+            (TexSlot::Moon, BLANK_TEXTURE),
+        ] {
+            ui.open_texture(slot, "Texture", Uuid::from_u128(77));
+            assert_eq!(ui.picker.blank, blank);
+        }
     }
 
     /// Settings opened while others are being saved are never bound to the
