@@ -117,6 +117,10 @@ impl RowKey {
 struct Known {
     size: Vec2,
     off: bool,
+    /// (`Slot::goes_in`)
+    goes_in: bool,
+    #[cfg(test)]
+    idle: bool,
 }
 
 /// Whether a setting is changed on its row, as far as is known; else its row
@@ -234,6 +238,20 @@ impl List {
         self.selected = self.hits.iter().position(is).and_then(|n| self.rows.get(n).cloned());
         self.scroll = true;
         self.selected.is_some()
+    }
+
+    /// The control of the setting `id` has no part that takes the keyboard
+    /// now.
+    #[cfg(test)]
+    pub(super) fn nothing_to_press(&self, id: Id) -> bool {
+        self.known.get(&id).is_none_or(|known| known.idle)
+    }
+
+    /// Whether the setting `key` is the first row.
+    #[cfg(test)]
+    pub(super) fn is_first(&self, key: &str) -> bool {
+        let index = self.index.as_deref().unwrap_or_default();
+        matches!(self.hits.first(), Some(Hit::Setting(i)) if index[*i].row.key == key)
     }
 
     #[cfg(test)]
@@ -740,7 +758,9 @@ impl List {
     /// Whether the first row is lit by what is typed. Not one that hides part
     /// of the world (`Entry::hides`), nor one that changes something at once
     /// and has nothing of what is typed in its name: "slopes" lists Use Aurora
-    /// foot placement for its help, and Enter would flip it unseen.
+    /// foot placement for its help, and Enter would flip it unseen. A slider,
+    /// a list or a color may be: Enter only goes into it (`Known::goes_in`,
+    /// known once it is drawn).
     fn lights_first(&self) -> bool {
         let query = Query::new(&self.query);
         match self.hits.first() {
@@ -749,7 +769,10 @@ impl List {
                 .is_some_and(|e| !e.hides() && (!e.acts() || query.is_in_name(&e.text))),
             Some(Hit::Setting(i)) => {
                 let index = self.index.as_deref().unwrap_or_default();
-                index.get(*i).is_some_and(|r| !r.row.acts || query.is_in_name(&r.text))
+                let goes_in = |row: &SettingRow| self.known.get(&row.id).is_some_and(|known| known.goes_in);
+                index
+                    .get(*i)
+                    .is_some_and(|r| !r.row.acts || goes_in(&r.row) || query.is_in_name(&r.text))
             }
             None => false,
         }
@@ -992,6 +1015,10 @@ impl List {
                         Known {
                             size: slot.size,
                             off: slot.off,
+                            // (all of it is greyed while it is measured)
+                            goes_in: slot.goes_in && !measuring,
+                            #[cfg(test)]
+                            idle: slot.parts.is_empty(),
                         },
                     );
                 }
@@ -1326,6 +1353,7 @@ impl Line {
             press: Press::Acts,
             size: Vec2::ZERO,
             parts: Vec::new(),
+            goes_in: false,
             reset: None,
         }
     }

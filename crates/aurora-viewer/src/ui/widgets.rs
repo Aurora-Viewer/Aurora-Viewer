@@ -65,6 +65,7 @@ pub mod demo;
 mod drag_autoscroll;
 #[cfg(test)]
 mod drag_autoscroll_tests;
+mod drawn;
 #[cfg(test)]
 pub(crate) mod elide_tests;
 pub(crate) mod hero;
@@ -99,6 +100,7 @@ pub use choice::{ChoiceList, choice_entry, choice_label, choice_value, reveal_ch
 pub use color::{close_color_picker, color_button, color_picker_open};
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
+pub(crate) use drawn::take_drawn;
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
     chip_row, clearable_search_box, clearable_search_box_with_id, clearable_search_box_with_toggle, dot_pill, dot_pill_width, filter_field,
@@ -4329,6 +4331,7 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
     // a whole number of pixels around the knob keeps its edges crisp
     const KNOB: f32 = 14.0;
     let (rect, mut resp) = ui.allocate_exact_size(SWITCH_SIZE, Sense::click());
+    drawn::note_switch(ui.ctx(), resp.id);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -4411,6 +4414,7 @@ fn mark_label(ui: &egui::Ui, p: &Palette, row: egui::Rect, mark: egui::Rect, gal
 
 fn check_row(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: egui::WidgetText, mixed: bool) -> egui::Response {
     let (rect, mut resp, galley) = mark_row(ui, label);
+    drawn::note_switch(ui.ctx(), resp.id);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();

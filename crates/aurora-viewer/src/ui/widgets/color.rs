@@ -485,6 +485,7 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
     let (rect, _) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::hover());
     let mut resp = ui.interact(rect, id, Sense::click());
     let ctx = ui.ctx().clone();
+    super::drawn::note_opener(&ctx, id);
     // The pop-up keeps its open state itself (the state exists while it is
     // open): egui's memory holds a single open pop-up, so a swatch inside a
     // menu or another pop-up could not open its own there.

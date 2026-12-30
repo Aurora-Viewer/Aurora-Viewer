@@ -654,6 +654,10 @@ pub(crate) struct Slot {
     /// The parts of the control the keyboard can reach, and whether the
     /// first one is only ever clicked (a switch, a list's button).
     pub parts: Vec<(egui::Id, bool)>,
+    /// Enter only goes into the control, which is no switch: the keyboard
+    /// moves to a slider, a field or the first of some choices, or a list or
+    /// the color picker opens.
+    pub goes_in: bool,
     /// The dot that puts a modified row back.
     pub reset: Option<egui::Id>,
 }
@@ -1481,6 +1485,7 @@ impl<'a> Cx<'a> {
                 };
                 // (its own id, not one counted from the palette's: the list
                 // around it changes while it is used)
+                crate::ui::widgets::take_drawn(self.ui.ctx());
                 (changed, slot.size) = self.draw_control(egui::UiBuilder::new().scope_id(own), room, slot.off, body);
                 slot.press = std::mem::take(&mut self.st.press);
                 if withdrawn {
@@ -1489,11 +1494,27 @@ impl<'a> Cx<'a> {
                 } else if slot.press == Press::Asked {
                     self.st.asked_about = next.about.clone().map(|about| (id, about));
                 }
-                slot.parts = self.ui.ctx().viewport(|v| {
+                let kinds = crate::ui::widgets::take_drawn(self.ui.ctx());
+                let parts: Vec<(egui::Id, bool, bool)> = self.ui.ctx().viewport(|v| {
                     let parts = v.this_pass.widgets.get_layer(layer).skip(before);
-                    let reached = parts.filter(|w| w.enabled && w.sense.is_focusable());
-                    reached.map(|w| (w.id, !w.sense.senses_drag())).collect()
+                    let reached = parts.filter(|w| w.sense.is_focusable());
+                    reached.map(|w| (w.id, !w.sense.senses_drag(), w.enabled)).collect()
                 });
+                let pair = |&(part, only_clicked, _): &(egui::Id, bool, bool)| (part, only_clicked);
+                slot.parts = parts.iter().filter(|(.., enabled)| *enabled).map(pair).collect();
+                // (greyed as a whole, it is still the same control)
+                let control = if slot.parts.is_empty() {
+                    parts.iter().map(pair).collect()
+                } else {
+                    slot.parts.clone()
+                };
+                slot.goes_in = match control.as_slice() {
+                    [] => false,
+                    // (three radio buttons, two of them greyed: Enter would
+                    // choose the third)
+                    [(only, true)] => kinds.opener == Some(*only),
+                    [(first, _), ..] => kinds.switch != Some(*first),
+                };
                 if t.modified(self.s, self.d) {
                     slot.reset = (!self.rlva_locked(t)).then(|| reset_id(own));
                     changed |= self.modified_dot(own, t, slot.dot);

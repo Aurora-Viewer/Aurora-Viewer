@@ -2910,7 +2910,9 @@ each of these groups what is used often comes first; of what is used alike and
 fits alike, the commands right in a menu and the pages of Preferences, and last
 the few commands that change the avatar, its home or the interface at once
 (`Entry::acts`). A switch found by its help or its place alone is listed but not
-lit (`list.rs`, `lights_first`), so that Enter does not flip it unseen.
+lit (`list.rs`, `lights_first`), so that Enter does not flip it unseen. A slider,
+a list, a field or a color found so is lit: Enter only goes into it, which the
+kind of control drawn says (`Slot::goes_in`, `ui/widgets/drawn.rs`).
 A row that is only a button is declared with `Cx::press` (`ui/options/cx.rs`):
 the palette presses it at once when it only opens something (`opens`), and
 asks in the row first otherwise (`asks`), also when nothing is said of it. What

@@ -186,6 +186,12 @@ fn in_language<T>(english: T, french: T, japanese: T) -> T {
     }
 }
 
+/// Whether the words written by hand (`in_language`) are of the language the
+/// tests run in. In the others a test takes its words from the texts.
+fn has_words_by_hand() -> bool {
+    matches!(aurora_i18n::language(), "en" | "en-GB" | "en-AU" | "fr" | "ja")
+}
+
 #[test]
 fn enter_flips_a_switch_and_the_palette_stays() {
     let mut b = Bench::new();
@@ -502,6 +508,7 @@ fn slot(row: &SettingRow) -> Slot {
         press: Press::Acts,
         size: Vec2::ZERO,
         parts: Vec::new(),
+        goes_in: false,
         reset: None,
     }
 }
@@ -2033,4 +2040,91 @@ fn no_asset_id_is_kept_with_what_is_used() {
     let at = |name: &str| names.iter().position(|n| n == name).expect("listed");
     assert!(at("Qxzother") < at("Qxzsky"), "{names:?}");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// "shadows", another name of Shadow quality: its slider may be lit, as
+/// Enter only goes into it.
+#[test]
+fn a_slider_found_by_another_name_is_lit_and_enter_goes_into_it() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let name = tr!("ui-options-shadow-quality");
+    b.type_in(in_language("shadows", "ombres", "影"));
+    if !has_words_by_hand() {
+        let index = options::palette_index().expect("built at once in a test");
+        let row = index.iter().find(|r| r.row.label == name).expect("it is a setting");
+        let found = row.row.other_names.iter().any(|word| {
+            b.clear();
+            b.type_in(word);
+            b.search.list.names().first().is_some_and(|first| first == name)
+        });
+        assert!(found, "by one of {:?}", row.row.other_names);
+    }
+    assert_eq!(b.lit(), name);
+    let before = saved(&b);
+    b.press(Key::Enter);
+    assert_eq!(saved(&b), before, "nothing changed yet");
+    assert!(b.search.steps_back(), "the keyboard is on the slider");
+    b.press(Key::ArrowLeft);
+    b.press(Key::ArrowRight);
+    b.press(Key::ArrowRight);
+    assert_ne!(saved(&b), before);
+}
+
+/// Every row that comes first by another of its names or by its help: lit
+/// where Enter changes nothing, and not where it would.
+#[test]
+fn a_row_found_by_another_word_is_lit_only_where_enter_changes_nothing() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let index = options::palette_index().expect("built at once in a test");
+    let (mut lit, mut waiting, mut wrong) = (0, 0, Vec::new());
+    for row in index
+        .iter()
+        .map(|r| &r.row)
+        .filter(|row| row.acts && row.asks.is_none() && !row.opens)
+    {
+        let text = rank::Text::new(&row.label, "", "");
+        let mut helps: Vec<&str> = row.hint.split(|c: char| !c.is_alphanumeric()).collect();
+        helps.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+        let words = row.other_names.iter().map(String::as_str).chain(helps.into_iter().take(1));
+        for word in words.filter(|word| !word.is_empty() && !rank::Query::new(word).is_in_name(&text)) {
+            if !b.search.is_open() {
+                b.search.toggle(&b.ctx.clone(), false);
+                b.idle(3);
+            }
+            b.clear();
+            b.type_in(word);
+            if !b.search.list.is_first(&row.key) {
+                continue;
+            }
+            let is_lit = b.search.lit().is_some();
+            let (before, uses) = (saved(&b), b.search.usage.scores(0.0));
+            if !is_lit {
+                b.press(Key::ArrowDown);
+            }
+            b.press(Key::Enter);
+            // (a use is counted when something changed or was pressed)
+            let did = saved(&b) != before || b.search.usage.scores(0.0) != uses;
+            if is_lit {
+                lit += 1;
+            } else {
+                waiting += 1;
+            }
+            // (nothing to press: greyed or no control at all; and three check
+            // boxes in a row, held back as switches are)
+            let idle = !did && (b.search.list.nothing_to_press(row.id) || row.key.ends_with(":windows_stop_left"));
+            if is_lit == did && !(idle && !is_lit) {
+                wrong.push(format!("{} by {word}: lit {is_lit}, Enter does something {did}", row.key));
+            }
+            while b.search.steps_back() {
+                b.press(Key::Escape);
+            }
+            b.settings = Settings::default();
+            break;
+        }
+    }
+    println!("{lit} lit, {waiting} wait");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(lit > 15 && waiting > 15, "{lit} lit, {waiting} wait");
 }
