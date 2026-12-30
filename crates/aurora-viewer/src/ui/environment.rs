@@ -1248,7 +1248,7 @@ mod tests {
     use super::*;
 
     fn selector_modes_id() -> egui::Id {
-        egui::Id::new("environment-selector-width-modes-test")
+        egui::Id::unique("environment-selector-width-modes-test")
     }
 
     pub(super) fn record_selector_mode(ui: &egui::Ui, fill_row: bool) {
