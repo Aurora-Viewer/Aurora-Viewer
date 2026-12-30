@@ -734,9 +734,14 @@ impl Editors {
             && let Some(e) = self.documents.iter_mut().find(|e| e.target == outgoing)
         {
             e.colors.cancel(&mut e.source);
-            // Leaving a tab that asked to close cancels its prompt;
-            // the prompt belongs to the tab on show.
-            e.close_prompt = false;
+            // Leaving a tab that asked to close cancels its own
+            // prompt (the prompt belongs to the tab on show) — unless
+            // a close of this window is running it: cancelling there
+            // made the dialog vanish for a frame, then the sequence
+            // re-prompted and snapped the view back (the flicker).
+            if !self.windows[wi].closing {
+                e.close_prompt = false;
+            }
         }
         if right_pane {
             let split = self.windows[wi].split.as_mut().expect("tab is in the right list");
@@ -7025,6 +7030,46 @@ print(\"bye\")"
             !has_text(&out, aurora_i18n::tr!("script-tab-split-right")),
             "the active tab offers no split entry"
         );
+    }
+
+    #[test]
+    fn switching_tabs_during_a_window_close_keeps_its_prompt() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(99);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(100),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(101),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        doc_mut(&mut editors, alpha).source.push_str("// alpha draft\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Close all: Alpha (dirty, left pane) is prompted in turn.
+        editors.request_close_all(0);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(doc(&editors, alpha).close_prompt, "Alpha's save prompt is up");
+        // Swapping the left pane to Gamma must not cancel the prompt
+        // for a frame and snap the view back to Alpha.
+        editors.select_tab(gamma);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(
+            editors.windows[0].selected,
+            Some(gamma),
+            "the view stayed where the user swapped to"
+        );
+        assert!(doc(&editors, alpha).close_prompt, "the prompt survived the swap");
+        assert!(editors.windows[0].closing, "the close sequence is still running");
+        assert_eq!(editors.documents.len(), 3, "nothing closed under the prompt");
     }
 
     #[test]
