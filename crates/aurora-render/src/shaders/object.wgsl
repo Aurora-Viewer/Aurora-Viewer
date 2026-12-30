@@ -3130,6 +3130,7 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
 // walks stay for what else calls them, and for the Mac, which takes them here
 // too (lib.rs `one_lamp_walk`).
 fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    lamps_taken = vec3<f32>(0.0);
     var local = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -3146,7 +3147,7 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
             // (behind the face: no colour, and ll_spec gives no highlight)
             if (nl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                local += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                local += lamp_given(lt.color_falloff.rgb / 3.25 * nl * atten * base);
                 if (spec.a > 0.0) {
                     add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten);
                 }
@@ -3155,9 +3156,10 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, n, frag);
-        local += ll_diffuse_light(at, n, base);
+        local += lamp_given(ll_diffuse_light(at, n, base));
         add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
     }
+    lamps_taken *= ll_local_scale();
     return local * ll_local_scale() + col * ll_local_scale();
 }
 
@@ -3623,7 +3625,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
-        col = above_black((col + m.emissive) * ll_final_scale() + local, local, m.emissive * ll_final_scale());
+        col = darkened((col + m.emissive) * ll_final_scale() + local, m.emissive * ll_final_scale());
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)

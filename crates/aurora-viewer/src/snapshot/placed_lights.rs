@@ -19,10 +19,10 @@
 //!
 //! Below 0 a light takes light away where it would give it, down to as much as
 //! that prim light gives: the photographer deepens a shadow, or calms what is
-//! too bright. It takes every colour alike, where K-Aurora's takes its own
-//! colour and leaves the others: a new light's daylight is a warm white, and
+//! too bright. It dims what is there and leaves its hue, where K-Aurora's
+//! takes its own colour from it: a new light's daylight is a warm white, and
 //! its shade would be blue. The renderer leaves the highlights out of it and
-//! stops at black (common.wgsl `lamp_glint`, `above_black`).
+//! stops at black (common.wgsl `lamp_glint`, `darkened`).
 //!
 //! Three ideas come from other viewers, written anew here (NOTICE.md). Lights
 //! that follow the avatar, shine at any time and are saved for the account are

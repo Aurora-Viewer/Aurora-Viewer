@@ -152,8 +152,10 @@ fn rule(v: vec4<f32>) -> f32 {
     }
 }
 
-/// The strongest lights below zero leave a surface black, not below, under
-/// either sky; and a glowing face its own glow (`above_black`).
+/// A light below zero dims what lights a surface and leaves its hue, under
+/// either sky, a coloured lamp beside it or not: the same taken from each
+/// colour turned the edge of a shade green. The strongest leave it black, not
+/// below, and a glowing face its own glow (`darkened`).
 #[test]
 fn a_light_below_zero_darkens_a_surface_to_black_at_most_gpu() {
     let common = common();
@@ -162,13 +164,15 @@ fn a_light_below_zero_darkens_a_surface_to_black_at_most_gpu() {
         source += &shader_function(&common, name, &[]);
     }
     source += "
-fn surface(which: f32, light: f32, base: vec3<f32>) -> vec3<f32> {
+fn surface(which: f32, lamp: vec3<f32>, light: f32, base: vec3<f32>) -> vec3<f32> {
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
     frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
     frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
     frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
     frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
-    frame.lights[0].color_falloff = vec4<f32>(vec3<f32>(light), 0.5);
+    // (two lamps: the projector here has an ambiance whatever its light)
+    lamps = vec2<u32>(3u, 0u);
+    frame.lights[0].color_falloff = vec4<f32>(lamp, 0.5);
     frame.lights[1].color_falloff = vec4<f32>(vec3<f32>(light), 0.5);
     let n = normal_at(0.0);
     let at = vec2<f32>(0.0);
@@ -177,24 +181,29 @@ fn surface(which: f32, light: f32, base: vec3<f32>) -> vec3<f32> {
     let a = LLAtmos(vec3<f32>(1.2, 1.1, 0.9), vec3<f32>(0.3, 0.35, 0.5), vec3<f32>(0.01), vec3<f32>(0.9));
     return ll_classic_diffuse(base, n, vec3<f32>(0.0), 1.0, at, a);
 }
-// v: which surface, the lights' strength, the grey
+// v: which surface, the light's strength, the grey, 1 for an orange lamp
 fn rule(v: vec4<f32>) -> f32 {
     let base = vec3<f32>(v.z);
-    let without = surface(v.x, 0.0, base);
-    let dark = surface(v.x, v.y, base);
+    let lamp = vec3<f32>(6.0, 3.0, 0.5) * v.w;
+    let without = surface(v.x, lamp, 0.0, base);
+    let dark = surface(v.x, lamp, v.y, base);
     var out = 0u;
     if (all(dark >= vec3<f32>(0.0))) { out |= 1u; }
     if (all(dark < without)) { out |= 2u; }
     let glow = vec3<f32>(0.4, 0.2, 0.0);
-    let taken = vec3<f32>(v.y);
-    if (all(above_black(without + glow + taken, taken, glow) >= glow)) { out |= 4u; }
-    // (above zero, nothing but the sum)
-    let light = vec3<f32>(0.3, 0.2, 0.1);
-    if (all(above_black(without + glow + light, light, glow) == without + glow + light)) { out |= 8u; }
+    lamps_taken = vec3<f32>(-v.y);
+    if (all(darkened(without + glow, glow) >= glow)) { out |= 4u; }
+    // (nothing taken, nothing changed)
+    lamps_taken = vec3<f32>(0.0);
+    if (all(darkened(without + glow, glow) == without + glow)) { out |= 8u; }
+    let left = dark / without;
+    if (max(left.r, max(left.g, left.b)) - min(left.r, min(left.g, left.b)) < 1e-3) { out |= 16u; }
+    if (all(dark > vec3<f32>(0.0))) { out |= 32u; }
     return f32(out);
 }";
     let cases: Vec<[f32; 4]> = (0..3)
-        .flat_map(|which| [-0.3, -3.25, -26.0].map(|light| [which as f32, light, 0.5, 0.0]))
+        .flat_map(|which| [-0.3, -3.25, -300.0].map(|light| [which as f32, light, 0.5]))
+        .flat_map(|[which, light, grey]| [0.0, 1.0].map(|lamp| [which, light, grey, lamp]))
         .collect();
     let Some(results) = evaluate(&source, &cases) else {
         return;
@@ -204,14 +213,13 @@ fn rule(v: vec4<f32>) -> f32 {
         assert_ne!(result & 1, 0, "never below black: {case:?}");
         assert_ne!(result & 2, 0, "darker than without the light: {case:?}");
         assert_ne!(result & 4, 0, "a face keeps its own glow: {case:?}");
-        assert_ne!(result & 8, 0, "a light above zero is added as it is: {case:?}");
+        assert_ne!(result & 8, 0, "nothing taken changes nothing: {case:?}");
+        assert_ne!(result & 16, 0, "the hue stays: {case:?}");
+        assert_eq!(result & 32 != 0, case[1] > -300.0, "black under the strongest alone: {case:?}");
     }
     // the surfaces that add the lights themselves go through it
     let (object, env) = (object(), include_str!("shaders/env.wgsl").replace("\r\n", "\n"));
-    assert_eq!(
-        (object.matches("above_black(").count(), env.matches("above_black(").count()),
-        (1, 3)
-    );
+    assert_eq!((object.matches("= darkened(").count(), env.matches("= darkened(").count()), (1, 3));
 }
 
 /// At a hit of ray tracing, a light below zero takes its light as it is and
@@ -253,7 +261,7 @@ fn rule(v: vec4<f32>) -> f32 {{
     let reach = 100.0;
     let lamps = Lamps(3u, v.y > 0.5, select(v.z, -1.0, v.y > 1.5));
 {plan}
-    var light = d.lamps.x;
+    var light = d.lamps.x - d.taken;
     var first = 0.0;
     for (var k = 0u; k < rays; k++) {{
         light += brings[k].x;
@@ -276,7 +284,8 @@ fn rule(v: vec4<f32>) -> f32 {{
     }
 }
 
-/// Nor is a hit ever below black, under any of the three lights of a sky.
+/// Nor is a hit ever below black, and it keeps its hue until then, under any of
+/// the three lights of a sky.
 #[test]
 fn a_hit_is_black_at_most_under_a_light_below_zero_gpu() {
     let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
@@ -291,9 +300,10 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
     let from = if light.contains("fn srgb_to_linear(") { &light } else { &shared };
     source += &shader_function(from, "srgb_to_linear", &[]);
     source += &shader_function(&light, "ll_linear_to_srgb", &[]);
+    source += &shader_function(&light, "hit_darkened", &[]);
     source += &shader_function(&light, "hit_diffuse", &[]);
     source += "
-// v: the sky's model, 1 for a PBR face, the lamps' light
+// v: the sky's model, 1 for a PBR face, what the lamps take, which channel
 fn rule(v: vec4<f32>) -> f32 {
     var lit: HitLight;
     let up = vec3<f32>(0.0, 0.0, 1.0);
@@ -301,20 +311,25 @@ fn rule(v: vec4<f32>) -> f32 {
     lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
     lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.x);
     lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
-    let d = Direct(1.0, 1.0, vec3<f32>(v.z));
+    let d = Direct(1.0, 1.0, vec3<f32>(0.3, 0.1, 0.0), v.z);
     let c = hit_diffuse(lit, vec3<f32>(0.5, 0.4, 0.3), 0.0, v.y > 0.5, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
-    return min(c.r, min(c.g, c.b));
+    return select(select(c.g, c.b, v.w > 1.5), c.r, v.w < 0.5);
 }";
     let faces: Vec<(f32, f32)> = (0..3).flat_map(|sky| [(sky as f32, 0.0), (sky as f32, 1.0)]).collect();
     let cases: Vec<[f32; 4]> = faces
         .iter()
-        .flat_map(|&(sky, pbr)| [0.0, -0.05, -10.0].map(|lamps| [sky, pbr, lamps, 0.0]))
+        .flat_map(|&(sky, pbr)| [0.0, 0.1, 10.0].map(|taken| [sky, pbr, taken]))
+        .flat_map(|[sky, pbr, taken]| [0.0, 1.0, 2.0].map(|channel| [sky, pbr, taken, channel]))
         .collect();
     let Some(found) = evaluate(&source, &cases) else {
         return;
     };
-    for (face, lit) in faces.iter().zip(found.chunks(3)) {
-        assert!(lit[0] > lit[1] && lit[1] > 0.0 && lit[2] == 0.0, "{face:?}: {lit:?}");
+    for (face, lit) in faces.iter().zip(found.chunks(9)) {
+        let (whole, dimmed, black) = (&lit[..3], &lit[3..6], &lit[6..]);
+        let left: Vec<f32> = dimmed.iter().zip(whole).map(|(d, w)| d / w).collect();
+        assert!(left.iter().all(|l| *l > 0.0 && *l < 1.0), "{face:?}: {lit:?}");
+        assert!(left.iter().all(|l| (l - left[0]).abs() < 1e-3), "the hue stays, {face:?}: {left:?}");
+        assert_eq!(black, [0.0; 3], "{face:?}");
     }
 }
 
@@ -370,7 +385,7 @@ fn rule(v: vec4<f32>) -> f32 {
     frame.projectors[0].matrix = mat4x4<f32>(
         vec4<f32>(scale, 0.0, 0.0, 0.0), vec4<f32>(0.0, scale, 0.0, 0.0),
         vec4<f32>(0.0, 0.0, scale, 0.0), vec4<f32>(vec3<f32>(0.5) - scale * p, 1.0));
-    return fog_local_light(p, vec3<f32>(1.0, 0.0, 0.0), vec2<f32>(0.0), 0.0).x;
+    return fog_local_light(p, vec3<f32>(1.0, 0.0, 0.0), vec2<f32>(0.0), 0.0).x - lamps_taken.x;
 }";
     for which in [0.0, 1.0] {
         let cases = [3.25, -3.25, 1e-4, -1e-4].map(|light| [light, which, 0.0, 0.0]);
@@ -380,6 +395,6 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(lit[0] > 0.0 && (lit[0] + lit[1]).abs() < 1e-5, "{which}: {lit:?}");
         assert_eq!((lit[2], lit[3]), (0.0, 0.0), "{which}");
     }
-    // (and the volume holds no light below none)
-    assert!(fog.contains("light = max(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));"));
+    // (and takes it from all the light there is, its hue left)
+    assert!(fog.contains("light = darkened(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));"));
 }

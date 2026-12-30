@@ -1,7 +1,7 @@
 // Shared by hit_direct and gi_trace_pixel (rt_shadows.rs, source).
 // Inputs: lit, s, hit, offset, reach and lamps. The caller tests the rays
 // from start in order, then adds the visible contributions to d.
-    var d = Direct(0.0, 0.0, vec3<f32>(0.0));
+    var d = Direct(0.0, 0.0, vec3<f32>(0.0), 0.0);
     let pbr = hit_uses_pbr(s.record, record_vec(s.record, RECORD_FLAGS).x);
     // the shadow rays (xyz the direction, w how far), and what each brings
     // if nothing stops it: one loop traces them all, for a pass pays for
@@ -26,7 +26,7 @@
         // which lamp the ray goes to: among the others, it hid all of them
         // from the draw where it took more than they give
         if (dot(l.beam + l.ambiance, LUMA) < 0.0) {
-            d.lamps += l.beam + l.ambiance;
+            d.taken -= dot(l.beam + l.ambiance, LUMA);
             continue;
         }
         all += l.beam;

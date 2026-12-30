@@ -49,6 +49,7 @@ var<private> lamps: vec2<u32> = vec2<u32>(1u, 2u);
 var<private> lamps_share: vec3<f32> = vec3<f32>(1.0);
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
@@ -143,7 +144,8 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
         "f_schlick",
         "env_brdf",
         "lamp_glint",
-        "above_black",
+        "lamp_given",
+        "darkened",
         "pbr_local_light",
         "ll_diffuse_light",
         "srgb_to_linear",
