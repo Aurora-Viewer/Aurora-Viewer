@@ -4590,11 +4590,18 @@ prepass buffer. Colour and shadow draws keep their original commands.
 The vertex path makes the same decision for smaller lists. Devices without
 the extra vertex storage binding keep the regular depth shaders.
 `pipeline_fold.rs` keys the colour passes by transparency mode and sample
-count. The main thread tracks the uploaded joint palettes and sends their
-weather state to the renderer. The first frame with water or snow on an
-avatar uses the full material shader.
+count. The main thread tracks the uploaded joint palettes and tells the
+renderer whether some avatar is marked with water, and with snow. The GPU
+culling then decides object by object which show any (`gpu_cull.rs`
+`WeatherTables`, cull.wgsl `weathered`) and gives their solid faces bins of
+their own (`BIN_WEATHER`), drawn last by the full material shader until a
+folded set that knows the marks is made; the rest of the scene is drawn
+without the code for either. Blended faces stay in one sorted list; the
+main thread says which belong to a marked avatar (`DrawLists::blend_weather`)
+and the runs of those draw with that code. With the CPU's culling
+there are no such bins: one mark, and the whole scene has the code.
 For Layers and Split, the packet marks rigged blends with only a colour
-texture after the last material edits. The folded set can shade a whole
+texture after the last material edits. Each folded set can shade a whole
 solid or fringe draw with those inputs fixed. Mixed draws keep the full
 shader, with the same order, coverage, culling and glow.
 `shade_once.rs` chooses, from the solid triangles in view for each pixel,

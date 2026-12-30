@@ -859,6 +859,10 @@ pub struct DrawLists {
     pub blend_glow: Vec<bool>,
     /// Per `blend` entry: select the unculled twin only for double-sided faces.
     pub blend_double_sided: Vec<bool>,
+    /// Per `blend` entry: the avatar it belongs to is marked with water or
+    /// snow. Filled as the frame is handed over, with the marks its palettes
+    /// went out with; empty where nobody is.
+    pub blend_weather: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
     pub shadow_casters: Vec<ShadowCaster>,
@@ -1083,6 +1087,7 @@ impl DrawLists {
         self.blend_under_water.clone_from(&src.blend_under_water);
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
+        self.blend_weather.clone_from(&src.blend_weather);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
@@ -1191,6 +1196,7 @@ impl DrawLists {
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
+        self.blend_weather.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
         self.lens_lights.clear();
@@ -3482,8 +3488,9 @@ pub struct RenderStats {
     pub blend_early_discard: bool,
     /// The frame lit each pixel of its solid faces once (shade_once.rs).
     pub shade_once: bool,
-    /// Triangles of the solid faces in view and not hidden (a frame or two
-    /// late), which that choice follows.
+    /// Triangles of the solid faces in view and not hidden, without those
+    /// drawn apart for the water or snow on them (a frame or two late), which
+    /// that choice follows.
     pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
@@ -4160,6 +4167,7 @@ mod tests {
         scene.blend_under_double_sided.push(true);
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
+        scene.blend_weather.extend([false, true, true]);
         scene.blend_depth = 1;
         scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
@@ -4234,6 +4242,7 @@ mod tests {
         assert_eq!(packet.blend_under_double_sided, [true]);
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
+        assert_eq!(packet.blend_weather, [false, true, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
