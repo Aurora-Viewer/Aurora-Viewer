@@ -18850,3 +18850,7 @@ command-search-enable-hint = Son raccourci ouvre la recherche éclair. Un bouton
 command-search-menus = Afficher les menus tant que rien n’est saisi
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche éclair
 ui-options-opacity-command-search-override-hint = Désactivé, la recherche éclair suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.
+
+area-search-object-beacons = Balises d’objets
+area-search-object-beacons-tip = Afficher ou masquer les balises des 64 objets filtrés les plus proches
+area-search-selected-beacons = Balises des objets sélectionnés

@@ -22818,6 +22818,9 @@ impl App {
                     );
                     ui::beacons::draw(&ctx, &p, projector, &self.scene.beacon_markers, &self.settings.beacons);
                     ui::beacons::draw_guides(&ctx, &p, &self.world, projector, &self.scene.light_boxes, &self.settings.beacons);
+                    if !bare {
+                        self.draw_area_search_beacons(&ctx, &p, projector);
+                    }
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
                 }

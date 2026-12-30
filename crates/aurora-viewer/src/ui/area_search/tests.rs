@@ -50,6 +50,7 @@ impl Harness {
                     parcel_part: true,
                     neighbours: true,
                     draw_distance: self.draw_distance,
+                    beacons_allowed: true,
                     locks: &|_| locks,
                     pics: &HashMap::new(),
                     facts: None,
@@ -658,6 +659,7 @@ fn area_search_windows_keep_their_size() {
                     parcel_part: true,
                     neighbours: true,
                     draw_distance: 64.0,
+                    beacons_allowed: true,
                     locks: &|_| MenuLocks::default(),
                     pics: &HashMap::new(),
                     facts: None,
@@ -904,4 +906,73 @@ fn area_search_cleared_selection_stays_so_until_another_search() {
         again(&mut h, |_| ());
         assert_eq!(h.ui.selection.single(), Some(Uuid::from_u128(2)));
     });
+}
+
+#[test]
+fn object_beacons_toggle_follows_count_and_filters() {
+    let mut h = Harness::new(1.0, Vec2::new(1500.0, 900.0), 15);
+    h.settle();
+    let label = aurora_i18n::tr!("area-search-object-beacons");
+    let button = h.find(label);
+    let title = h.find(aurora_i18n::tr!("area-search-tab-objects"));
+    assert!(button.left() > title.right() + 10.0, "the button leaves room for the result count");
+    assert!(!h.ui.object_beacons);
+    assert!(h.click(label).1.is_none());
+    assert_eq!(h.ui.beacon_rows().len(), 15);
+    h.ui.table.filters.query = "Object 12".into();
+    h.settle();
+    assert_eq!(
+        h.ui.beacon_rows().iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![Uuid::from_u128(12)]
+    );
+    h.click(label);
+    assert!(h.ui.beacon_rows().is_empty());
+    h.ui.object_beacons = true;
+    h.ui.closed();
+    assert!(!h.ui.object_beacons);
+}
+
+#[test]
+fn object_beacons_are_bounded_but_selected_menu_is_not() {
+    let mut h = Harness::new(1.0, Vec2::new(1500.0, 900.0), 500);
+    h.ui.object_beacons = true;
+    let rows = h.ui.beacon_rows();
+    assert_eq!(rows.len(), 64);
+    assert_eq!(rows.last().unwrap().distance, 64.0);
+    h.ui.several = true;
+    h.ui.selection.click(Uuid::from_u128(450), false, false, Vec::new);
+    h.ui.selection.click(Uuid::from_u128(500), true, false, Vec::new);
+    assert_eq!(
+        h.ui.beacon_rows().len(),
+        64,
+        "header mode always shows the nearest filtered results"
+    );
+    let label = aurora_i18n::tr!("area-search-selected-beacons");
+    assert!(h.menu("Object 2", label).is_none());
+    assert!(!h.ui.object_beacons, "context mode never mixes other objects");
+    assert_eq!(
+        h.ui.beacon_targets().iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![Uuid::from_u128(450), Uuid::from_u128(500)]
+    );
+    h.ui.table.filters.query = "Object 12".into();
+    h.settle();
+    assert_eq!(h.ui.beacon_targets().len(), 2, "captured UUIDs survive later filtering");
+    h.ui.closed();
+    assert!(!h.ui.beacons_enabled());
+}
+
+#[test]
+fn selected_beacons_select_all_and_switch_modes() {
+    let mut h = Harness::new(1.0, Vec2::new(1500.0, 900.0), 500);
+    let selected = aurora_i18n::tr!("area-search-selected-beacons");
+    assert!(h.menu("Object 2", aurora_i18n::tr!("common-select-all")).is_none());
+    assert!(h.menu("Object 2", selected).is_none());
+    let targets = h.ui.beacon_targets();
+    assert_eq!(targets.len(), 500, "Select All is not truncated");
+    assert!(targets.iter().any(|(id, _)| *id == Uuid::from_u128(500)));
+    assert!(h.menu("Object 2", selected).is_none());
+    assert!(!h.ui.beacons_enabled(), "the same context command turns them off");
+    assert!(h.menu("Object 2", selected).is_none());
+    h.click(aurora_i18n::tr!("area-search-object-beacons"));
+    assert_eq!(h.ui.beacon_targets().len(), 64, "header restores the normal mode");
 }

@@ -18836,3 +18836,7 @@ command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button 
 command-search-menus = Show the menus while nothing is typed
 ui-options-opacity-command-search-override = Override Quick Find’s opacity
 ui-options-opacity-command-search-override-hint = Off, Quick Find follows the Menus slider. On, the slider below sets its opacity alone.
+
+area-search-object-beacons = Object Beacons
+area-search-object-beacons-tip = Toggle world markers for the nearest 64 filtered objects
+area-search-selected-beacons = Selected Object Beacons
