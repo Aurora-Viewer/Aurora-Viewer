@@ -42,6 +42,10 @@ pub(super) struct EditorTiming {
     layout: std::time::Duration,
     post: std::time::Duration,
     paint: std::time::Duration,
+    /// Layout sub-phases: lexing, job building, and shaping.
+    lex: std::time::Duration,
+    job: std::time::Duration,
+    fonts: std::time::Duration,
     layout_calls: u32,
     frames: u32,
     edits: u32,
@@ -322,6 +326,9 @@ pub(super) struct Tools {
     popup_dismissed: Option<(usize, String)>,
     popup_scroll: bool,
     prev_source: String,
+    /// The last laid-out galley and what it depends on (the layouter
+    /// is called every frame; an unchanged text reuses it whole).
+    galley_cache: Option<(GalleyKey, std::sync::Arc<egui::Galley>)>,
     prev_selection: std::ops::Range<usize>,
     prev_caret: usize,
     /// Whether the field had focus last frame: Escape clears it before
@@ -375,6 +382,34 @@ pub(super) struct Tools {
     can_undo: bool,
     can_redo: bool,
     history_cursor: Option<egui::text::CCursorRange>,
+}
+
+/// Everything a laid-out galley depends on: the text, the wrap it
+/// was laid out at, the font and scale, the search and aid settings
+/// baked into its sections, the caret's line (its background), the
+/// collapsed folds, the palette, and the pill marks reserved in it.
+/// A hit returns the cached galley without re-lexing,
+/// re-building the job or re-shaping the whole text.
+#[allow(clippy::struct_field_names)]
+struct GalleyKey {
+    text: String,
+    wrap_bits: u32,
+    font: egui::FontId,
+    tab_width: usize,
+    query: String,
+    insensitive: bool,
+    whole_words: bool,
+    /// Packed settings: word_wrap, param_pills, current-line and
+    /// bracket highlights, aids on, loaded, processed, lua, and
+    /// whether the pill marks were fresh-cached for this text.
+    flags: u64,
+    caret_line: usize,
+    collapsed_fp: u64,
+    palette_fp: u64,
+    scale_bits: u32,
+    keywords_gen: u64,
+    fonts_at: u64,
+    pill_fp: u64,
 }
 
 type DocCache = (String, bool, u64, super::completion::Document);
@@ -4278,11 +4313,138 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                                             let layout_t0 = editor_timing_on().then(std::time::Instant::now);
                                             let aids_on = e.loaded && !ui.is_sizing_pass();
+                                            let source_text = text.as_str();
+                                            let caret = editing::cursor(ui.ctx(), id).primary.index.0;
+                                            // The reuse key's moving parts, computed without
+                                            // cloning the text: on a hit the whole build
+                                            // (lex, job, shaping) is skipped. While the
+                                            // pill marks are not fresh-cached the job can
+                                            // still change under the same text (adopted
+                                            // tags, adjusted marks), so then never hit.
+                                            let generation = crate::lsl_keywords::generation();
+                                            let scale = ui.ctx().pixels_per_point().to_bits();
+                                            let installed_at = crate::ui::fonts::installed_at(ui.ctx()).unwrap_or(0).max(crate::ui::fonts::editor_generation_frame(ui.ctx()));
+                                            let pills_applicable = settings.param_pills && e.loaded && !e.tools.processed;
+                                            let pill_fresh = pills_applicable
+                                                && e.tools.pill_cache.is_fresh(source_text, lua, &font, generation, scale, Some(installed_at));
+                                            let mut pill_fp: u64 = 0;
+                                            if pill_fresh {
+                                                for tag in e.tools.pill_cache.cached(source_text, lua, &font) {
+                                                    pill_fp = (pill_fp
+                                                        ^ (tag.at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                                                        ^ u64::from(tag.room.to_bits()))
+                                                    .wrapping_mul(0x100_0000_01B3);
+                                                }
+                                            }
+                                            let caret_line = if aids_on && settings.highlight_current_line {
+                                                use egui::TextBuffer as _;
+                                                let byte = source_text.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
+                                                source_text[..byte].bytes().filter(|b| *b == b'\n').count()
+                                            } else {
+                                                0
+                                            };
+                                            let mut palette_fp: u64 = 0xCBF2_9CE4_8482_2325;
+                                            for role in ColorRole::ALL {
+                                                let c = settings.color(role, p).to_array();
+                                                palette_fp = (palette_fp ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], 0, 0, 0, 0]))
+                                                    .wrapping_mul(0x100_0000_01B3);
+                                            }
+                                            let amber = p.amber.gamma_multiply(0.3).to_array();
+                                            palette_fp = (palette_fp ^ u64::from_le_bytes([amber[0], amber[1], amber[2], amber[3], 0, 0, 0, 0]))
+                                                .wrapping_mul(0x100_0000_01B3);
+                                            let mut flags: u64 = 0;
+                                            for (bit, on) in [
+                                                (1_u64, settings.word_wrap),
+                                                (2, settings.param_pills),
+                                                (4, settings.highlight_current_line),
+                                                (8, settings.highlight_bracket),
+                                                (16, aids_on),
+                                                (32, e.loaded),
+                                                (64, e.tools.processed),
+                                                (128, lua),
+                                                (256, pill_fresh),
+                                            ] {
+                                                if on {
+                                                    flags |= bit;
+                                                }
+                                            }
+                                            let eff_wrap = if settings.word_wrap { wrap } else { f32::INFINITY };
+                                            let collapsed_fp = e.folding.layout_stamp();
+                                            let hit = e.tools.galley_cache.as_ref().filter(|(k, _)| {
+                                                k.text == source_text
+                                                    && k.wrap_bits == eff_wrap.to_bits()
+                                                    && k.font == font
+                                                    && k.tab_width == settings.tab_width()
+                                                    && k.query == query
+                                                    && k.insensitive == insensitive
+                                                    && k.whole_words == whole_words
+                                                    && k.flags == flags
+                                                    && k.caret_line == caret_line
+                                                    && k.collapsed_fp == collapsed_fp
+                                                    && k.palette_fp == palette_fp
+                                                    && k.scale_bits == scale
+                                                    && k.keywords_gen == generation
+                                                    && k.fonts_at == installed_at
+                                                    && k.pill_fp == pill_fp
+                                                    && (!pills_applicable || pill_fresh)
+                                            }).map(|(_, galley)| galley.clone());
+                                            if let Some(galley) = hit {
+                                                // The bracket overlay is caret-driven, not
+                                                // baked into the galley: recompute it alone.
+                                                let bracket = if aids_on && settings.highlight_bracket {
+                                                    let (tokens, fresh) = document_bg_cached(
+                                                        &mut e.tools.doc_cache,
+                                                        &mut e.tools.doc_gen,
+                                                        &mut e.tools.hover_decl,
+                                                        &mut e.tools.lex_cache,
+                                                        &mut e.tools.index,
+                                                        source_text,
+                                                        lua,
+                                                    );
+                                                    if fresh {
+                                                        editing::bracket_match_tokens(source_text, caret, &tokens.tokens).or_else(|| {
+                                                            lua.then(|| editing::lua_block_match_tokens(source_text, caret, &tokens.tokens)).flatten()
+                                                        })
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else {
+                                                    None
+                                                };
+                                                e.tools.bracket_now = bracket;
+                                                if let Some(t0) = layout_t0 {
+                                                    e.tools.timing.layout += t0.elapsed();
+                                                    e.tools.timing.layout_calls += 1;
+                                                }
+                                                return galley;
+                                            }
+                                            let key = GalleyKey {
+                                                text: source_text.to_owned(),
+                                                wrap_bits: eff_wrap.to_bits(),
+                                                font: font.clone(),
+                                                tab_width: settings.tab_width(),
+                                                query: query.clone(),
+                                                insensitive,
+                                                whole_words,
+                                                flags,
+                                                caret_line,
+                                                collapsed_fp,
+                                                palette_fp,
+                                                scale_bits: scale,
+                                                keywords_gen: generation,
+                                                fonts_at: installed_at,
+                                                pill_fp,
+                                            };
                                             let mut build_job = |source_text: &str| {
                                                 // One lexing of this text for every
                                                 // subsystem below (cached across the
                                                 // layouter calls of a frame).
+                                                let lex_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 let shared = shared_tokens(&mut e.tools.lex_cache, source_text, lua);
+                                                if let Some(t0) = lex_t0 {
+                                                    e.tools.timing.lex += t0.elapsed();
+                                                }
+                                                let job_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 e.tools.index.poll(&mut e.tools.doc_cache, &mut e.tools.doc_gen, &mut e.tools.hover_decl);
                                                 let mut job = e.highlighter.custom_tokens(
                                                     source_text,
@@ -4372,6 +4534,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 } else {
                                                     None
                                                 };
+                                                if let Some(t0) = job_t0 {
+                                                    e.tools.timing.job += t0.elapsed();
+                                                }
                                                 (job, bracket)
                                             };
                                             let source_text = text.as_str();
@@ -4390,9 +4555,18 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 } else {
                                                     settings
                                                 };
+                                                let bg_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 paint_job_backgrounds(&mut job, source_text, caret, lua, job_settings, p, None, None);
+                                                if let Some(t0) = bg_t0 {
+                                                    e.tools.timing.job += t0.elapsed();
+                                                }
                                             }
+                                            let fonts_t0 = editor_timing_on().then(std::time::Instant::now);
                                             let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            if let Some(t0) = fonts_t0 {
+                                                e.tools.timing.fonts += t0.elapsed();
+                                            }
+                                            e.tools.galley_cache = Some((key, galley.clone()));
                                             e.tools.bracket_now = bracket;
                                             if let Some(t0) = layout_t0 {
                                                 e.tools.timing.layout += t0.elapsed();
@@ -4851,7 +5025,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
                                         }
                                         e.tools.prev_focus = output.response.has_focus();
-                                        e.tools.prev_source = e.source.clone();
+                                        if e.tools.prev_source != e.source {
+                                            e.tools.prev_source.clone_from(&e.source);
+                                        }
                                         if let Some(range) = output.cursor_range {
                                             let [first, last] = range.sorted_cursors();
                                             e.tools.prev_selection = first.index.0..last.index.0;
@@ -4864,14 +5040,17 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let t = std::mem::take(&mut e.tools.timing);
                                                 let per = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / f64::from(t.frames);
                                                 log::info!(
-                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame",
+                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame (lex {:.3} ms, job {:.3} ms, fonts {:.3} ms)",
                                                     ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
                                                     t.frames,
                                                     t.layout_calls,
                                                     t.edits,
                                                     per(t.layout),
                                                     per(t.post),
-                                                    per(t.paint)
+                                                    per(t.paint),
+                                                    per(t.lex),
+                                                    per(t.job),
+                                                    per(t.fonts)
                                                 );
                                             }
                                         }

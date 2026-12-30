@@ -80,6 +80,16 @@ impl State {
         self.source = source.to_owned();
     }
 
+    /// Fingerprint of what `layout` would change: the blocked count
+    /// plus the collapsed set, for the editor's galley cache key.
+    pub fn layout_stamp(&self) -> u64 {
+        let mut fp = (self.blocks.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for &open in &self.collapsed {
+            fp = (fp ^ (open as u64).wrapping_add(1)).wrapping_mul(0x100_0000_01B3);
+        }
+        fp
+    }
+
     pub fn reveal(&mut self, cursor: CCursor) -> bool {
         let at = self.source.char_indices().nth(cursor.index.0).map_or(self.source.len(), |(i, _)| i);
         let before = self.collapsed.len();
