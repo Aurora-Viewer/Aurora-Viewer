@@ -1787,7 +1787,6 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     let push_w = hair_smootherstep(rel_start + 0.006, rel_end * 0.78, s_away) * strength;
     let col_w = hair_smootherstep(rel_start + 0.006, rel_end * 0.68, s_away) * smoothstep(0.0, 0.12, strength);
     if (col_w > 1e-4) {
-        let p_before_col = p_skel;
         let support = soft_palette(h_base + 62u, use_prev);
         let rest_pose = support[2];
         let body_map_1 = u32(max(support[3].w, 0.0) + 0.5);
@@ -1806,6 +1805,35 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         let has_front = front_centers[3].w > 0.5;
         let fallback_chest_origin = select(m25[3].xyz, m25[2].xyz, use_body_map);
         let chest_origin = select(fallback_chest_origin, front_radii[3].xyz, has_front);
+
+        // In a forward lean even the head-rigid rest point can be in front
+        // of the chest. Route the rear guide behind the neck before choosing
+        // a contact side or limiting the surface correction. Keep the normal
+        // shoulder glide when the rest point is still safely behind the neck.
+        let lean = max(prone_w, -dot(h_posed[2].xyz, chest_fwd));
+        let rest_depth = dot(hair_rest - chest_origin, chest_fwd);
+        if (has_front && rear_guide > 0.0 && lean > 0.04 && rest_depth > -0.12 * hs) {
+            let left = front_centers[3].xyz;
+            let up = cross(chest_fwd, left);
+            let neck = select(m25[0].xyz, m25[3].xyz, use_body_map);
+            let down = dot(neck - p_skel, up);
+            let span = abs(dot(p_skel - neck, left)) / max(front_radii[0].y, 0.08);
+            // Fade out above the nape and beyond the shoulders. The fitted
+            // surface still decides final clearance on each layer.
+            let weight = col_w * smoothstep(-0.12 * hs, -0.05 * hs, rest_depth)
+                * smoothstep(0.04, 0.32, lean) * smoothstep(0.0, 0.65, rear_guide)
+                * smoothstep(0.050 * hs, 0.135 * hs, -rel.z)
+                * smoothstep(-0.095 * hs, 0.015 * hs, down) * (1.0 - smoothstep(1.12, 1.88, span));
+            let shift = soft_ramp(dot(p_skel - chest_origin, chest_fwd) + 0.052 * hs, 0.020 * hs);
+            if (weight * shift > 0.0) {
+                // Turn inward travel into length down the back instead of
+                // flattening successive rows onto the same point.
+                let drop = soft_ramp(down, 0.018 * hs);
+                let slide = length(vec2<f32>(drop, shift)) - drop;
+                p_skel -= (chest_fwd * shift + up * slide) * weight;
+            }
+        }
+        let p_before_col = p_skel;
         let front_rest_raw = select(
             hair_rest,
             p_orig,

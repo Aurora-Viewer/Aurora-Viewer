@@ -3171,8 +3171,53 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
     let col_w = smootherstep(rel_start + 0.006, rel_end * 0.68, s_away) * smoothstep(0.0, 0.12, strength);
     let rest_pose = Vec4::from_array(palette[h_base + 62][2]);
     let support_clearance = |rest_gap: f32, load: f32, thickness: f32| load * (0.24 * (rest_gap + 0.065)).clamp(0.002, thickness);
-    let p_before_col = p_skel;
     if col_w > 1e-4 {
+        let m26 = Mat4::from_cols_array_2d(&palette[h_base + 26]);
+        let m32 = Mat4::from_cols_array_2d(&palette[h_base + 32]);
+        let m33 = Mat4::from_cols_array_2d(&palette[h_base + 33]);
+        let prone_w = m33.y_axis.truncate().length();
+        let support3 = Vec4::from_array(palette[h_base + 62][3]);
+        let use_body_map = support3.w > 0.5 && body_map.is_some();
+        let live_spine = use_body_map.then(|| LiveSpine::from_packed(palette[h_base + 25], palette[h_base + 26], palette[h_base + 27]));
+        let forward = support3.truncate();
+        let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
+        let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
+        let rear_rest = 1.0 - smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
+        let head_front = smootherstep(0.003 * hs, 0.045 * hs, rel.x);
+        let fallback_origin = if use_body_map {
+            Vec4::from_array(palette[h_base + 25][2]).truncate()
+        } else {
+            Vec4::from_array(palette[h_base + 25][3]).truncate()
+        };
+        let chest_origin = front.map_or(fallback_origin, |s| s.origin);
+        // Match the pre-contact turn at the nape in eval_hair_skel.
+        let lean = prone_w.max(-h_posed.z_axis.truncate().dot(chest_fwd));
+        let rest_depth = (hair_rest - chest_origin).dot(chest_fwd);
+        if let Some(surface) = front
+            && rear_guide > 0.0
+            && lean > 0.04
+            && rest_depth > -0.12 * hs
+        {
+            let left = Vec4::from_array(palette[h_base + 63][3]).truncate();
+            let up = chest_fwd.cross(left);
+            let neck = Vec4::from_array(palette[h_base + 25][if use_body_map { 3 } else { 0 }]).truncate();
+            let down = (neck - p_skel).dot(up);
+            let span = (p_skel - neck).dot(left).abs() / surface.radii[0].y.max(0.08);
+            let weight = col_w
+                * smoothstep(-0.12 * hs, -0.05 * hs, rest_depth)
+                * smoothstep(0.04, 0.32, lean)
+                * smoothstep(0.0, 0.65, rear_guide)
+                * smoothstep(0.050 * hs, 0.135 * hs, -rel.z)
+                * smoothstep(-0.095 * hs, 0.015 * hs, down)
+                * (1.0 - smoothstep(1.12, 1.88, span));
+            let shift = soft_contact_ramp((p_skel - chest_origin).dot(chest_fwd) + 0.052 * hs, 0.020 * hs);
+            if weight * shift > 0.0 {
+                let drop = soft_contact_ramp(down, 0.018 * hs);
+                let slide = (drop * drop + shift * shift).sqrt() - drop;
+                p_skel -= (chest_fwd * shift + up * slide) * weight;
+            }
+        }
+        let p_before_col = p_skel;
         let push_cap = |p: Vec3, a: Vec3, ra: f32, b: Vec3, rb: f32| -> Vec3 {
             if ra <= 1e-4 && rb <= 1e-4 {
                 return Vec3::ZERO;
@@ -3297,24 +3342,6 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             }
             Vec3::ZERO
         };
-        let m26 = Mat4::from_cols_array_2d(&palette[h_base + 26]);
-        let m32 = Mat4::from_cols_array_2d(&palette[h_base + 32]);
-        let m33 = Mat4::from_cols_array_2d(&palette[h_base + 33]);
-        let prone_w = m33.y_axis.truncate().length();
-        let support3 = Vec4::from_array(palette[h_base + 62][3]);
-        let use_body_map = support3.w > 0.5 && body_map.is_some();
-        let live_spine = use_body_map.then(|| LiveSpine::from_packed(palette[h_base + 25], palette[h_base + 26], palette[h_base + 27]));
-        let forward = support3.truncate();
-        let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
-        let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
-        let rear_rest = 1.0 - smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
-        let head_front = smootherstep(0.003 * hs, 0.045 * hs, rel.x);
-        let fallback_origin = if use_body_map {
-            Vec4::from_array(palette[h_base + 25][2]).truncate()
-        } else {
-            Vec4::from_array(palette[h_base + 25][3]).truncate()
-        };
-        let chest_origin = front.map_or(fallback_origin, |s| s.origin);
         let front_rest_raw = if (p_orig - chest_origin).dot(chest_fwd) > (hair_rest - chest_origin).dot(chest_fwd) {
             p_orig
         } else {
@@ -4781,8 +4808,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hair_strain_deep_body_crossing_keeps_neighbors_on_the_same_side() {
+    fn straight_torso() -> (LiveSpine, BodySurfaceMap, ChestSurface) {
         use super::super::hair_chest::{BODY_MAP_ANGLES, BODY_MAP_SLICES};
         let spine = LiveSpine {
             pts: std::array::from_fn(|i| Vec3::Z * (i as f32 * 0.20 - 0.80)),
@@ -4800,6 +4826,73 @@ mod tests {
             spine_len: spine.spine_len,
             max_r: spine.max_r,
         };
+        let chest = ChestSurface {
+            center: [
+                Vec3::new(0.0, 0.0, -0.31),
+                Vec3::new(0.08, 0.08, -0.36),
+                Vec3::new(0.08, -0.08, -0.36),
+            ],
+            radii: [
+                Vec3::new(0.095, 0.15, 0.19),
+                Vec3::new(0.10, 0.074, 0.081),
+                Vec3::new(0.10, 0.074, 0.081),
+            ],
+            origin: Vec3::new(0.0, 0.0, -0.31),
+            rotation: Quat::IDENTITY,
+        };
+        (spine, map, chest)
+    }
+
+    #[test]
+    fn crouch_keeps_rear_rows_on_the_back_when_the_head_pose_itself_crosses_the_spine() {
+        let (spine, map, chest) = straight_torso();
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        let x = -0.11;
+        let mut pal = straight_hair_palette(x);
+        pal[h + 25..h + 28].copy_from_slice(&spine.palette());
+        pal[h + 62][3][3] = 1.0;
+        pal[h + 63..h + 65].copy_from_slice(&chest.palette());
+
+        // The torso frame stays fixed. Looking ahead during the crouch rotates
+        // the hanging hair forward relative to that frame, even at zero swing.
+        for degrees in [0.0_f32, 15.0, 30.0, 45.0, 55.0] {
+            let head = Mat4::from_rotation_y(-degrees.to_radians());
+            pal[0] = head.to_cols_array_2d();
+            pal[h + 1] = pal[0];
+            pal[h + 2] = head.inverse().to_cols_array_2d();
+            for y in [-0.035, 0.0, 0.035] {
+                let row = |mm: i32| hair_point(&pal, Some(&map), Vec3::new(x, y, -0.001 * mm as f32));
+                let mut prev = row(220);
+                for mm in 221..=540 {
+                    let p = row(mm);
+                    assert!(p.x < -0.08 && p.truncate().length() > 0.097, "{degrees} deg, {mm} mm: {p:?}");
+                    assert!(
+                        prev.z > p.z && p.distance(prev) < 0.002,
+                        "{degrees} deg, {mm} mm: {prev:?} -> {p:?}"
+                    );
+                    prev = p;
+                }
+            }
+
+            // Both edges of a strip over the shoulder should take the same
+            // route, even when the uncorrected tips are far past the spine.
+            let inner = hair_point(&pal, Some(&map), Vec3::new(x, 0.11, -0.45));
+            let outer = hair_point(&pal, Some(&map), Vec3::new(x, 0.15, -0.45));
+            assert!(
+                inner.x < 0.0 && outer.x < 0.0 && inner.distance(outer) < 0.055,
+                "{degrees} deg: {inner:?} -> {outer:?}"
+            );
+
+            // Beyond the shoulder there is a free path to the front.
+            let outside = Vec3::new(x, 0.32, -0.45);
+            let free = hair_point(&pal, Some(&map), outside);
+            assert!(free.distance(head.transform_point3(outside)) < 0.0001, "{degrees} deg: {free:?}");
+        }
+    }
+
+    #[test]
+    fn hair_strain_deep_body_crossing_keeps_neighbors_on_the_same_side() {
+        let (spine, map, chest) = straight_torso();
         let h = AVATAR_HAIR_PHYSICS as usize;
         for sign in [-1.0, 1.0] {
             let x = 0.11 * sign;
@@ -4824,20 +4917,6 @@ mod tests {
         let mut pal = straight_hair_palette(0.11);
         pal[h + 25..h + 28].copy_from_slice(&spine.palette());
         pal[h + 62][3][3] = 1.0;
-        let chest = ChestSurface {
-            center: [
-                Vec3::new(0.0, 0.0, -0.31),
-                Vec3::new(0.08, 0.08, -0.36),
-                Vec3::new(0.08, -0.08, -0.36),
-            ],
-            radii: [
-                Vec3::new(0.095, 0.15, 0.19),
-                Vec3::new(0.10, 0.074, 0.081),
-                Vec3::new(0.10, 0.074, 0.081),
-            ],
-            origin: Vec3::new(0.0, 0.0, -0.31),
-            rotation: Quat::IDENTITY,
-        };
         pal[h + 63..h + 65].copy_from_slice(&chest.palette());
         // An inward swing can carry the uncorrected tip beyond the
         // spine. Every corrected row should still lie on the back.
