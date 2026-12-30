@@ -1478,7 +1478,9 @@ impl WorldMapUi {
                 self.focus_search = false;
                 ui.memory_mut(|m| m.request_focus(side_search_id()));
             }
-            let width = ui.available_width() - 84.0;
+            // the button beside the field is as wide as its word
+            let button = widgets::flat_button_width(ui, aurora_i18n::tr!("ui-worldmap-search")) + ui.spacing().item_spacing.x;
+            let width = ui.available_width() - button.max(84.0);
             let r = widgets::search_text_edit(ui, p, &mut self.search, |edit| {
                 edit.id(side_search_id())
                     .hint_text(aurora_i18n::tr!("ui-worldmap-regions-by-name"))
