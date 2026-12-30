@@ -158,7 +158,9 @@ mod tests {
     #[test]
     fn the_ported_code_credits_name_files_that_exist() {
         let crates = crate::test_paths::package_dir().join("..");
-        let table = NOTICE
+        // the table of the checkout whose files are looked for, not the one built in
+        let notice = std::fs::read_to_string(crates.join("../NOTICE.md")).expect("NOTICE.md at the repository root");
+        let table = notice
             .split("## Authors of the ported code")
             .nth(1)
             .and_then(|s| s.split("\n## ").next())
