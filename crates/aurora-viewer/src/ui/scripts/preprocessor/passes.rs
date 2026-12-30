@@ -2242,6 +2242,10 @@ fn in_for_condition(tokens: &[Token], start: usize) -> bool {
                 depth -= 1;
             }
             ";" if depth == 0 => separators += 1,
+            // A brace at this nesting ends the search: no header
+            // paren enclosing `start` lies beyond the block it opens
+            // or closes, which also bounds the scan by the block.
+            "{" | "}" if depth == 0 => return false,
             _ => {}
         }
     }
@@ -2257,12 +2261,10 @@ fn stmt_replacement(tokens: &[Token], start: usize) -> Option<&'static str> {
     if start == 0 {
         return Some("");
     }
-    // A `for` condition is not a standalone statement, whatever
-    // precedes it (`for (; n++; )`): keep it.
-    if in_for_condition(tokens, start) {
-        return None;
-    }
     match tokens[start - 1].text.as_str() {
+        // A `for` condition is not a standalone statement, whatever
+        // precedes it (`for (; n++; )`): keep it.
+        ";" if in_for_condition(tokens, start) => None,
         ";" | "{" | "}" => Some(""),
         ")" | "else" | "do" => Some(";"),
         _ => None,
@@ -3271,6 +3273,16 @@ mod tests {
         let source = "default { state_entry() { integer counter_value = 1; for (; counter_value < 3; counter_value++) { } } }";
         let result = local_constants(source);
         assert!(result.contains("counter_value < 3"), "{result}");
+        // In a braced loop body an increment is an ordinary
+        // statement again (the scan stops at the brace), and an
+        // unbraced body keeps its empty-statement slot.
+        let source = "default { state_entry() { integer counter_value = 1; for (;;) { counter_value++; } } }";
+        let result = local_constants(source);
+        assert!(!result.contains("counter_value++"), "{result}");
+        let source = "default { state_entry() { integer counter_value = 1; for (;;) counter_value++; } }";
+        let result = local_constants(source);
+        assert!(result.contains("for (;;) ;"), "{result}");
+        assert!(!result.contains("counter_value++"), "{result}");
     }
 
     #[test]
