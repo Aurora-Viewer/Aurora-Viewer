@@ -94,6 +94,7 @@ mod keybinds;
 mod keywords;
 mod language_file;
 mod legacy_profile;
+mod light_balance;
 mod link_preview;
 mod link_trust;
 mod links;

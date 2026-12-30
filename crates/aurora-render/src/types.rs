@@ -2909,6 +2909,11 @@ pub struct FrameParams {
     pub sky_zenith: Vec3,
     pub sky_horizon: Vec3,
     pub ground_color: Vec3,
+    /// The gain of the ambient light on surfaces, sky hemisphere and probes
+    /// alike; 1 as the sky is.
+    pub ambient_gain: f32,
+    /// The gain of the surroundings mirrored by surfaces; 1 as they are.
+    pub reflection_gain: f32,
     pub fog_color: Vec3,
     pub fog_density: f32,
     pub exposure: f32,

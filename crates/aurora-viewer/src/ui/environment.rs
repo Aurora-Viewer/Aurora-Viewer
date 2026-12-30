@@ -157,6 +157,12 @@ pub struct EnvironmentUi {
     confirm_reset: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
+    /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
+    /// light and reflections (kept by the app in the settings).
+    pub balance: [f32; 3],
+    /// The sky shown is a classic one, which the gains leave as it is (kept by
+    /// the app).
+    pub classic_sky: bool,
     /// Where the real night sky is seen from (kept by the app in the
     /// settings; `None` with the Legacy Viewer's stars).
     pub night: Option<NightSkyPick>,
@@ -542,6 +548,9 @@ impl EnvironmentUi {
         .fixed()
         .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
         .show(ctx, p, open, |ui| {
+            // first and without a local sky: it acts on whatever sky is shown
+            light_balance(ui, p, &mut self.balance, self.classic_sky);
+            widgets::divider(ui, p);
             let Some(mut s) = eep.personal_sky() else {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
@@ -778,6 +787,40 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
         )
         .on_hover_text(aurora_i18n::tr!("ui-options-night-sky-longitude-help"))
         .changed();
+    });
+}
+
+/// The balance of sunlight, ambient light and reflections (`gains`, in that
+/// order). The values are settings, not part of the sky.
+fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_sky: bool) {
+    section(ui, p, aurora_i18n::tr!("lighting-balance"));
+    if classic_sky {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("lighting-balance-classic-sky"))
+                .size(11.0)
+                .color(p.muted),
+        );
+    }
+    let [sun, ambient, reflection] = gains;
+    let range = crate::light_balance::GAIN_RANGE;
+    ui.add_enabled_ui(!classic_sky, |ui| {
+        slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, range.clone());
+        // (the sky has an "Ambient" of its own further down)
+        slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, range.clone())
+            .on_hover_text(aurora_i18n::tr!("lighting-ambient-gain-help"));
+        slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, range);
+        ui.horizontal(|ui| {
+            if let Some(stops) = crate::light_balance::contrast_stops(*sun, *ambient) {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("lighting-contrast", stops = format!("{stops:+.1}")))
+                        .size(11.0)
+                        .color(p.muted_dim),
+                );
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
+                (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
+            }
+        });
     });
 }
 
@@ -1478,5 +1521,20 @@ mod tests {
         assert!(d.y < -0.99, "90° is south of east: {d}");
         let (_, e) = azimuth_elevation(rotation_from(0.0, 90.0));
         assert!((e - 90.0).abs() < 0.1, "{e}");
+    }
+
+    #[test]
+    fn light_balance_drawn_changes_nothing() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut gains = [1.234, 0.0, 2.999];
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                light_balance(ui, &p, &mut gains, false);
+                light_balance(ui, &p, &mut gains, true);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(gains, [1.234, 0.0, 2.999]);
     }
 }

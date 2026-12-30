@@ -15081,8 +15081,10 @@ impl Backend {
         u.sun_dir = f.sun_dir.normalize_or(Vec3::Z).extend(f.sun_visible).to_array();
         u.sun_color = f.sun_color.extend(1.0).to_array();
         u.sky_zenith = f.sky_zenith.extend(1.0).to_array();
-        u.sky_horizon = f.sky_horizon.extend(1.0).to_array();
-        u.ground_color = f.ground_color.extend(1.0).to_array();
+        // w: the reflection gain (common.wgsl shade_pbr, object.wgsl legacy_light)
+        u.sky_horizon = f.sky_horizon.extend(f.reflection_gain).to_array();
+        // w: the ambient gain (common.wgsl shade_pbr)
+        u.ground_color = f.ground_color.extend(f.ambient_gain).to_array();
         u.fog = f.fog_color.extend(f.fog_density).to_array();
         let n_lights = f.lights.len().min(MAX_LIGHTS);
         u.params = [f.exposure, f.water_height, if f.shadows { 1.0 } else { 0.0 }, n_lights as f32];
@@ -28301,7 +28303,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (and each reads the environment through it alone)
         for line in [
             "ProbeLookup(r, env_rough * probe_max_lod(), false)",
-            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;",
             "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);",
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {
