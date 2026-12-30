@@ -97,7 +97,14 @@ Enable **Free camera** to move the camera with the movement keys while your
 avatar stays put. Hold the right mouse button to look, use Shift to move
 faster or Ctrl to move slower, and press Escape to return. The **Controls**
 window provides camera and movement pads, saved camera positions and free
-camera controls. A classic Legacy photo layout is available in
+camera controls. After signing in, expand **Quick camera views** and choose
+**Import Aperture camera slots** to select an Aperture-compatible account's
+`settings_per_account.xml` (the `APStoredCamera*` slot format). Review the named
+slots before import. Occupied Aurora slots stay unchecked unless you select
+them for replacement. Aurora backs up the account's current quick views
+before applying the import.
+
+A classic Legacy photo layout is available in
 Preferences › Aurora.
 
 <img width="1600" height="900" alt="The photo mode's filter panel: three effects stacked (silver black and white, old lens, glitch), the glitch's sliders, and the Aurora tab with its sections" src="screenshots/photo-looks.webp" />
