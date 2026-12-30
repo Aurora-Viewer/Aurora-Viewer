@@ -464,8 +464,21 @@ pub fn show(
     let pos = egui::pos2(x, anchor_y);
     // Keep the notification center anchored to the bell; only the actionable
     // script menus get independent windows with their native move/collapse UI.
-    let script_pos = script_dialog_position(screen, bell, anchor_y, above);
-    show_script_dialogs(ctx, p, icons, world, list, nui, env, script_pos, span.span(), &mut answers);
+    let script_pos = script_dialog_position(screen, bell, span, anchor_y, above);
+    let cascade_x = if bell.center().x < screen.center().x { 24.0 } else { -24.0 };
+    show_script_dialogs(
+        ctx,
+        p,
+        icons,
+        world,
+        list,
+        nui,
+        env,
+        script_pos,
+        span.span(),
+        cascade_x,
+        &mut answers,
+    );
     let (shown, behind) = visible(&nui.center);
     let other_cards = behind > 0
         || shown.iter().any(|peek| {
@@ -614,13 +627,13 @@ fn width_grip(ui: &mut egui::Ui, panel: Rect, base: f32, nui: &mut NotifUi) {
     }
 }
 
-/// New script dialogs start at the outer edge, beside the notification bell.
+/// Start next to the bell, opening inward when it is on the left.
 /// Existing floaters keep their remembered position when moved.
-fn script_dialog_position(screen: Rect, bell: Rect, anchor_y: f32, above: bool) -> egui::Pos2 {
-    let right = if bell.right() > screen.right() - 100.0 {
-        bell.left() - 12.0
+fn script_dialog_position(screen: Rect, bell: Rect, span: Rangef, anchor_y: f32, above: bool) -> egui::Pos2 {
+    let right = if bell.center().x < screen.center().x {
+        bell.right() + SCREEN_INSET + span.span()
     } else {
-        screen.right() - SCREEN_INSET
+        span.max
     };
     let x = right.clamp(screen.left() + SCREEN_INSET, screen.right() - SCREEN_INSET);
     let y = if above {
@@ -650,6 +663,7 @@ fn show_script_dialogs(
     env: &mut ToastEnv<'_>,
     pos: egui::Pos2,
     width: f32,
+    cascade_x: f32,
     answers: &mut Vec<(u64, Response)>,
 ) {
     nui.center.script_floater_ids.retain(|id| list.list.iter().any(|n| n.id == *id));
@@ -663,7 +677,7 @@ fn show_script_dialogs(
             continue;
         };
         let id = egui::Id::unique(format!("script_dialog_{}", n.id));
-        let default_pos = pos + Vec2::new(-24.0 * slot as f32, 24.0 * slot as f32);
+        let default_pos = pos + Vec2::new(cascade_x * slot as f32, 24.0 * slot as f32);
         slot += 1;
         let fresh = nui.center.script_floater_ids.insert(n.id);
         let mut minimized = if fresh {

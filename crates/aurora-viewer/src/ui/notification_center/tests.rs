@@ -718,6 +718,7 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
                 &mut env,
                 egui::pos2(900.0, 200.0),
                 360.0,
+                -24.0,
                 &mut answers,
             );
         });
@@ -773,9 +774,28 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
 }
 
 #[test]
-fn new_script_dialog_starts_next_to_the_right_bell() {
+fn new_script_dialog_starts_on_the_inward_side_of_the_bell() {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    // The movable area uses a right-top pivot.
+    for left in [6.0, 310.0] {
+        let bell = Rect::from_min_size(egui::pos2(left, 10.0), egui::vec2(40.0, 30.0));
+        let span = Rangef::new(6.0, 366.0);
+        let p = script_dialog_position(screen, bell, span, 46.0, false);
+        assert_eq!(p, egui::pos2(bell.right() + SCREEN_INSET + span.span(), 46.0));
+        assert!(p.x - span.span() >= bell.right() && p.x <= screen.right() - SCREEN_INSET);
+    }
     let bell = Rect::from_min_size(egui::pos2(1390.0, 10.0), egui::vec2(40.0, 30.0));
-    let p = script_dialog_position(screen, bell, 46.0, false);
-    assert_eq!(p, egui::pos2(1378.0, 46.0));
+    let span = Rangef::new(1074.0, 1434.0);
+    assert_eq!(script_dialog_position(screen, bell, span, 46.0, false), egui::pos2(span.max, 46.0));
+}
+
+#[test]
+fn new_script_dialog_without_bell_uses_original_fallback_span() {
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let bell = bell_anchor(None, screen);
+    let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
+    let span = Rangef::new(left, left + WIDTH);
+    let p = script_dialog_position(screen, bell, span, 46.0, false);
+    assert_eq!(p, egui::pos2(span.max, 46.0));
+    assert!(p.x > screen.center().x);
 }
