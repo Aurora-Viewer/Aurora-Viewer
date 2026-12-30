@@ -1746,6 +1746,7 @@ impl PlacesUi {
         let indent = (ui.available_width() - 10.0 - tw.max(mw)).clamp(0.0, 68.0);
         let left = ui.max_rect().left() + indent;
         let width = (ui.max_rect().right() - 10.0 - left).max(60.0);
+        let (tw, mw) = (tw.min(width), mw.min(width));
         let rect = Rect::from_min_size(Pos2::new(left, ui.cursor().top() + 2.0), Vec2::new(width, 400.0));
         let mut d = ui.new_child(
             egui::UiBuilder::new()

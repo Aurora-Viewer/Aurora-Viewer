@@ -3,6 +3,9 @@
 //   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llinspectavatar.cpp, newview/llinspectavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.

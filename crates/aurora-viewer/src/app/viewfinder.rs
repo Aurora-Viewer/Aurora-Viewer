@@ -697,6 +697,22 @@ impl App {
         }
     }
 
+    /// Whether the viewfinder makes a Ctrl + click an ordinary left click in
+    /// the world (`viewfinder_click`): the cursor then shows that click's
+    /// action, not Ctrl's touch.
+    pub(super) fn viewfinder_passes_ctrl(&self) -> bool {
+        self.ctrl
+            && !self.shift
+            && !self.alt
+            && self.viewfinder_on()
+            && !self.camera.mouselook()
+            && !self.object_view
+            && !self.texture_pipette()
+            && !self.color_pipette()
+            && !self.photo_editing()
+            && !(self.ik_editor.open && self.ik_editor.poser_owns_pointer())
+    }
+
     /// A press of the left button in the world while the viewfinder shows:
     /// the AF point moves there and focuses; a menu open closes instead;
     /// Ctrl alone passes the click to the world; a HUD or a poser handle
@@ -721,15 +737,15 @@ impl App {
             let v = &mut self.snapshots.vf;
             return v.dock_menu.take().is_some() | std::mem::take(&mut v.menu) | std::mem::take(&mut v.help);
         }
-        let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
         // avatar under it and move the camera; the poser check below keeps it
-        if self.ctrl && !self.shift && !poser_owns {
+        if self.viewfinder_passes_ctrl() {
             // The viewfinder's interaction shortcut acts like an ordinary
             // left click (LLToolPie::handleMouseDown, indra/newview/lltoolpie.cpp).
-            // Object actions and HUDs reject Ctrl, so consume it before the
-            // press; the deferred pick keeps these normalized modifiers.
+            // With Ctrl, objects only touch and HUDs take nothing: consume it
+            // before the press; the deferred pick keeps these normalized
+            // modifiers.
             self.ctrl = false;
             self.on_left_press();
             self.ctrl = true;
@@ -1360,6 +1376,7 @@ impl App {
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        // (the user's own lights always: the track's shine in no photo)
         self.placed_handles(ctx, p, projector);
         self.placed_texture_window(ctx, p);
     }

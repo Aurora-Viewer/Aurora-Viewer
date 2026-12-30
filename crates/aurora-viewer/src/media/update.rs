@@ -740,16 +740,14 @@ impl MediaManager {
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
                         m.nav_pending = true;
-                        log::info!(
-                            "media: {}{} for {} ({})",
-                            host.plugin,
-                            if host.player { " (player)" } else { "" },
-                            sanitize(&m.url),
-                            m.mime
-                        );
+                        let does = match host {
+                            aurora_media::MediaHost::Browser => "opens",
+                            aurora_media::MediaHost::Player => "plays",
+                        };
+                        log::info!("media: the browser {does} {} ({})", sanitize(&m.url), m.mime);
                     }
                     Err(e) => {
-                        log::warn!("media: cannot start {}: {e}", host.plugin);
+                        log::warn!("media: cannot start the browser: {e}");
                         let stop = page_stop(&e);
                         no_pages = stop.or(no_pages);
                         m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));
@@ -964,12 +962,11 @@ impl MediaManager {
             if !fresh && p.dirty().is_none() {
                 continue;
             }
-            let (mw, mh) = (frame.shown_width.min(tw), frame.shown_height.min(th));
-            let scaled = picture::is_scaled(&frame);
+            let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
             let stride = frame.texture_width as usize;
             let bottom_up = frame.bottom_up;
             let rect = match (fresh, p.dirty()) {
-                (false, Some(r)) if !scaled => (
+                (false, Some(r)) => (
                     (r.left.max(0) as u32).min(mw),
                     (r.right.max(0) as u32).min(mw),
                     (r.bottom.max(0) as u32).min(mh),
@@ -1018,10 +1015,8 @@ impl MediaManager {
                 let data = frame.data;
                 let need = (w * h * 4) as usize;
                 self.scratch.resize(need, 0);
-                let mut ok = !scaled || picture::scale(&frame, &mut self.scratch);
-                // (a scaled picture is whole already)
-                let rows = if scaled { 0 } else { h };
-                for k in 0..rows {
+                let mut ok = true;
+                for k in 0..h {
                     // scratch row k = our texture row (th - y1 + k) when
                     // bottom-up, i.e. GL row (y1 - 1 - k)
                     let src_row = if bottom_up { y1 - 1 - k } else { y0 + k } as usize;
@@ -1031,7 +1026,12 @@ impl MediaManager {
                         break;
                     };
                     let dst = &mut self.scratch[(k * w * 4) as usize..((k + 1) * w * 4) as usize];
-                    picture::copy_row(src, dst, frame.rgba);
+                    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                        d[0] = s[2];
+                        d[1] = s[1];
+                        d[2] = s[0];
+                        d[3] = 255;
+                    }
                 }
                 if ok {
                     let y = if bottom_up { th - y1 } else { y0 };
