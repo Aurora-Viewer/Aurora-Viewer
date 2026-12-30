@@ -2964,7 +2964,14 @@ pub struct FrameParams {
     /// How dark the sun's shadows are, 1 = as before, 0 = no shadow (the
     /// Preferences' value, or the photo's own).
     pub shadow_intensity: f32,
-    pub lights: Vec<PointLight>,
+    /// Shared: the passes of a frame copy its parameters, not the list.
+    pub lights: std::sync::Arc<Vec<PointLight>>,
+    /// Some of `lights` stand for several lamps at one spot, their colours
+    /// added up ([`crate::light_list::used`]).
+    pub lights_merged: bool,
+    /// The user allows more lights than the frame's uniform holds, so another
+    /// frame's `lights` may be more, however few these are (lamp_casters.rs).
+    pub lights_long: bool,
     /// The projectors of `lights` that cast shadows (drawn with `shadows`).
     pub spot_shadows: [Option<SpotShadow>; crate::projector_shadows::MAX_PROJECTOR_SHADOWS],
     pub clear_color: Vec4,

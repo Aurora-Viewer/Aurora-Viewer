@@ -54,6 +54,9 @@ pub(crate) struct LampCasters {
     held: HashMap<u32, Held>,
     before: HashMap<u32, Held>,
     casts: [f32; MOST],
+    /// The frame's list may have more lamps than [`MOST`], now or soon
+    /// (`FrameParams::lights_long`).
+    longer: bool,
     at: Option<Instant>,
 }
 
@@ -63,8 +66,21 @@ impl Default for LampCasters {
             held: HashMap::new(),
             before: HashMap::new(),
             casts: [0.0; MOST],
+            longer: false,
             at: None,
         }
+    }
+}
+
+/// How many of `lamps` cast in a list that may grow past [`MOST`], of whose
+/// shares they have `room`. A lamp past those has none, so one whose shadow
+/// comes or goes there would do it in one frame: before the shares are all
+/// taken, the last that keep a shadow ([`kept`]) are well before their end.
+fn casting(lamps: usize, most: usize, room: usize) -> usize {
+    if lamps > room - room / 16 {
+        most.min(room - room / 4)
+    } else {
+        most
     }
 }
 
@@ -77,10 +93,12 @@ fn kept(most: usize) -> usize {
 impl LampCasters {
     /// The shares of the frame's `lamps`, in their order (the lamps in view
     /// first, then the nearest), of which `most` cast; `planes` are the
-    /// view's (`gpu_cull::view_planes`).
-    pub fn update(&mut self, lamps: &[PointLight], most: usize, planes: &[Vec4; 6], now: Instant) {
+    /// view's (`gpu_cull::view_planes`), `longer` whether there may be more
+    /// than [`MOST`] of them in the next frames.
+    pub fn update(&mut self, lamps: &[PointLight], longer: bool, most: usize, planes: &[Vec4; 6], now: Instant) {
         let dt = self.at.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         self.at = Some(now);
+        self.longer = longer;
         if fades() {
             self.step(lamps, most, planes, dt.min(LONGEST_STEP));
         } else {
@@ -94,6 +112,12 @@ impl LampCasters {
         self.casts = [0.0; MOST];
         // (the lamps before this one, but those that take light away)
         let mut before = 0;
+        let taking = lamps.iter().take(MOST).filter(|lamp| lamp.takes_light()).count();
+        let most = if self.longer {
+            casting(lamps.len() - taking, most, MOST - taking)
+        } else {
+            most
+        };
         for (i, lamp) in lamps.iter().take(MOST).enumerate() {
             let was = self.before.get(&lamp.source_id).copied().filter(|_| lamp.source_id != 0);
             let takes = lamp.takes_light();
@@ -222,6 +246,78 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Preferences' Ray tracing lamps "High" has as many cast as have a share:
+    /// a lamp that is walked away from, or up to, past the last of those.
+    #[test]
+    fn no_lamp_steps_at_the_end_of_the_shares() {
+        for away in [true, false] {
+            let mut c = LampCasters {
+                longer: true,
+                ..Default::default()
+            };
+            let mut last: HashMap<u32, f32> = HashMap::new();
+            for frame in 0..2000u32 {
+                // (100 lamps, one place on every 0.4 s: three of them take longer
+                // than the fade)
+                let first = if away { 1000 - frame / 25 } else { 1000 + frame / 25 };
+                let ids: Vec<u32> = (first..first + 100).collect();
+                c.step(&list(&ids), MOST, &PLANES, 0.016);
+                for (i, id) in ids.iter().enumerate() {
+                    let was = last.insert(*id, c.cast(i)).unwrap_or(c.cast(i));
+                    assert!(
+                        (c.cast(i) - was).abs() <= 0.0161,
+                        "away {away}, frame {frame}, lamp {id} at {i}: {was} to {}",
+                        c.cast(i)
+                    );
+                }
+                assert_eq!((c.cast(0), c.cast(MOST - 1)), (1.0, 0.0));
+            }
+        }
+        // (never more lamps than shares: every one casts)
+        let mut c = LampCasters::default();
+        c.step(&list(&(1..=64).collect::<Vec<_>>()), MOST, &PLANES, 0.0);
+        assert_eq!((c.listed(), c.set()), (64, [u32::MAX; 2]));
+    }
+
+    /// Nor at the frame a list grows past the shares, or is back within them,
+    /// a nearer lamp in it or one less; lights that take light away have some
+    /// of the shares and cast none of the shadows.
+    #[test]
+    fn no_lamp_steps_as_the_list_grows_past_the_shares() {
+        for taking in [0, 1, 5, 8] {
+            let mut c = LampCasters {
+                longer: true,
+                ..Default::default()
+            };
+            let mut last: HashMap<u32, f32> = HashMap::new();
+            for frame in 0..2400u32 {
+                // (50 lamps, one more every 0.4 s until there are 98, then one
+                // less: the nearest)
+                let more = (frame / 25).min(96 - frame / 25) as i32;
+                let nearer = (1000 - more)..1050;
+                let ids: Vec<i32> = (1..=taking).map(|id| -id).chain(nearer).collect();
+                c.step(&mixed(&ids), MOST, &PLANES, 0.016);
+                for (i, id) in ids.iter().enumerate() {
+                    let was = last.insert(id.unsigned_abs(), c.cast(i)).unwrap_or(c.cast(i));
+                    assert!(
+                        (c.cast(i) - was).abs() <= 0.0161,
+                        "{taking} taking, frame {frame}, lamp {id} at {i} of {}: {was} to {}",
+                        ids.len(),
+                        c.cast(i)
+                    );
+                }
+            }
+        }
+        // (all of them while there is room)
+        let mut c = LampCasters {
+            longer: true,
+            ..Default::default()
+        };
+        c.step(&list(&(1..=60).collect::<Vec<_>>()), MOST, &PLANES, 0.0);
+        assert_eq!(c.listed(), 60);
+        assert_eq!(c.casts[..60], [1.0; 60]);
     }
 
     #[test]

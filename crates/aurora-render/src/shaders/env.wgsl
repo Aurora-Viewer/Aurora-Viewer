@@ -3945,11 +3945,12 @@ fn rain_lamps(world: vec3<f32>, frag: vec2<f32>, view: vec3<f32>) -> vec3<f32> {
     var lights = light_walk(world, frag);
     var sum = vec3<f32>(0.0);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to_l = lt.pos_radius.xyz - world;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist >= radius) { continue; }
+        lights.at += 1u;
         let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
         let behind = max(dot(-view, to_l / max(dist, 1e-4)), 0.0);
         sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * atten * (0.06 + pow(behind, 8.0) * 1.1);
@@ -4314,10 +4315,11 @@ fn rain_wet_lamps(world: vec3<f32>, frag: vec2<f32>, n: vec3<f32>, view: vec3<f3
     var lights = light_walk(world, frag);
     var sum = vec3<f32>(0.0);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to_l = lt.pos_radius.xyz - world;
         let dist = length(to_l);
         if (dist >= lt.pos_radius.w) { continue; }
+        lights.at += 1u;
         let l = to_l / max(dist, 1e-4);
         if (dot(l, n) <= 0.0) { continue; }
         let atten = ll_light_atten(dist / lt.pos_radius.w, lt.color_falloff.w);

@@ -208,7 +208,14 @@ impl App {
                 None => (toward * -1.2, 1.4, LIGHT),
             };
             // the frame's list is full: its last light, the least of them, goes
-            lights.truncate(crate::scene::lights::MAX_LIGHTS - 1);
+            // (a list that fits the uniform stays in it)
+            let long = lights.len() > crate::scene::lights::MAX_LIGHTS;
+            let room = if long {
+                crate::scene::lights::LIST
+            } else {
+                crate::scene::lights::MAX_LIGHTS
+            };
+            lights.truncate(room - 1);
             for shadow in &mut shadows {
                 *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
             }

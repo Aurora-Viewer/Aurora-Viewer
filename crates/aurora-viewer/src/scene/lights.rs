@@ -21,10 +21,10 @@
 //! mTargetShadowSpotLight), extended to an adjustable budget in Aurora.
 //!
 //! The Legacy Viewer keeps the 256 nearest lights within the draw distance
-//! (RenderLocalLightCount) and draws those in the camera's frustum. The
-//! shaders here hold 64 (one bit each in the light sets of `light_tiles`):
-//! the lights whose sphere reaches the frustum come first, nearest first,
-//! then the others while room is left. Nearest by distance alone, the worn
+//! (RenderLocalLightCount) and draws those in the camera's frustum. The main
+//! view here takes up to 4096 (`aurora_render::light_list`), the other views
+//! the first 64: the lights whose sphere reaches the frustum come first,
+//! nearest first, then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
 //! lights in front of it went out as it turned (#1032).
 //!
@@ -48,11 +48,14 @@ use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, ProbeCapture, ProbeFrame, Projector, Renderer, SpotShadow};
 use glam::Vec3;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::Instant;
 use uuid::Uuid;
 
-/// Size of the frame's light list (`MAX_LIGHTS` of the shaders), and the
-/// top of Preferences › Graphics › "Maximum nearby lights".
+/// Size of the frame's light list.
+pub(crate) const LIST: usize = aurora_render::light_list::MAX;
+/// The lights of the frame's uniform, all there were before the list: with
+/// no more than these, allowed or there, nothing of the list runs.
 pub(crate) const MAX_LIGHTS: usize = 64;
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
@@ -137,10 +140,153 @@ pub(super) fn gives_light(color: [f32; 4], radius: f32) -> bool {
 /// (indra/newview/pipeline.cpp, originally LGPL 2.1, Linden Research); the
 /// list here keeps the lights in view first (#1032), so a small limit keeps
 /// the nearest that are seen rather than one behind the camera.
-fn select(lights: &mut Vec<Candidate>, max: usize) {
-    // (unstable: a stable sort allocates a buffer as long as the list)
-    lights.sort_unstable_by(|a, b| b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist)).then(a.idx.cmp(&b.idx)));
-    lights.truncate(max.min(MAX_LIGHTS));
+///
+/// `grouped` orders the lights past that many, the uniform's, so that each 32
+/// of them (a block of `light_list`) stand together: a fragment out of the reach of a
+/// block leaves it with one test, and nearest first alone made blocks of
+/// rings around the camera, whose reach is everywhere. The nearest still
+/// come first, in steps of a third of an octave as the list's slices of
+/// depth; within a step, along a Z-order curve ([`place`]). The lights that
+/// reach a fragment stay the same. Where they are more than may light it,
+/// those of the nearest step do, not the nearest of all.
+fn select(lights: &mut Vec<Candidate>, max: usize, grouped: Option<usize>, order: &mut Order) {
+    // (what is sorted is a number for each light: a light is 200 bytes, and
+    // moving 4096 of them about took half a millisecond)
+    let Order { keys, sorted } = order;
+    keys.extend(
+        (0..)
+            .zip(lights.iter())
+            .map(|(i, c)| (u64::from(!c.in_view) << 32 | u64::from(c.dist.abs().to_bits()), i)),
+    );
+    keys.sort_unstable();
+    keys.truncate(max.min(LIST));
+    if let Some(listed @ [_, ..]) = grouped.and_then(|first| keys.get_mut(first..)) {
+        for (key, i) in listed.iter_mut() {
+            *key = place(&lights[*i as usize]);
+        }
+        listed.sort_unstable();
+    }
+    sorted.extend(keys.iter().map(|&(_, i)| lights[i as usize]));
+    std::mem::swap(lights, sorted);
+    keys.clear();
+    sorted.clear();
+}
+
+/// The buffers of [`select`], empty between frames.
+#[derive(Default)]
+struct Order {
+    /// What a light is sorted by, and its number in the list.
+    keys: Vec<(u64, u32)>,
+    sorted: Vec<Candidate>,
+}
+
+/// The place of a light in the order of a grouped list: whether it reaches
+/// the view, its step of distance, its cell of 1/64 m along a Z-order curve.
+fn place(c: &Candidate) -> u64 {
+    // 19 bits an axis: 8 km, the region's corner in the middle
+    let cell = ((c.light.position + 4096.0) * 64.0)
+        .clamp(Vec3::ZERO, Vec3::splat(524_287.0))
+        .as_u64vec3();
+    // the bits of a number two apart, for those of the two others
+    let spread = |v: u64| {
+        let v = (v | v << 32) & 0x001f_0000_0000_ffff;
+        let v = (v | v << 16) & 0x001f_0000_ff00_00ff;
+        let v = (v | v << 8) & 0x100f_00f0_0f00_f00f;
+        let v = (v | v << 4) & 0x10c3_0c30_c30c_30c3;
+        (v | v << 2) & 0x1249_2492_4924_9249
+    };
+    let along = spread(cell.x) | spread(cell.y) << 1 | spread(cell.z) << 2;
+    let step = ((c.dist.max(0.25) / 0.25).log2() * 3.0).min(31.0) as u64;
+    u64::from(!c.in_view) << 62 | step << 57 | along
+}
+
+/// Whether the lights past the uniform's are grouped (AURORA_LIGHT_GROUPS=0:
+/// nearest first throughout, for a comparison).
+fn groups() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_LIGHT_GROUPS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Where a light stands, how it falls off and its hue: all that its light
+/// depends on but how bright it is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Spot {
+    /// In millimetres: the place of a linked or worn lamp is worked out from
+    /// its parent's, and that of its copy may differ in the last digits.
+    at: [i32; 3],
+    /// The bits of its reach, its falloff and its prim's size.
+    shape: [u32; 3],
+    /// Its colour as parts of its strongest channel, in 1/1024. A highlight is
+    /// held to 1 in each channel of each lamp: a red and a yellow lamp at full
+    /// intensity leave it orange, and held as one lamp of their sum, yellow.
+    hue: [i32; 3],
+}
+
+impl Spot {
+    /// None for a light that stays apart: a projector's beam is its own.
+    fn of(light: &PointLight) -> Option<Spot> {
+        (light.projector.is_none() && light.position.is_finite()).then(|| Spot {
+            at: (light.position * 1000.0).round().as_ivec3().to_array(),
+            shape: [light.radius, light.falloff, light.source_radius].map(f32::to_bits),
+            hue: (light.color / light.color.max_element().max(1e-6) * 1024.0)
+                .round()
+                .as_ivec3()
+                .to_array(),
+        })
+    }
+}
+
+/// Make one light of those of one hue at one spot, their colours added up:
+/// lamps rezzed again and again in one place cost no more than one, and none of
+/// their light is lost to the limit of a fragment (`light_list`).
+///
+/// The shaders multiply by a light's colour, so the sum lights as the lamps
+/// did, with one exception: a Blinn-Phong highlight is held to 1 for each
+/// lamp, and the sum's to its colour (`legacy_local_spec`), the same for
+/// lamps at full intensity and less for dimmer ones. So only a list too long
+/// for the frame's uniform is merged, and with 64 lights or fewer nothing
+/// changes.
+///
+/// `lights` is in object order, and so are the sums: the same at every
+/// frame, which what follows a light's changes needs (rt_light_changes.rs).
+/// The first of the lamps names the light: its prim is the one its traced
+/// rays pass. The others shadow it as they shadowed one another.
+///
+/// Whether a light now stands for several: the frame then uses the long list
+/// even with 64 of them or fewer (`aurora_render::light_list::used`), or the
+/// highlight of the sum is held to that of one lamp.
+fn merge(lights: &mut Vec<Candidate>, spots: &mut HashMap<Spot, usize>) -> bool {
+    let mut kept = 0;
+    for i in 0..lights.len() {
+        let c = lights[i];
+        match Spot::of(&c.light).map(|spot| spots.entry(spot)) {
+            Some(Entry::Occupied(first)) => {
+                let into = &mut lights[*first.get()];
+                into.light.color += c.light.color;
+                into.in_view |= c.in_view;
+                into.dist = into.dist.min(c.dist);
+                continue;
+            }
+            Some(Entry::Vacant(first)) => {
+                first.insert(kept);
+            }
+            None => {}
+        }
+        lights[kept] = c;
+        kept += 1;
+    }
+    let merged = kept < lights.len();
+    lights.truncate(kept);
+    spots.clear();
+    merged
+}
+
+/// Whether the lamps at one spot become one light: only with more lights
+/// than the uniform holds, both allowed and there. AURORA_LIGHT_MERGE=0
+/// keeps each apart, for a comparison.
+fn merges(allowed: usize, there: usize) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    allowed.min(there) > MAX_LIGHTS && *ON.get_or_init(|| std::env::var("AURORA_LIGHT_MERGE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Whether a candidate's `idx` is a studio light's
@@ -150,12 +296,16 @@ fn placed_idx(idx: usize) -> bool {
 }
 
 /// The studio lights put before the `lights` kept, over the user's maximum
-/// (`max`) and within the shaders' list: the last lights of the world make
-/// room for them. Their `idx` is no object's: it follows them from a frame to
-/// the next (`PointLight::source_id`).
-fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight]) {
+/// (`max`) and within the shaders' list, or the frame's uniform while the
+/// maximum is no more than it holds: the last lights of the world make room for
+/// them. `grouped`: [`select`]'s order, the studio lights counted. Their `idx`
+/// is no object's: it follows them from a frame to the next
+/// (`PointLight::source_id`).
+fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight], grouped: bool, order: &mut Order) {
     let placed = &placed[..placed.len().min(MAX_LIGHTS)];
-    select(lights, max.min(MAX_LIGHTS - placed.len()));
+    let list = if max > MAX_LIGHTS { LIST } else { MAX_LIGHTS };
+    let first = grouped.then_some(MAX_LIGHTS - placed.len());
+    select(lights, max.min(list - placed.len()), first, order);
     let first = placed.iter().map(|p| Candidate {
         in_view: true,
         dist: 0.0,
@@ -170,6 +320,9 @@ fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLi
 #[derive(Default)]
 pub struct Scratch {
     lights: Vec<Candidate>,
+    /// The first light at each spot (`merge`).
+    spots: HashMap<Spot, usize>,
+    order: Order,
     /// Objects whose projector is in the list.
     projecting: Vec<usize>,
     /// `Scene::light_objects`, copied: the loop borrows the scene.
@@ -396,19 +549,21 @@ impl Scene {
     }
 
     /// The lights that reach the view, nearest first, then the other
-    /// nearest ones (`select`), after the studio lights `placed`, and those
-    /// of them that cast shadows.
+    /// nearest ones (`select`), after the studio lights `placed`, those of
+    /// them that cast shadows, and whether any stands for several (`merge`).
     pub fn local_lights(
         &mut self,
         world: &World,
         renderer: &mut Renderer,
         view: &LightView,
         placed: &[FrameLight],
-    ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
+    ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS], bool) {
         let eye = view.eye;
         let now = Instant::now();
         let Scratch {
             mut lights,
+            mut spots,
+            mut order,
             mut projecting,
             mut objects,
             shadow_map_count,
@@ -420,7 +575,8 @@ impl Scene {
             objects.extend(self.light_objects.iter().copied());
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
-        select_with_placed(&mut lights, view.max_lights, placed);
+        let merged = merges(view.max_lights, lights.len()) && merge(&mut lights, &mut spots);
+        select_with_placed(&mut lights, view.max_lights, placed, groups(), &mut order);
         // the gobos that a worker is making
         let mut making = Vec::new();
         for c in &mut lights {
@@ -448,10 +604,11 @@ impl Scene {
                 projecting.push(c.idx);
             }
         }
+        projecting.sort_unstable();
         // textures of the projectors that left the list
         let textures = &mut self.textures;
         self.light_textures.retain(|idx, (id, _)| {
-            let kept = projecting.contains(idx);
+            let kept = projecting.binary_search(idx).is_ok();
             if !kept {
                 textures.release(id);
             }
@@ -504,11 +661,13 @@ impl Scene {
         projecting.clear();
         self.light_scratch = Scratch {
             lights,
+            spots,
+            order,
             projecting,
             objects,
             shadow_map_count: active,
         };
-        (list, shadows)
+        (list, shadows, merged)
     }
 
     /// Give the capture of `probes`, if there is one, its lights: those of
@@ -562,7 +721,7 @@ impl Scene {
     /// The lights of a probe's capture: the nearest to the probe among those
     /// that reach what it draws, wherever the camera is and looks. The
     /// default probe draws the terrain to the horizon: its reach is the
-    /// view's.
+    /// view's. The frame's uniform holds them, however many the view may have.
     fn probe_candidates(
         &self,
         world: &World,
@@ -587,7 +746,7 @@ impl Scene {
         for c in &mut lights {
             c.in_view = true;
         }
-        select_with_placed(&mut lights, view.max_lights, placed);
+        select_with_placed(&mut lights, view.max_lights.min(MAX_LIGHTS), placed, false, &mut Order::default());
         lights
     }
 
@@ -702,6 +861,15 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list nearest first throughout.
+    fn select(lights: &mut Vec<Candidate>, max: usize) {
+        super::select(lights, max, None, &mut Order::default());
+    }
+
+    fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight]) {
+        super::select_with_placed(lights, max, placed, false, &mut Order::default());
+    }
 
     #[test]
     fn other_avatar_lights_can_be_hidden_without_hiding_our_own() {
@@ -1065,11 +1233,170 @@ mod tests {
         }
     }
 
+    /// Lamps of one hue at one spot are one light of all their colours, named by
+    /// the first; whatever else differs keeps two lights apart.
+    #[test]
+    fn lamps_at_one_spot_become_one_light() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let at = Vec3::new(5.0, 1.0, 2.0);
+        let lamp = |idx: usize, change: &dyn Fn(&mut PointLight)| {
+            let mut c = candidate(&view, idx, at, 3.0);
+            c.light.color = Vec3::new(1.0, 2.0, 4.0);
+            c.light.source_id = idx as u32 + 1;
+            change(&mut c.light);
+            c
+        };
+        let projector = Projector::new(at, glam::Quat::IDENTITY, Vec3::ONE, 4.5, Vec3::X, 0);
+        let mut lights = vec![
+            lamp(3, &|_| {}),
+            lamp(4, &|l| l.radius += 0.5),
+            lamp(5, &|l| l.position.x += 0.000_01),
+            lamp(6, &|l| l.falloff = 0.5),
+            lamp(7, &|l| l.source_radius = 0.1),
+            lamp(8, &|l| l.position.x += 0.005),
+            lamp(9, &|l| l.projector = Some(projector)),
+            lamp(10, &|l| l.projector = Some(projector)),
+            lamp(11, &|l| l.position.x = f32::NAN),
+            lamp(12, &|l| l.position.x = f32::NAN),
+            lamp(13, &|l| l.color = Vec3::X),
+            lamp(14, &|l| l.color *= 0.3),
+            lamp(15, &|l| l.color = Vec3::new(1.0, 1.0, 0.0)),
+            lamp(16, &|l| l.color = Vec3::X * 0.7),
+            lamp(17, &|l| l.color = Vec3::ZERO),
+        ];
+        let mut spots = HashMap::new();
+        merge(&mut lights, &mut spots);
+        let kept: Vec<usize> = lights.iter().map(|c| c.idx).collect();
+        assert_eq!(kept, [3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 17]);
+        assert!(lights[0].light.color.abs_diff_eq(Vec3::new(1.0, 2.0, 4.0) * 2.3, 1e-5));
+        assert_eq!((lights[0].light.position, lights[0].light.source_id), (at, 4));
+        assert!(lights[1..9].iter().all(|c| c.light.color == Vec3::new(1.0, 2.0, 4.0)));
+        // (a red one and a yellow one stay two: their highlights saturate apart)
+        assert!(lights[9].light.color.abs_diff_eq(Vec3::X * 1.7, 1e-5));
+        assert_eq!(lights[10].light.color, Vec3::new(1.0, 1.0, 0.0));
+        assert!(spots.is_empty(), "the next frame starts anew");
+    }
+
+    /// The blocks of a list past the uniform's lights are small: a stack's
+    /// a part of it, not a slice through the whole. The nearest step comes
+    /// first, the lights out of view last, and none is lost.
+    #[test]
+    fn the_lights_of_a_block_stand_together() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        // 16 x 16 x 8 lamps in a cube of 2 m, a row 60 m on, some behind
+        let mut lights: Vec<Candidate> = (0..2048usize)
+            .map(|i| {
+                let p = Vec3::new((i % 16) as f32, (i / 16 % 16) as f32, (i / 256) as f32 * 2.0) / 8.0;
+                candidate(&view, i, p + Vec3::X * 2.0, 6.0)
+            })
+            .collect();
+        lights.extend((0..64).map(|i| candidate(&view, 3000 + i, Vec3::new(60.0, i as f32 * 0.1, 0.0), 1.0)));
+        lights.extend((0..64).map(|i| candidate(&view, 4000 + i, Vec3::new(-10.0, i as f32 * 0.1, 0.0), 1.0)));
+        let mut near = lights.clone();
+        select(&mut near, LIST);
+        let spread = |lights: &[Candidate]| {
+            let blocks = lights.chunks(32).map(|block| {
+                let mean = block.iter().map(|c| c.light.position).sum::<Vec3>() / block.len() as f32;
+                block.iter().map(|c| c.light.position.distance(mean)).fold(0.0, f32::max)
+            });
+            blocks.fold(0.0, f32::max)
+        };
+        let nearest = spread(&near[64..2048]);
+        let mut order = Order::default();
+        super::select(&mut lights, LIST, Some(MAX_LIGHTS), &mut order);
+        let grouped = spread(&lights[64..2048]);
+        assert!(grouped < 0.5 && nearest > 0.9, "{grouped} m, {nearest} m before");
+        let first = |lights: &[Candidate]| lights[..64].iter().map(|c| c.idx).collect::<Vec<_>>();
+        assert_eq!(first(&lights), first(&near), "the uniform's lights stay the nearest");
+        assert!(lights[2048..2112].iter().all(|c| c.idx >= 3000 && c.idx < 4000));
+        assert!(lights[2112..].iter().all(|c| c.idx >= 4000));
+        let mut kept: Vec<usize> = lights.iter().map(|c| c.idx).collect();
+        kept.sort_unstable();
+        assert!(kept.into_iter().eq((0..2048).chain(3000..3064).chain(4000..4064)));
+        assert!(order.keys.is_empty() && order.sorted.is_empty());
+    }
+
+    /// With a long list the studio lights push the world's on by their number,
+    /// and the grouped ones still start with the block after the uniform's.
+    #[test]
+    fn the_studio_lights_of_a_long_list_count_in_its_blocks() {
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let mine = placed(&view, 5, 0);
+        // two rows far apart, a lamp of each in turn as they get further
+        let row = |i: usize| view.eye + Vec3::new(20.0 + i as f32 * 0.001, if i.is_multiple_of(2) { 8.0 } else { -8.0 }, 0.0);
+        let all: Vec<Candidate> = (0..LIST).map(|i| candidate(&view, i, row(i), 1.0)).collect();
+        for (max, world) in [(65, 65), (200, 200), (LIST - 5, LIST - 5), (LIST, LIST - 5)] {
+            let mut lights = all.clone();
+            super::select_with_placed(&mut lights, max, &mine, true, &mut Order::default());
+            assert_eq!(lights.len(), 5 + world, "at a maximum of {max}");
+            assert!(lights[..5].iter().all(|c| is_placed(&c.light)));
+            assert!(
+                lights[5..64].iter().enumerate().all(|(i, c)| c.idx == i),
+                "the uniform's: the nearest"
+            );
+            let mut kept: Vec<usize> = lights[5..].iter().map(|c| c.idx).collect();
+            kept.sort_unstable();
+            assert!(kept.into_iter().eq(0..world), "each once, the nearest kept");
+        }
+        // 64 more: a block of each row
+        let mut lights = all;
+        super::select_with_placed(&mut lights, 59 + 64, &mine, true, &mut Order::default());
+        for block in lights[64..].chunks(32) {
+            let side = block[0].light.position.y > view.eye.y;
+            assert!(
+                block.iter().all(|c| (c.light.position.y > view.eye.y) == side),
+                "one row in a block"
+            );
+        }
+    }
+
+    /// A lamp's highlight is held to 1 without the long list, and to its own
+    /// colour with it (object.wgsl `highlight_most`): the 65th lamp on one spot,
+    /// which makes one light of them all, must bring the list with it.
+    #[test]
+    fn one_lamp_more_on_a_spot_never_dims_its_highlight() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let highlight = |lamps: usize| {
+            let mut lights: Vec<Candidate> = (0..lamps).map(|i| candidate(&view, i, Vec3::X * 5.0, 3.0)).collect();
+            for c in &mut lights {
+                c.light.color = Vec3::splat(3.25);
+            }
+            let merged = merges(LIST, lights.len()) && merge(&mut lights, &mut HashMap::new());
+            let listed = aurora_render::light_list::used(lights.len(), merged);
+            let most = |c: &Candidate| {
+                if listed {
+                    (c.light.color.max_element() / 3.25).max(1.0)
+                } else {
+                    1.0
+                }
+            };
+            (listed, lights.iter().map(most).sum::<f32>())
+        };
+        assert_eq!(highlight(MAX_LIGHTS), (false, 64.0));
+        assert_eq!(highlight(MAX_LIGHTS + 1), (true, 65.0));
+        // (64 at one spot and one beside them: two lights)
+        let mut lights: Vec<Candidate> = (0..65)
+            .map(|i| candidate(&view, i, Vec3::X * (5.0 + (i / 64) as f32), 3.0))
+            .collect();
+        assert!(merge(&mut lights, &mut HashMap::new()) && lights.len() == 2);
+        assert!(!merge(&mut lights, &mut HashMap::new()), "nothing left to merge");
+    }
+
+    /// 64 lights or fewer are drawn as they always were, each apart.
+    #[test]
+    fn only_a_list_longer_than_the_uniforms_is_merged() {
+        assert!(merges(LIST, MAX_LIGHTS + 1));
+        assert!(!merges(LIST, MAX_LIGHTS));
+        assert!(!merges(MAX_LIGHTS, LIST));
+    }
+
     /// "Maximum nearby lights" (RenderLocalLightCount): the list stops at
     /// the limit, the lights in view and nearest kept, none at 0, and never
     /// more than the shaders hold.
     #[test]
     fn the_light_limit_keeps_the_nearest_lights_in_view() {
+        // the most the list holds, past the 64 of the frame's uniform
+        const MAX_LIGHTS: usize = LIST;
         let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
         let all = || {
             let mut lights: Vec<Candidate> = (0..10)
@@ -1078,7 +1405,7 @@ mod tests {
             // a nearer light behind the camera, out of the view
             lights.push(candidate(&view, 50, view.eye - Vec3::X * 4.0, 0.5));
             // and more than the shaders hold beyond them
-            lights.extend((0..80).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
+            lights.extend((0..MAX_LIGHTS + 16).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
             lights
         };
         let mut lights = all();
@@ -1089,7 +1416,7 @@ mod tests {
         select(&mut lights, 0);
         assert!(lights.is_empty());
         let mut lights = all();
-        select(&mut lights, 1000);
+        select(&mut lights, MAX_LIGHTS + 1000);
         assert_eq!(lights.len(), MAX_LIGHTS);
     }
 

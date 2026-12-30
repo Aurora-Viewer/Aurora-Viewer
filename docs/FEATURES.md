@@ -137,6 +137,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   Medium, High) that keeps every traced effect on; per-section resets
   when you want to start over. Save your own settings as named graphics
   profiles and switch between them from Preferences or the FPS counter.
+- **Places with hundreds of lamps**: 64 nearby lights shine at once (8 in
+  Potato), and up to 4,096 with "Maximum nearby lights" in Preferences ›
+  Graphics › Light, for those who want them all: many lamps cost frame rate.
 - **HDR, or the older look**: the Legacy Viewer's HDR and Emissive switch,
   on by default, in Preferences › Graphics › Image.
 - **A real night sky**: the 8,920 stars you can see with the naked eye, in

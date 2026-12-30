@@ -67,7 +67,20 @@ fn softbox_share(i: i32, k: u32, world_pos: vec3<f32>, n: vec3<f32>, square: vec
     runs += 1u;
     return 0.7;
 }}
-fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {{ return LightWalk(vec2<u32>(0u), vec2<u32>(1u, 0u)); }}
+fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {{ return LightWalk(vec2<u32>(0u), vec2<u32>(1u, 0u), 0u, 0u, 0u, 0u); }}
+// (the frame uniform's lights: no long list, light_list.rs)
+const LIGHTS_PATH: bool = false;
+const WALK_PROJECTORS: u32 = 0x10000000u;
+fn lights_listed() -> bool {{ return false; }}
+fn next_listed(walk: ptr<function, LightWalk>) -> i32 {{ return -1; }}
+fn first_lights(walk: ptr<function, LightWalk>) {{}}
+fn walk_first(walk: LightWalk, i: i32) -> bool {{ return true; }}
+fn highlight_most(i: i32, color: vec3<f32>) -> f32 {{ return 1.0; }}
+fn beam_counts(at: u32, beam: u32) -> u32 {{ return 0u; }}
+fn beam_at(i: i32, world_pos: vec3<f32>) -> u32 {{ return 0u; }}
+fn frame_light(i: i32) -> Light {{ return frame.lights[i]; }}
+fn frame_projector(i: i32) -> ProjectorLight {{ return frame.projectors[i]; }}
+fn frame_projector_map(i: i32) -> u32 {{ return frame.projectors[i].tex.y; }}
 ",
         matrix(softbox.matrix),
         vector(softbox.origin, softbox.focus),

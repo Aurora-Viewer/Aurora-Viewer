@@ -2083,6 +2083,7 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
     var sum = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
+    first_lights(&lights);
     let share = local_share(frag);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
         let lt = shared_light(i, share);
@@ -2090,6 +2091,7 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist < radius) {
+            lights.at += 1u;
             let l = to_l / max(dist, 1e-4);
             sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
         }
@@ -2097,6 +2099,7 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, w.sheen_n, frag);
         if (at.atten > 0.0) {
+            spots.at += beam_counts(spots.at, at.beam);
             sum += max(at.color, vec3<f32>(0.0)) * at.atten * avatar_wet_lobes(w, v, at.l);
         }
     }
@@ -3038,13 +3041,28 @@ fn legacy_may_glare(rec: DrawRecord, m: Material, world_pos: vec3<f32>, frag: ve
         return false;
     }
     let lights = light_walk(world_pos, frag);
-    return any((lights.held | lights.projectors) != vec2<u32>(0u));
+    return walk_any(lights);
 }
 
 // calcPointLightOrSpotLight's glare (materialF.glsl) from the highlight of
 // one local light, as written there: the red first, then the brightest.
 fn add_light_glare(sc: vec3<f32>) {
     legacy_glare = max(legacy_glare, sc.r) + max(max(sc.r, sc.g), sc.b);
+}
+
+// The most a highlight of light `i`, of `color`, may add. It is held to 1 for
+// each lamp: a lamp of `light_list` that stands for several of its hue at one spot
+// (scene/lights.rs `merge`) has their colours added up, over 1, and its highlight
+// is held to that. A studio light may be over 1 alone, and is held to 1 like any
+// other: those are the first of the list (LIGHT_PLACED_SHIFT). Without the list
+// the limit is a constant, which costs nothing.
+fn highlight_most(i: i32, color: vec3<f32>) -> f32 {
+    if (LIGHTS_PATH && lights_listed()) {
+        let sum = max(color.r, max(color.g, color.b)) / 3.25;
+        let placed = (frame.light_projectors.w >> LIGHT_PLACED_SHIFT) & LIGHT_PLACED_BITS;
+        return select(max(sum, 1.0), 1.0, u32(i) < placed);
+    }
+    return 1.0;
 }
 
 // Local light highlights of legacy materials (multiPointLightF). Our light
@@ -3060,6 +3078,7 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
     }
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
+    first_lights(&lights);
     if (spec.a > 0.0) {
         let share = local_share(frag);
         for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
@@ -3068,9 +3087,11 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             let dist = length(to_l);
             let radius = lt.pos_radius.w;
             if (dist < radius) {
+                lights.at += 1u;
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
                 let s = ll_spec(n, v, to_l / max(dist, 1e-4), spec.a) * atten;
-                let sc = clamp(s * lt.color_falloff.rgb / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+                let most = highlight_most(i, lt.color_falloff.rgb);
+                let sc = clamp(s * lt.color_falloff.rgb / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(most));
                 col += sc;
                 add_light_glare(sc);
             }
@@ -3081,6 +3102,7 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
         if (at.atten <= 0.0) {
             continue;
         }
+        spots.at += beam_counts(spots.at, at.beam);
         if (spec.a > 0.0) {
             let s = ll_spec(n, v, at.l, spec.a) * at.atten;
             let sc = clamp(s * at.color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -3090,8 +3112,8 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
         if (env > 0.0) {
             let place = projector_image_at(i, world_pos, reflect(-v, n));
             if (place.z > 0.0) {
-                let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-                col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
+                let image = projector_specular(frame_projector(i).tex.x, place.xy, (1.0 - spec.a) * 0.6);
+                col += max(frame_light(i).color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
@@ -3100,10 +3122,10 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
 
 // For `legacy_local`, the highlight of one local light as `legacy_local_spec`
 // works it out, added to `col`, and its glare added to the face's. The light
-// is towards `l`, of `color` before `atten` dims it.
-fn add_local_highlight(col: ptr<function, vec3<f32>>, spec: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, color: vec3<f32>, atten: f32) {
+// is towards `l`, of `color` before `atten` dims it, and adds `most` at most.
+fn add_local_highlight(col: ptr<function, vec3<f32>>, spec: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, color: vec3<f32>, atten: f32, most: f32) {
     let s = ll_spec(n, v, l, spec.a) * atten;
-    let sc = clamp(s * color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let sc = clamp(s * color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(most));
     *col += sc;
     add_light_glare(sc);
 }
@@ -3116,13 +3138,13 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
         return;
     }
     if (spec.a > 0.0) {
-        add_local_highlight(col, spec, n, v, at.l, at.color, at.atten);
+        add_local_highlight(col, spec, n, v, at.l, at.color, at.atten, 1.0);
     }
     if (env > 0.0) {
         let place = projector_image_at(i, world_pos, reflect(-v, n));
         if (place.z > 0.0) {
-            let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
-            *col += max(frame.lights[i].color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
+            let image = projector_specular(frame_projector(i).tex.x, place.xy, (1.0 - spec.a) * 0.6);
+            *col += max(frame_light(i).color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
         }
     }
 }
@@ -3147,20 +3169,22 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist < radius) {
+            lights.at += 1u;
             let l = to_l / max(dist, 1e-4);
             let nl = dot(n, l);
             // (behind the face: no colour, and ll_spec gives no highlight)
             if (nl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
                 local += lamp_given(lt.color_falloff.rgb / 3.25 * nl * atten * base);
-                if (spec.a > 0.0) {
-                    add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten);
+                if (spec.a > 0.0 && walk_first(lights, i)) {
+                    add_local_highlight(&col, spec, n, v, l, lt.color_falloff.rgb, atten, highlight_most(i, lt.color_falloff.rgb));
                 }
             }
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, n, frag);
+        spots.at += beam_counts(spots.at, at.beam);
         local += lamp_given(ll_diffuse_light(at, n, base));
         add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
     }
