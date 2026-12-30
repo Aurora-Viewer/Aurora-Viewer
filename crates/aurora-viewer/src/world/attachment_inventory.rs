@@ -18,7 +18,7 @@
 //! LLVOAvatarSelf::attachObject and LLAttachmentsMgr::linkRecentlyArrivedAttachments
 //! (indra/newview/llvoavatarself.cpp, llattachmentsmgr.cpp, LGPL 2.1).
 
-use super::{World, appearance, inventory::FetchState};
+use super::{World, appearance};
 use aurora_net::{
     NetCommand,
     inventory::operations::{Mutation, Operation, Reply},
@@ -311,9 +311,7 @@ impl World {
                 // The write may have succeeded before readback failed. Read
                 // the COF again before attempting another additive link.
                 if let Some(cof) = appearance::cof(&self.inventory) {
-                    if let Some(folder) = self.inventory.folders.get_mut(&cof) {
-                        folder.state = FetchState::Unknown;
-                    }
+                    self.inventory.mark_unread([cof]);
                     self.inventory.request(cof);
                 }
             }
@@ -323,7 +321,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::inventory::FetchState, *};
     use aurora_net::{
         NetEvent,
         inventory::{FolderContents, InvItem},
@@ -897,6 +895,26 @@ mod tests {
         // The server did accept the link, so readback prevents a duplicate.
         world.inventory.apply(linked_reply(&world, &item).contents);
         assert!(world.update_attachment_inventory(now + RETRY_GAP * 2, true).is_empty());
+    }
+
+    /// A failed registration sets the Current Outfit folder back to unread
+    /// even while folder requests wait after login. The generation says so:
+    /// an open right-click menu keeps what it read until it changes.
+    #[test]
+    fn a_failed_registration_changes_the_generation_while_requests_are_held() {
+        let (mut world, _, item) = fixture();
+        world.apply(NetEvent::InventoryItems(vec![item]));
+        let commands = world.update_attachment_inventory(Instant::now(), true);
+        let [NetCommand::EditInventory { request, .. }] = &commands[..] else {
+            panic!("registration");
+        };
+        let cof = appearance::cof(&world.inventory).expect("COF");
+        world.inventory.folders.get_mut(&cof).expect("COF").state = FetchState::Fetched;
+        world.inventory.hold_requests();
+        let before = world.inventory.generation;
+        world.attachment_inventory_result(*request, Err("readback failed".to_owned()));
+        assert_eq!(world.inventory.folders[&cof].state, FetchState::Unknown);
+        assert_ne!(world.inventory.generation, before);
     }
 
     #[test]

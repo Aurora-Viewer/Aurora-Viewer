@@ -7,6 +7,9 @@
 //   [Firestorm] newview/llviewerassetupload.cpp
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterimagepreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -201,7 +204,9 @@ pub(super) fn show(
         let settings_w = (full.width() - queue_w - preview_w).max(0.0);
         let shown_w = preview_w + settings_w * expanded;
         // (a message stands over the price)
-        let price_row = PRICE_ROW + if imports.message.is_empty() { 0.0 } else { MESSAGE_ROW };
+        let message =
+            !imports.message.is_empty() || expanded > 0.0 && !imports.busy() && balance_too_low(world.balance, imports.total(prices));
+        let price_row = PRICE_ROW + if message { MESSAGE_ROW } else { 0.0 };
         let footer_h = FOOTER + price_row * expanded;
         let left = egui::Rect::from_min_size(full.min, Vec2::new(queue_w, full.height() - footer_h));
         let right = egui::Rect::from_min_max(egui::pos2(full.right() - shown_w, full.top()), full.max);
@@ -2613,6 +2618,12 @@ fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut
     }
 }
 
+/// Whether the upload costs more than the balance. Not while the balance is
+/// not known yet: Upload all is greyed then too, but not for that.
+fn balance_too_low(balance: Option<i32>, total: Option<i32>) -> bool {
+    matches!((balance, total), (Some(balance), Some(cost)) if cost > 0 && balance < cost)
+}
+
 fn footer_bar(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2814,8 +2825,18 @@ fn footer_bar(
         {
             return;
         }
-        // what went wrong, drawn last, in the room the button and the price leave
-        let message = (!imports.message.is_empty()).then(|| imports.message.clone());
+        // what went wrong, drawn last, in the room the button and the price
+        // leave; else why Upload all is greyed when the balance is too low:
+        // the reference viewers leave their button on and say it once
+        // pressed (ErrorCannotAffordUpload, LLFloaterImagePreview::onBtnOK,
+        // indra/newview/llfloaterimagepreview.cpp, originally LGPL 2.1)
+        let message = if !imports.message.is_empty() {
+            Some(imports.message.clone())
+        } else if balance_too_low(world.balance, total) {
+            Some(aurora_i18n::tr!("import-insufficient-balance").to_owned())
+        } else {
+            None
+        };
         if message.is_none() && count == 0 && imports.spent > 0 && !price_only {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             paint_icon(ui, "circle-check-filled", mark, p.success);

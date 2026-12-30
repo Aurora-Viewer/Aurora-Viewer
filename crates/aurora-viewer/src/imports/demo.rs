@@ -189,6 +189,7 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     imports.choice = match mode.as_str() {
         "texture"
         | "texture-free"
+        | "texture-short"
         | "destination"
         | "quick-texture"
         | "quick-texture-free"
@@ -198,6 +199,7 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
             Choice::Material
         }
         "mesh"
+        | "mesh-short"
         | "mesh-low"
         | "mesh-error"
         | "mesh-physics"

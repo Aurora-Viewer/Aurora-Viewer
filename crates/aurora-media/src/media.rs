@@ -10,6 +10,9 @@
 //   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   media_plugins/gstreamer10/media_plugin_gstreamer10.cpp
+//     Copyright (C) 2016, Linden Research, Inc. / Nicky Dasmijn
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/mime_types.xml,
 //   newview/skins/default/xui/en/mime_types_linux.xml,
 //   newview/skins/default/xui/en/mime_types_mac.xml
@@ -223,16 +226,57 @@ impl Rect {
     }
 }
 
-/// Pixels of the current frame (BGRA, 4 bytes per pixel).
+/// Pixels of the current frame (4 bytes per pixel).
 pub struct Frame<'a> {
+    /// The picture the plugin drew.
     pub media_width: u32,
     pub media_height: u32,
+    /// The size it is to be shown at: another one with the GStreamer plugin
+    /// only (`gstreamer_side`).
+    pub shown_width: u32,
+    pub shown_height: u32,
     /// Row length in pixels of the shared buffer.
     pub texture_width: u32,
     pub texture_height: u32,
     /// Rows run bottom-up (OpenGL coordinates).
     pub bottom_up: bool,
+    /// Red comes first (GL_RGBA, the GStreamer plugin), not blue (GL_BGRA,
+    /// the others).
+    pub rgba: bool,
     pub data: &'a [u8],
+}
+
+/// The pixel order the GStreamer plugin announces (the "format" of its
+/// texture parameters).
+const GL_RGBA: u32 = 0x1908;
+
+/// The video plugin of Linux.
+const GSTREAMER_PLUGIN: &str = "media_plugin_gstreamer";
+
+/// The sides of the picture the GStreamer plugin decodes, whatever the video
+/// (INTERNAL_TEXTURE_SIZE, media_plugin_gstreamer10.cpp).
+const GSTREAMER_PICTURE: i32 = 1024;
+
+/// For a media `asked` pixels wide or high, how many the GStreamer plugin is
+/// asked to draw, and how many the face is given.
+///
+/// That plugin fills its texture by reading one pixel out of 1024 / side of
+/// its picture (MediaPluginGStreamer10::update), a whole number: it draws a
+/// side of 1024, 512, 256… right, cuts the picture at any other below 1024,
+/// and repeats its first column or row above. It is asked for the power of
+/// two above, and the viewer scales the picture to the size of the media
+/// (the shown size of `Frame`), as Alchemy's rewritten plugin has GStreamer
+/// do. That size is kept because it decides which part of the
+/// power-of-two texture the media fills, which creators line their faces up
+/// with ("Align" of the Media tab); a media that fills its texture needs no
+/// scaling.
+fn gstreamer_side(asked: i32) -> (i32, i32) {
+    if asked <= 0 {
+        return (asked, asked);
+    }
+    let full = next_power_of_2(asked);
+    let drawn = full.min(GSTREAMER_PICTURE);
+    (drawn, if asked == full { drawn } else { asked })
 }
 
 pub fn next_power_of_2(v: i32) -> i32 {
@@ -316,6 +360,9 @@ pub struct MediaPlugin {
     requested_texture_height: i32,
     full_width: i32,
     full_height: i32,
+    /// The size the media is shown at, when the plugin draws another one
+    /// (`gstreamer_side`).
+    shown: Option<(i32, i32)>,
     texture_width: i32,
     texture_height: i32,
     media_width: i32,
@@ -427,6 +474,7 @@ impl MediaPlugin {
             requested_texture_height: 0,
             full_width: 0,
             full_height: 0,
+            shown: None,
             texture_width: 0,
             texture_height: 0,
             media_width: 0,
@@ -547,7 +595,10 @@ impl MediaPlugin {
     }
 
     pub fn media_size(&self) -> (i32, i32) {
-        (self.media_width, self.media_height)
+        match self.shown {
+            Some(shown) if self.media_width > 0 && self.media_height > 0 => shown,
+            _ => (self.media_width, self.media_height),
+        }
     }
 
     /// The absolute address of the link under the pointer, for a context
@@ -562,7 +613,11 @@ impl MediaPlugin {
 
     /// Texture size as LL allocates it (power of two).
     pub fn texture_size(&self) -> (i32, i32) {
-        (next_power_of_2(self.texture_width), next_power_of_2(self.texture_height))
+        let (width, height) = match self.shown {
+            Some(shown) if self.texture_width > 0 && self.texture_height > 0 => shown,
+            _ => (self.texture_width, self.texture_height),
+        };
+        (next_power_of_2(width), next_power_of_2(height))
     }
 
     pub fn idle(&mut self) {
@@ -689,6 +744,24 @@ impl MediaPlugin {
         }
         self.requested_media_width = self.requested_media_width.min(2048);
         self.requested_media_height = self.requested_media_height.min(2048);
+        if self.plugin_name == GSTREAMER_PLUGIN {
+            let (drawn_width, shown_width) = gstreamer_side(self.requested_media_width);
+            let (drawn_height, shown_height) = gstreamer_side(self.requested_media_height);
+            self.requested_media_width = drawn_width;
+            self.requested_media_height = drawn_height;
+            let shown = Some((shown_width, shown_height)).filter(|&s| s != (drawn_width, drawn_height));
+            if shown != self.shown {
+                self.shown = shown;
+                // the plugin may have nothing new to draw: show its picture
+                // again at the new size
+                self.dirty = Some(Rect {
+                    left: 0,
+                    top: drawn_height,
+                    right: drawn_width,
+                    bottom: 0,
+                });
+            }
+        }
     }
 
     pub fn set_auto_scale(&mut self, auto_scale: bool) {
@@ -745,19 +818,18 @@ impl MediaPlugin {
         if self.depth != 4 {
             return None;
         }
+        let (shown_width, shown_height) = self.shown.unwrap_or((self.media_width, self.media_height));
         Some(Frame {
             media_width: self.media_width as u32,
             media_height: self.media_height as u32,
+            shown_width: shown_width as u32,
+            shown_height: shown_height as u32,
             texture_width: self.texture_width as u32,
             texture_height: self.texture_height as u32,
             bottom_up: self.coords_opengl,
+            rgba: self.format == GL_RGBA,
             data: shm.bytes(),
         })
-    }
-
-    /// Plugin pixel format is BGRA (GL_BGRA / GL_BGRA_EXT).
-    pub fn is_bgra(&self) -> bool {
-        self.format == 0x80E1
     }
 
     // ---------------------------------------------------------------- input
@@ -1243,9 +1315,9 @@ impl MediaHost {
 
 /// Whether the browser plays video and sound, not a video plugin: always on
 /// Windows, whose media plugins pack has no LibVLC from version 5 on. The
-/// Legacy Viewer plays them with LibVLC, and with the system's GStreamer on
-/// Linux: Aurora still does on macOS and on Linux, where
-/// `AURORA_BROWSER_PLAYER=1` tries the browser.
+/// Second Life viewer and Firestorm play them with LibVLC, and with the
+/// system's GStreamer on Linux: Aurora still does on macOS and on Linux,
+/// where `AURORA_BROWSER_PLAYER=1` tries the browser.
 pub fn browser_plays_video() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(windows) || *ASKED.get_or_init(|| std::env::var_os("AURORA_BROWSER_PLAYER").is_some_and(|v| v == "1"))
@@ -1289,7 +1361,7 @@ fn host_for_mime_on(mime: &str, table: MimeTable, browser_plays: bool) -> MediaH
         return if played { MediaHost::PLAYER } else { MediaHost::BROWSER };
     }
     let linux = table == MimeTable::Linux;
-    let video = MediaHost::video_plugin(if linux { "media_plugin_gstreamer" } else { "media_plugin_libvlc" });
+    let video = MediaHost::video_plugin(if linux { GSTREAMER_PLUGIN } else { "media_plugin_libvlc" });
     // the Windows table sends these to the browser, the Linux and macOS
     // ones to their video plugin
     const CEF_ON_WINDOWS: [&str; 3] = ["application/ogg", "audio/mid", "video/x-ms-wmv"];
@@ -1361,6 +1433,36 @@ fn volume_changed(previous: f32, next: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gstreamer_plugin_is_asked_for_sizes_it_can_draw() {
+        // the sizes it draws right are asked for as they are
+        for side in [1, 2, 256, 512, 1024] {
+            assert_eq!(gstreamer_side(side), (side, side));
+        }
+        // the others are drawn at the power of two above, 1024 at most, and
+        // keep their size on the face
+        assert_eq!(gstreamer_side(300), (512, 300));
+        assert_eq!(gstreamer_side(576), (1024, 576));
+        assert_eq!(gstreamer_side(720), (1024, 720));
+        assert_eq!(gstreamer_side(1080), (1024, 1080));
+        assert_eq!(gstreamer_side(1280), (1024, 1280));
+        assert_eq!(gstreamer_side(1920), (1024, 1920));
+        // a side that fills its texture (Auto Scale) needs no scaling
+        assert_eq!(gstreamer_side(2048), (1024, 1024));
+        // no size yet
+        assert_eq!(gstreamer_side(0), (0, 0));
+        assert_eq!(gstreamer_side(-1), (-1, -1));
+        for asked in 1..=2048 {
+            let (drawn, shown) = gstreamer_side(asked);
+            // the plugin's step is a whole number, and covers its picture
+            assert_eq!(GSTREAMER_PICTURE / drawn * drawn, GSTREAMER_PICTURE);
+            // the same part of the texture is filled as the media asks for
+            assert_eq!(shown * next_power_of_2(asked), asked * next_power_of_2(shown));
+            // near enough for two neighbours to give each pixel (picture.rs)
+            assert!(drawn <= 2 * shown && shown <= 2 * drawn);
+        }
+    }
 
     #[test]
     fn minimized_mute_reaches_plugins_even_at_a_tiny_volume() {

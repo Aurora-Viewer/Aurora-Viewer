@@ -166,6 +166,12 @@ pub struct Row {
 
 /// The Favorites or Landmarks folder of our inventory, the one the rail lists
 /// (`model::folders`) when an account has two.
+///
+/// Delegates to [`Inventory::system_folder`]: prefer the folder under My
+/// Inventory, lowest id on a tie. An OpenSim or hypergrid inventory can also
+/// hold a Favorites folder under My Suitcase; a hash-order `.find` could pick
+/// that one and send a starred landmark there while the Favorites bar lists
+/// My Inventory's.
 pub(crate) fn system_folder(inv: &Inventory, kind: i32) -> Option<Uuid> {
     inv.system_folder(kind)
 }
@@ -3232,5 +3238,39 @@ mod tests {
             Some(format!("http://maps.secondlife.com/secondlife/{}", aurora_i18n::tr!("rlva-hidden-region")).as_str())
         );
         assert!(far.is_some_and(|s| s.contains("/Far%20Away/")));
+    }
+
+    /// My Inventory and My Suitcase both hold a Favorites folder: pick the
+    /// one under My Inventory even when the Suitcase folder has a smaller id.
+    #[test]
+    fn my_inventory_favorites_wins_over_suitcase_favorites() {
+        let id = Uuid::from_u128;
+        let make = |n: u128, parent: u128, kind: i32, name: &str| crate::world::inventory::Folder {
+            info: folder(n, parent, name, kind),
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        };
+        // Suitcase Favorites id 5 is smaller than My Inventory's 50.
+        for suitcase_favorites in [5u128, 500] {
+            let mut inv = Inventory {
+                root: id(1),
+                ..Default::default()
+            };
+            inv.folders.insert(id(1), make(1, 0, 8, "My Inventory"));
+            inv.folders.insert(id(50), make(50, 1, FOLDER_FAVORITES, "Favorites"));
+            inv.folders.insert(id(60), make(60, 1, 100, "My Suitcase"));
+            inv.folders
+                .insert(id(suitcase_favorites), make(suitcase_favorites, 60, FOLDER_FAVORITES, "Favorites"));
+            inv.folders.get_mut(&id(1)).expect("root").children = vec![id(50), id(60)];
+            inv.folders.get_mut(&id(60)).expect("suitcase").children = vec![id(suitcase_favorites)];
+            inv.generation = 1;
+            assert_eq!(
+                system_folder(&inv, FOLDER_FAVORITES),
+                Some(id(50)),
+                "suitcase favorites id {suitcase_favorites}"
+            );
+        }
     }
 }

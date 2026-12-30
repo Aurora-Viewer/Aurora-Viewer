@@ -16,6 +16,9 @@ use wgpu::{Buffer, BufferUsages as U};
 
 type Range = (u64, u32);
 const STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+/// The main bins, then those of the faces with water or snow on them
+/// (`gpu_cull::BIN_WEATHER`), in the order of the output.
+const PICK_BINS: usize = 2 * MAIN_BINS;
 const SOURCE: &str = include_str!("shaders/pick_bounds.wgsl");
 const _: () = assert!(MAIN_BINS == 4 && STRIDE == 20);
 
@@ -83,19 +86,20 @@ impl Filter {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         let n = self.alpha[0].1 + self.alpha[1].1;
-        pass.dispatch_workgroups(self.cap.max(n).div_ceil(128), 5, 1);
+        pass.dispatch_workgroups(self.cap.max(n).div_ceil(128), PICK_BINS as u32 + 1, 1);
     }
 
+    /// Main bin `b`; from `MAIN_BINS`, its faces with water or snow on them.
     pub fn bin(&self, b: usize) -> u64 {
         b as u64 * u64::from(self.cap) * STRIDE
     }
 
-    /// The two sorted lists follow the four bins. Other CPU commands,
+    /// The two sorted lists follow the bins. Other CPU commands,
     /// including the terrain and editor overlays, keep the original buffer.
     pub fn blend(&self, source: Range) -> Option<Range> {
         let idx = self.alpha.iter().position(|&r| r == source && r.1 > 0)?;
         let before = if idx == 0 { 0 } else { self.alpha[0].1 };
-        Some((self.bin(MAIN_BINS) + u64::from(before) * STRIDE, source.1))
+        Some((self.bin(PICK_BINS) + u64::from(before) * STRIDE, source.1))
     }
 }
 
@@ -149,7 +153,7 @@ impl Cache {
         let [a, b] = v.alpha;
         let n = a.1.checked_add(b.1)?;
         let cap = c.slots;
-        let required = (u64::from(cap) * MAIN_BINS as u64 + u64::from(n)) * STRIDE;
+        let required = (u64::from(cap) * PICK_BINS as u64 + u64::from(n)) * STRIDE;
         // A very large list, a device limit or allocation pressure simply
         // leaves both passes of the pick on the original lists.
         if required > storage.min(limits.max_buffer_size).min(32 << 20)
@@ -215,6 +219,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu_cull::{BIN_WEATHER, BINS};
     use crate::gpu_cull::{CullFace, CullObject, FACE_OLD_LEVEL, object_flags};
     use wgpu::util::DeviceExt;
 
@@ -263,6 +268,8 @@ mod tests {
         ] {
             assert!(SOURCE.contains(&format!("const {name}: u32 = {value}u;")));
         }
+        assert!(SOURCE.contains(&format!("const BINS: u32 = {PICK_BINS}u;")));
+        assert!(SOURCE.contains(&format!("const BIN_WEATHER: u32 = {BIN_WEATHER}u;")));
         for (name, size) in [
             ("CullFace", std::mem::size_of::<CullFace>()),
             ("CullObject", std::mem::size_of::<CullObject>()),
@@ -304,6 +311,8 @@ mod tests {
         objects[3].flags |= object_flags::POSED;
         objects[4].flags |= object_flags::POSED;
         spheres[4][3] = 0.7;
+        // (the sign: water or snow on it)
+        spheres[7][3] = -0.25;
         let mut faces = Vec::new();
         let mut draws = Vec::new();
         for i in 0..8 {
@@ -327,10 +336,15 @@ mod tests {
         faces[5].bits |= FACE_OLD_LEVEL;
         faces[6].first_index += 3;
         let slots = 8;
-        let mut cmd = [draws.clone(), draws.clone(), draws.clone(), draws.clone()].concat();
+        let mut cmd = draws.repeat(PICK_BINS);
         cmd[2 * 8 + 4].instance_count = 0;
-        let bins = upload(bytemuck::cast_slice(&cmd));
-        let counts = upload(bytemuck::cast_slice(&[slots; 4]));
+        cmd[5 * 8 + 4].instance_count = 0;
+        // (the last ones from `BIN_WEATHER` on, the bins between not drawn)
+        let mut listed = draws.repeat(BINS);
+        listed[..MAIN_BINS * 8].copy_from_slice(&cmd[..MAIN_BINS * 8]);
+        listed[BIN_WEATHER * 8..].copy_from_slice(&cmd[MAIN_BINS * 8..]);
+        let bins = upload(bytemuck::cast_slice(&listed));
+        let counts = upload(bytemuck::cast_slice(&[slots; BINS]));
         let table = upload(bytemuck::cast_slice(&objects));
         let spheres = upload(bytemuck::cast_slice(&spheres));
         let faces = upload(bytemuck::cast_slice(&faces));
@@ -360,10 +374,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(sel.blend((4 * STRIDE, 4)), Some((32 * STRIDE, 4)));
-        assert_eq!(sel.blend((0, 4)), Some((36 * STRIDE, 4)));
+        assert_eq!(sel.blend((4 * STRIDE, 4)), Some((64 * STRIDE, 4)));
+        assert_eq!(sel.blend((0, 4)), Some((68 * STRIDE, 4)));
         assert_eq!(sel.blend((0, 1)), None);
-        let size = 40 * STRIDE;
+        let size = 72 * STRIDE;
         let dest = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: crate::readback::readback_size(size),

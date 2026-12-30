@@ -44,6 +44,9 @@ impl Source {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Selection {
     pub source: Source,
+    /// Its `command_search_button_migrated` is off for a saved interface
+    /// whose bars got the Command Search button from the one-time discovery,
+    /// and only then (`migrate_command_search_button`).
     pub baseline: profile::Profile,
     /// The revision of the saved interface (`saved::Entry::revision`) the
     /// bars were last loaded from or saved to: another one in the list means
@@ -79,6 +82,46 @@ impl Selection {
             baseline: profile::snapshot(&preset.layout(layout), layout, preset != Preset::Legacy),
             revision: 0,
         }
+    }
+
+    /// The clean state follows the one-time discovery of Command Search
+    /// (`ToolbarSettings::migrate_command_search_button`): a built-in
+    /// interface has the button now, so its bars do not read as edited. A
+    /// saved interface stays as it was saved: the button its bars got shows
+    /// as unsaved, and Save keeps it. It only notes whether they got it from
+    /// the discovery: `bars` are the bars in place, before it runs on them.
+    pub fn migrate_command_search_button(&mut self, bars: &ToolbarSettings) -> bool {
+        let clean = &mut self.baseline.toolbar;
+        if matches!(self.source, Source::Builtin(_)) {
+            return clean.migrate_command_search_button();
+        }
+        if bars.command_search_button_migrated {
+            return false;
+        }
+        let not_added = !bars.command_search_button_due();
+        std::mem::replace(&mut clean.command_search_button_migrated, not_added) != not_added
+    }
+
+    /// Whether `current` (`profile::snapshot`) is the interface as it was
+    /// saved.
+    fn as_saved(&self, current: &profile::Profile) -> bool {
+        if self.baseline.toolbar.command_search_button_migrated {
+            return *current == self.baseline;
+        }
+        let mut clean = self.baseline.clone();
+        clean.toolbar.command_search_button_migrated = true;
+        *current == clean
+    }
+
+    /// Whether the user left `current` (`profile::snapshot`) as the interface
+    /// was: the button that discovery added is no change of theirs, one they
+    /// added themselves is.
+    pub fn untouched(&self, current: &profile::Profile) -> bool {
+        if self.as_saved(current) {
+            return true;
+        }
+        let mut clean = self.baseline.clone();
+        clean.toolbar.migrate_command_search_button() && *current == clean
     }
 }
 
@@ -116,7 +159,9 @@ impl View {
 
     pub fn dirty(&self, selected: Option<&Selection>) -> bool {
         match selected {
-            Some(selection) => selection.source == Source::Custom || self.snapshot.as_ref() != Some(&selection.baseline),
+            Some(selection) => {
+                selection.source == Source::Custom || !self.snapshot.as_ref().is_some_and(|current| selection.as_saved(current))
+            }
             None => self.inferred.is_none(),
         }
     }
@@ -150,6 +195,73 @@ mod tests {
             assert!(!view.dirty(Some(&selection)), "reverting clears unsaved state");
             view.refresh(&original, &layout, settings.classic_bars);
             assert!(view.dirty(Some(&selection)), "the Aurora/Legacy base belongs to the snapshot");
+        }
+    }
+
+    /// Settings saved before Command Search had its button, by a user on the
+    /// interface of `source`: the bars and what they are compared with lack
+    /// it.
+    fn before_command_search(source: Source) -> crate::settings::Settings {
+        let layout = Layout::default();
+        let mut settings = crate::settings::Settings::default();
+        assert!(Preset::Light.apply(&mut settings, &layout));
+        let without = |toolbar: &mut ToolbarSettings| {
+            toolbar.command_search_button_migrated = false;
+            toolbar
+                .buttons
+                .as_mut()
+                .expect("a bundled bottom bar")
+                .retain(|b| b.command != "command_search");
+        };
+        without(settings.toolbar.as_mut().expect("layout"));
+        let selection = settings.toolbar_selection.as_mut().expect("selection");
+        without(&mut selection.baseline.toolbar);
+        selection.source = source;
+        settings.toolbar_previous = Some(selection.baseline.clone());
+        settings
+    }
+
+    /// The button the update adds never reads as an edit of a built-in
+    /// interface; a saved interface lacks it, so there it can be saved.
+    #[test]
+    fn the_command_search_button_is_no_edit_of_a_built_in_interface() {
+        let layout = Layout::default();
+        let personal = Source::Personal {
+            item: Uuid::from_u128(5),
+            name: "Studio".into(),
+            owner: Uuid::nil(),
+        };
+        for (source, dirty) in [(Source::Builtin(Preset::Light), false), (personal, true)] {
+            let mut settings = before_command_search(source.clone());
+            let before = profile::snapshot(settings.toolbar.as_ref().expect("layout"), &layout, true);
+            let selection = settings.toolbar_selection.as_ref().expect("selection");
+            assert!(selection.untouched(&before), "{source:?} before the update's first frame");
+            assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            assert!(!settings.migrate_toolbar(Uuid::from_u128(1)), "once");
+            let toolbar = settings.toolbar.as_mut().expect("layout");
+            assert!(toolbar.placed("command_search", &layout));
+            let selection = settings.toolbar_selection.as_ref().expect("selection");
+            let mut view = View::default();
+            view.refresh(toolbar, &layout, true);
+            assert_eq!(view.dirty(Some(selection)), dirty, "{source:?}");
+            let now = profile::snapshot(toolbar, &layout, true);
+            assert!(selection.untouched(&now), "{source:?}");
+            // the kept bars got it with the others: coming back later adds
+            // nothing to them
+            let previous = settings.toolbar_previous.as_ref().expect("kept bars");
+            assert!(previous.toolbar.command_search_button_migrated && previous.toolbar.placed("command_search", &layout));
+            // removed by the user: an edit of the built-in one, and the saved
+            // one as it was saved
+            let buttons = toolbar.buttons.as_mut().expect("a bundled bottom bar");
+            buttons.retain(|b| b.command != "command_search");
+            view.refresh(toolbar, &layout, true);
+            assert_eq!(view.dirty(Some(selection)), !dirty, "{source:?}");
+            // a change of the user's own is one
+            toolbar.address_visible = Some(!toolbar.address_visible.unwrap_or(true));
+            assert!(
+                !selection.untouched(&profile::snapshot(toolbar, &layout, true)),
+                "{source:?} edited"
+            );
         }
     }
 

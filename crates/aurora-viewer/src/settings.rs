@@ -1788,7 +1788,7 @@ pub struct Settings {
     pub plate_click: PlateClick,
     pub plate_shift_click: PlateClick,
     pub plate_ctrl_click: PlateClick,
-    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Favorites…)
+    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Picks…)
     /// instead of the header and cards of `ui/profile/aurora.rs`; group
     /// profiles in the classic window too (`ui/group_profile.rs`).
     pub classic_profiles: bool,
@@ -2707,7 +2707,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 60;
+const SETTINGS_VERSION: u32 = 61;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4634,6 +4634,14 @@ impl Settings {
         // `command_search_keys`, which it keeps. Version 60
         // (`command_search_menus`) migrates nothing either, for the same
         // reason: version 59 is in a beta without it
+        if self.settings_version < 61 && self.chat_style == ChatStyle::Legacy {
+            // the Lines style's plain text messages (#6086) are on for a
+            // new install, as in Firestorm; an earlier file that has the
+            // Lines style keeps the header strips it shows, and the
+            // Preferences switch turns them on. A file with another style
+            // never had them, so it takes the new default
+            self.conversation_options.plain_text = false;
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4924,10 +4932,20 @@ impl Settings {
             self.toolbar = Some(earlier.unwrap_or_default());
             changed = true;
         }
+        // what the bars are compared with: before them, to know whether the
+        // button comes from here
+        if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
+            changed |= selection.migrate_command_search_button(bars);
+        }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
             changed |= toolbar.migrate_director_button();
+            changed |= toolbar.migrate_command_search_button();
             changed |= toolbar.migrate_build_icons();
+        }
+        // the bars kept for "Previous interface"
+        if let Some(previous) = &mut self.toolbar_previous {
+            changed |= previous.toolbar.migrate_command_search_button();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
@@ -5504,6 +5522,7 @@ impl Settings {
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
+            ray_tracing_aside: false,
             rt_tuning: self.rt_tuning(),
             // (no setting: as the Second Life viewer's captures)
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(true),
@@ -7776,6 +7795,40 @@ mod tests {
         }
         let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "colors": { "map_friend": indigo } }));
         assert_eq!(again.colors.map_friend, indigo);
+    }
+
+    /// The Lines style's plain text messages are on for a new install since
+    /// version 61 (#6086): an earlier file with the Lines style keeps its
+    /// header strips, one with another style takes the new default, and a
+    /// choice saved since stays.
+    #[test]
+    fn plain_text_messages_are_on_for_new_installs_only() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().conversation_options.plain_text);
+        for version in [0, 50, 53, 55, 56, 57, 58, 59, 60] {
+            let lines = read(serde_json::json!({ "settings_version": version, "chat_style": "Legacy" }));
+            assert!(!lines.conversation_options.plain_text, "Lines, version {version}");
+            let saved = read(serde_json::json!({
+                "settings_version": version,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": true },
+            }));
+            assert!(!saved.conversation_options.plain_text, "Lines with the key, version {version}");
+            let other = read(serde_json::json!({ "settings_version": version, "chat_style": "Aurora" }));
+            assert!(other.conversation_options.plain_text, "Aurora, version {version}");
+        }
+        for chosen in [false, true] {
+            let current = read(serde_json::json!({
+                "settings_version": SETTINGS_VERSION,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": chosen },
+            }));
+            assert_eq!(current.conversation_options.plain_text, chosen);
+        }
+        assert_eq!(
+            read(serde_json::json!({ "settings_version": 60 })).settings_version,
+            SETTINGS_VERSION
+        );
     }
 
     /// The one interface scale became two (version 49): the bars start at

@@ -458,6 +458,14 @@ pub fn system(inv: &Inventory, kind: i32) -> Option<Uuid> {
 pub fn in_type(inv: &Inventory, id: Uuid, kind: i32) -> bool {
     system(inv, kind).is_some_and(|folder| under(inv, id, folder))
 }
+/// Whether `item` may get a variant in the material editor's Variants card
+/// (+ and Duplicate): a material the agent owns itself, out of the Library,
+/// that it may copy and modify. LLMaterialEditor::onClickSaveAs
+/// (indra/newview/llmaterialeditor.cpp) only asks for Copy; Modify is asked
+/// too, stricter, since a variant is made to be edited.
+pub fn material_variant_source(inv: &Inventory, item: &InvItem) -> bool {
+    item.asset_type == 57 && owned_by(item, inv.owner) && !library(inv, item.id) && held(inv, item) & (COPY | MODIFY) == COPY | MODIFY
+}
 pub fn library(inv: &Inventory, id: Uuid) -> bool {
     inv.folders.get(&id).is_some_and(|f| f.library) || parent(inv, id).and_then(|p| inv.folders.get(&p)).is_some_and(|f| f.library)
 }
@@ -1917,6 +1925,63 @@ mod environment_local_tests {
             ..environment(FULL)
         };
         assert!(!environment_applies_locally(&texture));
+    }
+}
+
+#[cfg(test)]
+mod material_variant_tests {
+    use super::*;
+    use crate::world::inventory::{FetchState, Folder};
+    use aurora_net::inventory::InvFolder;
+
+    #[test]
+    fn a_variant_needs_an_own_material_the_agent_may_copy_and_modify() {
+        let agent = Uuid::from_u128(0xA);
+        let library_owner = Uuid::from_u128(0x11B);
+        let library_folder = Uuid::from_u128(0x1F);
+        let mut inv = Inventory {
+            owner: agent,
+            lib_owner: library_owner,
+            ..Default::default()
+        };
+        inv.folders.insert(
+            library_folder,
+            Folder {
+                info: InvFolder {
+                    id: library_folder,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: true,
+            },
+        );
+        let cases = [
+            // (case, owner, group owned, asset type, owner mask, everyone mask, in the Library, allowed)
+            ("own, full", agent, false, 57, FULL, 0, false, true),
+            ("own, no transfer", agent, false, 57, COPY | MODIFY, 0, false, true),
+            ("own, no copy", agent, false, 57, MODIFY | TRANSFER, 0, false, false),
+            ("own, no modify", agent, false, 57, COPY | TRANSFER, 0, false, false),
+            ("group owned", Uuid::from_u128(0x6), true, 57, FULL, FULL, false, false),
+            ("someone else's", Uuid::from_u128(0xB), false, 57, FULL, FULL, false, false),
+            ("Library", library_owner, false, 57, FULL, FULL, true, false),
+            ("own texture", agent, false, 0, FULL, 0, false, false),
+        ];
+        for (n, (case, owner, group_owned, asset_type, owner_mask, everyone_mask, in_library, allowed)) in cases.into_iter().enumerate() {
+            let item = InvItem {
+                id: Uuid::from_u128(n as u128 + 100),
+                parent: if in_library { library_folder } else { Uuid::nil() },
+                asset_type,
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..Default::default()
+            };
+            inv.items.insert(item.id, item.clone());
+            assert_eq!(material_variant_source(&inv, &item), allowed, "{case}");
+        }
     }
 }
 

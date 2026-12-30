@@ -230,6 +230,7 @@ pub(crate) fn resort_blend(lists: &mut DrawLists, eye: Vec3) {
     };
     permute(&mut lists.blend_glow);
     permute(&mut lists.blend_double_sided);
+    permute(&mut lists.blend_weather);
     let sorted: Vec<DrawCmd> = order.iter().map(|&i| lists.blend[i]).collect();
     lists.blend[start..].copy_from_slice(&sorted);
 }
@@ -304,6 +305,9 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         capture_under_way: main.capture_under_way,
         film_begins: false,
         memory_free: None,
+        memory_reported: None,
+        rt_sooner: false,
+        rt_held: false,
         equirect: None,
         histogram: None,
         thumbnail: None,
@@ -398,6 +402,7 @@ mod tests {
             blend_coverage: vec![crate::RiggedCoverage::Half, crate::RiggedCoverage::Fringe],
             blend_glow: vec![false, false, true, false, false],
             blend_double_sided: vec![false, true, false, false, true],
+            blend_weather: vec![true, false, true, false, false],
             ..Default::default()
         };
         // a camera at x = +10, facing the other way
@@ -408,6 +413,7 @@ mod tests {
         // the flags follow their faces
         assert_eq!(lists.blend_glow, [false, false, false, false, true]);
         assert_eq!(lists.blend_double_sided, [false, true, true, false, false]);
+        assert_eq!(lists.blend_weather, [true, false, false, false, true]);
     }
 
     /// #7166: given nearest first, as the window's lists for the exact order:

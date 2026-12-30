@@ -58,6 +58,11 @@
 //   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llagentbenefits.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, the attachment limit of an
+//     OpenSim region)
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
@@ -509,6 +514,16 @@ pub struct OpenSimExtras {
 /// Viewer's OS_MAX_PRIM_SCALE (indra/llmath/xform.h).
 const MAX_REGION_FIGURE: f32 = 65536.0;
 
+/// MaxAgentAttachments at the top of SimulatorFeatures (not in
+/// OpenSimExtras): None when absent or not a positive count, a negative one
+/// or one no count can be included, and the ordinary 38 is then an OpenSim
+/// region's limit.
+pub fn max_agent_attachments(v: &aurora_llsd::Llsd) -> Option<u32> {
+    // (as_i32 would wrap a text such as "4294967297" to 1)
+    let n = v["MaxAgentAttachments"].as_f64();
+    (1.0..=f64::from(i32::MAX)).contains(&n).then_some(n as u32)
+}
+
 impl OpenSimExtras {
     /// Read from SimulatorFeatures' "OpenSimExtras" map.
     pub fn from_llsd(extras: &aurora_llsd::Llsd) -> Self {
@@ -835,6 +850,10 @@ pub enum NetEvent {
         /// "GameControlEnabled": the region reads GameControlData
         /// (LLViewerRegion::gameControlEnabled).
         game_control: bool,
+        /// "MaxAgentAttachments": an OpenSim region's attachment limit
+        /// (LLAgentBenefits::getAttachmentLimit), None when it names none: 38.
+        /// Not read on Second Life, whose limit is the login's benefit.
+        max_agent_attachments: Option<u32>,
     },
     /// SimStats' LL_SIM_STAT_FPS of any region (process_sim_stats): the
     /// simulator's frame rate, which paces GameControlData
@@ -1739,6 +1758,23 @@ pub enum NetEvent {
     HoverParcel {
         handle: RegionHandle,
         parcel: std::sync::Arc<ParcelInfo>,
+    },
+    /// A bake reassembled from the simulator's UDP image packets
+    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`, or
+    /// packets that never added up to the size announced, given up after a
+    /// few tries.
+    HostImage {
+        id: Uuid,
+        region: u64,
+        generation: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A bake answered `None` above whose region is on another circuit now:
+    /// that one may have it.
+    HostImageReopened {
+        id: Uuid,
+        region: u64,
+        generation: u64,
     },
 }
 
@@ -2851,6 +2887,9 @@ pub enum NetCommand {
     DummyWearablesUpdate,
     /// Forget the in-memory object caches (the files are deleted by the viewer).
     ClearObjectCache,
+    /// Bakes to fetch from the simulator that holds them (`image_udp`).
+    /// The set replaces the previous one; an empty set cancels what was in flight.
+    SyncHostImages(Vec<crate::image_udp::Want>),
     /// Build tools: selection, moves, new prims, links, terraforming.
     Build(crate::build::BuildCmd),
 }
@@ -3051,5 +3090,24 @@ mod opensim_extras_tests {
         assert_eq!(OpenSimExtras::from_llsd(&huge).say_range, Some(MAX_REGION_FIGURE));
         // Second Life: no OpenSimExtras at all
         assert_eq!(OpenSimExtras::from_llsd(&Llsd::Undef), OpenSimExtras::default());
+    }
+
+    #[test]
+    fn max_agent_attachments_is_a_positive_count_or_absent() {
+        let given = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(80))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&given), Some(80));
+        assert_eq!(super::max_agent_attachments(&Llsd::new_map()), None);
+        let zero = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(0))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&zero), None);
+        let negative = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(-1))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&negative), None);
+        for (text, count) in [("50", Some(50)), ("4294967297", None), ("-4294967295", None), ("many", None)] {
+            let given = Llsd::Map(
+                [("MaxAgentAttachments".to_owned(), Llsd::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            );
+            assert_eq!(super::max_agent_attachments(&given), count, "{text}");
+        }
     }
 }
