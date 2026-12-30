@@ -187,6 +187,15 @@ fn font_for(family: &FontFamily, c: char) -> Option<FontInsert> {
     ))
 }
 
+/// The number of the face in its file, from fontconfig's `index`: the upper 16
+/// bits hold the named style of a variable font (its `FcFreeTypeQuery`), which
+/// FreeType takes as it is and `ttf_parser` refuses as a face out of bounds.
+/// The weight is set apart (`fallback::regular_weight`).
+#[cfg(any(target_os = "linux", test))]
+fn face_number(fontconfig_index: i32) -> u32 {
+    u32::from((fontconfig_index & 0xFFFF) as u16)
+}
+
 /// egui's key for a face: the path as the system gave it (its case and bytes
 /// kept, so two files that differ only in case stay distinct) and its index.
 fn font_key(path: &Path, index: u32) -> String {
@@ -303,12 +312,16 @@ mod platform {
         base: usize,
     }
 
-    // CoreText font references are documented as thread-safe.
+    // SAFETY: CoreText font references are documented as thread-safe, and
+    // `base` is only ever read.
     unsafe impl Send for Inner {}
+    // SAFETY: as above.
     unsafe impl Sync for Inner {}
 
     pub fn init() -> Option<Inner> {
         // kCTFontUIFontSystem
+        // SAFETY: a size of 0 and a null language are the documented defaults. The
+        // font given back is ours, and kept for the life of the process.
         let base = unsafe { CTFontCreateUIFontForLanguage(2, 0.0, ptr::null()) };
         (!base.is_null()).then_some(Inner { base: base as usize })
     }
@@ -323,15 +336,23 @@ mod platform {
                 length: text.encode_utf16().count() as isize,
             };
             let string_ref = CFRetained::as_ptr(&string).as_ptr().cast();
+            // SAFETY: `base` is the live font `init` kept, `string` outlives the
+            // call, and `range` is the whole of it in UTF-16 units.
             let font = unsafe { CTFontCreateForString(base, string_ref, range) };
             if font.is_null() {
                 return None;
             }
             let outcome = (|| {
+                // SAFETY: `font` is not null and released only after this closure;
+                // the attribute is CoreText's own constant.
                 let url_ref = unsafe { CTFontCopyAttribute(font, kCTFontURLAttribute) };
+                // SAFETY: this attribute's value is a CFURL, and a Copy function
+                // hands its reference over: `CFRetained` releases it once.
                 let url = unsafe { CFRetained::<CFURL>::from_raw(NonNull::new(url_ref as *mut CFURL)?) };
                 let path = url.to_file_path()?;
+                // SAFETY: as above, `font` is live.
                 let postscript_ref = unsafe { CTFontCopyPostScriptName(font) };
+                // SAFETY: a CFString whose reference is ours, as the URL's.
                 let postscript = unsafe { CFRetained::<CFString>::from_raw(NonNull::new(postscript_ref as *mut CFString)?) }.to_string();
                 Some(Raw {
                     path: path.clone(),
@@ -340,6 +361,7 @@ mod platform {
                     postscript: Some(postscript),
                 })
             })();
+            // SAFETY: `font` is ours (a Create function), and not used after this.
             unsafe { CFRelease(font) };
             outcome.filter(|raw: &Raw| !raw.path.as_os_str().is_empty())
         }
@@ -375,8 +397,10 @@ mod platform {
         font_match: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut FcResult) -> *mut c_void,
     }
 
-    // Fontconfig is thread-safe after FcInit; the loaded functions are pure code.
+    // SAFETY: function pointers into a library that is never closed; fontconfig
+    // is thread-safe once `FcInit` returned, before an `Inner` exists.
     unsafe impl Send for Api {}
+    // SAFETY: as above.
     unsafe impl Sync for Api {}
 
     pub struct Inner {
@@ -384,8 +408,10 @@ mod platform {
     }
 
     pub fn init() -> Option<Inner> {
+        // SAFETY: a constant C string; the library runs its own initialisers only.
         let mut handle = unsafe { libc::dlopen(c"libfontconfig.so.1".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
         if handle.is_null() {
+            // SAFETY: as above.
             handle = unsafe { libc::dlopen(c"libfontconfig.so".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
         }
         if handle.is_null() {
@@ -394,10 +420,13 @@ mod platform {
         macro_rules! sym {
             ($name:literal, $ty:ty) => {{
                 let name = CString::new($name).ok()?;
+                // SAFETY: `handle` is open (not null) and `name` ends with a zero.
                 let symbol = unsafe { libc::dlsym(handle, name.as_ptr()) };
                 if symbol.is_null() {
                     return None;
                 }
+                // SAFETY: the symbol exists, and `$ty` is the signature that
+                // fontconfig.h declares for this name.
                 unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
             }};
         }
@@ -434,6 +463,7 @@ mod platform {
                 unsafe extern "C" fn(*mut c_void, *mut c_void, *mut FcResult) -> *mut c_void
             ),
         };
+        // SAFETY: `FcInit`, which takes nothing and may be called again.
         if unsafe { init() } == 0 {
             return None;
         }
@@ -445,53 +475,69 @@ mod platform {
     impl Inner {
         pub fn lookup(&self, c: char) -> Option<Raw> {
             let api = self.api;
+            // SAFETY: a constructor without arguments; null is checked below.
             let charset = unsafe { (api.char_set_create)() };
             if charset.is_null() {
                 return None;
             }
+            // SAFETY: `charset` is the live set made above.
             unsafe { (api.char_set_add_char)(charset, c as u32) };
+            // SAFETY: a constructor without arguments; null is checked below.
             let pattern = unsafe { (api.pattern_create)() };
             if pattern.is_null() {
+                // SAFETY: `charset` is ours, and not used after this.
                 unsafe { (api.char_set_destroy)(charset) };
                 return None;
             }
             let outcome = (|| {
+                // SAFETY: both are live, the name is a constant C string, and the
+                // pattern takes a reference of its own to the set.
                 if unsafe { (api.pattern_add_char_set)(pattern, c"charset".as_ptr(), charset) } == 0 {
                     return None;
                 }
+                // SAFETY: `pattern` is live, the name a constant C string.
                 if unsafe { (api.pattern_add_bool)(pattern, c"scalable".as_ptr(), 1) } == 0 {
                     return None;
                 }
+                // SAFETY: a null configuration means the current one.
                 unsafe { (api.config_substitute)(ptr::null_mut(), pattern, FC_MATCH_PATTERN) };
+                // SAFETY: `pattern` is live.
                 unsafe { (api.default_substitute)(pattern) };
                 let mut result: FcResult = !FC_RESULT_MATCH;
+                // SAFETY: as above, and `result` is written during the call only.
                 let matched = unsafe { (api.font_match)(ptr::null_mut(), pattern, &mut result) };
                 if matched.is_null() {
                     return None;
                 }
                 let mut file: *mut u8 = ptr::null_mut();
+                // SAFETY: `matched` is a live pattern of ours; `file` is given a
+                // string that belongs to it.
                 let has_file =
                     unsafe { (api.pattern_get_string)(matched, c"file".as_ptr(), 0, &mut file) } == FC_RESULT_MATCH && !file.is_null();
                 let path = if has_file {
+                    // SAFETY: `file` is not null, ends with a zero, and is copied
+                    // before `matched`, which owns it, is destroyed.
                     let text = unsafe { CStr::from_ptr(file as *const c_char) }.to_str().ok()?;
                     Some(PathBuf::from(text))
                 } else {
                     None
                 };
                 let mut index = 0 as c_int;
+                // SAFETY: `matched` is live, and `index` is a c_int of ours.
                 if unsafe { (api.pattern_get_integer)(matched, c"index".as_ptr(), 0, &mut index) } != FC_RESULT_MATCH {
                     index = 0;
                 }
+                // SAFETY: `matched` is ours, and nothing borrowed from it is left.
                 unsafe { (api.pattern_destroy)(matched) };
                 let path = path?;
-                let index = u32::try_from(index).unwrap_or(0);
                 Some(Raw {
                     path,
-                    index: Some(index),
+                    index: Some(super::face_number(index)),
                     postscript: None,
                     label: "fontconfig".to_owned(),
                 })
             })();
+            // SAFETY: both are ours, live until here and not used after.
             unsafe {
                 (api.pattern_destroy)(pattern);
                 (api.char_set_destroy)(charset);
@@ -527,11 +573,14 @@ mod platform {
         fn GetTextAtPosition(&self, textposition: u32, textstring: *mut *mut u16, textlength: *mut u32) -> windows::core::Result<()> {
             let position = textposition as usize;
             if position >= self.0.len() {
+                // SAFETY: DirectWrite passes two valid places to write to.
                 unsafe {
                     *textstring = ptr::null_mut();
                     *textlength = 0;
                 }
             } else {
+                // SAFETY: as above; `position` is inside the text, which DirectWrite
+                // only reads and which lives as long as this object.
                 unsafe {
                     *textstring = self.0.as_ptr().add(position) as *mut u16;
                     *textlength = (self.0.len() - position) as u32;
@@ -543,11 +592,14 @@ mod platform {
         fn GetTextBeforePosition(&self, textposition: u32, textstring: *mut *mut u16, textlength: *mut u32) -> windows::core::Result<()> {
             let length = (textposition as usize).min(self.0.len());
             if length == 0 {
+                // SAFETY: DirectWrite passes two valid places to write to.
                 unsafe {
                     *textstring = ptr::null_mut();
                     *textlength = 0;
                 }
             } else {
+                // SAFETY: as above; the text is only read, and lives as long as this
+                // object.
                 unsafe {
                     *textstring = self.0.as_ptr() as *mut u16;
                     *textlength = length as u32;
@@ -562,6 +614,8 @@ mod platform {
 
         fn GetLocaleName(&self, textposition: u32, textlength: *mut u32, localename: *mut *mut u16) -> windows::core::Result<()> {
             let remaining = (self.0.len() as u32).saturating_sub(textposition);
+            // SAFETY: two valid places to write to, given by DirectWrite, which only
+            // reads the name: a constant that ends with a zero.
             unsafe {
                 *textlength = remaining;
                 *localename = LOCALE.as_ptr() as *mut u16;
@@ -576,6 +630,7 @@ mod platform {
             numbersubstitution: OutRef<IDWriteNumberSubstitution>,
         ) -> windows::core::Result<()> {
             let remaining = (self.0.len() as u32).saturating_sub(textposition);
+            // SAFETY: a valid place to write to, given by DirectWrite.
             unsafe {
                 *textlength = remaining;
             }
@@ -589,10 +644,13 @@ mod platform {
     }
 
     pub fn init() -> Option<Inner> {
+        // SAFETY: no pointer is passed; this thread, ours, is not in an apartment.
         if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() } {
             log::debug!("system fallback on demand: CoInitializeEx failed: {e}");
         }
+        // SAFETY: the interface asked for is the type of the answer.
         let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? };
+        // SAFETY: `factory` is a live interface.
         let fallback = unsafe { factory.GetSystemFontFallback().ok()? };
         Some(Inner { factory, fallback })
     }
@@ -608,6 +666,8 @@ mod platform {
             let mut mapped_length = 0u32;
             let mut mapped_font: Option<IDWriteFont> = None;
             let mut scale = 1.0f32;
+            // SAFETY: `source` and the three results outlive the call, `length` is
+            // the text's own, and a null collection and family mean the system's.
             unsafe {
                 self.fallback
                     .MapCharacters(
@@ -626,27 +686,37 @@ mod platform {
                     .ok()?;
             }
             let font = mapped_font?;
+            // SAFETY: `font` is a live interface.
             let face = unsafe { font.CreateFontFace().ok()? };
+            // SAFETY: `face` is a live interface.
             let index = unsafe { face.GetIndex() };
             let mut count = 0u32;
+            // SAFETY: without an array, only the number of files is written.
             unsafe { face.GetFiles(&mut count, None).ok()? };
             if count == 0 {
                 return None;
             }
             let mut files = Vec::with_capacity(count as usize);
             files.resize_with(count as usize, || None);
+            // SAFETY: `files` has room for the `count` files just told.
             unsafe { face.GetFiles(&mut count, Some(files.as_mut_ptr())).ok()? };
             let file = files.into_iter().take(count as usize).flatten().next()?;
+            // SAFETY: `file` is a live interface.
             let loader = unsafe { file.GetLoader().ok()? };
             let local: IDWriteLocalFontFileLoader = loader.cast().ok()?;
             let mut key: *mut c_void = ptr::null_mut();
             let mut key_len = 0u32;
+            // SAFETY: `key` is given a place that belongs to `file`, which outlives
+            // its uses below.
             unsafe { file.GetReferenceKey(&mut key, &mut key_len).ok()? };
             if key.is_null() {
                 return None;
             }
+            // SAFETY: the key and its length are those `file` just gave, and
+            // `local` is that file's loader.
             let path_len = unsafe { local.GetFilePathLengthFromKey(key, key_len).ok()? } as usize;
             let mut path = vec![0u16; path_len.saturating_add(1)];
+            // SAFETY: as above; `path` has room for the length told and its zero.
             unsafe { local.GetFilePathFromKey(key, key_len, &mut path).ok()? };
             let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
             let path = PathBuf::from(String::from_utf16_lossy(&path[..end]));
@@ -705,6 +775,17 @@ mod tests {
         );
         assert!(upper.contains("Foo.ttf"));
         assert!(lower.contains("foo.ttf"));
+    }
+
+    #[test]
+    fn a_named_style_of_a_variable_font_keeps_its_face_number() {
+        assert_eq!(face_number(0), 0);
+        assert_eq!(face_number(2), 2);
+        // the fourth named style of the only face, then of a collection's third
+        assert_eq!(face_number(4 << 16), 0);
+        assert_eq!(face_number((4 << 16) | 2), 2);
+        // the variable font itself, which fontconfig marks with the sign bit
+        assert_eq!(face_number(i32::MIN | 1), 1);
     }
 
     #[test]
