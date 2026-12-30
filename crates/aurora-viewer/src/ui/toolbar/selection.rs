@@ -115,13 +115,14 @@ impl Selection {
 
     /// Whether the user left `current` (`profile::snapshot`) as the interface
     /// was: the button that discovery added is no change of theirs, one they
-    /// added themselves is.
+    /// added themselves is. Nor is an icon still to be renewed
+    /// (`ToolbarSettings::migrate_build_icons`): the login asks before the
+    /// frame that renews it.
     pub fn untouched(&self, current: &profile::Profile) -> bool {
-        if self.as_saved(current) {
-            return true;
-        }
-        let mut clean = self.baseline.clone();
-        clean.toolbar.migrate_command_search_button() && *current == clean
+        let (mut clean, mut current) = (self.clone(), current.clone());
+        clean.baseline.toolbar.migrate_build_icons();
+        current.toolbar.migrate_build_icons();
+        clean.as_saved(&current) || clean.baseline.toolbar.migrate_command_search_button() && current == clean.baseline
     }
 }
 
