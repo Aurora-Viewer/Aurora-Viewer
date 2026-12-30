@@ -2610,8 +2610,9 @@ when unfocused") is ignored during a screenshot.
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
   `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette
-  was, for a second, from frame 650 on. It writes the clipboard of the desktop
-  it runs on. `2+`, `1/0`, `pi`, `42` and `3-4 people` list no result.
+  was, for a second, from frame 651 on. It writes the clipboard of the desktop
+  it runs on. `2+`, `1/0`, `pi`, `42` and `3-4 people` get no result row,
+  only what a search finds.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the
