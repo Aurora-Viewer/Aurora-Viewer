@@ -1486,15 +1486,18 @@ pub(super) fn chest_surface(
     Some(surface)
 }
 
-/// Compute progressive, always-on downward gravity drape local rotations for one 4-link hair
-/// strand so physics-affected hair always hangs naturally toward world `-Z` instead of floating
-/// sideways or upward when tilting, leaning, sitting, or lying down.
-///
-/// For back hair (`strand_idx <= 2`) when leaning forward, looking sharply down, or lying prone
-/// (where straight downward gravity points through the back of the neck or upper back into the
-/// chest), upper links (`0..=1`) smoothly clear behind the neck (`-chest_fwd_w`) and glide
-/// laterally over the shoulder (`side_w`) before lower links (`2..=3`) cascade straight downward
-/// off the side of the body — never diving through the neck or torso!
+// Only steer loose rear guides down a forward-tilted back. Retain the shoulder
+// route for tied hair, inverted poses and a head lifted well above a bent chest.
+fn loose_back_drape(gathered: bool, forward: Vec3, left: Vec3, head: Quat) -> f32 {
+    if gathered || forward.z >= -0.46 {
+        return 0.0;
+    }
+    let extension = -(head * Vec3::Z).dot(forward);
+    smootherstep(0.46, 0.75, -forward.z) * (1.0 - smootherstep(0.48, 0.78, extension)) * smootherstep(-0.35, -0.05, forward.cross(left).z)
+}
+
+/// Gravity targets for a four-link strand. Preserve the authored roots and
+/// steer the loose ends down the back or around the shoulder before contact.
 #[allow(clippy::too_many_arguments)]
 fn compute_gravity_drape_rots(
     sg: &HairStrandGeom,
@@ -1504,6 +1507,7 @@ fn compute_gravity_drape_rots(
     chest_left_w: Vec3,
     side_w: Vec3,
     prone_w: f32,
+    back_drape: f32,
     default_side_w: Vec3,
     forward_trail_w: Vec3,
     head_off_neutral: f32,
@@ -1575,6 +1579,15 @@ fn compute_gravity_drape_rots(
         } else {
             g
         };
+        if glide_w > 1e-4 && back_drape > 0.0 {
+            // Preserve a downhill tangent when gravity points straight into the back.
+            // Let gravity take over toward the ends so they fall beyond the shoulders.
+            let along = -chest_fwd_w.cross(chest_left_w);
+            let pressure = [0.06, 0.19, 0.32, 0.47][k];
+            let spread = if strand_idx == 0 { 0.0 } else { [0.14, 0.25, 0.32, 0.28][k] };
+            let down = (g_tang + along * 0.45 + g * pressure + side_w * spread).normalize_or(g);
+            target_w = target_w.lerp(down, back_drape).normalize_or(g);
+        }
         if upright_back > 1e-3 && (yaw_center_bias.abs() > 1e-3 || root_fwd_clear > 1e-3) {
             let back_amt = (yaw_center_bias.abs() * YAW_BACK_CLEAR[k] + root_fwd_clear * FWD_BACK_CLEAR[k]) * upright_back;
             let lat_amt = yaw_center_bias * YAW_CENTER_W[k] * upright_back;
@@ -2033,6 +2046,7 @@ impl HairPhysics {
         self.smooth_head_off += (target_head_off - self.smooth_head_off) * head_off_alpha;
         let yaw_center_alpha = 1.0 - (-h / 0.36).exp();
 
+        let back_drape = loose_back_drape(geom.ponytail_gathered, chest_fwd_w, chest_left_w, head_world_rot);
         let grav_alpha = 1.0 - (-h / 0.080).exp();
         for s in 0..HAIR_STRANDS {
             let sg = &geom.strands[s];
@@ -2118,6 +2132,7 @@ impl HairPhysics {
                 chest_left_w,
                 shoulder_side_w,
                 prone_w,
+                back_drape,
                 default_side_w,
                 forward_trail_w,
                 self.smooth_head_off,
@@ -5359,6 +5374,55 @@ mod tests {
                 pony_g.z
             );
         }
+    }
+
+    #[test]
+    fn loose_hair_follows_the_back_in_a_ground_sit_and_a_flat_lean() {
+        let strand = build_strand_geom(0, Vec3::ZERO, Vec3::NEG_Z, 0.47);
+        for (pitch, head_pitch) in [(51_f32, 31_f32), (90.0, 90.0)] {
+            let chest = Quat::from_rotation_y(pitch.to_radians());
+            let head = Quat::from_rotation_y(head_pitch.to_radians());
+            let forward = chest * Vec3::X;
+            let slope = chest * Vec3::NEG_Z;
+            let drape = loose_back_drape(false, forward, Vec3::Y, head);
+            assert!(drape > 0.99);
+            assert_eq!(loose_back_drape(true, forward, Vec3::Y, head), 0.0);
+            // A change in the preferred shoulder must not yank the centre
+            // of a loose curtain to the other side while it rests on the back.
+            for side in [Vec3::Y, Vec3::NEG_Y] {
+                let rotations = compute_gravity_drape_rots(
+                    &strand,
+                    0,
+                    head,
+                    forward,
+                    Vec3::Y,
+                    side,
+                    0.9,
+                    drape,
+                    side,
+                    Vec3::ZERO,
+                    1.0,
+                    0.0,
+                    0.0,
+                );
+                let mut frame = head;
+                let mut tip = Vec3::ZERO;
+                for (rotation, link) in rotations.into_iter().zip(strand.chain.link_vecs) {
+                    frame *= rotation;
+                    let delta = frame * link;
+                    assert!(delta.dot(slope) > 0.0 && delta.z < 0.0, "{pitch}: {delta:?}");
+                    tip += delta;
+                }
+                assert!(
+                    tip.dot(slope) > 0.70 * strand.total_length && tip.y.abs() < 0.01,
+                    "{pitch}: {tip:?}"
+                );
+            }
+        }
+        // Keep the existing routes when standing or lifting the head in a crouch.
+        assert_eq!(loose_back_drape(false, Vec3::X, Vec3::Y, Quat::IDENTITY), 0.0);
+        let crouch = Quat::from_rotation_y(61_f32.to_radians()) * Vec3::X;
+        assert_eq!(loose_back_drape(false, crouch, Vec3::Y, Quat::IDENTITY), 0.0);
     }
 
     #[test]
