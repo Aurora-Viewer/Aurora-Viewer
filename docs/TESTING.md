@@ -5870,6 +5870,14 @@ tests do not establish that this report uses an invalid joint or index.
   traced light's histories (`AURORA_DEMO_MESH_BODY`). Compare the
   frame-rate independence with `AURORA_FPS_LIMIT=30`, `60` and `144`: the
   offsets at the same frame time match.
+- **Tail collisions while sitting** (grid check, #1786). Wear a Bento tail and
+  select Enhanced in Preferences › Graphics › Quality › Avatar physics. Sit
+  on a solid chair with a backrest. With the switch on (the default), the
+  tail should deflect against the chair. Turn it off while seated. The tail
+  should still sway and can pass through the chair. Stand and turn against
+  the backrest. Contact should resume with the switch still off. Repeat
+  with a ground sit near a wall. Terrain and avatar contact should remain
+  active throughout, and crouching alone should keep wall contact.
 - **`AURORA_DEMO_DEFORM`** (issue #272): at frame 240, a one-second pose
   that moves the neck up and the shoulders out plays once on the avatar in
   front of the start position ("Orion"), then stops. As on the grid, the

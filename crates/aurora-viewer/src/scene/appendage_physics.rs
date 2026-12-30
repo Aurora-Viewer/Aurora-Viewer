@@ -81,6 +81,8 @@ pub struct AppendageCapsule {
 /// gathered for an avatar's active ear and tail chains.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AppendageContacts {
+    /// Also disables the sole-height mesh floor estimate while seated.
+    pub skip_tail_objects: bool,
     pub ear_surfaces: [AppendageSurface; MAX_APPENDAGE_SURFACES],
     pub tail_surfaces: [AppendageSurface; MAX_APPENDAGE_SURFACES],
     pub ear_capsules: [AppendageCapsule; MAX_APPENDAGE_CAPSULES],
@@ -529,6 +531,7 @@ impl AppendagePose {
         skel_to_world: Mat4,
         palette: &[[[f32; 4]; 4]],
         ground_z: Option<f32>,
+        contacts: &AppendageContacts,
     ) -> Self {
         if !geom.has_any() {
             return Self::default();
@@ -594,7 +597,8 @@ impl AppendagePose {
         // Derive a safe floor height: when upright, use the avatar's lower sole
         // so tails glide cleanly on skyboxes and mesh floors as well as terrain.
         let upright = (skel_rot * Vec3::Z).z > 0.72;
-        let sole_z = if upright {
+        // Raised feet must not leave an invisible seat when object contact is off.
+        let sole_z = if upright && !contacts.skip_tail_objects {
             match (arig.ankle_l.and_then(pt_w), arig.ankle_r.and_then(pt_w)) {
                 (Some(a), Some(b)) => Some(a.z.min(b.z) - 0.055),
                 (Some(a), None) | (None, Some(a)) => Some(a.z - 0.055),
@@ -2173,7 +2177,7 @@ mod tests {
                 .map(|m| m.to_cols_array_2d())
                 .collect();
             let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05), Quat::from_rotation_z(yaw)), lib.pelvis);
-            let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0));
+            let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0), &AppendageContacts::default());
             phys.substep(&geom, &pose, &contacts, h);
 
             let deltas = phys.tail_deltas(1.0);
@@ -2256,7 +2260,7 @@ mod tests {
                 .into_iter()
                 .map(|m| m.to_cols_array_2d())
                 .collect();
-            let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0));
+            let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0), &AppendageContacts::default());
             phys.substep(&geom, &pose, &contacts, h);
             let d = phys.tail_deltas(1.0);
             peak_mid = peak_mid.max(d[2].to_axis_angle().1);
@@ -2303,7 +2307,7 @@ mod tests {
                     .map(|m| m.to_cols_array_2d())
                     .collect();
                 let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05 + dz), Quat::IDENTITY), lib.pelvis);
-                let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0));
+                let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal, Some(0.0), &AppendageContacts::default());
                 phys.substep(&geom, &pose, &contacts, h);
                 let d = phys.ear_l_deltas(1.0);
                 peak_base = peak_base.max(d[0].to_axis_angle().1);
@@ -2351,7 +2355,7 @@ mod tests {
             .map(|m| m.to_cols_array_2d())
             .collect();
         let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05), Quat::IDENTITY), lib.pelvis);
-        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0));
+        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0), &AppendageContacts::default());
 
         // 1. Place a solid vertical wall right behind mTail2 (blocking -X) AND a finger swiping +Y across the bunny ear!
         let mtail3_w = skel_to_world.transform_point3(Vec3::new(
@@ -2530,7 +2534,7 @@ mod tests {
 
         // 1. Standing still with overlapping self-head and self-torso capsules must be 100% chatter-free!
         let skel_still = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05), Quat::IDENTITY), lib.pelvis);
-        let pose_still = AppendagePose::from_palette(&arig, &geom, skel_still, &pal_base, Some(0.0));
+        let pose_still = AppendagePose::from_palette(&arig, &geom, skel_still, &pal_base, Some(0.0), &AppendageContacts::default());
         let head_c = pose_still.head_center_w.expect("head");
         let mut self_contacts = AppendageContacts::default();
         self_contacts.ear_capsules[0] = AppendageCapsule {
@@ -2598,7 +2602,7 @@ mod tests {
                 Vec3::ZERO
             };
             let skel_m = skel_to_world_from_root((Vec3::new(x, 0.0, 1.05) + jitter, Quat::from_rotation_z(yaw)), lib.pelvis);
-            let pose_m = AppendagePose::from_palette(&arig, &geom, skel_m, &pal_base, Some(0.0));
+            let pose_m = AppendagePose::from_palette(&arig, &geom, skel_m, &pal_base, Some(0.0), &AppendageContacts::default());
             phys_move.substep(&geom, &pose_m, &empty_contacts, h);
 
             let e = phys_move.ear_l_deltas(1.0)[1];
@@ -2658,7 +2662,7 @@ mod tests {
             .map(|m| m.to_cols_array_2d())
             .collect();
         let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05), Quat::IDENTITY), lib.pelvis);
-        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0));
+        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0), &AppendageContacts::default());
         let mtail3_w = skel_to_world.transform_point3(Vec3::new(
             pal_base[tail_joints[2]][3][0],
             pal_base[tail_joints[2]][3][1],
@@ -2783,7 +2787,7 @@ mod tests {
                 .map(|m| m.to_cols_array_2d())
                 .collect();
             let skel_m = skel_to_world_from_root((Vec3::new(3.0 * t, 0.0, 1.05), Quat::IDENTITY), lib.pelvis);
-            let pose = AppendagePose::from_palette(&arig, &geom, skel_m, &pal, Some(0.0));
+            let pose = AppendagePose::from_palette(&arig, &geom, skel_m, &pal, Some(0.0), &AppendageContacts::default());
             phys.substep(&geom, &pose, &contacts, h);
 
             if k > 45 {
@@ -2836,7 +2840,7 @@ mod tests {
             .collect();
         let seat_z = 0.50;
         let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, seat_z + 0.14), Quat::IDENTITY), lib.pelvis);
-        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0));
+        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0), &AppendageContacts::default());
 
         // Tight armchair pocket: horizontal seat right under butt + vertical backrest right behind butt
         // + own torso in front!
@@ -2934,7 +2938,7 @@ mod tests {
             .map(|m| m.to_cols_array_2d())
             .collect();
         let skel_to_world = skel_to_world_from_root((Vec3::new(0.0, 0.0, 1.05), Quat::IDENTITY), lib.pelvis);
-        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0));
+        let pose = AppendagePose::from_palette(&arig, &geom, skel_to_world, &pal_base, Some(0.0), &AppendageContacts::default());
 
         let ear_mid = skel_to_world
             .transform_point3(Mat4::from_cols_array_2d(&pal_base[ear_joints[1]]).transform_point3(geom.ear_l.link_vecs[1] * 0.5));

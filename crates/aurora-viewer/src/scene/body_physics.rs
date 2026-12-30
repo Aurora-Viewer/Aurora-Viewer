@@ -533,6 +533,7 @@ pub struct Config {
     pub apply_to: u8,
     /// Overall motion scale (`0.0..=1.0`); scales amplitude without retuning wearables.
     pub strength: f32,
+    pub tail_objects_while_sitting: bool,
     pub parts: PartStrengths,
 }
 
@@ -545,6 +546,7 @@ impl Default for Config {
             mode: Mode::Legacy,
             apply_to: 2,
             strength: 1.0,
+            tail_objects_while_sitting: true,
             parts: PartStrengths::default(),
         }
     }
@@ -742,7 +744,7 @@ impl BodyPhysics {
                             .appendages
                             .as_ref()
                             .filter(|_| appendages.has_any())
-                            .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z))
+                            .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z, appendage_contacts))
                             .unwrap_or_default();
                         self.enhanced
                             .update_with_appendages(erig, params, now, [c, t, p], pose, appendages, app_pose, appendage_contacts);

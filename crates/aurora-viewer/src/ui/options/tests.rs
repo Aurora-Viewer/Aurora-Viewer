@@ -1874,6 +1874,7 @@ fn the_cog_shows_the_rows_behind_it() {
         aurora_i18n::tr!("ui-options-avatar-physics-butt"),
         aurora_i18n::tr!("ui-options-avatar-physics-belly"),
         aurora_i18n::tr!("ui-options-avatar-physics-tail"),
+        aurora_i18n::tr!("ui-options-avatar-physics-tail-seated"),
         aurora_i18n::tr!("ui-options-avatar-physics-ears"),
     ];
     let count = rows.len().to_string();

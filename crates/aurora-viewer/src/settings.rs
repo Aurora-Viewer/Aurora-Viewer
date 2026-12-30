@@ -2426,6 +2426,8 @@ pub struct Settings {
     pub avatar_physics_strength: f32,
     pub avatar_physics_ears: f32,
     pub avatar_physics_tail: f32,
+    /// Keep Enhanced tail contact with solid objects during furniture and ground sits.
+    pub avatar_physics_tail_objects_while_sitting: bool,
     pub avatar_physics_belly: f32,
     pub avatar_physics_butt: f32,
     pub avatar_physics_breasts: f32,
@@ -3663,6 +3665,7 @@ impl Default for Settings {
             avatar_physics_strength: 1.0,
             avatar_physics_ears: 1.0,
             avatar_physics_tail: 1.0,
+            avatar_physics_tail_objects_while_sitting: true,
             avatar_physics_belly: 1.0,
             avatar_physics_butt: 1.0,
             avatar_physics_breasts: 1.0,
@@ -9116,6 +9119,16 @@ mod tests {
         assert_eq!(Settings::load_from(&refused).mfa_hash, "synthetic-legacy-authorization");
         OWED.finish();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn seated_tail_object_contact_defaults_on_and_remembers_off() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.avatar_physics_tail_objects_while_sitting);
+        settings.avatar_physics_tail_objects_while_sitting = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.avatar_physics_tail_objects_while_sitting);
     }
 
     #[test]

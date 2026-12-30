@@ -14390,6 +14390,7 @@ impl App {
                 mode: crate::scene::body_physics::Mode::from_u8(self.settings.avatar_physics_mode),
                 apply_to: self.settings.avatar_physics_apply_to,
                 strength: self.settings.avatar_physics_strength,
+                tail_objects_while_sitting: self.settings.avatar_physics_tail_objects_while_sitting,
                 parts: crate::scene::body_physics::PartStrengths {
                     breasts: self.settings.avatar_physics_breasts,
                     butt: self.settings.avatar_physics_butt,
