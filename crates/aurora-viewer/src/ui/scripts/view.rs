@@ -772,7 +772,7 @@ pub(super) fn body(
                 if let Some(picked) = document_tabs(
                     ui,
                     p,
-                    tabs,
+                    &split_state.tab_infos,
                     &right_selected,
                     &mut split_state.tabs_state,
                     drag,
@@ -792,7 +792,7 @@ pub(super) fn body(
                 document_tabs(
                     ui,
                     p,
-                    tabs,
+                    &split_state.tab_infos,
                     &active_selected,
                     &mut split_state.tabs_state,
                     drag,
@@ -1794,10 +1794,15 @@ pub(super) struct TabBarState {
 /// One window's split view: two documents side by side in the one
 /// window, the left pane being the window's selected tab and this
 /// record's document the right pane's. Session state only, never
-/// persisted: the tab list stays the single source of truth, so a
-/// split is a view assignment and close/dirty handling is untouched.
+/// persisted: each pane owns its tab list (the window's for the
+/// left, this record's for the right), as separate windows do.
 pub(super) struct SplitState {
-    /// The document the right pane shows.
+    /// The right pane's own tab list, like a window's: every document
+    /// of the window sits in exactly one pane's list.
+    pub(super) tabs: Vec<aurora_net::scripts::ScriptTarget>,
+    /// The right pane's tabs as last built for its bar.
+    pub(super) tab_infos: Vec<TabInfo>,
+    /// The document the right pane shows (one of `tabs`).
     pub(super) right: aurora_net::scripts::ScriptTarget,
     /// The left pane's share of the two panes' combined width.
     pub(super) ratio: f32,
@@ -1812,6 +1817,8 @@ pub(super) struct SplitState {
 impl SplitState {
     pub(super) fn new(right: aurora_net::scripts::ScriptTarget) -> Self {
         Self {
+            tabs: vec![right],
+            tab_infos: Vec::new(),
             right,
             ratio: 0.5,
             right_active: true,
@@ -2109,8 +2116,9 @@ pub(super) fn document_tabs(
     // A tab reaped mid-drag (its save-close acknowledgement) must not
     // leave the carried index pointing at another tab: in its own
     // bar re-derive it from the carried target, or drop the drag
-    // if it is gone.
-    if drag.as_ref().is_some_and(|d| d.from_window == group) {
+    // if it is gone. Only the origin bar does this: with per-pane
+    // bars, the other pane's bar legitimately lacks the carried tab.
+    if drag.as_ref().is_some_and(|d| d.from_window == group && d.from_right == right_pane) {
         match tabs.iter().position(|t| t.target == drag.as_ref().expect("drag checked").target) {
             Some(i) => {
                 let d = drag.as_mut().expect("drag checked");
@@ -2226,7 +2234,10 @@ pub(super) fn document_tabs(
             d.torn_off = pointer.y < bar.top() - 4.0 || pointer.y > bar.bottom() + 4.0;
             if !d.torn_off {
                 d.over_window = Some(group);
-                let centre = pointer.x - d.grab_dx + widths[d.from] / 2.0;
+                // The carried width, not this bar's `widths[d.from]`:
+                // in the other pane's bar that index names this bar's
+                // tab, not the carried one (and may not exist at all).
+                let centre = pointer.x - d.grab_dx + d.width / 2.0;
                 let mut before = 0;
                 for (i, t) in tabs.iter().enumerate() {
                     if t.target != d.target && base_lefts[i] + widths[i] / 2.0 < centre {
@@ -2408,7 +2419,7 @@ pub(super) fn document_tabs(
     // The drop itself is resolved centrally after every window has
     // drawn (Editors::resolve_tab_drop).
     if let Some(d) = drag.as_ref().cloned() {
-        if d.from_window == group {
+        if d.from_window == group && d.from_right == right_pane {
             if !d.torn_off {
                 let e = &tabs[d.from];
                 let w = widths[d.from];
@@ -2456,7 +2467,7 @@ pub(super) fn document_tabs(
                 );
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }
-        } else if d.torn_off && d.over_window == Some(group) {
+        } else if (d.torn_off || d.from_right != right_pane) && d.over_window == Some(group) {
             if let Some(line) = line_x {
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(egui::pos2(line - 1.0, bar.top() + 3.0), Vec2::new(2.0, DOCUMENT_TAB_H - 6.0)),

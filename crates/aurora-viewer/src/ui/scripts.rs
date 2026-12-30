@@ -604,7 +604,24 @@ impl Editors {
 
     /// The index of the window holding `target`'s tab, if any.
     fn window_of(&self, target: ScriptTarget) -> Option<usize> {
-        self.windows.iter().position(|w| w.tabs.contains(&target))
+        self.windows
+            .iter()
+            .position(|w| w.tabs.contains(&target) || w.split.as_ref().is_some_and(|s| s.tabs.contains(&target)))
+    }
+
+    /// Every tab of a window, both panes' lists in pane order.
+    fn window_tabs(&self, wi: usize) -> Vec<ScriptTarget> {
+        let w = &self.windows[wi];
+        let mut tabs = w.tabs.clone();
+        if let Some(split) = &w.split {
+            tabs.extend(split.tabs.iter().copied());
+        }
+        tabs
+    }
+
+    /// Whether `target` sits in window `wi`'s right pane list.
+    fn in_right_pane(&self, wi: usize, target: ScriptTarget) -> bool {
+        self.windows[wi].split.as_ref().is_some_and(|s| s.tabs.contains(&target))
     }
 
     /// The active window, creating the shared one when there is
@@ -641,13 +658,18 @@ impl Editors {
     /// left one.
     fn neighbor_in(&self, wi: usize, target: ScriptTarget) -> Option<ScriptTarget> {
         let w = self.windows.get(wi)?;
-        let at = w.tabs.iter().position(|t| *t == target)?;
+        let list: &[ScriptTarget] = if w.split.as_ref().is_some_and(|s| s.tabs.contains(&target)) {
+            &w.split.as_ref().expect("checked above").tabs
+        } else {
+            &w.tabs
+        };
+        let at = list.iter().position(|t| *t == target)?;
         let alive = |t: &ScriptTarget| self.documents.iter().any(|e| e.target == *t && !e.closed);
-        w.tabs[at + 1..]
+        list[at + 1..]
             .iter()
             .copied()
             .find(|t| alive(t))
-            .or_else(|| w.tabs[..at].iter().rev().copied().find(|t| alive(t)))
+            .or_else(|| list[..at].iter().rev().copied().find(|t| alive(t)))
     }
 
     /// The document the demo helpers drive: the selected one, or the
@@ -686,12 +708,29 @@ impl Editors {
             return;
         };
         self.active_window = wi;
-        if self.windows[wi].selected == Some(target) {
+        // The tab's own pane shows it and becomes active.
+        let right_pane = self.in_right_pane(wi, target);
+        let outgoing = if right_pane {
+            self.windows[wi].split.as_ref().map(|s| s.right)
+        } else {
+            self.windows[wi].selected
+        };
+        if outgoing == Some(target) {
+            if right_pane {
+                if let Some(split) = self.windows[wi].split.as_mut() {
+                    split.right_active = true;
+                    split.tabs_state.reveal = true;
+                }
+            } else {
+                if let Some(split) = self.windows[wi].split.as_mut() {
+                    split.right_active = false;
+                }
+                self.windows[wi].tabs_state.reveal = true;
+            }
             self.windows[wi].focus_selected = true;
-            self.windows[wi].tabs_state.reveal = true;
             return;
         }
-        if let Some(outgoing) = self.windows[wi].selected
+        if let Some(outgoing) = outgoing
             && let Some(e) = self.documents.iter_mut().find(|e| e.target == outgoing)
         {
             e.colors.cancel(&mut e.source);
@@ -699,10 +738,20 @@ impl Editors {
             // the prompt belongs to the tab on show.
             e.close_prompt = false;
         }
-        self.windows[wi].selected = Some(target);
+        if right_pane {
+            let split = self.windows[wi].split.as_mut().expect("tab is in the right list");
+            split.right = target;
+            split.right_active = true;
+            split.tabs_state.reveal = true;
+        } else {
+            self.windows[wi].selected = Some(target);
+            if let Some(split) = self.windows[wi].split.as_mut() {
+                split.right_active = false;
+            }
+            self.windows[wi].tabs_state.reveal = true;
+        }
         self.panels.search.open = false;
         self.windows[wi].focus_selected = true;
-        self.windows[wi].tabs_state.reveal = true;
         if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
             e.tools.restore_scroll = true;
         }
@@ -817,7 +866,7 @@ impl Editors {
         let Some(wi) = self.window_of(keep) else {
             return;
         };
-        let tabs = self.windows[wi].tabs.clone();
+        let tabs = self.window_tabs(wi);
         for e in &mut self.documents {
             if tabs.contains(&e.target) && e.target != keep && !e.dirty() && e.saving.is_none() {
                 e.closed = true;
@@ -845,7 +894,11 @@ impl Editors {
         let Some(wi) = self.window_of(target) else {
             return;
         };
-        let tabs = &mut self.windows[wi].tabs;
+        let tabs = if self.in_right_pane(wi, target) {
+            &mut self.windows[wi].split.as_mut().expect("right list checked").tabs
+        } else {
+            &mut self.windows[wi].tabs
+        };
         let Some(from) = tabs.iter().position(|t| *t == target) else {
             return;
         };
@@ -865,11 +918,18 @@ impl Editors {
         id
     }
 
-    /// Move `target`'s tab to window `wi` at `index` among that
-    /// window's tabs without it, selecting it there. The window it
-    /// left keeps its neighbour; left empty, it goes away. The
-    /// document itself does not move or reload.
+    /// Move `target`'s tab to window `wi`'s left pane at `index`
+    /// among that pane's tabs without it, selecting it there.
     fn move_tab_to_window(&mut self, target: ScriptTarget, wi: usize, index: usize) {
+        self.move_tab_to_pane(target, wi, false, index);
+    }
+
+    /// Move `target`'s tab into window `wi`'s right (`right`) or left
+    /// pane at `index` among that pane's tabs without it, showing it
+    /// there. The pane it left keeps its neighbour; a window left
+    /// with no tabs at all goes away. The document itself does not
+    /// move or reload.
+    fn move_tab_to_pane(&mut self, target: ScriptTarget, wi: usize, right: bool, index: usize) {
         if wi >= self.windows.len() || !self.single_window {
             return;
         }
@@ -877,16 +937,68 @@ impl Editors {
             return;
         };
         if from == wi {
-            self.move_tab(target, index);
+            if self.in_right_pane(wi, target) == right {
+                self.move_tab(target, index);
+            } else if right {
+                let w = &mut self.windows[wi];
+                let pos = w.tabs.iter().position(|t| *t == target).expect("in the left list");
+                let was_selected = w.selected == Some(target);
+                w.tabs.remove(pos);
+                if was_selected {
+                    w.selected = if w.tabs.is_empty() {
+                        None
+                    } else {
+                        Some(w.tabs[pos.min(w.tabs.len() - 1)])
+                    };
+                }
+                if w.split.is_none() {
+                    if w.tabs.is_empty() {
+                        w.tabs.push(target);
+                        w.selected = Some(target);
+                    } else {
+                        w.split = Some(view::SplitState::new(target));
+                    }
+                } else if let Some(split) = w.split.as_mut() {
+                    if w.selected.is_none() {
+                        // The left list emptied: the right pane's shown
+                        // document swaps back to the left.
+                        let old_right = split.right;
+                        split.tabs.retain(|t| *t != old_right);
+                        w.tabs.push(old_right);
+                        w.selected = Some(old_right);
+                    }
+                    let at = index.min(split.tabs.len());
+                    split.tabs.insert(at, target);
+                }
+            } else {
+                let w = &mut self.windows[wi];
+                if let Some(split) = w.split.as_mut() {
+                    split.tabs.retain(|t| *t != target);
+                }
+                let at = index.min(w.tabs.len());
+                w.tabs.insert(at, target);
+                if w.split.as_ref().is_some_and(|s| s.tabs.is_empty()) {
+                    w.split = None;
+                }
+            }
             self.select_tab(target);
             return;
         }
         let dest_id = self.windows[wi].id.clone();
         let src_id = self.windows[from].id.clone();
-        if let Some(at) = self.windows[from].tabs.iter().position(|t| *t == target) {
-            self.windows[from].tabs.remove(at);
+        let src_right = self.in_right_pane(from, target);
+        if src_right {
+            if let Some(split) = self.windows[from].split.as_mut() {
+                split.tabs.retain(|t| *t != target);
+            }
+        } else {
+            self.windows[from].tabs.retain(|t| *t != target);
         }
-        if self.windows[from].tabs.is_empty() {
+        let src_empty = {
+            let w = &self.windows[from];
+            w.tabs.is_empty() && w.split.as_ref().is_none_or(|s| s.tabs.is_empty())
+        };
+        if src_empty {
             self.windows.remove(from);
             if self.active_window >= self.windows.len() {
                 self.active_window = self.windows.len().saturating_sub(1);
@@ -900,8 +1012,18 @@ impl Editors {
         let Some(dest) = self.windows.iter().position(|w| w.id == dest_id) else {
             return;
         };
-        let at = index.min(self.windows[dest].tabs.len());
-        self.windows[dest].tabs.insert(at, target);
+        if right {
+            if self.windows[dest].split.is_none() {
+                self.windows[dest].split = Some(view::SplitState::new(target));
+            } else {
+                let split = self.windows[dest].split.as_mut().expect("checked above");
+                let at = index.min(split.tabs.len());
+                split.tabs.insert(at, target);
+            }
+        } else {
+            let at = index.min(self.windows[dest].tabs.len());
+            self.windows[dest].tabs.insert(at, target);
+        }
         self.select_tab(target);
     }
 
@@ -924,10 +1046,18 @@ impl Editors {
                 None => (egui::pos2(160.0, 140.0), Vec2::new(660.0, 520.0)),
             },
         };
-        if let Some(at) = self.windows[from].tabs.iter().position(|t| *t == target) {
-            self.windows[from].tabs.remove(at);
+        if self.in_right_pane(from, target) {
+            if let Some(split) = self.windows[from].split.as_mut() {
+                split.tabs.retain(|t| *t != target);
+            }
+        } else {
+            self.windows[from].tabs.retain(|t| *t != target);
         }
-        if self.windows[from].tabs.is_empty() {
+        let src_empty = {
+            let w = &self.windows[from];
+            w.tabs.is_empty() && w.split.as_ref().is_none_or(|s| s.tabs.is_empty())
+        };
+        if src_empty {
             self.windows.remove(from);
         } else {
             self.repair_window_selection(from);
@@ -983,19 +1113,19 @@ impl Editors {
         // seen torn_off yet, so its recorded hover can lag a frame
         // behind the release (the rects, drawn before this runs,
         // have not).
-        let insert_at = |wi: usize| {
+        let insert_at = |wi: usize, right: bool| {
             let centre = pointer.x - d.grab_dx + d.width / 2.0;
-            // The origin bar's own rects answer a reorder in it; another
-            // window's left bar answers a move into it.
-            let state = if wi == d.from_window && d.from_right {
-                self.windows[wi].split.as_ref().map(|s| &s.tabs_state)
+            // The named pane bar's own rects and list answer the count.
+            let (rects, list): (Option<&std::collections::HashMap<ScriptTarget, egui::Rect>>, &[ScriptTarget]) = if right {
+                match self.windows[wi].split.as_ref() {
+                    Some(split) => (Some(&split.tabs_state.rects), &split.tabs),
+                    None => (None, &[]),
+                }
             } else {
-                Some(&self.windows[wi].tabs_state)
+                (Some(&self.windows[wi].tabs_state.rects), &self.windows[wi].tabs)
             };
-            self.windows[wi]
-                .tabs
-                .iter()
-                .filter(|t| **t != d.target && state.and_then(|s| s.rects.get(t)).is_some_and(|r| r.center().x < centre))
+            list.iter()
+                .filter(|t| **t != d.target && rects.and_then(|r| r.get(t)).is_some_and(|r| r.center().x < centre))
                 .count()
         };
         let origin_bar = if d.from_right {
@@ -1016,11 +1146,13 @@ impl Editors {
                     .is_some_and(|r| r.contains(pointer));
                 let over_left_bar = self.windows[d.from_window].tabs_state.bar_rect.is_some_and(|r| r.contains(pointer));
                 if !d.from_right && over_right_bar {
-                    self.load_into_right_pane(d.from_window, d.target);
+                    let at = insert_at(d.from_window, true);
+                    self.move_tab_to_pane(d.target, d.from_window, true, at);
                     return;
                 }
                 if d.from_right && over_left_bar {
-                    self.load_into_left_pane(d.from_window, d.target);
+                    let at = insert_at(d.from_window, false);
+                    self.move_tab_to_pane(d.target, d.from_window, false, at);
                     return;
                 }
             }
@@ -1028,18 +1160,27 @@ impl Editors {
         if !torn_now {
             // Never left the bar vertically: a reorder in place,
             // wherever horizontally it was let go.
-            let at = insert_at(d.from_window);
+            let at = insert_at(d.from_window, d.from_right);
             self.move_tab(d.target, at);
             return;
         }
         if let Some(wi) = self.windows.iter().rposition(|w| {
-            w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer))
-                || w.split
-                    .as_ref()
-                    .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+            w.split
+                .as_ref()
+                .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
         }) && wi != d.from_window
         {
-            let at = insert_at(wi);
+            let at = insert_at(wi, true);
+            self.move_tab_to_pane(d.target, wi, true, at);
+            return;
+        }
+        if let Some(wi) = self
+            .windows
+            .iter()
+            .rposition(|w| w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+            && wi != d.from_window
+        {
+            let at = insert_at(wi, false);
             self.move_tab_to_window(d.target, wi, at);
             return;
         }
@@ -1073,26 +1214,36 @@ impl Editors {
     /// tab's target, name or dirty state actually changed (no
     /// name clones on the frames in between).
     fn refresh_tab_infos(&mut self, wi: usize) {
-        let stale = self.windows[wi].tab_infos.len() != self.windows[wi].tabs.len()
-            || self.windows[wi].tab_infos.iter().zip(&self.windows[wi].tabs).any(|(t, target)| {
-                self.documents
-                    .iter()
-                    .find(|e| e.target == *target)
-                    .is_none_or(|e| t.target != e.target || t.name != e.name || t.dirty != e.dirty() || t.lua != e.lua())
-            });
-        if stale {
-            self.windows[wi].tab_infos = self.windows[wi]
-                .tabs
-                .iter()
+        fn build(documents: &[Editor], list: &[ScriptTarget]) -> Vec<view::TabInfo> {
+            list.iter()
                 .filter_map(|target| {
-                    self.documents.iter().find(|e| e.target == *target).map(|e| view::TabInfo {
+                    documents.iter().find(|e| e.target == *target).map(|e| view::TabInfo {
                         target: e.target,
                         name: e.name.clone(),
                         dirty: e.dirty(),
                         lua: e.lua(),
                     })
                 })
-                .collect();
+                .collect()
+        }
+        fn same(a: &[view::TabInfo], b: &[view::TabInfo]) -> bool {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x.target == y.target && x.name == y.name && x.dirty == y.dirty && x.lua == y.lua)
+        }
+        let left_list = self.windows[wi].tabs.clone();
+        let left_infos = build(&self.documents, &left_list);
+        if !same(&self.windows[wi].tab_infos, &left_infos) {
+            self.windows[wi].tab_infos = left_infos;
+        }
+        if let Some(right_list) = self.windows[wi].split.as_ref().map(|s| s.tabs.clone()) {
+            let right_infos = build(&self.documents, &right_list);
+            if let Some(split) = self.windows[wi].split.as_mut()
+                && !same(&split.tab_infos, &right_infos)
+            {
+                split.tab_infos = right_infos;
+            }
         }
     }
 
@@ -1148,32 +1299,45 @@ impl Editors {
         }
     }
 
-    /// Keep a window's split honest: its right pane shows a live tab
-    /// of the window other than the left pane's. A right pane whose
-    /// document left (closed, detached, moved away) takes that
-    /// document's neighbour instead; none left collapses the split.
+    /// Keep a window's split honest: each pane shows a live tab of
+    /// its own list. A pane whose shown document left (closed,
+    /// detached, moved away) takes that document's neighbour in its
+    /// own list instead; a pane with none left collapses the split
+    /// (or, for the left pane, takes the right pane's shown document
+    /// back and collapses, so the window never has no selection).
     fn repair_split(&mut self, wi: usize) {
-        let Some(right) = self.windows[wi].split.as_ref().map(|s| s.right) else {
+        let Some(split) = self.windows[wi].split.as_ref() else {
             return;
         };
-        let left = self.windows[wi].selected;
+        let right = split.right;
+        let right_tabs = split.tabs.clone();
         let alive = |t: &ScriptTarget| self.documents.iter().any(|e| e.target == *t && !e.closed);
-        if self.windows[wi].tabs.contains(&right) && Some(right) != left && alive(&right) {
+        if self.windows[wi].tabs.is_empty() {
+            if let Some(pick) = right_tabs.iter().copied().find(|t| alive(t)) {
+                let w = &mut self.windows[wi];
+                if let Some(split) = w.split.as_mut() {
+                    split.tabs.retain(|t| *t != pick);
+                }
+                w.tabs.push(pick);
+                w.selected = Some(pick);
+                w.split = None;
+            }
             return;
         }
-        let tabs = self.windows[wi].tabs.clone();
-        let pick = tabs
+        if right_tabs.contains(&right) && alive(&right) {
+            return;
+        }
+        let pick = right_tabs
             .iter()
             .position(|t| *t == right)
             .and_then(|pos| {
-                tabs.iter()
-                    .enumerate()
-                    .skip(pos + 1)
-                    .chain(tabs.iter().enumerate().take(pos))
-                    .map(|(_, t)| *t)
-                    .find(|t| Some(*t) != left && alive(t))
+                right_tabs[pos + 1..]
+                    .iter()
+                    .copied()
+                    .find(|t| alive(t))
+                    .or_else(|| right_tabs[..pos].iter().rev().copied().find(|t| alive(t)))
             })
-            .or_else(|| tabs.iter().copied().find(|t| Some(*t) != left && alive(t)));
+            .or_else(|| right_tabs.iter().copied().find(|t| alive(t)));
         match pick {
             Some(pick) => {
                 if let Some(split) = self.windows[wi].split.as_mut() {
@@ -1185,83 +1349,91 @@ impl Editors {
     }
 
     /// Show `target` in window `wi`'s right pane, splitting the window
-    /// if needed and making the right pane active. Dropping the left
-    /// pane's document here swaps the panes; a document is never in
-    /// both.
+    /// if needed and making the right pane active. A target from the
+    /// left pane's list moves there; if it was the left list's only
+    /// document, the right pane's shown document swaps back to keep
+    /// both panes alive. A document is never in both lists.
     fn load_into_right_pane(&mut self, wi: usize, target: ScriptTarget) {
-        if wi >= self.windows.len() || !self.windows[wi].tabs.contains(&target) {
+        if wi >= self.windows.len() {
+            return;
+        }
+        if self.in_right_pane(wi, target) {
+            self.select_tab(target);
+            return;
+        }
+        if !self.windows[wi].tabs.contains(&target) {
             return;
         }
         self.active_window = wi;
         let w = &mut self.windows[wi];
-        let left = w.selected;
-        match w.split.as_ref().map(|s| s.right) {
-            None => {
-                if left == Some(target) {
-                    // The left pane needs another document: its neighbour.
-                    let tabs = w.tabs.clone();
-                    let Some(pos) = tabs.iter().position(|t| *t == target) else {
-                        return;
-                    };
-                    let Some(neighbour) = tabs
-                        .iter()
-                        .enumerate()
-                        .skip(pos + 1)
-                        .chain(tabs.iter().enumerate().take(pos))
-                        .map(|(_, t)| *t)
-                        .next()
-                    else {
-                        return;
-                    };
-                    w.selected = Some(neighbour);
-                }
-                w.split = Some(view::SplitState::new(target));
+        let pos = w.tabs.iter().position(|t| *t == target).expect("checked in the left list");
+        let was_selected = w.selected == Some(target);
+        w.tabs.remove(pos);
+        if was_selected {
+            w.selected = if w.tabs.is_empty() {
+                None
+            } else {
+                Some(w.tabs[pos.min(w.tabs.len() - 1)])
+            };
+        }
+        if w.split.is_none() {
+            if w.tabs.is_empty() {
+                // The window's only document: it stays where it was.
+                w.tabs.push(target);
+                w.selected = Some(target);
+                w.focus_selected = true;
+                return;
             }
-            Some(right) if right == target => {
-                if let Some(split) = w.split.as_mut() {
-                    split.right_active = true;
-                }
+            w.split = Some(view::SplitState::new(target));
+        } else if let Some(split) = w.split.as_mut() {
+            if w.selected.is_none() {
+                // The left list emptied: the right pane's shown
+                // document swaps back to the left.
+                let old_right = split.right;
+                split.tabs.retain(|t| *t != old_right);
+                w.tabs.push(old_right);
+                w.selected = Some(old_right);
             }
-            Some(right) => {
-                let swap = left == Some(target);
-                let split = w.split.as_mut().expect("checked above");
-                split.right = target;
-                split.right_active = true;
-                if swap {
-                    w.selected = Some(right);
-                }
-            }
+            split.tabs.push(target);
+            split.right = target;
+            split.right_active = true;
+            split.tabs_state.reveal = true;
         }
         w.focus_selected = true;
     }
 
     /// Show `target` in window `wi`'s left pane, making it active.
-    /// Without a split this is an ordinary tab selection; dropping
-    /// the right pane's document here swaps the panes.
+    /// Without a split this is an ordinary tab selection; a target
+    /// from the right pane's list moves there, collapsing the split
+    /// if the right list empties.
     fn load_into_left_pane(&mut self, wi: usize, target: ScriptTarget) {
-        if wi >= self.windows.len() || !self.windows[wi].tabs.contains(&target) {
+        if wi >= self.windows.len() {
             return;
         }
-        if self.windows[wi].split.is_none() {
-            self.select_tab(target);
+        if self.windows[wi].split.is_none() || !self.in_right_pane(wi, target) {
+            if self.windows[wi].tabs.contains(&target) || self.windows[wi].split.is_none() {
+                self.select_tab(target);
+            }
             return;
         }
         self.active_window = wi;
-        let w = &mut self.windows[wi];
-        let left = w.selected;
-        let right = w.split.as_ref().map(|s| s.right);
-        if left == Some(target) {
-            // Already the left pane: just make it active.
-        } else if right == Some(target) {
-            let split = w.split.as_mut().expect("checked above");
-            split.right = left.unwrap_or(target);
+        {
+            let w = &mut self.windows[wi];
+            if let Some(split) = w.split.as_mut() {
+                split.tabs.retain(|t| *t != target);
+            }
+            w.tabs.push(target);
             w.selected = Some(target);
-        } else {
-            w.selected = Some(target);
+            if w.split.as_ref().is_some_and(|s| s.tabs.is_empty()) {
+                w.split = None;
+            }
         }
+        self.repair_split(wi);
+        let w = &mut self.windows[wi];
         if let Some(split) = w.split.as_mut() {
             split.right_active = false;
         }
+        w.tabs_state.reveal = true;
         w.focus_selected = true;
     }
 
@@ -1337,10 +1509,14 @@ impl Editors {
         if self.single_window {
             for w in &mut self.windows {
                 w.tabs.retain(|t| !closed.contains(t));
+                if let Some(split) = &mut w.split {
+                    split.tabs.retain(|t| !closed.contains(t));
+                }
             }
             // A window whose last tab closed goes away with it.
             let active_id = self.active_window_id();
-            self.windows.retain(|w| !w.tabs.is_empty());
+            self.windows
+                .retain(|w| !w.tabs.is_empty() || w.split.as_ref().is_some_and(|s| !s.tabs.is_empty()));
             self.repair_active_after_removal(active_id);
             for wi in 0..self.windows.len() {
                 self.repair_split(wi);
@@ -1358,7 +1534,7 @@ impl Editors {
             return;
         }
         let keep = self.windows[wi].close_keep;
-        let tabs = self.windows[wi].tabs.clone();
+        let tabs = self.window_tabs(wi);
         let next = tabs.iter().copied().find(|t| {
             self.documents
                 .iter()
@@ -1378,7 +1554,12 @@ impl Editors {
         // Only a real switch selects: while this tab's save is pending
         // advance runs every frame, and re-selecting it would request
         // the keyboard again and again.
-        if self.windows[wi].selected != Some(target) {
+        let shown = if self.in_right_pane(wi, target) {
+            self.windows[wi].split.as_ref().is_some_and(|s| s.right == target)
+        } else {
+            self.windows[wi].selected == Some(target)
+        };
+        if !shown {
             self.select_tab(target);
         }
         if !saving {
@@ -1438,9 +1619,13 @@ impl Editors {
             w.closing = false;
             w.close_keep = None;
             w.tabs.retain(|t| self.documents.iter().any(|e| e.target == *t));
+            if let Some(split) = &mut w.split {
+                split.tabs.retain(|t| self.documents.iter().any(|e| e.target == *t));
+            }
         }
         let active_id = self.active_window_id();
-        self.windows.retain(|w| !w.tabs.is_empty());
+        self.windows
+            .retain(|w| !w.tabs.is_empty() || w.split.as_ref().is_some_and(|s| !s.tabs.is_empty()));
         self.repair_active_after_removal(active_id);
         for wi in 0..self.windows.len() {
             self.repair_split(wi);
@@ -1904,15 +2089,26 @@ impl Editors {
         };
         if self.single_window {
             if let Some(wi) = self.window_of(target) {
-                if self.windows[wi].selected == Some(target) {
-                    self.windows[wi].selected = self.neighbor_in(wi, target);
+                if self.in_right_pane(wi, target) {
+                    if let Some(split) = self.windows[wi].split.as_mut() {
+                        split.tabs.retain(|t| *t != target);
+                    }
+                } else {
+                    if self.windows[wi].selected == Some(target) {
+                        self.windows[wi].selected = self.neighbor_in(wi, target);
+                    }
+                    self.windows[wi].tabs.retain(|t| *t != target);
                 }
-                self.windows[wi].tabs.retain(|t| *t != target);
-                if self.windows[wi].tabs.is_empty() {
+                let empty = {
+                    let w = &self.windows[wi];
+                    w.tabs.is_empty() && w.split.as_ref().is_none_or(|s| s.tabs.is_empty())
+                };
+                if empty {
                     let active_id = self.active_window_id();
                     self.windows.remove(wi);
                     self.repair_active_after_removal(active_id);
                 } else {
+                    self.repair_window_selection(wi);
                     self.repair_split(wi);
                 }
             }
@@ -2000,8 +2196,13 @@ impl Editors {
         });
         if self.single_window {
             let wi = self.ensure_window();
-            if !self.windows[wi].tabs.contains(&target) {
-                self.windows[wi].tabs.push(target);
+            if !self.window_tabs(wi).contains(&target) {
+                let w = &mut self.windows[wi];
+                if w.split.as_ref().is_some_and(|s| s.right_active) {
+                    w.split.as_mut().expect("checked above").tabs.push(target);
+                } else {
+                    w.tabs.push(target);
+                }
             }
             self.select_tab(target);
         }
@@ -2477,6 +2678,27 @@ impl Editors {
             self.repair_selection();
             for wi in 0..self.windows.len() {
                 self.repair_split(wi);
+                // A press that started in the other pane's source makes
+                // it active this frame, not the next: the header,
+                // console and status bar below then belong to the pane
+                // being clicked from the first paint, instead of
+                // swapping a frame later (the flicker on pane switch).
+                // The rects are last frame's, which is where the press
+                // on screen still is.
+                let mut pressed_pane: Option<bool> = None;
+                if self.windows[wi].split.is_some() {
+                    let (left_rect, right_rect) = self.pane_rects(wi);
+                    if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
+                        let to_right = right_rect.is_some_and(|r| r.contains(origin));
+                        let to_left = left_rect.is_some_and(|r| r.contains(origin));
+                        if to_right != to_left {
+                            pressed_pane = Some(to_right);
+                            if let Some(split) = self.windows[wi].split.as_mut() {
+                                split.right_active = to_right;
+                            }
+                        }
+                    }
+                }
                 let Some(left_index) = self.windows[wi]
                     .selected
                     .and_then(|t| self.documents.iter().position(|e| e.target == t && !e.closed))
@@ -2529,14 +2751,26 @@ impl Editors {
                 );
                 // Working in a window (not only switching its tab) makes
                 // it the active one, for where the next tab opens; and
-                // clicking in a pane makes that pane the active one.
-                let other_focused =
-                    other_source_id.is_some_and(|oid| ctx.memory(|m| m.has_focus(oid) || m.has_focus(oid.with("processed"))));
-                if other_focused || ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed"))) {
+                // focus in a pane makes that pane the active one —
+                // unless this frame's press already chose (its focus
+                // lands during the drawing below, so the stale focus
+                // read here would flip it straight back).
+                let focused = |t: Option<ScriptTarget>| {
+                    t.is_some_and(|t| {
+                        let id = egui::Id::unique((format!("script_editor_{}_{}", t.object, t.item), "source_text"));
+                        ctx.memory(|m| m.has_focus(id) || m.has_focus(id.with("processed")))
+                    })
+                };
+                let left_focused = focused(self.windows[wi].selected);
+                let right_focused = focused(self.windows[wi].split.as_ref().map(|s| s.right));
+                if left_focused || right_focused {
                     self.active_window = wi;
                 }
-                if other_focused && let Some(split) = self.windows[wi].split.as_mut() {
-                    split.right_active = !right_active;
+                if pressed_pane.is_none()
+                    && left_focused != right_focused
+                    && let Some(split) = self.windows[wi].split.as_mut()
+                {
+                    split.right_active = right_focused;
                 }
                 self.refresh_tab_infos(wi);
                 let mut open = true;
@@ -6156,7 +6390,12 @@ print(\"bye\")"
         drag_tab_to(&ctx, &mut editors, &mut settings, beta, drop);
         settle_settings(&ctx, &mut editors, &mut settings);
         assert_eq!(editors.windows.len(), 1, "still one window");
-        assert_eq!(editors.windows[0].tabs, [alpha, beta], "the tab list is unchanged");
+        assert_eq!(editors.windows[0].tabs, [alpha], "Beta left the left list");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").tabs,
+            [beta],
+            "Beta holds the right list"
+        );
         let split = editors.windows[0].split.as_ref().expect("split open");
         assert_eq!(split.right, beta, "Beta took the right pane");
         assert!(split.right_active, "the right pane is active");
@@ -6368,13 +6607,24 @@ print(\"bye\")"
             object: Uuid::from_u128(9),
             item: Uuid::from_u128(203),
         };
-        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+        let delta = ScriptTarget {
+            object: Uuid::from_u128(10),
+            item: Uuid::from_u128(204),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma"), (delta, "Delta")] {
             open_loaded(&mut editors, target, name, "default {}\n");
         }
         settle_settings(&ctx, &mut editors, &mut settings);
         editors.select_tab(alpha);
         editors.load_into_right_pane(0, beta);
+        editors.load_into_right_pane(0, gamma);
         settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].tabs, [alpha, delta], "the left list holds its own tabs");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").tabs,
+            [beta, gamma],
+            "the right list holds its own"
+        );
         // Each pane has its own bar, drawn over its own pane.
         let left_bar = editors.windows[0].tabs_state.bar_rect.expect("left bar");
         let right_bar = editors.windows[0]
@@ -6392,26 +6642,30 @@ print(\"bye\")"
                 .expect("split")
                 .tabs_state
                 .rects
-                .contains_key(&gamma)
+                .contains_key(&beta)
         );
-        // Clicking Gamma in the right bar loads it on the right only.
-        let gamma_right = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&gamma].center();
-        click_at(&ctx, &mut editors, &mut settings, gamma_right);
+        assert!(
+            !editors.windows[0].tabs_state.rects.contains_key(&beta),
+            "Beta is not in the left bar"
+        );
+        // Clicking Beta in the right bar loads it on the right only.
+        let beta_right = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&beta].center();
+        click_at(&ctx, &mut editors, &mut settings, beta_right);
         settle_settings(&ctx, &mut editors, &mut settings);
         assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
         assert_eq!(
             editors.windows[0].split.as_ref().expect("split").right,
-            gamma,
-            "Gamma took the right pane"
+            beta,
+            "Beta took the right pane"
         );
-        // Clicking Beta in the left bar loads it on the left only.
-        let beta_left = editors.windows[0].tabs_state.rects[&beta].center();
-        click_at(&ctx, &mut editors, &mut settings, beta_left);
+        // Clicking Delta in the left bar loads it on the left only.
+        let delta_left = editors.windows[0].tabs_state.rects[&delta].center();
+        click_at(&ctx, &mut editors, &mut settings, delta_left);
         settle_settings(&ctx, &mut editors, &mut settings);
-        assert_eq!(editors.windows[0].selected, Some(beta), "Beta took the left pane");
+        assert_eq!(editors.windows[0].selected, Some(delta), "Delta took the left pane");
         assert_eq!(
             editors.windows[0].split.as_ref().expect("split").right,
-            gamma,
+            beta,
             "the right pane is untouched"
         );
     }
@@ -6437,18 +6691,63 @@ print(\"bye\")"
         editors.select_tab(alpha);
         editors.load_into_right_pane(0, beta);
         settle_settings(&ctx, &mut editors, &mut settings);
-        // Carry Gamma from the left bar onto the right bar, over Gamma.
-        let drop = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&gamma].center();
+        // Carry Gamma from the left bar onto the right bar, over Beta.
+        let drop = editors.windows[0].split.as_ref().expect("split").tabs_state.rects[&beta].center();
         drag_tab_to(&ctx, &mut editors, &mut settings, gamma, drop);
         settle_settings(&ctx, &mut editors, &mut settings);
-        assert_eq!(editors.windows[0].tabs, [alpha, beta, gamma], "the drop loaded, not reordered");
-        // Pressing Gamma loaded it into the left pane first (as any tab
-        // press does), so the drop on the right bar swaps it with Beta.
-        assert_eq!(editors.windows[0].selected, Some(beta), "Beta took the left pane by the swap");
+        assert_eq!(editors.windows[0].tabs, [alpha], "Gamma left the left list");
+        assert_eq!(
+            editors.windows[0].split.as_ref().expect("split").tabs,
+            [gamma, beta],
+            "the drop moved Gamma into the right list, not reordered"
+        );
+        // Gamma joined the right pane's own list and is shown there;
+        // the left pane keeps Alpha (no swap: Beta stays on the right).
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
         assert_eq!(
             editors.windows[0].split.as_ref().expect("split").right,
             gamma,
             "Gamma took the right pane"
+        );
+    }
+
+    #[test]
+    fn pressing_in_the_other_pane_activates_it_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(221);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(222),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.windows[0].split.as_ref().expect("split").right_active);
+        // One frame with the press landing in the left pane: the flip
+        // must already have happened when that frame returns.
+        let point = doc(&editors, alpha).tools.source_rect.expect("Alpha's pane").center();
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !editors.windows[0].split.as_ref().expect("split").right_active,
+            "the pressed pane is active in the same frame"
         );
     }
 
