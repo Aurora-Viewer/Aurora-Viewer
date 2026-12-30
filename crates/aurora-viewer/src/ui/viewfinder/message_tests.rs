@@ -272,3 +272,37 @@ fn what_a_photo_lacks_keeps_its_time_under_a_refusal() {
     vf.unsay(refusal, None, 44.0);
     assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 46.6)));
 }
+
+/// What comes over the picture from elsewhere (the region restart's
+/// countdown) stands under the self-timer, whose height follows the text size.
+#[test]
+fn the_room_at_the_top_clears_the_self_timer_at_every_text_size() {
+    for size in [crate::settings::FONT_SCALE_MIN, 1.0, crate::settings::FONT_SCALE_MAX] {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, size);
+        let p = theme.palette();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let vf = Viewfinder {
+            countdown: Some(10.0),
+            ..Default::default()
+        };
+        let mut room = 0.0;
+        // (an area is measured on its first frame, placed on the next)
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                vf.countdown(ui.ctx(), &p, screen, 0.0);
+                room = top_room(ui.ctx());
+            }));
+        }
+        let timer = ctx
+            .memory(|m| m.area_rect(Id::unique("vf_countdown")))
+            .expect("the self-timer shows");
+        let under = room - timer.bottom();
+        assert!((4.0..=16.0).contains(&under), "text {size}: {under} under the self-timer");
+    }
+}

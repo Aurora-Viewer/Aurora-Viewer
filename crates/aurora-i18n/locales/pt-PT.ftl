@@ -14648,7 +14648,6 @@ inventory-favorites-show-parent-folders = Mostrar as pastas-mãe nos Favoritos
 inventory-favorites-show-parent-folders-help = Mostrar os favoritos na sua árvore de pastas original. Desativado por predefinição: os favoritos aparecem diretamente na lista; uma pasta favorita mantém o seu conteúdo.
 inventory-folder-colors = Cores das pastas
 inventory-folder-colors-help = Adiciona «Cor da pasta…» ao menu de uma pasta, para dar ao seu ícone a cor que escolher. As cores ficam guardadas apenas neste viewer: mais ninguém as vê.
-inventory-folder-color = Cor da pasta…
 inventory-folder-color-title = Cor da pasta
 inventory-folder-color-custom = Cor personalizada
 inventory-folder-color-restore = Repor a predefinição

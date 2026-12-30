@@ -43,7 +43,7 @@ use egui::{Color32, FontId, Id, LayerId, Popup, PopupAnchor, PopupCloseBehavior,
 /// Row height and paddings (LLMenuItemGL: 20 px rows with a check column;
 /// a bit taller here for the icons).
 const ROW_H: f32 = 22.0;
-const PAD: f32 = 8.0;
+pub(crate) const PAD: f32 = 8.0;
 const ICON: f32 = 15.0;
 const RIGHT: f32 = 22.0;
 const MIN_W: f32 = 180.0;
@@ -897,6 +897,12 @@ fn menu_open_id() -> Id {
 pub(crate) fn menu_open_recently(ctx: &egui::Context) -> bool {
     let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data(|d| d.get_temp::<u64>(menu_open_id())).is_some_and(|at| at + 1 >= now)
+}
+
+/// A menu, of either kind (egui lists its own, `menu_open_recently` those of
+/// `popup_at`), or a dialog is open.
+pub(crate) fn menu_or_dialog_open(ctx: &egui::Context) -> bool {
+    Popup::is_any_open(ctx) || menu_open_recently(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some()
 }
 
 /// What the left of a row shows.

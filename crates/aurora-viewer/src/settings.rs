@@ -4932,10 +4932,20 @@ impl Settings {
             self.toolbar = Some(earlier.unwrap_or_default());
             changed = true;
         }
+        // what the bars are compared with: before them, to know whether the
+        // button comes from here
+        if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
+            changed |= selection.migrate_command_search_button(bars);
+        }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
             changed |= toolbar.migrate_director_button();
+            changed |= toolbar.migrate_command_search_button();
             changed |= toolbar.migrate_build_icons();
+        }
+        // the bars kept for "Previous interface"
+        if let Some(previous) = &mut self.toolbar_previous {
+            changed |= previous.toolbar.migrate_command_search_button();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
