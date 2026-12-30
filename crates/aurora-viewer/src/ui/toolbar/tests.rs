@@ -1401,7 +1401,18 @@ impl Bench {
 
     /// The window's tile of `command`, filtered to the top of the grid.
     fn tile_rect(&mut self, command: &str) -> Rect {
-        self.state.search = command.into();
+        self.tile_rect_searched(command, command)
+    }
+
+    /// `tile_rect` found by the name the command shows, for one whose name
+    /// is not its id in every language.
+    fn named_tile_rect(&mut self, command: &str) -> Rect {
+        let label = catalogue::find(command).expect("a command").label();
+        self.tile_rect_searched(command, label)
+    }
+
+    fn tile_rect_searched(&mut self, command: &str, search: &str) -> Rect {
+        self.state.search = search.into();
         self.frame(vec![]);
         self.frame(vec![]);
         self.ctx
@@ -2058,16 +2069,16 @@ fn toolbar_window_tiles_show_placed_and_missing_commands() {
     for _ in 0..4 {
         bench.frame(vec![]);
     }
-    let radar = bench.tile_rect("radar");
+    let radar = bench.named_tile_rect("radar");
     // the placed tile cannot be added again
     bench.pointer(radar.center(), true, false);
     bench.pointer(radar.center(), false, false);
     assert_eq!(bench.saves, 0);
-    let flickr = bench.tile_rect("flickr");
+    let flickr = bench.named_tile_rect("flickr");
     bench.pointer(flickr.center(), true, false);
     bench.pointer(flickr.center(), false, false);
     assert_eq!(bench.saves, 0, "not in Aurora yet");
-    let build = bench.tile_rect("build");
+    let build = bench.named_tile_rect("build");
     bench.pointer(build.center(), true, false);
     bench.pointer(build.center(), false, false);
     assert_eq!(bench.saves, 1);

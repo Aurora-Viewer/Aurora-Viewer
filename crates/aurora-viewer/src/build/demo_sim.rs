@@ -172,14 +172,25 @@ fn demo_item(object: Uuid, n: u128, name: &str, asset_type: i8, inv_type: i8) ->
 /// The demo region makes new contents items like a Second Life region
 /// (CreateTaskInventoryItem); `AURORA_DEMO_CONTENTS_CAP=0` withdraws the
 /// capability, for the RezScript fallback and a disabled "New notecard".
+/// With `texture:bp-loading` it also gives materials, though nothing answers
+/// there: `late_material_due` brings the one asked for.
 pub fn caps() -> Vec<(String, String)> {
-    if std::env::var("AURORA_DEMO_CONTENTS_CAP").is_ok_and(|v| v.trim() == "0") {
-        return Vec::new();
+    let withdrawn = std::env::var("AURORA_DEMO_CONTENTS_CAP").is_ok_and(|v| v.trim() == "0");
+    caps_with(!withdrawn, super::demo::texture_tab_demo("bp-loading"))
+}
+
+pub(super) fn caps_with(contents: bool, materials: bool) -> Vec<(String, String)> {
+    let mut caps = Vec::new();
+    if contents {
+        caps.push((
+            super::contents::CREATE_TASK_ITEM_CAP.to_owned(),
+            "demo://create-task-item".to_owned(),
+        ));
     }
-    vec![(
-        super::contents::CREATE_TASK_ITEM_CAP.to_owned(),
-        "demo://create-task-item".to_owned(),
-    )]
+    if materials {
+        caps.push(("RenderMaterials".to_owned(), "demo://materials".to_owned()));
+    }
+    caps
 }
 
 fn script_copy_demo() -> bool {

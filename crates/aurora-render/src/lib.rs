@@ -220,6 +220,7 @@ mod render_thread;
 pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
+mod rt_aside;
 #[cfg(test)]
 mod rt_flags_tests;
 mod rt_gi_counts;

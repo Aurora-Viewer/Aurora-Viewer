@@ -1788,7 +1788,7 @@ pub struct Settings {
     pub plate_click: PlateClick,
     pub plate_shift_click: PlateClick,
     pub plate_ctrl_click: PlateClick,
-    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Favorites…)
+    /// Profiles in Firestorm's tabbed window (Second Life, Feed, Picks…)
     /// instead of the header and cards of `ui/profile/aurora.rs`; group
     /// profiles in the classic window too (`ui/group_profile.rs`).
     pub classic_profiles: bool,
@@ -5512,6 +5512,7 @@ impl Settings {
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
+            ray_tracing_aside: false,
             rt_tuning: self.rt_tuning(),
             // (no setting: as the Second Life viewer's captures)
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(true),

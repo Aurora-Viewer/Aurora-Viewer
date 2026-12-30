@@ -2093,6 +2093,9 @@ pub struct RenderSettings {
     /// The precision of the normals they read.
     pub normal_precision: NormalPrecision,
     pub ray_tracing: RayTracing,
+    /// Set by the renderer alone (rt_aside.rs): `ray_tracing` is what the user
+    /// asks, and nothing is traced while the video memory has no room for it.
+    pub ray_tracing_aside: bool,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
     /// The reflection probes' irradiance captures keep the cloud cover's
@@ -2210,6 +2213,7 @@ impl Default for RenderSettings {
             ssr: false,
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
+            ray_tracing_aside: false,
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
@@ -3591,6 +3595,9 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// Ray tracing is put aside: the video memory has room for the world but
+    /// not for its targets, and it is tried again (rt_aside.rs).
+    pub ray_tracing_aside: bool,
     /// wgpu refused to show the window again after DLSS frame generation,
     /// try after try (renderer.rs `configure_first`): nothing more can be
     /// drawn to it, the viewer closes.
