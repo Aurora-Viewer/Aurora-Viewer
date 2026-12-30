@@ -40,6 +40,7 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Bulb => "bulb-filled",
         Kind::Spot => "cone-2-filled",
         Kind::Softbox => "rectangle-filled",
+        Kind::Bokeh => "circles-filled",
     }
 }
 
@@ -48,16 +49,17 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Bulb => tr!("photo-placed-bulb"),
         Kind::Spot => tr!("photo-placed-spot"),
         Kind::Softbox => tr!("photo-placed-softbox"),
+        Kind::Bokeh => tr!("photo-placed-bokeh"),
     }
 }
 
-/// What a closed row tells of its light: how bright, and how far from its
-/// subject (m).
+/// What a closed row tells of its light: how bright, below 0 how much it
+/// darkens, and how far from its subject (m).
 fn summary(light: &PlacedLight, distance: f32) -> String {
     if !light.on {
         return tr!("photo-vf-off").to_owned();
     }
-    let percent = number(f64::from(light.brightness * 100.0), 0);
+    let percent = number(f64::from(light.strength() * 100.0), 0);
     let distance = number(f64::from(distance), 1);
     tr!("photo-placed-summary", brightness = percent, distance = distance).to_string()
 }
@@ -85,6 +87,11 @@ fn mark_color(p: &Palette, rgb: [u8; 3], on: bool) -> Color32 {
     } else {
         p.on_accent
     }
+}
+
+/// The colour its tile shows: its own, black for one that darkens.
+fn shown_color(light: &PlacedLight) -> [u8; 3] {
+    if light.darkens() { [0; 3] } else { placed::tint_srgb(light.tint) }
 }
 
 /// The head of `light`, `distance` metres from its subject, its row `open`
@@ -115,7 +122,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
 
     // its colour, dim when it is off
     let tile = square(eye.right() + GAP, SIDE);
-    let rgb = placed::tint_srgb(light.tint);
+    let rgb = shown_color(light);
     painter.rect_filled(tile, radius, tile_color(p, rgb, light.on));
     let mark = mark_color(p, rgb, light.on);
     icon(painter, kind_icon(light.kind), tile.shrink(6.0), mark);
@@ -185,6 +192,27 @@ mod tests {
         assert_eq!(summary(&l, 2.04), expected);
         l.on = false;
         assert_eq!(summary(&l, 2.04), tr!("photo-vf-off"));
+        // how much it darkens; a cloud does not
+        (l.on, l.brightness) = (true, -0.5);
+        let told = |percent: f64| {
+            let distance = aurora_i18n::number_text("2.0");
+            tr!("photo-placed-summary", brightness = number(percent, 0), distance = distance)
+        };
+        assert_eq!(summary(&l, 2.04), told(-50.0));
+        l.kind = Kind::Bokeh;
+        assert_eq!(summary(&l, 2.04), told(0.0));
+    }
+
+    /// Black while it darkens, whatever its colour.
+    #[test]
+    fn the_tile_shows_what_a_light_gives() {
+        let mut l = PlacedLight {
+            tint: placed::Tint::Rgb([255, 128, 0]),
+            ..Default::default()
+        };
+        assert_eq!(shown_color(&l), [255, 128, 0]);
+        l.brightness = -0.5;
+        assert_eq!(shown_color(&l), [0; 3]);
     }
 
     #[test]
@@ -212,8 +240,9 @@ mod tests {
 
     #[test]
     fn every_type_has_its_icon() {
-        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox];
-        assert_eq!(kinds.map(kind_icon), ["bulb-filled", "cone-2-filled", "rectangle-filled"]);
+        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh];
+        let icons = ["bulb-filled", "cone-2-filled", "rectangle-filled", "circles-filled"];
+        assert_eq!(kinds.map(kind_icon), icons);
         for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }

@@ -283,6 +283,9 @@ simulator's physics.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
+- **Studio lights of your own**: bulbs, spots and softboxes placed around your
+  subject, seen by you alone. A spot can project a picture, and a brightness
+  below 0 takes light away, to deepen a shadow or calm what is too bright.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
 - **Camera presets**: save a whole shot by name and bring it back in one
@@ -344,6 +347,11 @@ simulator's physics.
   selection on any surface or on the ground, previewed as a hologram, with
   an offset and the side to put down; a hologram can also show the moving
   object, or where it started. Stretch Textures holds while you resize.
+- **Material variants**: the material editor keeps the versions of a material
+  together (a coat in red, blue, black…). + makes a new one, Duplicate copies
+  the open one with its unsaved changes, and a list with a small ball for each
+  opens any of them in the same window. The families are kept on your PC:
+  another computer shows separate materials.
 - **Area search**: find the objects rezzed around you from World › Area
   search or a toolbar button. Search their name, description, owner,
   creator, group or UUID as you type, keep to the current parcel or reach
@@ -494,13 +502,13 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
-- **Find commands from the keyboard**: Ctrl+Shift+P opens Command Search,
+- **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
-  its field shows the menus under it, to browse them. Without a
-  keyboard (a touch screen), put its button on a toolbar.
+  its field shows the menus under it, to browse them. Without a keyboard
+  (a touch screen), use its button, right after Search in the bottom bar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator

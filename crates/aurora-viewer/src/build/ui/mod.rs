@@ -59,6 +59,7 @@ mod item_properties;
 mod keyboard;
 mod layout;
 mod legacy;
+mod material_wait;
 mod notecards;
 pub use notecards::{loaded as layout_notecard_loaded, saved as layout_notecard_saved};
 mod mesh;
@@ -382,8 +383,15 @@ pub struct FloaterState {
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
-    /// The last request that sent a face's material, until it is answered.
-    pub(super) legacy_requests: HashMap<(Uuid, u8), u64>,
+    /// The requests that sent it, and what the region answered.
+    pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
+    color_materials: material_wait::LoadedMaterials,
+    /// What `take_back_preview` puts back.
+    pub(super) before_preview: material_wait::BeforePreview,
+    /// The materials the faces had when the specular colour picker was opened.
+    color_opened_on: HashMap<(Uuid, u8), Uuid>,
+    /// A colour tried since the colour picker was opened was sent.
+    pub(super) color_sent: bool,
     /// Faces given another picture, whose stored alpha mode is still to
     /// follow it, per (object, face).
     new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
@@ -957,14 +965,16 @@ pub fn show(
     }
     if let Some((target, asset, item)) = tool.ui.slot_drop.take() {
         let sel = texture::selected(tool, world);
-        match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
-            Ok(()) => {
-                tool.apply_texture(world, env, target, asset, &sel);
-                if target == PickTarget::Diffuse {
-                    tool.pictures_dropped(env.scene, world, &sel, asset);
+        if !tool.picture_must_wait(env.scene, world, target, asset, &sel) {
+            match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
+                Ok(()) => {
+                    tool.apply_texture(world, env, target, asset, &sel);
+                    if target == PickTarget::Diffuse {
+                        tool.pictures_dropped(env.scene, world, &sel, asset);
+                    }
                 }
+                Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
             }
-            Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
         }
     }
     if let Some(anchor) = copy_uuid

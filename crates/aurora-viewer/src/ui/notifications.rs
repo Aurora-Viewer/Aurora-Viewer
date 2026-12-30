@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   [Firestorm] newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
 //   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
 //   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
 //   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
@@ -12,6 +12,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
 //     Ansariel Hiller (FS:Ansariel, no Block for own objects)
+//   [Second Life viewer] newview/skins/default/xui/en/panel_notify_textbox.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -37,7 +40,7 @@ pub(crate) mod text;
 
 /// Seconds a toast stays: information / waiting for an answer.
 const TOAST_INFO: f64 = 7.0;
-const TOAST_OFFER: f64 = 25.0;
+pub(super) const TOAST_OFFER: f64 = 25.0;
 const MAX_TOASTS: usize = 3;
 const WIDTH: f32 = 320.0;
 /// Side of the picture of a friend's or a message's card.
@@ -163,6 +166,8 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
         Data::Message { .. } => message_seconds,
         // ShowMyComplexityChanges (the notice's expiry)
         Data::Complexity { seconds } => f64::from(seconds),
+        // (several lines to read: what makes room)
+        Data::GraphicsRoom(_) => TOAST_OFFER,
         _ if n.interactive() => TOAST_OFFER,
         _ => TOAST_INFO,
     }
@@ -852,6 +857,10 @@ pub(super) fn card(
                 Data::Delivery { .. } => {
                     buttons.push((aurora_i18n::tr!("ui-notifications-show-in-inventory").into(), Response::Open, true));
                 }
+                Data::GraphicsRoom(None) => {}
+                Data::GraphicsRoom(Some(_)) => {
+                    buttons.push((aurora_i18n::tr!("ray-tracing-aside-open").into(), Response::Open, true));
+                }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
                 Data::Update { ready, blocked } => {
@@ -906,6 +915,8 @@ pub(super) fn card(
                     // LLToastScriptTextbox (panel_notify_textbox.xml): a
                     // multi-line editor three lines tall that scrolls beyond
                     // them. Enter starts a new line; only the button sends.
+                    // Ignore faces it on the right, under the field's edge;
+                    // as in the three reference viewers, there is no Block.
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
@@ -917,6 +928,11 @@ pub(super) fn card(
                         if button(ui, p, aurora_i18n::tr!("common-send"), true).clicked() {
                             out = Some(Response::SendText);
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if button(ui, p, aurora_i18n::tr!("common-ignore"), false).clicked() {
+                                out = Some(Response::Ignore);
+                            }
+                        });
                     });
                 }
             }
@@ -1721,6 +1737,108 @@ mod tests {
         }
     }
 
+    /// #6905: an llTextBox has the Ignore button of panel_notify_textbox.xml,
+    /// across from Send, in both notification styles, as a toast and in the
+    /// list. A click drops the window with the text typed in it and replies
+    /// nothing; the Legacy toast is not only hidden, as its cross does.
+    #[test]
+    fn a_script_text_box_is_ignored_from_its_toast_and_from_the_list() {
+        for (legacy, open) in [(true, false), (true, true), (false, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            let id = list.push(
+                Kind::Script,
+                "Shop sign",
+                "Write your name for the guest book",
+                Data::TextBox {
+                    sender: ([127, 0, 0, 1], 13000).into(),
+                    object: Uuid::from_u128(3),
+                    channel: -42,
+                },
+            );
+            list.list[0].text = "Rex".into();
+            let (mut hist, mut nui) = (Default::default(), NotifUi::default());
+            nui.open = open;
+            let (pics, images) = (HashMap::new(), HashMap::new());
+            let mut time = 0.0;
+            let mut frame = |list: &mut Notifications, nui: &mut NotifUi, events| {
+                time += 0.1;
+                let mut answers = Vec::new();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut env = ToastEnv {
+                            pics: &pics,
+                            images: &images,
+                            emoji: &mut emoji,
+                            hidden: false,
+                            scripts_in_view: false,
+                            message_seconds: 30.0,
+                            tip_seconds: TOAST_TIP,
+                            restart: None,
+                            presence_at: Default::default(),
+                            classic_bars: legacy,
+                            toast_gap: crate::settings::TOAST_GAP,
+                        };
+                        let draw = if legacy { show } else { super::super::notification_center::show };
+                        answers.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
+                    },
+                );
+                out.textures_delta.clear();
+                (out, answers)
+            };
+            // past the toast's roll-out
+            for _ in 0..20 {
+                frame(&mut list, &mut nui, vec![]);
+            }
+            let (out, _) = frame(&mut list, &mut nui, vec![]);
+            let label = |text: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("legacy={legacy}, open={open}: {text} is drawn"))
+            };
+            let (send, ignore) = (label(aurora_i18n::tr!("common-send")), label(aurora_i18n::tr!("common-ignore")));
+            assert!(
+                send.right() < ignore.left() && (send.center().y - ignore.center().y).abs() < 0.5,
+                "legacy={legacy}, open={open}: {send:?} / {ignore:?}"
+            );
+            let pos = ignore.center();
+            frame(&mut list, &mut nui, vec![egui::Event::PointerMoved(pos)]);
+            let mut answers = Vec::new();
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                answers.extend(frame(&mut list, &mut nui, vec![click]).1);
+            }
+            assert!(
+                matches!(answers.as_slice(), [(got, Response::Ignore)] if *got == id),
+                "legacy={legacy}, open={open}: {answers:?}"
+            );
+            let (commands, url) = list.respond(id, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
+            assert!(commands.is_empty() && url.is_none(), "{commands:?}");
+            assert!(list.list.is_empty(), "nothing waits in the list");
+        }
+    }
+
     /// #5768: a script dialog's body keeps its layout whether or not its
     /// scroll bar shows. The bar's strip is taken only on overflow, so at
     /// widths where a paragraph wraps to one more row narrow than wide
@@ -2032,6 +2150,7 @@ mod tests {
                     .collect();
                 assert!(centers.iter().all(|y| (y - centers[0]).abs() < 0.5), "aurora={aurora}: {centers:?}");
             }
+            let mut line = egui::Rangef::NOTHING;
             for (index, label) in labels.iter().enumerate() {
                 let (output, _) = frame(vec![]);
                 let pos = output
@@ -2042,6 +2161,16 @@ mod tests {
                         _ => None,
                     })
                     .expect("button visible");
+                let face = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(face) if face.rect.contains(pos) => Some(face.rect),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("button face");
+                line = egui::Rangef::new(line.min.min(face.left()), line.max.max(face.right()));
                 frame(vec![egui::Event::PointerMoved(pos)]);
                 let click = |pressed| {
                     vec![egui::Event::PointerButton {
@@ -2090,8 +2219,15 @@ mod tests {
                 );
             }
             assert!(!footer[0].intersects(footer[1]));
-            assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
-            assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            // the script's buttons fill the line both have to fit
+            let spacing = ctx.global_style().spacing.clone();
+            let needed = footer[0].width() + footer[1].width() + 4.0 * spacing.button_padding.x + spacing.item_spacing.x;
+            if needed <= line.span() {
+                assert!((footer[0].center().y - footer[1].center().y).abs() < 0.5);
+                assert!(footer[0].right() < footer[1].left(), "Block stays left of Ignore");
+            } else {
+                assert!(footer[1].bottom() < footer[0].top(), "each long name has its own line");
+            }
         }
     }
 
@@ -2624,6 +2760,26 @@ mod tests {
         update_toasts(&mut list, &mut nui, 3.1, 30.0, 3.0, false, false);
         assert!(!nui.toasts.iter().any(|(id, _)| *id == friend));
         assert!(!list.list.iter().any(|n| n.id == friend), "it leaves with its toast");
+    }
+
+    /// #7166: its text names other programs and up to two settings, too long
+    /// for the seconds of a short notice, with a setting to open or none.
+    #[test]
+    fn the_pause_of_ray_tracing_stays_long_enough_to_be_read() {
+        use crate::room_setting::RoomSetting;
+        for setting in [Some(RoomSetting::RenderScale), None] {
+            let mut list = Notifications::default();
+            let mut nui = NotifUi::default();
+            let paused = list.push(Kind::Alert, "Ray tracing is paused", "", Data::GraphicsRoom(setting));
+            let back = list.push(Kind::Info, "Ray tracing is back", "", Data::None);
+            let shows = |nui: &NotifUi, notice| nui.toasts.iter().any(|(id, _)| *id == notice);
+            update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
+            assert!(shows(&nui, paused) && shows(&nui, back));
+            update_toasts(&mut list, &mut nui, 24.9, 30.0, TOAST_TIP, false, false);
+            assert!(shows(&nui, paused) && !shows(&nui, back), "{setting:?}");
+            update_toasts(&mut list, &mut nui, 25.1, 30.0, TOAST_TIP, false, false);
+            assert!(!shows(&nui, paused), "{setting:?}");
+        }
     }
 
     /// In mouselook or the photo's full frame no toast starts: a friend's

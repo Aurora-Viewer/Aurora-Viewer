@@ -18,14 +18,13 @@ and CachyOS; other recent distributions work the same way.
 ## 1. Install the system packages
 
 The viewer itself needs Vulkan, the sound and the windowing libraries. Web
-pages, YouTube and video on media faces also need the libraries of the
-built-in browser and **GStreamer** for video, as in the Legacy Viewer.
+pages, YouTube, video and sound on media faces also need the libraries of
+the built-in browser, which plays them all.
 
 **Arch Linux, CachyOS, Manjaro**
 
 ```bash
 sudo pacman -S --needed vulkan-icd-loader alsa-lib libxkbcommon wayland libx11 libxcursor libxrandr libxi \
-  gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav \
   nss nspr at-spi2-core libcups libxcomposite libxdamage mesa pango cairo
 ```
 
@@ -33,7 +32,6 @@ sudo pacman -S --needed vulkan-icd-loader alsa-lib libxkbcommon wayland libx11 l
 
 ```bash
 sudo apt install libvulkan1 libasound2t64 libxkbcommon0 libwayland-client0 libx11-6 libxcursor1 libxrandr2 libxi6 \
-  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
   libnss3 libatk-bridge2.0-0t64 libcups2t64 libxcomposite1 libxdamage1 libgbm1 libpango-1.0-0 libcairo2
 ```
 
@@ -111,22 +109,20 @@ match it too (Hyprland: `class:^(aurora-viewer)$`; KDE: window class
 ## Web pages and video
 
 The first time a web page or a video needs them, the viewer asks before it
-downloads the media plugins (about 200 MB), once; "Not now" leaves a
+downloads the media plugins (about 180 MB), once; "Not now" leaves a
 Download button in Preferences › Sound and voice › Media and where the page
 would show, and the same row shows the progress. They go to
 `~/.local/share/auroraviewer/media-plugins`.
 
-- **Video does not play:** check that the GStreamer packages of step 1 are
-  installed (`gst-libav` / `gstreamer1.0-libav` for H.264 and AAC).
-- **A web page stays blank:** this command lists the browser libraries that
-  are missing; install their packages.
+- **A web page or a video stays blank:** this command lists the browser
+  libraries that are missing; install their packages.
 
   ```bash
   ldd ~/.local/share/auroraviewer/media-plugins/*/llplugin/libcef.so | grep "not found"
   ```
 
-- **"Web pages are off because this system does not let the built-in browser
-  protect your files from them":** web pages only show behind Chromium's
+- **"Web pages and video are off because this system does not let the built-in
+  browser protect your files from them":** they only show behind Chromium's
   sandbox, which needs unprivileged user namespaces. The button "How to turn
   them on" under that message opens this section. Some systems switch them
   off; Ubuntu 23.10 and later allow them only to the programs AppArmor knows.

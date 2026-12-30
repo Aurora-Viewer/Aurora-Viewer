@@ -74,7 +74,8 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations, Legacy Bake), Cinder Roxley (FS:CR, offline IM conversations, script
+//     invitations, no flash for a dropped one, Legacy Bake), Cinder
+//     Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
 //     nearby chat, object IMs and friends' online lines after a patch by
@@ -364,6 +365,10 @@ pub struct Region {
     /// SimulatorFeatures' GameControlEnabled: the region reads
     /// GameControlData (LLViewerRegion::gameControlEnabled).
     pub game_control: bool,
+    /// SimulatorFeatures' MaxAgentAttachments, the attachment limit of an
+    /// OpenSim region (`World::attachment_limit`). None until the features
+    /// arrive, and when they name none.
+    pub max_agent_attachments: Option<u32>,
     pub max_link_children: Option<u32>,
     /// OpenRegionInfo (Aurora-Sim based grids): the Region / Estate
     /// window's "Region settings".
@@ -690,6 +695,8 @@ pub struct SkyBodies {
 }
 
 pub struct World {
+    /// Whether the current session is on Second Life rather than OpenSim.
+    pub second_life: bool,
     /// mScreen's Y scale (LLVOAvatarSelf::updateCharacter).
     pub hud_aspect: f32,
     /// Where the HUDs are laid out in the window (left, top, right, bottom
@@ -1151,8 +1158,9 @@ pub struct World {
     /// On an OpenSim grid, the login grid as a Hypergrid address
     /// (`grids::home`, set by the app); None on Second Life.
     pub home_grid: Option<String>,
-    /// A region of this session named its grid (OpenSim's GridURL): one
-    /// that names none may be on another grid, reached by Hypergrid.
+    /// A region of this session gave a GridURL that is not blank, readable
+    /// or not (OpenSim): one that gives none may be on another grid, reached
+    /// by Hypergrid.
     pub grid_named: bool,
     /// Between the change of region of a border crossing and its arrival.
     crossing: bool,
@@ -1459,6 +1467,7 @@ impl World {
 
     pub fn new(avatar_lib: Arc<AvatarLibrary>) -> World {
         World {
+            second_life: false,
             hud_aspect: 1.0,
             hud_area: None,
             hud_zoom: 1.0,
@@ -2157,6 +2166,13 @@ impl World {
     /// region on, before the arrival says so.
     pub fn crossed_a_border(&self) -> bool {
         self.crossing || (self.arrived_by_crossing && !self.teleporting)
+    }
+
+    /// Whether the agent is on its way to another region: a teleport under
+    /// way, or a border crossing the new region has not confirmed yet
+    /// (AgentMovementComplete).
+    pub fn between_regions(&self) -> bool {
+        self.teleporting || self.crossing
     }
 
     /// How far what is kept in main-region coordinates outside the world
@@ -3372,6 +3388,7 @@ impl World {
             export_supported: false,
             group_chat_post_links: false,
             game_control: false,
+            max_agent_attachments: None,
         });
         if inserted || grew {
             self.dirty_terrain_dependents(h);
@@ -4129,9 +4146,14 @@ impl World {
                 currency_symbol,
                 export_supported,
                 group_chat_post_links,
+                max_agent_attachments,
                 game_control,
             } => {
-                self.grid_named |= !opensim.grid_url.is_empty();
+                // (any GridURL that is not blank, even one `grids::authority`
+                // cannot read: the grid gives one, so a later region whose
+                // GridURL is blank may be on another grid. The region's own
+                // `named` is stricter, `App::grid_said`.)
+                self.grid_named |= opensim.grid_url_given;
                 let r = self.ensure_region(handle, (256, 256));
                 r.features_known = true;
                 r.animated_object_max_tris = animated_object_max_tris;
@@ -4143,6 +4165,7 @@ impl World {
                 r.currency_symbol = currency_symbol;
                 r.export_supported = export_supported;
                 r.group_chat_post_links = group_chat_post_links;
+                r.max_agent_attachments = max_agent_attachments;
                 r.game_control = game_control;
                 r.voice_server = voice_server_type;
                 r.avatar_hover_height = avatar_hover_height;
@@ -4177,6 +4200,7 @@ impl World {
                     r.voice_server = String::new();
                     r.avatar_hover_height = false;
                     r.materials_limits = Default::default();
+                    r.max_agent_attachments = None;
                 }
                 None
             }
@@ -4686,6 +4710,7 @@ impl World {
                     self.map
                         .agent_found(a.id, ox as f64 + pos.x as f64, oy as f64 + pos.y as f64, Some(pos.z));
                 }
+                self.objects.note_coarse_avatars(positions.iter().map(|(id, _)| *id));
                 self.coarse.insert(handle, positions);
                 None
             }
@@ -6677,19 +6702,23 @@ impl World {
                 self.on_inventory_offer_card(im, &from, asset_type, entry);
             }
             // FSShowJoinedGroupInvitations (FIRE-20385): an invitation to a
-            // group we are already in is dropped unless asked for
+            // group we are already in is dropped unless asked for, before the
+            // window flashes, as in Firestorm
             d::GROUP_INVITATION if self.groups.is_member(&im.from_agent_id) && !self.groups.show_joined_invitations => {
                 log::info!("group invitation to a group we are already in: not shown");
+                return true;
             }
             d::GROUP_INVITATION => {
                 // invite_bucket_t: the membership fee, shown with the
                 // invitation and confirmed on Accept (send_join_group_response).
-                // A bucket of another size is dropped there; kept here with
-                // no fee, as before.
-                let fee = notifications::group_invite_fee(&im.binary_bucket).unwrap_or_else(|| {
-                    log::info!("group invitation without its fee ({}-byte bucket)", im.binary_bucket.len());
-                    0
-                });
+                // Without it nothing could name the cost of joining: a bucket
+                // of another size is dropped, as in the reference viewers
+                // (LLIMProcessing::processNewMessage), and before the window
+                // flashes, as in Firestorm.
+                let Some(fee) = notifications::group_invite_fee(&im.binary_bucket) else {
+                    log::warn!("malformed group invitation dropped ({}-byte bucket)", im.binary_bucket.len());
+                    return true;
+                };
                 let body = if fee > 0 {
                     format!("{}\n{}", im.message.trim_end(), notifications::group_fee_line(fee))
                 } else {
@@ -7293,6 +7322,7 @@ impl World {
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.route_script_dialog_replies_with_avatar(&mut out.0);
         self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
@@ -7306,6 +7336,50 @@ impl World {
             self.reveal_kept_offer(object, task);
         }
         out
+    }
+
+    /// After a region crossing, worn attachments and the vehicle we sit on
+    /// live on the current simulator. Clear `ScriptDialogReply.sender` so
+    /// session.rs routes those replies to `self.main` instead of the old
+    /// region's circuit. Stationary neighbour-region objects keep their
+    /// original sender.
+    fn route_script_dialog_replies_with_avatar(&self, commands: &mut [aurora_net::NetCommand]) {
+        for command in commands {
+            let object_id = match command {
+                aurora_net::NetCommand::ScriptDialogReply {
+                    sender: Some(_),
+                    object_id,
+                    ..
+                } => *object_id,
+                _ => continue,
+            };
+            let Some(idx) = self.objects.index_of_uuid(&object_id) else {
+                continue;
+            };
+            if !self.script_dialog_object_travels_with_avatar(idx) {
+                continue;
+            }
+            if let aurora_net::NetCommand::ScriptDialogReply { sender, .. } = command {
+                *sender = None;
+            }
+        }
+    }
+
+    /// Worn by us, or part of the linkset we are sitting on.
+    fn script_dialog_object_travels_with_avatar(&self, idx: usize) -> bool {
+        if crate::ui::context::wearer(self, idx) == Some(self.agent_id) {
+            return true;
+        }
+        let Some(me) = self.objects.index_of_uuid(&self.agent_id) else {
+            return false;
+        };
+        let Some(avatar) = self.objects.get(me) else {
+            return false;
+        };
+        if avatar.parent_id == 0 {
+            return false;
+        }
+        self.objects.linkset_root(me) == self.objects.linkset_root(idx)
     }
 
     /// A refused resident's offer is already in our inventory: it goes to
@@ -8785,6 +8859,31 @@ mod motion_tests {
         assert!(!world.arrival_overdue(start + Duration::from_secs(100), 0));
         world.begin_teleport(true);
         assert!(!world.arrival_overdue(start + Duration::from_secs(200), 0));
+    }
+
+    #[test]
+    fn a_crossing_or_a_teleport_is_between_regions_until_its_arrival() {
+        let (mut world, handle) = teleport_fixture();
+        let arrive = |world: &mut World, handle: RegionHandle| {
+            world.apply(NetEvent::AgentMovementComplete {
+                handle,
+                position: Vec3::new(2.0, 50.0, 30.0),
+                look_at: Vec3::X,
+            });
+        };
+        assert!(!world.between_regions(), "arrived");
+
+        let (x, y) = aurora_net::handle_to_origin(handle);
+        let next = aurora_net::origin_to_handle(x + 256, y);
+        world.apply(NetEvent::MainRegionChanged { handle: next });
+        assert!(!world.teleporting && world.between_regions(), "a crossing is no teleport");
+        arrive(&mut world, next);
+        assert!(!world.between_regions(), "the new region confirmed it");
+
+        world.begin_teleport(true);
+        assert!(world.between_regions());
+        arrive(&mut world, handle);
+        assert!(!world.between_regions());
     }
 
     fn teleport_fixture() -> (World, RegionHandle) {
@@ -11252,6 +11351,113 @@ mod motion_tests {
     }
 
     #[test]
+    fn dialog_reply_after_crossing_uses_the_current_sim_for_worn_and_sat_on_objects() {
+        let sender = ([127, 0, 0, 1], 13001).into();
+        let open = |world: &mut World, object_id: Uuid, text_box: bool| {
+            world.apply(NetEvent::ScriptDialog {
+                sender,
+                object_id,
+                object_name: "Scripted".into(),
+                owner_name: "Example Resident".into(),
+                owner_id: Uuid::nil(),
+                message: if text_box { "Enter text" } else { "Choose" }.into(),
+                channel: -77,
+                buttons: if text_box {
+                    vec!["!!llTextBox!!".into()]
+                } else {
+                    vec!["Yes".into(), "No".into()]
+                },
+            });
+            // Menu can outlive a region crossing: main moves, object may travel.
+            world.main_region = world.main_region.map(|h| h + (256u64 << 32));
+            let id = world.notifications.list.last().expect("dialog").id;
+            if text_box {
+                world.notifications.list.last_mut().expect("text box").text = "typed".into();
+                world.respond_notification(id, notifications::Response::SendText).0
+            } else {
+                world.respond_notification(id, notifications::Response::Button(1)).0
+            }
+        };
+        let assert_cleared = |commands: &[aurora_net::NetCommand], object_id: Uuid, text_box: bool| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: None,
+                        object_id: id,
+                        channel: -77,
+                        index,
+                        label,
+                    }] if *id == object_id
+                        && *index == if text_box { 0 } else { 1 }
+                        && label == if text_box { "typed" } else { "No" }
+                ),
+                "travelling object {object_id} must clear sender: {commands:?}"
+            );
+        };
+        let assert_kept = |commands: &[aurora_net::NetCommand], object_id: Uuid| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: Some(to),
+                        object_id: id,
+                        ..
+                    }] if *to == sender && *id == object_id
+                ),
+                "stationary object {object_id} must keep sender: {commands:?}"
+            );
+        };
+
+        // Worn attachment: reply goes to the current simulator.
+        let (mut world, me, handle) = fixture();
+        let mut worn = me.clone();
+        worn.full_id = Uuid::from_u128(0xA771);
+        worn.local_id = 0xA771;
+        worn.parent_id = me.local_id;
+        worn.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), worn.clone()],
+        });
+        assert_eq!(
+            crate::ui::context::wearer(&world, world.objects.index_of_uuid(&worn.full_id).unwrap()),
+            Some(world.agent_id)
+        );
+        assert_cleared(&open(&mut world, worn.full_id, false), worn.full_id, false);
+        assert_cleared(&open(&mut world, worn.full_id, true), worn.full_id, true);
+
+        // Sat-on vehicle: root and child prim both clear sender.
+        let (mut world, _avatar, _handle, root, linked) = seated_fixture();
+        assert_cleared(&open(&mut world, root, false), root, false);
+        assert_cleared(&open(&mut world, linked, false), linked, false);
+        assert_cleared(&open(&mut world, root, true), root, true);
+        assert_cleared(&open(&mut world, linked, true), linked, true);
+
+        // Stationary neighbour-region object: keep the original circuit.
+        let (mut world, me, handle) = fixture();
+        let mut prop = me.clone();
+        prop.full_id = Uuid::from_u128(0x5701);
+        prop.local_id = 0x5701;
+        prop.parent_id = 0;
+        prop.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me, prop.clone()],
+        });
+        assert!(crate::ui::context::wearer(&world, world.objects.index_of_uuid(&prop.full_id).unwrap()).is_none());
+        assert_kept(&open(&mut world, prop.full_id, false), prop.full_id);
+        assert_kept(&open(&mut world, prop.full_id, true), prop.full_id);
+
+        // Unknown object (not in the scene): keep sender, as before.
+        let (mut world, _, _) = fixture();
+        let missing = Uuid::from_u128(0x4321);
+        assert!(world.objects.index_of_uuid(&missing).is_none());
+        assert_kept(&open(&mut world, missing, false), missing);
+        assert_kept(&open(&mut world, missing, true), missing);
+    }
+
+    #[test]
     fn script_menu_ignore_sends_no_reply_and_block_suppresses_future_menus() {
         let (mut world, _, _) = fixture();
         let object_id = Uuid::from_u128(0x4321);
@@ -12524,6 +12730,53 @@ mod motion_tests {
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
     }
 
+    /// The session remembers that a region gave a GridURL, even one that
+    /// does not read as an address (`grids::names_grid` refuses it), so that
+    /// a later region whose GridURL is blank is not taken for the login grid
+    /// (`far_terrain::grid_sure`). A blank one, spaces included, gives none.
+    #[test]
+    fn any_grid_url_that_is_not_blank_marks_the_session_as_named() {
+        for (url, named) in [
+            ("", false),
+            ("  ", false),
+            ("http://", true),
+            ("ftp://other.example/", true),
+            ("http://other.example:8002/", true),
+        ] {
+            let (mut world, here) = teleport_fixture();
+            assert!(!world.grid_named);
+            let features = |grid_url: &str| NetEvent::SimulatorFeatures {
+                handle: here,
+                animated_object_max_tris: 0,
+                voice_server_type: String::new(),
+                avatar_hover_height: false,
+                materials_rate: None,
+                materials_max: None,
+                lsl_syntax_id: Uuid::nil(),
+                lua_scripts: false,
+                grid_status_feed: String::new(),
+                grid_status_page: String::new(),
+                currency_base_uri: String::new(),
+                // read as the region sends it: the scheme is stripped there
+                opensim: aurora_net::types::OpenSimExtras::from_llsd(&aurora_llsd::Llsd::Map(
+                    [("GridURL".to_owned(), aurora_llsd::Llsd::String(grid_url.to_owned()))]
+                        .into_iter()
+                        .collect(),
+                )),
+                currency_symbol: String::new(),
+                export_supported: false,
+                group_chat_post_links: false,
+                game_control: false,
+                max_agent_attachments: None,
+            };
+            world.apply(features(url));
+            assert_eq!(world.grid_named, named, "{url:?}");
+            // a later region with a blank GridURL does not clear it
+            world.apply(features(""));
+            assert_eq!(world.grid_named, named, "{url:?} then blank");
+        }
+    }
+
     /// The features of a circuit that is gone go back to a region's before
     /// any answer, so its Lua or hover flags are not lent to the circuit
     /// still holding the handle.
@@ -12547,8 +12800,10 @@ mod motion_tests {
             export_supported: true,
             group_chat_post_links: true,
             game_control: true,
+            max_agent_attachments: Some(50),
         });
         assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
+        assert_eq!(world.regions[&here].max_agent_attachments, Some(50));
 
         world.apply(NetEvent::SimulatorFeaturesUnknown { handle: here });
 
@@ -12557,6 +12812,7 @@ mod motion_tests {
         assert!(!r.export_supported && !r.group_chat_post_links && !r.game_control);
         assert_eq!(r.lsl_syntax_id, None);
         assert_eq!(r.animated_object_max_tris, 0);
+        assert_eq!(r.max_agent_attachments, None);
         assert!(r.voice_server.is_empty());
     }
 
@@ -12596,6 +12852,7 @@ mod motion_tests {
                 export_supported: false,
                 group_chat_post_links: false,
                 game_control: false,
+                max_agent_attachments: None,
             };
             world.apply(features(true));
             assert!(world.hover_height_available());

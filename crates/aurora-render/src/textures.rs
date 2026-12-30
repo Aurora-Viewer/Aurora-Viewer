@@ -2638,9 +2638,53 @@ fn box_mips(
     out
 }
 
+#[cfg(target_arch = "aarch64")]
+fn box_downsample_row_plain(row0: &[u8], row1: &[u8], dst: &mut [u8], nw: usize) {
+    use std::arch::aarch64::{
+        vaddl_high_u8, vaddl_u8, vaddq_u16, vcombine_u8, vget_low_u8, vld1q_u8, vreinterpretq_u8_u32, vreinterpretq_u32_u8, vrshrn_n_u16,
+        vst1q_u8, vuzp1q_u32, vuzp2q_u32,
+    };
+    let simd = nw & !3;
+    assert!(nw <= row0.len() / 8 && nw <= row1.len() / 8 && nw <= dst.len() / 4);
+    let mut x = 0;
+    while x < simd {
+        let src_off = x * 8;
+        let dst_off = x * 4;
+        // SAFETY: `x + 4 <= nw`, so `src_off + 32 <= nw * 8 <= row{0,1}.len()`
+        // and `dst_off + 16 <= nw * 4 <= dst.len()`. `vld1q_u8`/`vst1q_u8` have
+        // byte alignment (1), and NEON is baseline on AArch64.
+        unsafe {
+            let r0_lo = vreinterpretq_u32_u8(vld1q_u8(row0.as_ptr().add(src_off)));
+            let r0_hi = vreinterpretq_u32_u8(vld1q_u8(row0.as_ptr().add(src_off + 16)));
+            let r1_lo = vreinterpretq_u32_u8(vld1q_u8(row1.as_ptr().add(src_off)));
+            let r1_hi = vreinterpretq_u32_u8(vld1q_u8(row1.as_ptr().add(src_off + 16)));
+            let a = vreinterpretq_u8_u32(vuzp1q_u32(r0_lo, r0_hi));
+            let b = vreinterpretq_u8_u32(vuzp2q_u32(r0_lo, r0_hi));
+            let c = vreinterpretq_u8_u32(vuzp1q_u32(r1_lo, r1_hi));
+            let d = vreinterpretq_u8_u32(vuzp2q_u32(r1_lo, r1_hi));
+            let lo = vrshrn_n_u16::<2>(vaddq_u16(
+                vaddl_u8(vget_low_u8(a), vget_low_u8(b)),
+                vaddl_u8(vget_low_u8(c), vget_low_u8(d)),
+            ));
+            let hi = vrshrn_n_u16::<2>(vaddq_u16(vaddl_high_u8(a, b), vaddl_high_u8(c, d)));
+            vst1q_u8(dst.as_mut_ptr().add(dst_off), vcombine_u8(lo, hi));
+        }
+        x += 4;
+    }
+    while x < nw {
+        let s = x * 8;
+        let o = x * 4;
+        for ch in 0..4 {
+            dst[o + ch] = ((row0[s + ch] as u32 + row0[s + 4 + ch] as u32 + row1[s + ch] as u32 + row1[s + 4 + ch] as u32 + 2) / 4) as u8;
+        }
+        x += 1;
+    }
+}
+
 /// Average R and B together, then G and A by shifting the two rows one
 /// byte. Each sum has a 16-bit lane to itself (at most 4 × 255 + 2).
 /// Add the two columns before rounding, exactly as in the scalar filter.
+#[cfg(not(target_arch = "aarch64"))]
 fn average_pair(top: u64, bottom: u64) -> u32 {
     const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
     let columns = (top & EVEN) + (bottom & EVEN);
@@ -2657,12 +2701,20 @@ fn plain_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8]) {
     // Like the floor division that sizes the level, ignore a trailing
     // unpaired row or column. Never pair texels across a row boundary.
     let stride = w as usize * 4;
-    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut((w / 2) as usize * 4)) {
+    let nw = (w / 2) as usize;
+    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut(nw * 4)) {
         let (top, bottom) = rows.split_at(stride);
-        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
-        for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
-            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
-            *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+        #[cfg(target_arch = "aarch64")]
+        {
+            box_downsample_row_plain(top, bottom, out, nw);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+            for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
+                let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+                *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+            }
         }
     }
 }
@@ -2854,7 +2906,18 @@ mod tests {
 
     #[test]
     fn plain_mips_match_the_scalar_filter_byte_for_byte() {
-        for (w, h) in [(1, 1), (1, 23), (36, 1), (2, 2), (3, 5), (17, 16), (12, 31), (65, 33), (512, 256)] {
+        for (w, h) in [
+            (1, 1),
+            (1, 23),
+            (36, 1),
+            (2, 2),
+            (3, 5),
+            (15, 17),
+            (17, 16),
+            (12, 31),
+            (65, 33),
+            (512, 256),
+        ] {
             let pixels = varied_rgba(w, h);
             for levels in [0, 1, 2, 16] {
                 let expected = scalar_plain_mips(w, h, pixels.clone(), levels);

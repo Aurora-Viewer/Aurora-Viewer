@@ -589,14 +589,18 @@ impl Viewfinder {
             .fade_in(false)
             .interactable(false)
             .pivot(Align2::CENTER_TOP)
-            .fixed_pos(Pos2::new(screen.center().x, screen.top() + 96.0))
+            .fixed_pos(Pos2::new(screen.center().x, screen.top() + COUNTDOWN_TOP))
             .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::symmetric(18, 10), |ui| {
+                widgets::overlay(ui, p, egui::Margin::symmetric(18, COUNTDOWN_MARGIN), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
                         icon(ui.painter(), "clock-filled", r, p.amber);
-                        ui.label(egui::RichText::new(left.to_string()).font(bold(ctx, 28.0)).color(p.amber));
+                        ui.label(
+                            egui::RichText::new(left.to_string())
+                                .font(bold(ctx, COUNTDOWN_FIGURE))
+                                .color(p.amber),
+                        );
                         ui.label(
                             egui::RichText::new(aurora_i18n::tr!("photo-vf-countdown", seconds = left))
                                 .size(12.5)
@@ -607,6 +611,20 @@ impl Viewfinder {
             });
         ctx.request_repaint();
     }
+}
+
+/// The self-timer's countdown: its top, its margin and its figure's size.
+const COUNTDOWN_TOP: f32 = 96.0;
+const COUNTDOWN_MARGIN: i8 = 10;
+const COUNTDOWN_FIGURE: f32 = 28.0;
+
+/// The height the viewfinder keeps at the top of the picture for its text
+/// line and, under it, its self-timer, at the interface's text size: what
+/// comes over the picture from elsewhere stands below.
+pub(crate) fn top_room(ctx: &egui::Context) -> f32 {
+    let font = bold(ctx, COUNTDOWN_FIGURE);
+    let figure = ctx.fonts_mut(|f| f.row_height(&font));
+    COUNTDOWN_TOP + 2.0 * f32::from(COUNTDOWN_MARGIN) + figure.max(22.0) + 12.0
 }
 
 /// The camera pad's choices: the first person view only when Preferences

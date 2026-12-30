@@ -153,7 +153,15 @@ impl BuildTool {
                     legacy_mat::put_body(&puts),
                     CapPurpose::LegacyMaterials(faces.clone()),
                 );
-                self.ui.legacy_requests.extend(faces.into_iter().map(|face| (face, tag)));
+                for face in faces {
+                    let requests = self.ui.legacy_requests.entry(face).or_default();
+                    requests.tags.retain(|tag| self.caps.contains_key(tag));
+                    requests.tags.push(tag);
+                    if requests.ids.len() > 8 {
+                        requests.ids.remove(0);
+                    }
+                    (requests.answered, requests.failed) = (None, false);
+                }
             }
         }
     }
@@ -162,20 +170,34 @@ impl BuildTool {
     /// they had: the one sent no longer counts, unless another was sent for
     /// the face since. A face with a new material id keeps it until that
     /// material is loaded: an answer can be lost after the region stored it. Out
-    /// of view, an object comes back with what the region has.
+    /// of view, an object comes back with what the region has. Accepted, the
+    /// answer names each face's new material id.
     pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
+        let stored = result.as_ref().map(legacy_mat::stored_ids).unwrap_or_default();
+        if result.is_ok() {
+            log::debug!("materials stored: the answer names {} of {} faces", stored.len(), faces.len());
+        }
         for face in faces {
-            if self.ui.legacy_requests.get(face) != Some(&tag) {
-                continue;
-            }
-            self.ui.legacy_requests.remove(face);
-            let id = world
-                .objects
-                .index_of_uuid(&face.0)
-                .and_then(|idx| world.objects.get(idx)?.te.as_ref()?.faces.get(face.1 as usize))
+            let object = world.objects.index_of_uuid(&face.0).and_then(|idx| world.objects.get(idx));
+            let new_id = object.and_then(|object| stored.get(&(object.key.local_id, face.1)).copied());
+            let id = object
+                .and_then(|object| object.te.as_ref()?.faces.get(face.1 as usize))
                 .map(|te| te.material_id);
             let replaced = |sent_for: Uuid| id.is_some_and(|id| id != sent_for);
-            if result.is_err() && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for)) {
+            // (while a colour is being tried, an edit sent before it waits here)
+            if let Some((sent, Some(requests))) = self.ui.before_preview.get_mut(face)
+                && requests.answer(tag, new_id, result.is_ok())
+                && result.is_err()
+            {
+                sent.take_if(|(sent_for, _)| !replaced(*sent_for));
+            }
+            let Some(requests) = self.ui.legacy_requests.get_mut(face) else {
+                continue;
+            };
+            if requests.answer(tag, new_id, result.is_ok())
+                && result.is_err()
+                && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for))
+            {
                 self.ui.legacy_pending.remove(face);
             }
         }
@@ -213,17 +235,13 @@ impl BuildTool {
             if tf.material_id.is_nil() {
                 continue;
             }
-            let pending = self
-                .ui
-                .legacy_pending
-                .get(&(id, face))
-                .filter(|(old, _)| *old == tf.material_id)
-                .map(|(_, m)| m.clone());
-            let current = match pending {
-                Some(m) => m,
-                None => scene.and_then(|s| s.legacy_mats.peek(&tf.material_id)).map(|m| (*m).clone()),
+            if scene.is_some_and(|scene| self.material_unsure(scene, world, idx, face, tf)) {
+                self.say_material_left();
+                continue;
+            }
+            let Some(mut m) = self.material_to_resize(scene, id, face, tf.material_id) else {
+                continue;
             };
-            let Some(mut m) = current else { continue };
             let st = [tf.scale_s, tf.scale_t];
             if m.normal_st[..2] == st && m.specular_st[..2] == st {
                 continue;

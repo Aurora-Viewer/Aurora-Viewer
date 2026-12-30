@@ -360,7 +360,7 @@ impl GroupChats {
     }
 }
 
-fn line(from: String, text: String, kind: ChatKind, source: Uuid, time: SystemTime) -> ChatLine {
+pub(super) fn line(from: String, text: String, kind: ChatKind, source: Uuid, time: SystemTime) -> ChatLine {
     ChatLine {
         time,
         from,
@@ -1580,12 +1580,33 @@ mod tests {
         }
         // refused: not sent, and why
         let muted = session_event_error("message", "muted");
-        assert!(muted.contains(&aurora_i18n::tr!("world-groups-session-error-muted").to_string()));
-        assert!(muted.starts_with(&aurora_i18n::tr!("world-groups-message-not-sent").to_string()));
+        assert_eq!(
+            muted,
+            aurora_i18n::tr!(
+                "world-groups-message-not-sent-reason",
+                reason = aurora_i18n::tr!("world-groups-session-error-muted")
+            )
+        );
+        assert!(muted.contains(aurora_i18n::tr!("world-groups-session-error-muted")));
         // another event of the session
         let denied = session_event_error("mute", "not_a_mod_error");
-        assert!(denied.starts_with(&aurora_i18n::tr!("world-groups-action-denied").to_string()));
-        assert!(denied.contains(&aurora_i18n::tr!("world-groups-session-error-not-a-mod").to_string()));
+        assert_eq!(
+            denied,
+            aurora_i18n::tr!(
+                "world-groups-action-denied-reason",
+                reason = aurora_i18n::tr!("world-groups-session-error-not-a-mod")
+            )
+        );
+        assert!(denied.contains(aurora_i18n::tr!("world-groups-session-error-not-a-mod")));
+        // what the two sentences say first, in the English they come from
+        assert_eq!(
+            aurora_i18n::tr_in!("en", "world-groups-message-not-sent-reason", reason = "why"),
+            "Message not sent. why"
+        );
+        assert_eq!(
+            aurora_i18n::tr_in!("en", "world-groups-action-denied-reason", reason = "why"),
+            "Action denied. why"
+        );
         for (event, code) in [
             ("message", "generic"),
             ("message", "muted"),

@@ -62,7 +62,9 @@ impl Traveller {
         let (place, file) = place(GRID, &self.b.dir, region).expect("a grid");
         let until = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(kept) = crate::cache::read(&file) {
+            // (a file is there, empty, a moment before it is written, and the
+            // tests take what is not sealed as it is: only a whole one counts)
+            if let Ok((kept, _)) = crate::cache::read_versioned(&file) {
                 let ahead = Ahead::new(&place, &kept, 1 << 30, self.now, |_| None);
                 return ahead.expect("a list").asks().to_vec();
             }

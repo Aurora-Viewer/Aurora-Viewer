@@ -672,9 +672,15 @@ mod tests {
                                     v.this_pass
                                         .widgets
                                         .get_layer(layer)
-                                        .filter(|w| w.enabled && w.sense == Sense::click() && w.rect.expand(0.5).contains_rect(t.rect))
+                                        // (a line with a glyph of another font may stand a pixel above its row)
+                                        .filter(|w| {
+                                            w.enabled
+                                                && w.sense == Sense::click()
+                                                && w.rect.expand(0.5).contains(t.rect.left_center())
+                                                && w.rect.expand(0.5).contains(t.rect.right_center())
+                                        })
                                         .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-                                        .is_some_and(|w| w.interact_rect.expand(0.5).contains_rect(t.rect))
+                                        .is_some_and(|w| w.interact_rect == w.rect)
                                 })
                             })
                     })
