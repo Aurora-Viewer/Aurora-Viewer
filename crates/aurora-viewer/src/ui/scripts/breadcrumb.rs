@@ -191,6 +191,21 @@ impl Cache {
         while !source.is_char_boundary(prefix) {
             prefix -= 1;
         }
+        // The byte prefix is only reusable up to the first token
+        // whose classification changed: changing a lone `/` into
+        // `//` reclassifies the first slash too, but it sits in the
+        // unchanged bytes and would keep its old punctuation flag,
+        // letting a comment's text read as code. Pull the splice
+        // start back to that token's start in both lexings (the
+        // block reuse below keys off the same boundary).
+        if let Some(at) = self
+            .lexed
+            .iter()
+            .zip(lexed)
+            .position(|(old, new)| old.bytes != new.bytes || old.kind != new.kind)
+        {
+            prefix = prefix.min(self.lexed[at].bytes.start.min(lexed[at].bytes.start));
+        }
         let room = old_bytes.len().min(new_bytes.len()) - prefix;
         let mut suffix = common_suffix(old_bytes, new_bytes, room);
         while suffix > 0 && !source.is_char_boundary(source.len() - suffix) {
@@ -729,6 +744,25 @@ mod tests {
                         "path at {line}:{column} after editing to {edited:?}"
                     );
                 }
+            }
+        }
+        // Turning a lone `/` into `//` reclassifies the first slash,
+        // which sits in the unchanged byte prefix: the splice start
+        // must retreat to that token or the comment keeps reading
+        // as code (`/ default` instead of `default`).
+        let slash_old = "/\ndefault {\n    touch_start(integer total) {\n        llSay(PUBLIC_CHANNEL, \"hi\");\n    }\n}\n";
+        let slash_new = slash_old.replacen('/', "//", 1);
+        let mut cache = Cache::build(slash_old, false, false);
+        let lexed = crate::ui::scripts::syntax::lexed(&slash_new, false);
+        assert!(cache.refresh(&slash_new, false, false, &lexed));
+        let fresh = Cache::build(&slash_new, false, false);
+        for line in 0..slash_new.lines().count() + 1 {
+            for column in [0, 1, 5, 20] {
+                assert_eq!(
+                    cache.path_at(line, column),
+                    fresh.path_at(line, column),
+                    "slash-to-comment path at {line}:{column}"
+                );
             }
         }
         // Lua goes through the refreshed tables too.
