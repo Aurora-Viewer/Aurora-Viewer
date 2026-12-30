@@ -1,9 +1,11 @@
 //! The login screen's card after version 33 of the settings turned the
 //! camera's limits back on (`Settings::camera_limits_restored`): the
-//! camera keeps within the draw distance and in front of walls again, as
-//! with the Legacy Viewer's defaults, and the card says where to turn that
-//! off. Shown once, like `photo_quality_notice.rs`, on a plain card: nothing
-//! went wrong.
+//! camera stays above ground and a little away from objects again, and
+//! stops in front of walls, and the card says where to turn that off.
+//! With those limits on, a camera aimed at its own focus (People > Zoom,
+//! alt-cam) can still leave the draw-distance sphere around the avatar on
+//! purpose, unlike the Second Life viewer and Firestorm. Shown once, like
+//! `photo_quality_notice.rs`, on a plain card: nothing went wrong.
 use crate::theme::Palette;
 use crate::ui::{
     icons::Icons,
@@ -33,7 +35,14 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, width: f32) -> Option
             );
         });
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("login-camera-limits")).size(12.5).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(aurora_i18n::tr!("login-camera-limits-stays-above-ground-again"))
+                    .size(12.5)
+                    .color(p.ink),
+            )
+            .wrap(),
+        );
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             let size = Vec2::new(0.0, 30.0);

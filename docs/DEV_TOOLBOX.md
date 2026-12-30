@@ -21,8 +21,13 @@ instead of asking for a whole log.
 3. Press the tool you were asked for. Its text appears in **Send a
    diagnostic** on the right.
 4. Keep **Hide residents’ names** on (it is on by default): the names and
-   ids of the residents in the text become "Avatar 1", "Avatar 2"…, yours
-   "Me".
+   ids of the residents the viewer knows become "Avatar 1", "Avatar 2"…,
+   yours "Me". That is every avatar of the regions loaded, and also a
+   friend, an IM or group chat partner, a blocked resident or someone met
+   earlier, even when they are not in the scene: a copy is meant for a
+   public issue. A name shorter than three characters stays, and so can a
+   resident only seen in a group's member list: read the copy before
+   pasting it.
    Asset ids (textures, materials, meshes, animations) are written in full
    only for the assets your inventory holds with copy, modify and transfer
    permissions, the built-in ones and your local textures. Any other reads
@@ -172,6 +177,12 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | M1 | Media debug | toggle | `media objects:` lines |
 | T1 | RLVa self-test | window | Development builds only: a pass / fail report of RLVa on the grid the human is logged in to ([below](#the-rlva-self-test)) |
 | T2 | Reload shaders | action | Development builds only: the scene and water WGSL read again from the source checkout and their pipelines rebuilt in place, keeping the session; a file that does not validate keeps the old look and says why in nearby chat (docs/TESTING.md, `AURORA_SHADER_RELOAD`) |
+| V1 | Gift | action | An immersive notification as if the nearest avatar in view (else you) had sent it: made up on this viewer, nothing is sent and nothing reaches the inventory or the bell. It shows whatever Preferences › Chat › Notifications › Immersive notifications says. The window leaves the view to it, then comes back |
+| V2 | Three gifts | action | V1, three at once |
+| V3 | Teleport offer | action | As V1; Teleport goes nowhere and shows the welcome for where you are |
+| V4 | Teleport request | action | As V1 |
+| V5 | Friend request | action | As V1 |
+| V6 | Light of a sent gift | action | The spark and the light of a gift of yours, on the nearest avatar in view, on this viewer only |
 
 A tool that goes away leaves its identifier unused; a new tool takes a new
 identifier.

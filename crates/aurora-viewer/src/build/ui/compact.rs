@@ -592,7 +592,7 @@ fn transform(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut W
                 .on_hover_text(&hint)
                 .clicked();
             if clicked {
-                detach::toggle(tool, s, Block::Transform);
+                detach::press(ui.ctx(), tool, s, Block::Transform);
             }
         });
         return;

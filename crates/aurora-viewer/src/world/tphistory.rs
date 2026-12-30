@@ -434,6 +434,9 @@ pub struct HistoryStorage {
     had_saved_history: bool,
     import_policy: Option<Arc<ImportPolicy>>,
     initial_import: Option<Receiver<Vec<HistoryItem>>>,
+    /// Goes up when an arrival moves the other entries: whoever keeps the
+    /// index of one no longer has the same place.
+    pub moved: u64,
 }
 
 impl HistoryStorage {
@@ -488,10 +491,12 @@ impl HistoryStorage {
         }
     }
 
-    /// Automatic import is only for a fresh local history on Agni. Manual
+    /// Automatic import is only for a fresh local history on Agni, or on
+    /// another grid whose Firestorm folder is known (`grid_known`). Manual
     /// imports use the common lists dialog, including its other-grid warning.
     pub fn start_initial_import(&mut self, account: crate::legacy_profile::Account, apps: Vec<PathBuf>) {
-        if account.grid != "agni" || !self.check_initial_import() {
+        let grid = account.grid == "agni" || (account.is_custom() && account.grid_known());
+        if !grid || !self.check_initial_import() {
             return;
         }
         let (sender, receiver) = crossbeam_channel::bounded(1);
@@ -587,19 +592,30 @@ impl HistoryStorage {
             date,
             slurl,
         };
+        let mut replaced = None;
         if let Some(i) = self
             .items
             .iter()
             .position(|x| x.title == item.title && (x.global - item.global).length() < MAX_GLOBAL_POS_OFFSET)
         {
             item.global = self.items[i].global;
-            self.items.remove(i);
+            replaced = Some(i);
         }
-        self.items.push(item);
+        // each visit with the index it had, to tell whether one changed
         let n = self.items.len();
-        if n > 1 && self.items[n - 2].date > self.items[n - 1].date {
-            self.items.sort_by(|a, b| a.date.total_cmp(&b.date));
+        let mut rows: Vec<(usize, HistoryItem)> = std::mem::take(&mut self.items).into_iter().enumerate().collect();
+        if let Some(i) = replaced {
+            rows.remove(i);
         }
+        let late = rows.last().is_some_and(|(_, last)| last.date > item.date);
+        rows.push((replaced.unwrap_or(n), item));
+        if late {
+            rows.sort_by(|(_, a), (_, b)| a.date.total_cmp(&b.date));
+        }
+        if rows.iter().enumerate().any(|(now, (was, _))| now != *was) {
+            self.moved += 1;
+        }
+        self.items = rows.into_iter().map(|(_, item)| item).collect();
         self.save();
     }
 
@@ -1030,6 +1046,25 @@ mod tests {
             date,
             slurl: String::new(),
         }
+    }
+
+    #[test]
+    fn an_arrival_that_moves_the_other_visits_is_told() {
+        let mut s = HistoryStorage::in_memory(Vec::new());
+        let at = |x: f64| DVec3::new(x, 0.0, 0.0);
+        s.add("One", at(0.0), 1.0, String::new());
+        s.add("Two", at(100.0), 2.0, String::new());
+        // the last place again: every index names the same visit
+        s.add("Two", at(100.0), 3.0, String::new());
+        assert_eq!((s.items.len(), s.moved), (2, 0));
+        s.add("One", at(0.0), 4.0, String::new());
+        assert_eq!((s.items[0].title.as_str(), s.moved), ("Two", 1));
+        // sorted back where it was, before a visit dated later: nothing moved
+        s.add("Two", at(100.0), 3.5, String::new());
+        assert_eq!((s.items[0].title.as_str(), s.moved), ("Two", 1));
+        // a new place sorted before that one takes its index
+        s.add("Three", at(200.0), 3.7, String::new());
+        assert_eq!((s.items[1].title.as_str(), s.moved), ("Three", 2));
     }
 
     #[test]
@@ -1624,6 +1659,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         let apps = vec![root.join("legacy")];
         let mut storage = HistoryStorage::load(path.clone());
@@ -1650,6 +1686,52 @@ mod tests {
         assert!(storage.initial_import.is_none());
         assert_eq!(storage.merge(places(row)).unwrap(), 0);
         assert_eq!(std::fs::read(source.join(TELEPORT_HISTORY_FILE)).unwrap(), row);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On another grid, only once Firestorm's folder of that grid is known,
+    /// and only from that folder.
+    #[test]
+    fn first_login_on_another_grid_imports_its_own_folder_only() {
+        use crate::legacy_profile::Account;
+        let root = std::env::temp_dir().join(format!("aurora-tphist-other-grid-{}", uuid::Uuid::new_v4()));
+        let legacy = root.join("legacy");
+        let row = b"{'title':'Plaza','global_pos':[r1,r2,r3],'date':d\"2024-03-01T10:00:00.123456Z\"}\n";
+        let elsewhere = b"{'title':'Elsewhere','global_pos':[r1,r2,r3],'date':d\"2024-03-02T10:00:00.123456Z\"}\n";
+        for (folder, rows) in [
+            ("jane_doe.osgrid", &row[..]),
+            ("jane_doe.metropolis", &elsewhere[..]),
+            ("jane_doe", &elsewhere[..]),
+        ] {
+            std::fs::create_dir_all(legacy.join(folder)).unwrap();
+            std::fs::write(legacy.join(folder).join(TELEPORT_HISTORY_FILE), rows).unwrap();
+        }
+        let mut account = Account {
+            first: "Jane".into(),
+            last: "Doe".into(),
+            grid: "custom_http___login_osgrid_org".into(),
+            labels: Vec::new(),
+        };
+        let apps = vec![legacy];
+        let mut storage = HistoryStorage::load(root.join("unknown").join(TELEPORT_HISTORY_FILE));
+        storage.start_initial_import(account.clone(), apps.clone());
+        assert!(storage.initial_import.is_none());
+        account.labels = vec!["osgrid".into()];
+        let mut storage = HistoryStorage::load(root.join("account").join(TELEPORT_HISTORY_FILE));
+        storage.start_initial_import(account, apps);
+        let rows = storage
+            .initial_import
+            .take()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(rows).unwrap();
+        storage.initial_import = Some(rx);
+        assert_eq!(storage.poll_initial_import().unwrap().unwrap(), 1);
+        assert_eq!(storage.items, places(row));
+        // the merge's save runs on the writer: done before the folder goes
+        storage.flush();
         std::fs::remove_dir_all(root).unwrap();
     }
 

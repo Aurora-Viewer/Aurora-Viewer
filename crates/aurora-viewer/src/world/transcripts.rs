@@ -363,6 +363,32 @@ impl World {
         trim(&mut s.lines, &mut s.clock);
     }
 
+    /// A line of the viewer on what to do in a conversation now ("Drag
+    /// items here"): shown and kept in memory, no news by itself, not
+    /// written to the transcript (LLIMModel::addMessage with `log2file` off),
+    /// and not repeated while it is still the last line.
+    pub fn conversation_hint(&mut self, session: Uuid, text: &str) {
+        self.ensure_transcript(session);
+        let s = self.session_lines(session);
+        if s.lines.back().is_some_and(|l| l.kind == ChatKind::System && l.text == text) {
+            return;
+        }
+        s.lines.push_back(super::groups::line(
+            String::new(),
+            text.to_owned(),
+            ChatKind::System,
+            Uuid::nil(),
+            SystemTime::now(),
+        ));
+        s.clock.pushed_back();
+        // the "New" line of a conversation opened with unread lines counts
+        // them back from the last one: this one is after them
+        if s.unread > 0 {
+            s.unread += 1;
+        }
+        trim(&mut s.lines, &mut s.clock);
+    }
+
     /// A line enters the nearby chat (same bound).
     pub(super) fn nearby_push(&mut self, mut line: ChatLine) {
         self.rlva_freeze_line(NameScope::World, &mut line);
@@ -1111,6 +1137,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         w.chat_log.cfg.log_im = false;
         w.chat_log.cfg.log_nearby = false;
@@ -1122,6 +1149,35 @@ mod tests {
         assert!(w.chat_log.import(vec![from.clone()]));
         assert_eq!(imported(&mut w).added, 2);
         std::fs::remove_dir_all(from).unwrap();
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn the_login_import_runs_on_another_grid_once_its_label_is_known() {
+        use crate::world::chat_log::import::Account;
+        let root = temp();
+        let app = temp();
+        for (folder, peer) in [("jane_doe.osgrid", "Bob"), ("jane_doe.metropolis", "Carol"), ("jane_doe", "Dave")] {
+            std::fs::create_dir_all(app.join(folder)).unwrap();
+            let line = format!("[2026/10/01 12:00]  {peer}: hello\n");
+            std::fs::write(app.join(folder).join(format!("{peer}.txt")), line).unwrap();
+        }
+        let mut w = world(&root, Uuid::from_u128(1));
+        w.chat_log.set_legacy_apps(vec![app.clone()]);
+        w.chat_log.cfg.log_im = true;
+        let mut account = Account {
+            first: "Jane".into(),
+            last: "Doe".into(),
+            grid: "custom_http___login_osgrid_org".into(),
+            labels: Vec::new(),
+        };
+        // another grid's folders cannot be told apart: nothing read
+        assert!(!w.chat_log.import_found(account.clone()));
+        account.labels = vec!["osgrid".into()];
+        assert!(w.chat_log.import_found(account));
+        // that grid's folder only
+        assert_eq!(imported(&mut w).added, 1);
+        std::fs::remove_dir_all(app).unwrap();
         clean(&w, &root);
     }
 
@@ -1892,6 +1948,37 @@ mod tests {
         assert_eq!(bob_file[0].0, format::SYSTEM_FROM);
         assert!(bob_file[0].1.ends_with(&offer(bob)), "{}", bob_file[0].1);
         assert_eq!(file_texts(&w, "Jane Doe").len(), 2);
+        clean(&w, &root);
+    }
+
+    /// "Share" says where to drop: on screen only, once, and what was unread
+    /// above it still is.
+    #[test]
+    fn a_hint_stays_out_of_the_transcript_and_is_not_repeated() {
+        let root = temp();
+        let jane = Uuid::from_u128(2);
+        let mut w = world(&root, Uuid::from_u128(1));
+        w.on_im(im(jane, "Jane Doe", "hello"));
+        let lines = w.social.ims[0].lines.len();
+        w.conversation_hint(jane, "drag here");
+        w.conversation_hint(jane, "drag here");
+        let s = &w.social.ims[0];
+        assert_eq!(s.lines.len(), lines + 1);
+        assert!(s.lines.back().unwrap().kind == ChatKind::System);
+        assert_eq!(s.lines.back().unwrap().text, "drag here");
+        // counted back from the end, the first unread line is hers
+        assert_eq!(s.lines[s.lines.len() - s.unread].text, "hello");
+        settle(&mut w);
+        assert!(file_texts(&w, "Jane Doe").iter().all(|(_, text)| !text.contains("drag here")));
+        // said again once something else came in between
+        w.on_im(im(jane, "Jane Doe", "what is it?"));
+        w.conversation_hint(jane, "drag here");
+        assert_eq!(w.social.ims[0].lines.len(), lines + 3);
+        // a conversation that was read stays read
+        w.on_im(im(jane, "Jane Doe", "thanks"));
+        w.social.session_mut(jane).unread = 0;
+        w.conversation_hint(jane, "drag here");
+        assert_eq!(w.social.ims[0].unread, 0);
         clean(&w, &root);
     }
 

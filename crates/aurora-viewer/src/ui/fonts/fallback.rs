@@ -725,16 +725,16 @@ mod tests {
         );
     }
 
-    /// The installed collections, static and variable, have the faces in
-    /// the order the lines ask for; the variable one, whose default weight
-    /// is Thin, is set to its Regular.
+    /// Check the face order and the weight actually drawn. The Regular
+    /// name can be a symlink to the variable collection, which defaults
+    /// to Thin, so the face itself tells us whether it has a weight axis.
     #[test]
     fn installed_cjk_collection_has_the_faces_the_lines_ask_for() {
         let mut dirs = super::super::font_dirs();
         let extra = super::super::extra_font_dirs(&dirs);
         dirs.extend(extra);
         let files = index_files(&dirs);
-        for (file, variable) in [("NotoSansCJK-Regular.ttc", false), ("NotoSansCJK-VF.ttc", true)] {
+        for file in ["NotoSansCJK-Regular.ttc", "NotoSansCJK-VF.ttc"] {
             let Some(map) = files.get(&file.to_lowercase()).and_then(|path| map_file(path)) else {
                 eprintln!("{file} not installed: not checked");
                 continue;
@@ -748,7 +748,12 @@ mod tests {
                     .find_map(|name| name.to_string())
                     .expect("family name");
                 assert!(family.ends_with(region), "{file}, {script}: face {index} is {family}");
-                assert_eq!(regular_weight(&face), variable.then_some(400.0), "{file}, {script}");
+                let weight = regular_weight(&face);
+                let wght = ttf_parser::Tag::from_bytes(b"wght");
+                match face.variation_axes().into_iter().find(|axis| axis.tag == wght) {
+                    Some(axis) => assert_eq!(weight.unwrap_or(axis.def_value), 400.0, "{file}, {script}"),
+                    None => assert_eq!(weight, None, "{file}, {script}"),
+                }
             }
         }
     }

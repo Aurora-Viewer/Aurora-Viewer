@@ -124,7 +124,9 @@ impl World {
         // is no longer on its way, and a new forced wear of the same object
         // is a new request (LLAttachmentsMgr::onAttachmentArrived forgets
         // the request at the arrival, llattachmentsmgr.cpp).
+        // (nor does a batch that fails later put it back)
         self.rlva.requested_wears.remove(&item);
+        self.rlva.batch_wears.retain(|(worn, _)| *worn != item);
         let mut gone: std::collections::BTreeSet<Uuid> = self
             .objects
             .subtree(idx)
@@ -145,6 +147,21 @@ impl World {
         // (onDetach walks the objects that hold restrictions: a prim that
         // holds none keeps the commands it has queued)
         gone.retain(|source| self.rlva.rules.contains_key(source));
+        // LLVOAvatarSelf::detachObject tells the watchdog before the rules
+        // go: an attachment its own `@detach=n` locks is put back too
+        // (RlvAttachmentLockWatchdog::onDetach, rlvlocks.cpp).
+        let point = root.attachment_point();
+        if !gone.is_empty() && point != 0 && !super::super::bridge::viewer_bridge(self, item, point) {
+            let locks = super::inventory::FolderLocks::default();
+            let removable =
+                self.rlva_attachment_remove_at(item, point, Uuid::nil()) && self.rlva_item_folders_removable_in(&locks, item, Uuid::nil());
+            if !removable {
+                self.rlva
+                    .watchdog
+                    .locked_kills
+                    .insert(item, super::watchdog::Attachment { root: root.full_id, point });
+            }
+        }
         for source in gone {
             self.rlva.release(source);
         }

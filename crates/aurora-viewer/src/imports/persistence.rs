@@ -88,7 +88,7 @@ pub struct Asset {
 impl Asset {
     pub fn capture(entry: &Entry) -> Self {
         let parameters = match &entry.source {
-            Some(Source::Texture(_)) => Some(Parameters::Texture),
+            Some(Source::Texture(_) | Source::Stored(..)) => Some(Parameters::Texture),
             Some(Source::Material { value, images }) => Some(Parameters::Material {
                 asset: value.encode_asset().unwrap_or_default(),
                 maps: std::array::from_fn(|slot| match &images[slot] {

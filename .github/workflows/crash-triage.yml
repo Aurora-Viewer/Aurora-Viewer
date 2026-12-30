@@ -7,7 +7,8 @@ name: Crash triage
 # its duplicate. The script reads the issue through the API: its text never
 # reaches a command line. Run by hand with an issue number to triage again
 # (symbols published later, a script fix). Pull requests that change the
-# triage run its fixture tests.
+# triage, or the viewer's list of GPU passes (model.rs), run its fixture
+# tests.
 on:
   issues:
     types: [opened]
@@ -23,6 +24,7 @@ on:
       - scripts/crash-triage.ps1
       - scripts/test-crash-triage.ps1
       - scripts/tools/crash-triage.ps1
+      - crates/aurora-render/src/gpu_diagnostics/model.rs
 
 permissions:
   contents: read

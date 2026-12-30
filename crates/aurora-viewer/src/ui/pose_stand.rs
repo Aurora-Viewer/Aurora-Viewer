@@ -22,7 +22,7 @@
 //! FSPoseStandLock check box with its lock icon). The rules are in
 //! `pose_stand.rs`, their effects in `app/pose_stand.rs`.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::pose_stand;
 use crate::theme::Palette;
 use egui::Vec2;
@@ -63,9 +63,9 @@ pub fn show(ctx: &egui::Context, p: &Palette, open: &mut bool, current: Option<U
                 // the Legacy combo's width; following the window's would
                 // let a fixed window grow with its content
                 .width(240.0)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for pose in &poses {
-                        if ui.selectable_label(current == Some(pose.id), pose.label()).clicked() {
+                        if widgets::choice_label(ui, current == Some(pose.id), pose.label()).clicked() {
                             action = Some(Action::Pose(pose.id));
                         }
                     }

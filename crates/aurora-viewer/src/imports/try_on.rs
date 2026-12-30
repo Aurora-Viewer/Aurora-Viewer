@@ -41,7 +41,7 @@ impl Way {
         match &entry.source {
             Some(Source::Mesh(draft)) if draft.options.skin && Self::rigged(entry, draft) => Some(Self::WearOn),
             Some(Source::Mesh(_)) => Some(Self::Place),
-            Some(Source::Texture(_) | Source::Material { .. }) => Some(Self::Faces),
+            Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }) => Some(Self::Faces),
             _ => None,
         }
     }
@@ -110,6 +110,7 @@ impl Imports {
         twin.full_look = row.full_look;
         // its source is the row's, read when the row's was
         twin.read_stamp.clone_from(&row.read_stamp);
+        twin.fingerprint.clone_from(&row.fingerprint);
         twin.local = true;
         twin.selected = false;
         twin.twin_of = Some(id);
@@ -131,7 +132,7 @@ impl Imports {
             Option<Source>,
             (usize, bool, bool, bool),
             import_texture::Options,
-            local::Stamp,
+            (local::Stamp, Option<stored::Fingerprint>),
         );
         let rows: HashMap<Uuid, Row> = self
             .entries
@@ -145,14 +146,14 @@ impl Imports {
                         e.source.as_ref().map(detached),
                         (e.local_model, e.local_use_scale, e.local_scene, e.full_look),
                         e.options,
-                        e.read_stamp.clone(),
+                        (e.read_stamp.clone(), e.fingerprint.clone()),
                     ),
                 )
             })
             .collect();
         for twin in self.entries.iter_mut() {
             let Some(row) = twin.twin_of else { continue };
-            let Some((generation, source, (model, use_scale, scene, full_look), options, read)) = rows.get(&row) else {
+            let Some((generation, source, (model, use_scale, scene, full_look), options, (read, fingerprint))) = rows.get(&row) else {
                 // a local preview of its own before Add to the upload stays
                 // one when its row is gone by any way (uploaded and retired)
                 if twin.staged {
@@ -181,9 +182,11 @@ impl Imports {
             if let Some(source) = source {
                 twin.source = Some(source.clone());
                 twin.read_stamp.clone_from(read);
+                twin.fingerprint.clone_from(fingerprint);
                 twin.options = *options;
                 twin.preview_generation += 1;
                 twin.local_failed_generation = None;
+                twin.preview_error = None;
             }
         }
         orphans

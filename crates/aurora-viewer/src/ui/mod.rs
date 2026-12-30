@@ -40,6 +40,7 @@ pub mod bidi;
 pub mod blacklist;
 pub mod board;
 pub mod bumps;
+pub(crate) mod command_search;
 pub mod sound_explorer;
 pub mod voice_controls;
 // Bug report form (disabled, see main.rs):
@@ -71,6 +72,7 @@ pub mod director_capture;
 pub mod director_drag;
 pub mod director_key_rows;
 pub mod director_library;
+pub mod director_lights;
 pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
@@ -90,8 +92,9 @@ pub mod follow;
 pub mod fonts;
 #[cfg(test)]
 mod frame_output_guard;
-pub mod friend_prompt;
+pub mod friend_moment;
 pub mod gestures;
+pub mod gift_moment;
 pub(crate) mod give_drop;
 pub mod grid_status;
 pub mod grids;
@@ -113,6 +116,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod map_surveys;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;
@@ -121,6 +125,7 @@ pub mod media_filter;
 pub mod media_pack;
 pub mod menu;
 pub mod minimap;
+pub mod moment;
 pub mod money_tracker;
 pub mod monitor;
 pub mod mouselook_combat;
@@ -184,6 +189,7 @@ pub mod staff;
 pub mod stand_fly;
 pub mod stream_title;
 pub mod surface_opacity;
+pub mod teleport_moment;
 pub(crate) mod text_menu;
 pub mod texture_library;
 pub mod texture_picker;
@@ -305,6 +311,10 @@ pub struct Panels {
     /// The second camera (View › Second camera, toolbar `second_camera`):
     /// our avatar seen by a camera of its own (ui/second_camera.rs).
     pub second_camera: bool,
+    /// The window of the studio lights (toolbar `studio_lights`), in the world
+    /// or in the Avatar Studio, whichever is on screen; the photo mode has a
+    /// page for them.
+    pub studio_lights: bool,
     /// "Voice controls" (toolbar): who is in the voice channel and who speaks.
     pub voice_controls: bool,
     /// The pose stand (toolbar `pose_stand`).
@@ -413,6 +423,7 @@ impl Panels {
             quick_prefs: false,
             director: false,
             second_camera: false,
+            studio_lights: false,
             voice_controls: false,
             pose_stand: false,
             omnifilter: false,

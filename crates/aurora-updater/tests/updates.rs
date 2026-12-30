@@ -578,16 +578,11 @@ fn os(path: &str) -> String {
     if cfg!(target_os = "linux") {
         path.replace("windows-x64", "linux-x64")
             .replace("SLPlugin.exe", "SLPlugin")
-            .replace("media_plugin_libvlc.dll", "libmedia_plugin_gstreamer.so")
             .replace("media_plugin_cef.dll", "libmedia_plugin_cef.so")
     } else if cfg!(target_os = "macos") {
-        // SLPlugin.app, its plugins in its Contents/Frameworks
+        // SLPlugin.app, its plugin in its Contents/Frameworks
         path.replace("windows-x64", "macos-universal")
             .replace("llplugin/SLPlugin.exe", "llplugin/SLPlugin.app/Contents/MacOS/SLPlugin")
-            .replace(
-                "llplugin/media_plugin_libvlc.dll",
-                "llplugin/SLPlugin.app/Contents/Frameworks/media_plugin_libvlc.dylib",
-            )
             .replace(
                 "llplugin/media_plugin_cef.dll",
                 "llplugin/SLPlugin.app/Contents/Frameworks/media_plugin_cef.dylib",
@@ -613,7 +608,7 @@ fn pack_zip(with_cef: bool) -> Vec<u8> {
             br#"{"schema":1,"version":"2"}"#,
         ),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/SLPlugin.exe", b"launcher"),
-        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_libvlc.dll", b"vlc"),
+        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.exe", b"web pages"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/locales/fr.pak", b"fr"),
     ];
     if with_cef {
@@ -682,8 +677,8 @@ fn media_pack_installs_once_and_replaces_what_older_viewers_left() {
             br#"{"schema":1,"version":"2"}"#,
         ),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/SLPlugin.exe", b"launcher built again"),
-        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_libvlc.dll", b"vlc"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.dll", b"cef"),
+        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.exe", b"web pages"),
     ]);
     let rebuilt_pack = self::pack(&rebuilt, digest(&rebuilt));
     assert!(media_pack::installed(&root, &rebuilt_pack).is_none());
@@ -721,11 +716,6 @@ fn media_pack_programs_stay_executable_without_setuid() {
             "Aurora-Media-Plugins-2-windows-x64/llplugin/SLPlugin.exe",
             b"launcher",
             plain.unix_permissions(0o755),
-        ),
-        (
-            "Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_libvlc.dll",
-            b"video",
-            plain,
         ),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.dll", b"cef", plain),
         (

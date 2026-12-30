@@ -28,6 +28,7 @@
 //!   faces-picker-badges-local | faces-picker-material-badges-local: applied local previews.
 //!   faces-close: close view of one selected face for material readability.
 //!   faces-complex: closed torus and disconnected mesh islands, with holes.
+//!   multi-mesh-materials: select two separate mesh roots in the Materials panel.
 //!   faces-mapping: one face on each of three textured surfaces (repeats,
 //!   offset and rotation; planar mapping; a PBR base color transform), for
 //!   the face-select pattern.
@@ -45,6 +46,7 @@
 //!   contents-multi | contents-rename-ready: show task multi-selection or rename.
 //!   contents-move-many: drop every item into inventory at once (two no-copy
 //!   items share one move warning).
+//!   contents-delete: select two items, then Delete: the DeleteItems question.
 //!   contents-perf: open one object's Contents and its listing, doing
 //!   nothing else; with `AURORA_DEMO_CONTENTS_ITEMS=<n>` the object holds
 //!   `n` items, to profile the list at scale (one against a thousand).
@@ -115,6 +117,8 @@ pub enum Step {
     ContentsSelection(bool),
     /// "New notecard" then "New script" in the Contents tab.
     ContentsNew,
+    /// Delete on the Contents selection: the DeleteItems question opens.
+    ContentsDelete,
     TakeTask(bool),
     /// Every item, selected and dropped together on the inventory root.
     TakeAll,
@@ -135,6 +139,12 @@ pub enum Step {
     MeshLod(Option<u8>),
     Physics(bool, u8),
     Wheel(f32),
+    /// Pause pick build admission (the select-traces benchmark's
+    /// saturated round: picks stay linear and submit nothing).
+    HoldSlots,
+    /// Ask for the admission pause to end when the next build release
+    /// completes (the press behind it may still be waiting for depth).
+    RestoreSlots,
     ReplaceBegin(bool),
     ReplacePick(usize),
     ReplaceApply,
@@ -267,7 +277,7 @@ pub fn apply_tab(tool: &mut BuildTool) {
                 tool.ui.layout.organizing = true;
             }
             "grid" => tool.ui.grid_options_open = true,
-            "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::new(None)),
+            "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::default()),
             "permissions" => tool.ui.bulk_perms_open = true,
             "next-owner" => tool.ui.contents_rights = crate::ui::inventory::permissions::Rights::Both,
             "camera" => tool.open_build(Tool::Focus),
@@ -291,14 +301,14 @@ pub fn apply_tab(tool: &mut BuildTool) {
     };
     tool.ui.tex_tab = match sub.trim() {
         "pbr" => 1,
-        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" => 0,
+        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" | "bp-loading" => 0,
         "media" => 2,
         _ => tool.ui.tex_tab,
     };
     // The scenario's tab, not the one its selection would open on.
     if matches!(
         sub.trim(),
-        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "media"
+        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" | "bp-loading" | "media"
     ) {
         tool.keep_texture_tab();
     }
@@ -307,6 +317,89 @@ pub fn apply_tab(tool: &mut BuildTool) {
         "bp-specular" => tool.ui.bp_channel = 2,
         _ => {}
     }
+}
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-pictures`: pictures with and without an
+/// alpha channel in the inventory, for the texture picker.
+pub fn alpha_pictures(world: &mut World) {
+    use aurora_net::build::perm;
+    if !texture_tab_demo("bp-pictures") {
+        return;
+    }
+    texture_inventory(world);
+    let pictures = [
+        (crate::demo::TEX_GRADIENT, aurora_i18n::tr!("demo-auto-blend")),
+        (crate::demo::TEX_HOLES, aurora_i18n::tr!("demo-auto-mask")),
+        (crate::demo::TEX_TILES, aurora_i18n::tr!("build-demo-sim-light-wood")),
+    ];
+    let items = pictures
+        .into_iter()
+        .enumerate()
+        .map(|(index, (asset_id, name))| aurora_net::inventory::InvItem {
+            id: uuid::Uuid::from_u128(99880 + index as u128),
+            parent: world.inventory.root,
+            owner: world.agent_id,
+            asset_id,
+            inv_type: 0,
+            owner_mask: perm::COPY | perm::MODIFY | perm::TRANSFER,
+            name: name.to_owned(),
+            ..Default::default()
+        });
+    let items = items.collect();
+    world.inventory.add_items(items);
+    world.inventory.generation += 1;
+}
+
+/// The material of `AURORA_DEMO_BUILD_TAB=texture:bp-loading`.
+const LATE_MATERIAL: uuid::Uuid = uuid::Uuid::from_u128(0xDE40_3A70_0000_0000_0002_0000_0000_0000);
+
+/// When `late_material` gave the faces their material.
+static LATE_SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-loading`: every face of the object the
+/// script edits has a Blinn-Phong material the region has not given yet.
+pub fn late_material(world: &mut World, spec: &str) {
+    if !texture_tab_demo("bp-loading") || LATE_SINCE.get().is_some() {
+        return;
+    }
+    let Some(object) = target_index(spec, world).and_then(|idx| world.objects.get_mut(idx)) else {
+        return;
+    };
+    let Some(mut te) = object.te.as_deref().cloned() else { return };
+    for face in &mut te.faces {
+        face.material_id = LATE_MATERIAL;
+    }
+    object.te = Some(std::sync::Arc::new(te));
+    object.material_dirty = true;
+    object.render.needs_records = true;
+    LATE_SINCE.get_or_init(std::time::Instant::now);
+}
+
+/// That material, once `AURORA_DEMO_MATERIAL_DELAY=<seconds>` (15 if not a
+/// number) has passed: bumps repeated twice, a specular map, glossiness and
+/// environment, which an edit made from an empty material would lose.
+pub fn late_material_due() -> Option<(uuid::Uuid, crate::scene::legacy_mat::LegacyMaterial)> {
+    static GIVEN: std::sync::Once = std::sync::Once::new();
+    let since = LATE_SINCE.get()?;
+    if GIVEN.is_completed() || since.elapsed().as_secs_f32() < material_delay() {
+        return None;
+    }
+    GIVEN.call_once(|| {});
+    let material = crate::scene::legacy_mat::LegacyMaterial {
+        normal_map: crate::demo::TEX_BUMPS,
+        normal_st: [2.0, 2.0, 0.0, 0.0],
+        specular_map: crate::demo::TEX_TILES,
+        specular_exp: 220,
+        env_intensity: 120,
+        ..Default::default()
+    };
+    Some((LATE_MATERIAL, material))
+}
+
+fn material_delay() -> f32 {
+    let seconds = std::env::var("AURORA_DEMO_MATERIAL_DELAY").ok();
+    let seconds = seconds.and_then(|value| value.trim().parse::<f32>().ok());
+    seconds.filter(|seconds| *seconds >= 0.0).unwrap_or(15.0)
 }
 
 pub fn texture_inventory(world: &mut World) {
@@ -335,7 +428,10 @@ pub fn texture_inventory(world: &mut World) {
                 library: false,
             },
         );
-        if let Some(folder) = world.inventory.folders.get_mut(&parent) {
+        // (the picker scenarios and `alpha_pictures` may both call this)
+        if let Some(folder) = world.inventory.folders.get_mut(&parent)
+            && !folder.children.contains(&id)
+        {
             folder.children.push(id);
         }
     }
@@ -390,6 +486,12 @@ pub fn texture_inventory(world: &mut World) {
     }
 }
 
+const MULTI_MESH_MATERIALS: &str = "multi-mesh-materials";
+
+pub fn uses_multi_mesh_materials(spec: &str) -> bool {
+    spec.split(',').next().map(str::trim) == Some(MULTI_MESH_MATERIALS)
+}
+
 /// The overlapping sample prims used by the selection-cycle and rectangle demos.
 pub fn uses_cycle_objects(spec: &str) -> bool {
     let mut parts = spec.split(',').map(str::trim);
@@ -439,11 +541,164 @@ pub fn shared_rights(world: &mut World, idx: usize, granted: bool) {
     }
 }
 
+pub(super) fn start_frame() -> u64 {
+    std::env::var("AURORA_DEMO_BUILD_FRAME")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600)
+}
+
 /// What to do at this frame.
 pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildSettings) -> Vec<Step> {
     let parts: Vec<&str> = spec.split(',').map(|x| x.trim()).collect();
     let num = |i: usize| parts.get(i).and_then(|v| v.parse::<f32>().ok());
     let object = target_index(spec, world);
+    if parts[0] == "select-traces" {
+        // AURORA_DEMO_BUILD=select-traces with AURORA_DEMO_SELECT_TRACES=1
+        // (demo.rs): real Edit presses over the front torus of the stack
+        // (98500), each followed by a cursor move that starts the drag
+        // and a release. Rounds: a saturated cold press (no build slot
+        // free, so nothing is submitted and every face stays linear),
+        // a cold press with free slots (submits the builds), then warm
+        // presses once they have published. app.rs logs each press run
+        // and each release with its elapsed time and its linear
+        // triangle / hierarchy counters; here the selection and the
+        // drag are logged at each release, so a press that missed (or
+        // never started a drag) shows in the log instead of passing
+        // for a measurement.
+        let base: u64 = std::env::var("AURORA_DEMO_BUILD_FRAME")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600);
+        let Some(frame) = (frame + 215).checked_sub(base) else {
+            return Vec::new();
+        };
+        let front = world.objects.iter().find_map(|(idx, o)| (o.key.local_id == 98500).then_some(idx));
+        // (on the front torus's tube, sideways from its centre: through
+        // the centre the view goes through the hole, past the avatar
+        // standing at the start position)
+        let cursor = front.and_then(|idx| {
+            let (p, _, _) = crate::scene::Scene::object_transform(world, idx, Instant::now(), 0)?;
+            let to = p - tool.cam.eye;
+            let flat = glam::Vec2::new(to.x, to.y).normalize_or(glam::Vec2::X);
+            let side = glam::Vec2::new(-flat.y, flat.x);
+            let target = p + glam::Vec3::new(side.x, side.y, 0.0) * 1.7 + glam::Vec3::Z * 0.4;
+            tool.cam.project_px(target)
+        });
+        let at_front = || cursor.map(|(x, y)| vec![Step::Cursor(x, y)]).unwrap_or_default();
+        // One round: an Edit press over the tube (in Edit mode a press
+        // off a handle starts a selection rectangle; the selection
+        // lands on the release), then a press on the selection's X
+        // arrow handle, which starts the manip drag, a move, and the
+        // release. The state is logged a frame or two after each
+        // stage, so a press that missed, a release that selected
+        // nothing, or a handle press that started no drag shows in
+        // the log instead of passing for a measurement.
+        let round = |at: &str, tool: &BuildTool| {
+            log::info!(
+                "demo select-traces: {at} selection={:?} drag={}",
+                tool.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                tool.manip.drag.is_some()
+            );
+        };
+        let handle = || handle_px(tool, world, s, Part::Arrow(0));
+        return match frame {
+            215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
+            220 => at_front(),
+            222 => vec![Step::Focus(false)],
+            // saturated cold round: admission paused from the press
+            // until the drag release completes, so neither press can
+            // submit a build (RestoreSlots only takes effect there)
+            230 => vec![Step::HoldSlots, Step::Press],
+            237 => vec![Step::Release],
+            239 => {
+                round("saturated edit press, released", tool);
+                Vec::new()
+            }
+            241 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            247 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            249 => {
+                round("saturated drag started", tool);
+                Vec::new()
+            }
+            251 => vec![Step::RestoreSlots, Step::Release],
+            // cold round with free slots: submits the builds
+            320 => at_front(),
+            325 => vec![Step::Press],
+            332 => vec![Step::Release],
+            334 => {
+                round("cold edit press, released", tool);
+                Vec::new()
+            }
+            336 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            342 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            344 => {
+                round("cold drag started", tool);
+                Vec::new()
+            }
+            346 => vec![Step::Release],
+            // warm rounds, seconds apart: each press submits the next
+            // build slots' worth while the built faces answer through
+            // their hierarchies
+            460 => at_front(),
+            465 => vec![Step::Press],
+            472 => vec![Step::Release],
+            474 => {
+                round("warm edit press 1, released", tool);
+                Vec::new()
+            }
+            476 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            482 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            484 => {
+                round("warm drag 1 started", tool);
+                Vec::new()
+            }
+            486 => vec![Step::Release],
+            620 => at_front(),
+            625 => vec![Step::Press],
+            632 => vec![Step::Release],
+            634 => {
+                round("warm edit press 2, released", tool);
+                Vec::new()
+            }
+            636 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            642 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            644 => {
+                round("warm drag 2 started", tool);
+                Vec::new()
+            }
+            646 => vec![Step::Release],
+            800 => at_front(),
+            805 => vec![Step::Press],
+            812 => vec![Step::Release],
+            814 => {
+                round("warm edit press 3, released", tool);
+                Vec::new()
+            }
+            816 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            822 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            824 => {
+                round("warm drag 3 started", tool);
+                Vec::new()
+            }
+            826 => vec![Step::Release],
+            1000 => at_front(),
+            1005 => vec![Step::Press],
+            1012 => vec![Step::Release],
+            1014 => {
+                round("warm edit press 4, released", tool);
+                Vec::new()
+            }
+            1016 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            1022 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            1024 => {
+                round("warm drag 4 started", tool);
+                Vec::new()
+            }
+            1026 => vec![Step::Release],
+            _ => Vec::new(),
+        };
+    }
     let (x, y) = match (object, num(1), num(2)) {
         (Some(_), _, _) => (0.0, 0.0),
         (_, Some(x), Some(y)) => (x, y),
@@ -465,11 +720,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
     let h = if object.is_some() { 2 } else { 3 };
     let handle = parts.get(h).and_then(|p| part_of(p));
     // script start (AURORA_DEMO_BUILD_FRAME, after the loading fade by default)
-    let base: u64 = std::env::var("AURORA_DEMO_BUILD_FRAME")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(600);
-    let Some(frame) = (frame + 215).checked_sub(base) else {
+    let Some(frame) = (frame + 215).checked_sub(start_frame()) else {
         return Vec::new();
     };
     if parts[0] == "multi-rename" {
@@ -491,6 +742,24 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             240 => vec![Step::RenameSelection("Shared edit".into())],
             260 if !objects.is_empty() => vec![Step::SelectMany(vec![objects[0]])],
             270 if objects.len() >= 2 => vec![Step::SelectMany(vec![objects[1]])],
+            _ => Vec::new(),
+        };
+    }
+    if parts[0] == MULTI_MESH_MATERIALS {
+        let objects: Vec<usize> = [99620, 99622]
+            .into_iter()
+            .filter_map(|local_id| {
+                world
+                    .objects
+                    .iter()
+                    .find_map(|(idx, object)| (object.key.local_id == local_id).then_some(idx))
+            })
+            .collect();
+        return match frame {
+            215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
+            220 if objects.len() == 2 => vec![Step::SelectMany(objects)],
+            227 => vec![Step::Focus(false)],
+            235 => vec![Step::CloseView],
             _ => Vec::new(),
         };
     }
@@ -656,7 +925,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             260 if parts[0] == "contents-move-many" => vec![Step::TakeAll],
             260 if parts[0] == "contents-new" => vec![Step::ContentsNew],
-            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-perf") => {
+            260 if parts[0] == "contents-delete" => vec![Step::ContentsSelection(false)],
+            270 if parts[0] == "contents-delete" => vec![Step::ContentsDelete],
+            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-delete" | "contents-perf") => {
                 vec![Step::TakeTask(parts[0] == "contents-copy")]
             }
             _ => Vec::new(),
@@ -886,6 +1157,12 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             .unwrap_or_default(),
         260 | 270 if cycle => vec![Step::Wheel(-1.0)],
         280 if cycle => vec![Step::Wheel(1.0)],
+        // a second round seconds later, so the perf summary's per-second
+        // laps separate the cold traces (first round) from the warm ones;
+        // only the select-traces fixture asks for it, so the other cycle
+        // demos keep their three-step sequence
+        900 | 920 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(-1.0)],
+        940 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(1.0)],
         235 if matches!(parts[0], "select" | "select-join") => vec![Step::Cursor(x + dx, y + dy)],
         235 if parts[0].starts_with("invisible-") => vec![Step::CloseView],
         240 if matches!(parts[0], "select" | "select-join") => vec![Step::Release],
@@ -937,10 +1214,19 @@ fn bp_alpha_demo() -> bool {
     std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_bp_alpha_tab(&value))
 }
 
+/// `AURORA_DEMO_BUILD_TAB=texture:<wanted>`.
+pub(super) fn texture_tab_demo(wanted: &str) -> bool {
+    std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_texture_tab(&value, wanted))
+}
+
 fn is_bp_alpha_tab(value: &str) -> bool {
+    is_texture_tab(value, "bp-alpha")
+}
+
+fn is_texture_tab(value: &str, wanted: &str) -> bool {
     let head = value.split('+').next().unwrap_or("");
     head.split_once(':')
-        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == "bp-alpha")
+        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == wanted)
 }
 
 fn x_start(tool: &BuildTool) -> f32 {
@@ -994,6 +1280,55 @@ mod tests {
         assert!(uses_cycle_objects("rect,1,2, keep:99610"));
         assert!(!uses_cycle_objects("rect-ctrl,object:996140"));
         assert!(!uses_cycle_objects("create,object:99614"));
+    }
+
+    #[test]
+    fn the_demo_pictures_are_listed_once_when_added_twice() {
+        use crate::world::inventory::{FetchState, Folder};
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let root = uuid::Uuid::from_u128(1);
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let listed = |world: &crate::world::World| {
+            let folders = world.inventory.folders.iter();
+            let mut listed: Vec<_> = folders.map(|(id, f)| (*id, f.children.clone(), f.items.clone())).collect();
+            listed.sort();
+            listed
+        };
+        super::texture_inventory(&mut world);
+        let once = listed(&world);
+        assert_eq!(world.inventory.folders[&root].children.len(), 1);
+        super::texture_inventory(&mut world);
+        assert_eq!(listed(&world), once);
+    }
+
+    /// A region without CreateTaskInventoryItem still gives materials.
+    #[test]
+    fn each_demo_capability_is_given_on_its_own() {
+        for contents in [false, true] {
+            for materials in [false, true] {
+                let caps = super::super::demo_sim::caps_with(contents, materials);
+                let given = |name: &str| caps.iter().any(|(cap, _)| cap == name);
+                assert_eq!(
+                    given(crate::build::contents::CREATE_TASK_ITEM_CAP),
+                    contents,
+                    "materials: {materials}"
+                );
+                assert_eq!(given("RenderMaterials"), materials, "contents: {contents}");
+            }
+        }
     }
 
     #[test]

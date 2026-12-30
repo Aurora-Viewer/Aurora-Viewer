@@ -109,7 +109,7 @@ impl Fixture {
         self.set_texture(OTHER);
         self.tool.out.clear();
         let sel = selected(&self.tool, &self.world);
-        let env = Env {
+        let mut env = Env {
             images: &Default::default(),
             media: &mut self.media,
             scene: &mut self.scene,
@@ -117,7 +117,7 @@ impl Fixture {
             property_lines: &mut false,
             demo: false,
         };
-        paste_faces(&mut self.tool, &mut self.world, &env, &sel);
+        paste_faces(&mut self.tool, &mut self.world, &mut env, &sel);
     }
 
     fn sent(&self, f: impl Fn(&BuildCmd) -> bool) -> bool {

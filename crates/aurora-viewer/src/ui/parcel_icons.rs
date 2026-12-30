@@ -88,9 +88,8 @@ pub fn parcel_icons(s: &ParcelState) -> Vec<ParcelIcon> {
     let parcel = |f: u32| flags & f != 0;
     let mut out = Vec::with_capacity(8);
 
-    // Admin status: the Legacy Viewer reddens its menu bar
-    // (setMenuBackgroundColor); Aurora keeps a crown in front, lit, with the
-    // level and the way back in its tooltip
+    // Admin status: beside the top bar's green (`Palette::top_bar`), a crown
+    // in front, lit, with the level and the way back in its tooltip
     if s.god_level > 0 {
         let tip = aurora_i18n::tr!("god-mode-badge-tip", level = i64::from(s.god_level));
         out.push(icon("crown-filled", true, aurora_i18n::tr!("god-mode-badge"), &tip));
