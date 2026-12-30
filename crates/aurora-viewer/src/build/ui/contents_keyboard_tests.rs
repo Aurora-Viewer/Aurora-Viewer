@@ -195,8 +195,34 @@ fn contents_cmt_menu_selects_each_display_without_editing_or_sending_commands() 
 
 /// On a region with Lua scripts the choice of the language stands among the
 /// buttons: with large text they go on to a second line, never one letter wide.
+/// How much room they need depends on the language, which every test of a
+/// process shares: each language in turn, in a process of its own.
 #[test]
 fn contents_buttons_stay_whole_beside_the_script_language() {
+    const ALONE: &str = "AURORA_TEST_CONTENTS_BUTTONS_LANGUAGES_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::contents_buttons_stay_whole_beside_the_script_language");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+        return;
+    }
+    for (language, _) in aurora_i18n::available_languages() {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        contents_buttons_stay_whole_in_the_current_language();
+    }
+}
+
+fn contents_buttons_stay_whole_in_the_current_language() {
+    let language = aurora_i18n::language();
     let (mut inspector, _, _) = fixture();
     let target = inspector.tool.contents_target(&inspector.world).unwrap();
     let region = inspector.world.objects.get(target).unwrap().key.region;
@@ -215,14 +241,17 @@ fn contents_buttons_stay_whole_beside_the_script_language() {
             let rect = texts
                 .iter()
                 .find(|(text, _)| text == label)
-                .unwrap_or_else(|| panic!("no {label} at {scale} in {window}: {texts:?}"))
+                .unwrap_or_else(|| panic!("{language}: no {label} at {scale} in {window}: {texts:?}"))
                 .1;
-            assert!(rect.height() < 20.0 * scale, "{label} at {scale}: {rect}");
-            assert!(rect.right() <= window.right(), "{label} at {scale}: {rect} in {window}");
+            assert!(rect.height() < 20.0 * scale, "{language}, {label} at {scale}: {rect}");
+            assert!(rect.right() <= window.right(), "{language}, {label} at {scale}: {rect} in {window}");
             rect
         });
         for (i, rect) in rects.iter().enumerate() {
-            assert!(rects[i + 1..].iter().all(|other| !rect.intersects(*other)), "at {scale}: {rects:?}");
+            assert!(
+                rects[i + 1..].iter().all(|other| !rect.intersects(*other)),
+                "{language} at {scale}: {rects:?}"
+            );
         }
     }
 }
