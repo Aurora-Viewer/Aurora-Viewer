@@ -204,6 +204,7 @@ pub struct WebView {
     /// Page to show (loaded once the plugin runs).
     url: String,
     nav_pending: bool,
+    native_video: bool,
     size: (i32, i32),
     failed: Option<Failure>,
     /// The page has the keyboard (clicked; a click elsewhere releases it).
@@ -338,6 +339,12 @@ impl WebView {
         if self.url != url {
             self.navigate_again(url);
         }
+    }
+
+    /// Load a validated stream in the platform's time-based media plugin.
+    pub fn navigate_video(&mut self, url: &str) {
+        self.native_video = true;
+        self.navigate(url);
     }
 
     /// Stop the browser (window closed).
@@ -514,11 +521,17 @@ impl WebView {
                 },
                 None => Ok(None),
             };
+            let host = if self.native_video {
+                // Use the platform's time-based video host for adaptive streams too.
+                aurora_media::host_for_mime("video/mp4")
+            } else {
+                aurora_media::MediaHost::BROWSER
+            };
             let launched = match (&private, paths) {
                 (Err(e), _) => Some(Err(std::io::Error::new(e.kind(), e.to_string()))),
                 (Ok(settings), Some(paths)) => Some(MediaPlugin::launch(
                     paths,
-                    aurora_media::MediaHost::BROWSER,
+                    host,
                     px.0,
                     px.1,
                     settings.as_ref().unwrap_or(browser),
@@ -595,6 +608,9 @@ impl WebView {
         }
         if std::mem::take(&mut self.nav_pending) {
             p.load_uri(&self.url);
+            if self.native_video {
+                p.start(1.0);
+            }
             self.nav_started = Some(Instant::now());
             self.load_secs = None;
             asked_location(self.committed, &mut self.location, &self.url);

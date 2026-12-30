@@ -8953,8 +8953,8 @@ impl App {
             .chain(self.web_browser_ui.web_pages())
             .chain(self.avatar_welcome_ui.web_pages())
             .chain(self.destinations_ui.web_pages())
-            .chain(self.chat_ui.previews.web_pages())
             .for_each(|page| page.set_volume(volume));
+        self.chat_ui.previews.set_volume(volume);
     }
 
     /// The geometry arena's use noted for the agent's region, and the arena
@@ -21897,6 +21897,7 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
+        self.options_ui.adult_chat_media_allowed = self.world.adult_chat_media_allowed();
         // the account settings the grid keeps, asked at each opening
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
@@ -24243,12 +24244,15 @@ impl App {
                 }
                 // the cards under links, their videos played by the media
                 // plugins' browser
-                self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
+                self.chat_ui
+                    .previews
+                    .configure(&self.settings.link_previews, self.world.adult_chat_media_allowed());
                 self.chat_ui.previews.demo = self.demo && crate::demo::previews_offline();
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
+                let media_volume = self.media_volume();
                 self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
                     paths: self.media.plugins(&self.settings.media).cloned(),
                     browser: crate::media::browser_settings(
@@ -24256,6 +24260,7 @@ impl App {
                         aurora_i18n::grid_language(),
                         &self.settings.media,
                     ),
+                    volume: media_volume,
                 });
                 // who hears the nearby chat, and who of them types (the
                 // radar's avatars in chat range, `World::is_typing_nearby`;
@@ -24525,6 +24530,10 @@ impl App {
                     && !self.settings.link_previews.hidden_sites.contains(&site)
                 {
                     self.settings.link_previews.hidden_sites.push(site);
+                    self.settings.save();
+                }
+                if let Some(autoplay) = self.chat_ui.previews.autoplay_change.take() {
+                    self.settings.link_previews.autoplay_video = autoplay;
                     self.settings.save();
                 }
                 // the player's own volume slider moved: the next video
