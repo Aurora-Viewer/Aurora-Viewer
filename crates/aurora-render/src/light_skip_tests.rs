@@ -145,6 +145,7 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
         "env_brdf",
         "lamp_glint",
         "lamp_given",
+        "lamps_leave",
         "darkened",
         "pbr_local_light",
         "ll_diffuse_light",

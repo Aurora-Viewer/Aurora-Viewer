@@ -186,7 +186,9 @@ fn rule(v: vec4<f32>) -> f32 {
     let base = vec3<f32>(v.z);
     let lamp = vec3<f32>(6.0, 3.0, 0.5) * v.w;
     let without = surface(v.x, lamp, 0.0, base);
+    let sky = capture_sky;
     let dark = surface(v.x, lamp, v.y, base);
+    let sky_left = capture_sky;
     var out = 0u;
     if (all(dark >= vec3<f32>(0.0))) { out |= 1u; }
     if (all(dark < without)) { out |= 2u; }
@@ -199,6 +201,8 @@ fn rule(v: vec4<f32>) -> f32 {
     let left = dark / without;
     if (max(left.r, max(left.g, left.b)) - min(left.r, min(left.g, left.b)) < 1e-3) { out |= 16u; }
     if (all(dark > vec3<f32>(0.0))) { out |= 32u; }
+    // (the capture's alpha, taken from its colour: common.wgsl `capture_sky`)
+    if (all(abs(sky_left * without - sky * dark) < vec3<f32>(1e-5))) { out |= 64u; }
     return f32(out);
 }";
     let cases: Vec<[f32; 4]> = (0..3)
@@ -215,6 +219,7 @@ fn rule(v: vec4<f32>) -> f32 {
         assert_ne!(result & 4, 0, "a face keeps its own glow: {case:?}");
         assert_ne!(result & 8, 0, "nothing taken changes nothing: {case:?}");
         assert_ne!(result & 16, 0, "the hue stays: {case:?}");
+        assert_ne!(result & 64, 0, "the sky's part is dimmed as the rest: {case:?}");
         assert_eq!(result & 32 != 0, case[1] > -300.0, "black under the strongest alone: {case:?}");
     }
     // the surfaces that add the lights themselves go through it
@@ -285,10 +290,9 @@ fn rule(v: vec4<f32>) -> f32 {{
     }
 }
 
-/// Nor is a hit ever below black, and it keeps its hue until then, under any of
-/// the three lights of a sky.
-#[test]
-fn a_hit_is_black_at_most_under_a_light_below_zero_gpu() {
+/// `hit`, a face hit by a ray under the sky of `model`, of the colour `base`,
+/// lit by `lamps`, with `taken` by the lights below zero.
+fn hits() -> String {
     let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
     let shared = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
     let mut source = String::from(
@@ -304,16 +308,29 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
     source += &shader_function(&light, "hit_darkened", &[]);
     source += &shader_function(&light, "hit_diffuse", &[]);
     source += "
-// v: the sky's model, 1 for a PBR face, what the lamps take, which channel
-fn rule(v: vec4<f32>) -> f32 {
+fn hit(model: f32, pbr: bool, base: vec3<f32>, lamps: vec3<f32>, taken: f32) -> vec3<f32> {
     var lit: HitLight;
     let up = vec3<f32>(0.0, 0.0, 1.0);
     lit.light = vec4<f32>(up, 1.0);
     lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
-    lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.x);
+    lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, model);
     lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
-    let d = Direct(1.0, 1.0, vec3<f32>(0.3, 0.1, 0.0), v.z);
-    let c = hit_diffuse(lit, vec3<f32>(0.5, 0.4, 0.3), 0.0, v.y > 0.5, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
+    let d = Direct(1.0, 1.0, lamps, taken);
+    return hit_diffuse(lit, base, 0.0, pbr, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
+}
+";
+    source
+}
+
+/// Nor is a hit ever below black, and it keeps its hue until then, under any of
+/// the three lights of a sky.
+#[test]
+fn a_hit_is_black_at_most_under_a_light_below_zero_gpu() {
+    let source = hits()
+        + "
+// v: the sky's model, 1 for a PBR face, what the lamps take, which channel
+fn rule(v: vec4<f32>) -> f32 {
+    let c = hit(v.x, v.y > 0.5, vec3<f32>(0.5, 0.4, 0.3), vec3<f32>(0.3, 0.1, 0.0), v.z);
     return select(select(c.g, c.b, v.w > 1.5), c.r, v.w < 0.5);
 }";
     let faces: Vec<(f32, f32)> = (0..3).flat_map(|sky| [(sky as f32, 0.0), (sky as f32, 1.0)]).collect();
@@ -331,6 +348,39 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(left.iter().all(|l| *l > 0.0 && *l < 1.0), "{face:?}: {lit:?}");
         assert!(left.iter().all(|l| (l - left[0]).abs() < 1e-3), "the hue stays, {face:?}: {left:?}");
         assert_eq!(black, [0.0; 3], "{face:?}");
+    }
+}
+
+/// A hit is dimmed as the view dims the same face (common.wgsl `darkened`), a
+/// red one under a blue lamp too: what is taken and what there is are weighed
+/// as the face sends them back.
+#[test]
+fn a_hit_is_dimmed_as_the_view_dims_it_gpu() {
+    let mut source = hits() + "var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);\n";
+    for name in ["lamps_leave", "darkened"] {
+        source += &shader_function(&common(), name, &[]);
+    }
+    source += "
+// v: the sky's model, 1 for a PBR face, what the lamps take
+fn rule(v: vec4<f32>) -> f32 {
+    let pbr = v.y > 0.5;
+    let base = vec3<f32>(0.9, 0.1, 0.05);
+    let lamps = vec3<f32>(0.0, 0.2, 4.0);
+    let whole = hit(v.x, pbr, base, lamps, 0.0);
+    // (`ll_pbr_diffuse_color` and `ll_local_scale`)
+    let color = base * select(1.0, 0.96, pbr && v.x > 0.5);
+    lamps_taken = color * v.z * select(1.0, 0.9, v.x == 1.0);
+    return distance(hit(v.x, pbr, base, lamps, v.z), darkened(whole, vec3<f32>(0.0))) / length(whole);
+}";
+    let cases: Vec<[f32; 4]> = (0..3)
+        .flat_map(|sky| [0.0, 1.0].map(|pbr| [sky as f32, pbr]))
+        .flat_map(|[sky, pbr]| [0.1, 0.4].map(|taken| [sky, pbr, taken, 0.0]))
+        .collect();
+    let Some(apart) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, apart) in cases.iter().zip(apart) {
+        assert!(apart < 1e-4, "{apart}: {case:?}");
     }
 }
 

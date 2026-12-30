@@ -3667,7 +3667,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let bounced = screen_indirect(frag) * traced_bounced();
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
-        return darkened(col, vec3<f32>(0.0));
+        let left = lamps_leave(col);
+        capture_sky *= left;
+        return col * left;
     }
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     if (m.a > 0.0) {
@@ -3675,7 +3677,10 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = mix(occl, 1.0, m.a);
     }
     col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;
-    return darkened(col, vec3<f32>(0.0));
+    // (the sky's part with the rest: the captures take it from the colour)
+    let left = lamps_leave(col);
+    capture_sky *= left;
+    return col * left;
 }
 
 // Normal mapping without precomputed tangents (Mikkelsen 2010 / SchÃ¼ler).
@@ -4348,19 +4353,25 @@ fn lamp_given(light: vec3<f32>) -> vec3<f32> {
     return light - taken;
 }
 
-// The light `lit` of a surface, its own `glow` in it, without what the lights
-// below zero take: dimmed by their share of all there is, its hue kept, to
-// black at most. The glow stays, all that shows of it (a mirrored environment
-// may hide more of it than `glow` says).
-fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+// How much of the light `lit` of a surface the lights below zero leave: all but
+// their share of all there is, the same of each colour to keep its hue, and
+// none at the least.
+fn lamps_leave(lit: vec3<f32>) -> f32 {
     let luminance = vec3<f32>(0.2126, 0.7152, 0.0722);
     let taken = dot(lamps_taken, luminance);
     if (!(taken > 0.0)) {
-        return lit;
+        return 1.0;
     }
+    return max(1.0 - taken / max(dot(lit, luminance), 1e-6), 0.0);
+}
+
+// The light `lit` of a surface, its own `glow` in it, without what the lights
+// below zero take (`lamps_leave`). The glow stays, all that shows of it (a
+// mirrored environment may hide more of it than `glow` says).
+fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
     let kept = min(glow, lit);
-    let seen = lit - kept;
-    return kept + seen * max(1.0 - taken / max(dot(seen, luminance), 1e-6), 0.0);
+    let left = lamps_leave(lit - kept);
+    return select(kept + (lit - kept) * left, lit, left == 1.0);
 }
 
 // One local light on a PBR surface (shade_pbr).

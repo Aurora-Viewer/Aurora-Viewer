@@ -465,7 +465,8 @@ fn hit_darkened(light: vec3<f32>, taken: f32) -> vec3<f32> {
 // lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
 // face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
 // final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
-// What the lights below zero take dims it (`hit_darkened`).
+// What the lights below zero take dims it (`hit_darkened`), both as the face
+// sends them back.
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
@@ -475,9 +476,10 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
     if (model < 0.5) {
         if (pbr) {
-            return base * (1.0 - metallic) * hit_darkened(ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced, d.taken);
+            let color = base * (1.0 - metallic);
+            return hit_darkened(color * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced), dot(color, LUMA) * d.taken);
         }
-        return base * hit_darkened(ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced, d.taken);
+        return hit_darkened(base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced), dot(base, LUMA) * d.taken);
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -511,7 +513,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * hit_darkened((light + bounced) * final_scale + d.lamps * local_scale, d.taken * local_scale);
+    return hit_darkened(base * ((light + bounced) * final_scale + d.lamps * local_scale), dot(base, LUMA) * d.taken * local_scale);
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,
