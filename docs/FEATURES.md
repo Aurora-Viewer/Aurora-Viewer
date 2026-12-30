@@ -504,8 +504,8 @@ simulator's physics.
   Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
-  its field shows the menus under it, to browse them. Without a
-  keyboard (a touch screen), put its button on a toolbar.
+  its field shows the menus under it, to browse them. Without a keyboard
+  (a touch screen), use its button, right after Search in the bottom bar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator

@@ -2561,16 +2561,21 @@ when unfocused") is ignored during a screenshot.
   (open with results). These modes do not save the preference. Quick Find
   is enabled by default, including when loading older settings without this
   field. An explicitly saved disabled choice is preserved.
-  The toolbar command `command_search` (Customize interface, "Quick
-  Find") opens the palette without a keyboard; a click on it while the
-  palette is open only closes it, and so does a key given to that button.
+  The Quick Find button (`command_search`), right after Search on the
+  default bar and in the built-in interfaces, opens the palette without a
+  keyboard; a click on it while the palette is open only closes it, and so
+  does a key given to that button. A bar arranged in an earlier version gets
+  it once at login, after Search on the bar that has it, else at the end of
+  the bottom bar: not when the bottom bar is empty or the button already
+  stands somewhere, and never again once removed.
   Preferences' search finds its settings and its shortcut by its former name
   too: with `--language en`,
   `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four rows, all
   called Quick Find. In French the former name is "recherche de commandes", in
   Japanese "コマンド検索".
-  "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
-  interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
+  "Enable Quick Find" turns the shortcut off, not the button. The palette
+  does not open while the interface is hidden (Ctrl+Alt+F1) and closes when it
+  is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
   "Override Quick Find's opacity"), while the other menus keep theirs.
