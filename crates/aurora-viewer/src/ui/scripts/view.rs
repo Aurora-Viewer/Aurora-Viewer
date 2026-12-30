@@ -2023,6 +2023,11 @@ pub(super) struct TabBarState {
     pub(super) rects: std::collections::HashMap<aurora_net::scripts::ScriptTarget, egui::Rect>,
     pub(super) close_rects: std::collections::HashMap<aurora_net::scripts::ScriptTarget, egui::Rect>,
     pub(super) bar_rect: Option<egui::Rect>,
+    /// The viewport this bar drew in last: the viewer's own, or the
+    /// window's own when it stands outside (outside.rs). The bar's
+    /// rects are in that viewport's points, and a tab drag started
+    /// there reads its pointer there (the viewer's pass sees none).
+    pub(super) os_viewport: egui::ViewportId,
     viewport: Option<egui::Rect>,
     pub(super) scroll_left: Option<egui::Rect>,
     pub(super) scroll_right: Option<egui::Rect>,
@@ -2136,6 +2141,9 @@ pub(super) struct TabDrag {
     pub(super) from_window: usize,
     /// Picked up from the right pane's bar (its rects answer the drop).
     pub(super) from_right: bool,
+    /// The viewport the press started in: the drag's pointer input
+    /// (and its bar rects' points) live there, not in the viewer's.
+    pub(super) viewport: egui::ViewportId,
     pub(super) insert_at: usize,
     pub(super) torn_off: bool,
     pub(super) over_window: Option<usize>,
@@ -2361,6 +2369,7 @@ pub(super) fn document_tabs(
     state.scroll_left = None;
     state.scroll_right = None;
     state.viewport = None;
+    state.os_viewport = ui.ctx().viewport_id();
     // A tab reaped mid-drag (its save-close acknowledgement) must not
     // leave the carried index pointing at another tab: in its own
     // bar re-derive it from the carried target, or drop the drag
@@ -2605,6 +2614,7 @@ pub(super) fn document_tabs(
                     from: index,
                     from_window: group,
                     from_right: right_pane,
+                    viewport: ui.ctx().viewport_id(),
                     insert_at: index,
                     torn_off: false,
                     over_window: Some(group),
@@ -2669,7 +2679,8 @@ pub(super) fn document_tabs(
     // The carried tab, last and under the pointer: in its own bar
     // the others have closed ranks and it previews clamped to the
     // bar; torn out, the bar it hovers previews it at the pointer
-    // instead (the source bar then shows neither preview nor line).
+    // instead, and its own bar previews it over the window body
+    // (no insertion line there).
     // The drop itself is resolved centrally after every window has
     // drawn (Editors::resolve_tab_drop).
     if let Some(d) = drag.as_ref().cloned() {
@@ -2718,6 +2729,43 @@ pub(super) fn document_tabs(
                 }
                 paint_document_tab(
                     &painter, p, &font, e, w, rect, radius, panel_fill, sel, hovered, false, true, close, ui,
+                );
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            // Torn out of this bar: the carried tab still follows
+            // the pointer over this window's body, clipped to the
+            // window. (Over the desktop the viewer's own pass paints
+            // it; a window outside has no such pass, and this paint
+            // is what it gets while the pointer is over it.)
+            if d.torn_off
+                && let Some(pointer) = ui.ctx().input(|i| i.pointer.interact_pos())
+            {
+                let info = TabInfo {
+                    target: d.target,
+                    name: d.name.clone(),
+                    dirty: d.dirty,
+                    lua: d.lua,
+                };
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(pointer.x - d.grab_dx, pointer.y - d.grab_dy),
+                    Vec2::new(d.width, DOCUMENT_TAB_H - 6.0),
+                );
+                let preview_painter = ui.painter().with_clip_rect(ui.clip_rect());
+                paint_document_tab(
+                    &preview_painter,
+                    p,
+                    &font,
+                    &info,
+                    d.width,
+                    rect,
+                    radius,
+                    panel_fill,
+                    false,
+                    false,
+                    false,
+                    true,
+                    rect,
+                    ui,
                 );
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }

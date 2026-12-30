@@ -1106,11 +1106,23 @@ impl Editors {
     /// the bar under the pointer, append to the window under the
     /// pointer, or detach into a new window at the pointer.
     fn resolve_tab_drop(&mut self, ctx: &egui::Context) {
-        if self.drag_tab.is_none() {
+        let Some(drag) = self.drag_tab.as_ref() else {
             return;
+        };
+        // The pointer is read in the viewport the press started
+        // in: this pass is the viewer's own, which sees no pointer
+        // (and no held button) while the drag lives in a window
+        // outside it, so reading here dropped the drag the frame
+        // it began. Bar rects in that viewport share its points;
+        // bars drawn in another viewport cannot be compared with
+        // this pointer and are left out below.
+        let source_viewport = drag.viewport;
+        let (pointer, down, mut escaped) = ctx.input_for(source_viewport, |i| {
+            (i.pointer.interact_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape))
+        });
+        if source_viewport != egui::ViewportId::ROOT {
+            escaped |= ctx.input_for(egui::ViewportId::ROOT, |i| i.key_pressed(egui::Key::Escape));
         }
-        let (pointer, down, escaped) =
-            ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
         if escaped {
             self.drag_tab = None;
             return;
@@ -1182,20 +1194,21 @@ impl Editors {
         // two windows standing at the same height keep the pointer
         // inside the origin bar's vertical range all the way across,
         // and a drop on the other bar was misread as a reorder here.
-        if let Some(wi) = self.windows.iter().rposition(|w| {
-            w.split
-                .as_ref()
-                .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+        if let Some(wi) = self.windows.iter().enumerate().rposition(|(_, w)| {
+            w.tabs_state.os_viewport == source_viewport
+                && w.split
+                    .as_ref()
+                    .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
         }) && wi != d.from_window
         {
             let at = insert_at(wi, true);
             self.move_tab_to_pane(d.target, wi, true, at);
             return;
         }
-        if let Some(wi) = self
-            .windows
-            .iter()
-            .rposition(|w| w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+        if let Some(wi) =
+            self.windows.iter().enumerate().rposition(|(_, w)| {
+                w.tabs_state.os_viewport == source_viewport && w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer))
+            })
             && wi != d.from_window
         {
             let at = insert_at(wi, false);
@@ -1225,9 +1238,11 @@ impl Editors {
         // pane's list), or the left pane when the window is whole.
         // Over the source window's own body the tab was torn out of
         // its bar, so it detaches below instead.
-        if let Some(wi) = self.windows.iter().rposition(|w| {
-            ctx.memory(|m| m.area_rect(egui::Id::unique(&w.id)))
-                .is_some_and(|r| r.contains(pointer))
+        if let Some(wi) = self.windows.iter().enumerate().rposition(|(wi, w)| {
+            self.windows[wi].tabs_state.os_viewport == source_viewport
+                && ctx
+                    .memory(|m| m.area_rect(egui::Id::unique(&w.id)))
+                    .is_some_and(|r| r.contains(pointer))
         }) && wi != d.from_window
         {
             let right = self.windows[wi].split.is_some() && self.pane_drop_side(wi, pointer) == Some(true);
@@ -1239,6 +1254,10 @@ impl Editors {
             self.move_tab_to_pane(d.target, wi, right, at);
             return;
         }
+        // `pointer` is in the source viewport's points: for a drag
+        // begun outside the viewer the new window is placed by
+        // those same numbers inside it (the screen place of the
+        // outside window is not known here).
         self.detach_tab(ctx, d.target, Some(pointer - Vec2::new(d.grab_dx, d.grab_dy)));
     }
 
@@ -3056,7 +3075,14 @@ impl Editors {
             // carried tab still follows the pointer, on a
             // foreground layer (a bar's own preview covers the
             // pointer being over a bar).
-            if let Some(d) = self.drag_tab.as_ref().filter(|d| d.torn_off) {
+            // A drag begun outside the viewer paints its carried
+            // tab in its own bar (see `document_tabs`): this pass
+            // and its pointer are the viewer's, in other points.
+            if let Some(d) = self
+                .drag_tab
+                .as_ref()
+                .filter(|d| d.torn_off && d.viewport == egui::ViewportId::ROOT)
+            {
                 let over_any_bar = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pointer| {
                     self.windows
                         .iter()
@@ -7890,6 +7916,7 @@ print(\"bye\")"
             from: 0,
             from_window: 1,
             from_right: false,
+            viewport: egui::ViewportId::ROOT,
             insert_at: 0,
             torn_off: false,
             over_window: Some(1),
@@ -7926,6 +7953,73 @@ print(\"bye\")"
     }
 
     #[test]
+    fn a_drag_begun_outside_the_viewer_resolves_in_its_own_viewport() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(341);
+        let beta = target(342);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // The window stands outside the viewer: its bar drew in its
+        // own viewport, and the press began there.
+        let outside = egui::ViewportId(egui::Id::unique("script_window_outside"));
+        editors.windows[0].tabs_state.os_viewport = outside;
+        let bar = editors.windows[0].tabs_state.bar_rect.expect("tab bar");
+        let beta_rect = editors.windows[0].tabs_state.rects[&beta];
+        editors.drag_tab = Some(view::TabDrag {
+            target: beta,
+            grab_dx: 10.0,
+            grab_dy: 5.0,
+            width: beta_rect.width(),
+            from: 1,
+            from_window: 0,
+            from_right: false,
+            viewport: outside,
+            insert_at: 1,
+            torn_off: false,
+            over_window: Some(0),
+            name: "Beta".into(),
+            dirty: false,
+            lua: false,
+        });
+        let frame_in = |pos: egui::Pos2, pressed: bool| {
+            let mut viewports = egui::RawInput::default().viewports;
+            viewports.insert(outside, egui::ViewportInfo::default());
+            let input = egui::RawInput {
+                viewport_id: outside,
+                viewports,
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |_| {}));
+        };
+        // Button held in the outside viewport (the viewer's own
+        // input sees no pointer): the drag must survive resolution,
+        // not be dropped where the viewer's pass reads it.
+        frame_in(beta_rect.center(), true);
+        editors.resolve_tab_drop(&ctx);
+        assert!(editors.drag_tab.is_some(), "the held drag was not dropped");
+        assert_eq!(editors.windows[0].tabs, [alpha, beta], "nothing moved yet");
+        // Released over the bar's left end, still in its viewport:
+        // Beta takes the first place.
+        let release = egui::pos2(bar.left() - 20.0, bar.center().y);
+        frame_in(release, false);
+        editors.resolve_tab_drop(&ctx);
+        assert!(editors.drag_tab.is_none(), "the drag resolved on release");
+        assert_eq!(editors.windows[0].tabs, [beta, alpha], "Beta reordered to the front");
+    }
+
+    #[test]
     fn a_drag_from_a_reaped_window_drops_instead_of_panicking() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
@@ -7942,6 +8036,7 @@ print(\"bye\")"
             width: 80.0,
             from: 0,
             from_window: 99,
+            viewport: egui::ViewportId::ROOT,
             insert_at: 0,
             torn_off: false,
             over_window: None,
