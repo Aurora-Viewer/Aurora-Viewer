@@ -34,7 +34,7 @@ pub struct Request {
     pub peer: Uuid,
     pub at: Instant,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Ask,
     Pending,

@@ -164,7 +164,8 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
         }
         // once accepted, the way that works from any distance is told too
         let accepted = text("poser-consent-dialog-accepted");
-        assert!(accepted.contains("IM") && accepted.matches("stop").count() == 2, "{language}");
+        let (_, by_im) = accepted.split_once(&format!("/{POSE_STOP_CHANNEL} stop")).unwrap();
+        assert!(by_im.contains("IM") && by_im.contains("stop"), "{language}: {accepted}");
         assert!(text("poser-consent-dialog-stopped").len() <= POSE_NOTICE_BYTES, "{language}");
         let labels = ["poser-consent-dialog-yes", "poser-consent-dialog-no", "poser-consent-dialog-stop"].map(text);
         assert!(labels.iter().all(|l| l.len() <= POSE_LABEL_BYTES), "{language}: {labels:?}");
