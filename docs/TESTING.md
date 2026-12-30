@@ -20483,8 +20483,9 @@ What the inventory must show with these scenarios:
   `AURORA_PIPELINE_FOLD=alt`. Nothing may change on screen, when an avatar
   goes in the water, comes out and dries included.
   `AURORA_DEMO_WATER=high:wet` shows it, and `high:wet-crowd` with
-  `AURORA_DEMO_CROWD=30,1,160000`, `AURORA_DEMO_ANIMESH=1` and
-  `AURORA_DEMO_POS=106.5,90` what it saves; `AURORA_WET_DEBUG=1` tints what the
+  `AURORA_DEMO_CROWD=30,1,160000`, `AURORA_DEMO_CROWD_SKIN=mix`,
+  `AURORA_DEMO_ANIMESH=1` and `AURORA_DEMO_POS=106.5,90` what it saves;
+  `AURORA_WET_DEBUG=1` tints what the
   shader takes as an avatar's surface in the water's bins alone, so a piece
   left out of them that should be in shows untinted.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
