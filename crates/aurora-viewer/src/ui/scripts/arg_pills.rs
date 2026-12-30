@@ -200,15 +200,28 @@ impl TagCache {
             return self.tags.clone();
         }
         let old = &self.text;
-        let mut prefix = old.bytes().zip(new_text.bytes()).take_while(|(a, b)| a == b).count();
+        // Chunked compares: the whole-text scans below are slice
+        // equality (memcmp), not per-byte iterators.
+        let common = |a: &str, b: &str| {
+            let mut n = 0;
+            while n + 32 <= a.len().min(b.len()) && a[n..n + 32] == b[n..n + 32] {
+                n += 32;
+            }
+            n += a[n..].bytes().zip(b[n..].bytes()).take_while(|(x, y)| x == y).count();
+            n
+        };
+        let mut prefix = common(old, new_text);
         while !new_text.is_char_boundary(prefix) {
             prefix -= 1;
         }
+        let room = old.len().min(new_text.len()) - prefix;
         let mut suffix = 0usize;
-        while suffix < old.len() - prefix
-            && suffix < new_text.len() - prefix
-            && old.as_bytes()[old.len() - 1 - suffix] == new_text.as_bytes()[new_text.len() - 1 - suffix]
+        while suffix + 32 <= room
+            && old[old.len() - suffix - 32..old.len() - suffix] == new_text[new_text.len() - suffix - 32..new_text.len() - suffix]
         {
+            suffix += 32;
+        }
+        while suffix < room && old.as_bytes()[old.len() - 1 - suffix] == new_text.as_bytes()[new_text.len() - 1 - suffix] {
             suffix += 1;
         }
         while suffix > 0 && !new_text.is_char_boundary(new_text.len() - suffix) {
@@ -217,7 +230,10 @@ impl TagCache {
         let old_mid_end = old.len() - suffix;
         let new_mid_end = new_text.len() - suffix;
         let byte_delta = new_mid_end as isize - old_mid_end as isize;
-        let char_delta = new_text[prefix..new_mid_end].chars().count() as isize - old[prefix..old_mid_end].chars().count() as isize;
+        // Char delta by codepoint starts (non-continuation bytes),
+        // cheaper than decoding every char in the changed region.
+        let char_count = |s: &str| s.bytes().filter(|b| b & 0xC0 != 0x80).count();
+        let char_delta = char_count(&new_text[prefix..new_mid_end]) as isize - char_count(&old[prefix..old_mid_end]) as isize;
         self.tags
             .iter()
             .filter_map(|tag| {

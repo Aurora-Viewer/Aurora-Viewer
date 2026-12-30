@@ -692,8 +692,35 @@ pub(super) struct Highlighter {
     lua: bool,
     job: LayoutJob,
     pub colors: Vec<ColorLiteral>,
+    /// The tokens the cached job was built from, for splicing a new
+    /// job out of it at the next edit instead of re-sectioning all.
+    prev_tokens: Option<std::sync::Arc<Vec<Token>>>,
     /// Character-indexed Find matches, cached with the highlighted layout.
     matches: Vec<Range<usize>>,
+}
+
+/// The merged-format sections for a token run.
+fn sections_for_tokens(tokens: &[Token], style: &Style) -> Vec<LayoutSection> {
+    let mut sections: Vec<LayoutSection> = Vec::new();
+    for token in tokens.iter().cloned() {
+        let format = TextFormat {
+            font_id: style.font.clone(),
+            color: style.colors[token.kind as usize],
+            ..Default::default()
+        };
+        if let Some(last) = sections.last_mut()
+            && last.format == format
+        {
+            last.byte_range.end = token.bytes.end.into();
+        } else {
+            sections.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: token.bytes.start.into()..token.bytes.end.into(),
+                format,
+            });
+        }
+    }
+    sections
 }
 
 impl Highlighter {
@@ -711,6 +738,95 @@ impl Highlighter {
                 .as_ref()
                 .is_some_and(|style| style.query == query && style.insensitive == insensitive && style.whole_words == whole_words))
         .then_some(self.matches.as_slice())
+    }
+
+    /// Rebuild the job by splicing the previous one at the edit:
+    /// sections before and after the changed tokens are reused (the
+    /// latter shifted), only the middle is re-sectioned. For the
+    /// same style, keywords and language as the cached job, with no
+    /// search query and no colour literals (their spacing pass is
+    /// whole-job). `None` falls back to the full build.
+    fn incremental_job(&self, source: &str, tokens: &[Token], style: &Style) -> Option<LayoutJob> {
+        if self.style.as_ref() != Some(style) || !self.colors.is_empty() {
+            return None;
+        }
+        let old_tokens = self.prev_tokens.as_ref()?;
+        let old: &[Token] = old_tokens;
+        let old_text = &self.job.text;
+        let same_token = |a: &Token, b: &Token| {
+            a.kind == b.kind && a.bytes.len() == b.bytes.len() && old_text[a.bytes.clone()] == source[b.bytes.clone()]
+        };
+        let mut lo = 0;
+        while lo < old.len() && lo < tokens.len() && old[lo].bytes == tokens[lo].bytes && same_token(&old[lo], &tokens[lo]) {
+            lo += 1;
+        }
+        let delta = source.len() as isize - old_text.len() as isize;
+        let (mut hi_old, mut hi_new) = (old.len(), tokens.len());
+        while hi_old > lo && hi_new > lo {
+            let (o, n) = (&old[hi_old - 1], &tokens[hi_new - 1]);
+            if o.kind != n.kind
+                || o.bytes.len() != n.bytes.len()
+                || n.bytes.start as isize - o.bytes.start as isize != delta
+                || old_text[o.bytes.clone()] != source[n.bytes.clone()]
+            {
+                break;
+            }
+            hi_old -= 1;
+            hi_new -= 1;
+        }
+        if !self.lua {
+            // A colour literal (<r, g, b>) reaching into or out of the
+            // spliced middle needs the full spacing pass.
+            let lt = |t: &Token| t.kind != Kind::Comment && &source[t.bytes.clone()] == "<";
+            if tokens[lo..hi_new].iter().any(lt) || tokens[lo.saturating_sub(8)..lo].iter().any(lt) {
+                return None;
+            }
+        }
+        let middle_start = if lo < tokens.len() { tokens[lo].bytes.start } else { source.len() };
+        let middle_end_old = if hi_old < old.len() {
+            old[hi_old].bytes.start
+        } else {
+            old_text.len()
+        };
+        let middle_end_new = if hi_new < tokens.len() {
+            tokens[hi_new].bytes.start
+        } else {
+            source.len()
+        };
+        let mut sections: Vec<LayoutSection> = Vec::with_capacity(self.job.sections.len() + (hi_new - lo));
+        for section in &self.job.sections {
+            let end = section.byte_range.end.0;
+            if end <= middle_start {
+                sections.push(section.clone());
+            } else {
+                if section.byte_range.start.0 < middle_start {
+                    let mut cut = section.clone();
+                    cut.byte_range.end = middle_start.into();
+                    sections.push(cut);
+                }
+                break;
+            }
+        }
+        sections.extend(sections_for_tokens(&tokens[lo..hi_new], style));
+        for section in &self.job.sections {
+            if section.byte_range.end.0 <= middle_end_old {
+                continue;
+            }
+            let mut shifted = section.clone();
+            let new_start = if section.byte_range.start.0 < middle_end_old {
+                middle_end_new
+            } else {
+                (section.byte_range.start.0 as isize + delta) as usize
+            };
+            let new_end = (section.byte_range.end.0 as isize + delta) as usize;
+            shifted.byte_range = new_start.into()..new_end.into();
+            sections.push(shifted);
+        }
+        Some(LayoutJob {
+            text: source.into(),
+            sections,
+            ..Default::default()
+        })
     }
 
     pub(super) fn custom(
@@ -733,7 +849,7 @@ impl Highlighter {
             insensitive,
             whole_words,
             lua,
-            &tokens(source, lua),
+            &std::sync::Arc::new(tokens(source, lua)),
         )
     }
 
@@ -750,77 +866,74 @@ impl Highlighter {
         insensitive: bool,
         whole_words: bool,
         lua: bool,
-        tokens: &[Token],
+        tokens: &std::sync::Arc<Vec<Token>>,
     ) -> LayoutJob {
         let style = Style::new(p, font, settings, query, insensitive, whole_words);
         let keywords = lsl_keywords::generation();
         if self.style.as_ref() != Some(&style) || self.job.text != source || self.keywords != keywords || self.lua != lua {
+            let incremental = if query.is_empty() && self.keywords == keywords && self.lua == lua {
+                self.incremental_job(source, tokens, &style)
+            } else {
+                None
+            };
             self.keywords = keywords;
             self.lua = lua;
-            let mut job = LayoutJob {
-                text: source.into(),
-                ..Default::default()
-            };
-            // LSL's <r, g, b> literals; SLua writes vector(…) calls
-            self.colors = if lua { Vec::new() } else { color_literals(source, tokens) };
-            for token in tokens.iter().cloned() {
-                let format = TextFormat {
-                    font_id: style.font.clone(),
-                    color: style.colors[token.kind as usize],
+            if let Some(job) = incremental {
+                self.colors = Vec::new();
+                self.matches = Vec::new();
+                self.job = job;
+                self.prev_tokens = Some(tokens.clone());
+                self.style = Some(style);
+            } else {
+                let mut job = LayoutJob {
+                    text: source.into(),
                     ..Default::default()
                 };
-                if let Some(last) = job.sections.last_mut()
-                    && last.format == format
-                {
-                    last.byte_range.end = token.bytes.end.into();
+                // LSL's <r, g, b> literals; SLua writes vector(…) calls
+                self.colors = if lua { Vec::new() } else { color_literals(source, tokens) };
+                job.sections = sections_for_tokens(tokens, &style);
+                self.matches = if query.is_empty() {
+                    Vec::new()
                 } else {
-                    job.sections.push(LayoutSection {
-                        leading_space: 0.0,
-                        byte_range: token.bytes.start.into()..token.bytes.end.into(),
-                        format,
-                    });
-                }
-            }
-            self.matches = if query.is_empty() {
-                Vec::new()
-            } else {
-                super::editing::matches_filtered(source, query, insensitive, whole_words)
-            };
-            if !query.is_empty() {
-                let boundaries: Vec<_> = source.char_indices().map(|(i, _)| i).chain([source.len()]).collect();
-                let mut highlights = self.matches.iter().map(|r| boundaries[r.start]..boundaries[r.end]).peekable();
-                let mut sections = Vec::new();
-                for section in job.sections.drain(..) {
-                    let mut start = section.byte_range.start.0;
-                    let end = section.byte_range.end.0;
-                    while start < end {
-                        while highlights.peek().is_some_and(|r| r.end <= start) {
-                            highlights.next();
-                        }
-                        let mut format = section.format.clone();
-                        let limit = if let Some(range) = highlights.peek() {
-                            if range.start <= start {
-                                format.background = style.highlight;
-                                end.min(range.end)
-                            } else {
-                                end.min(range.start)
+                    super::editing::matches_filtered(source, query, insensitive, whole_words)
+                };
+                if !query.is_empty() {
+                    let boundaries: Vec<_> = source.char_indices().map(|(i, _)| i).chain([source.len()]).collect();
+                    let mut highlights = self.matches.iter().map(|r| boundaries[r.start]..boundaries[r.end]).peekable();
+                    let mut sections = Vec::new();
+                    for section in job.sections.drain(..) {
+                        let mut start = section.byte_range.start.0;
+                        let end = section.byte_range.end.0;
+                        while start < end {
+                            while highlights.peek().is_some_and(|r| r.end <= start) {
+                                highlights.next();
                             }
-                        } else {
-                            end
-                        };
-                        sections.push(LayoutSection {
-                            leading_space: 0.0,
-                            byte_range: start.into()..limit.into(),
-                            format,
-                        });
-                        start = limit;
+                            let mut format = section.format.clone();
+                            let limit = if let Some(range) = highlights.peek() {
+                                if range.start <= start {
+                                    format.background = style.highlight;
+                                    end.min(range.end)
+                                } else {
+                                    end.min(range.start)
+                                }
+                            } else {
+                                end
+                            };
+                            sections.push(LayoutSection {
+                                leading_space: 0.0,
+                                byte_range: start.into()..limit.into(),
+                                format,
+                            });
+                            start = limit;
+                        }
                     }
+                    job.sections = sections;
                 }
-                job.sections = sections;
+                color_spacing(&mut job, &self.colors);
+                self.job = job;
+                self.prev_tokens = Some(tokens.clone());
+                self.style = Some(style);
             }
-            color_spacing(&mut job, &self.colors);
-            self.job = job;
-            self.style = Some(style);
         }
         self.job.clone()
     }
@@ -907,6 +1020,73 @@ mod tests {
             Some(std::slice::from_ref(&(0..2)))
         );
         assert!(highlighter.matches_for(source, "hi", false, true).is_none());
+    }
+
+    #[test]
+    fn incremental_job_matches_full_build_after_edits() {
+        let palette = Theme::default().palette();
+        let font = FontId::monospace(14.0);
+        let settings = ScriptSettings::default();
+        let build = |sources: &[&str]| {
+            let mut highlighter = Highlighter::default();
+            let mut job = None;
+            for source in sources {
+                job = Some(highlighter.custom(source, &palette, font.clone(), &settings, "", false, false, false));
+            }
+            job.expect("a source was built")
+        };
+        let base = "integer touches = 0;\ndefault { touch_start(integer total) { touches += total; llSay(PUBLIC_CHANNEL, \"hi\"); } }\n";
+        let inserted_start = format!("// note\n{base}");
+        let inserted_middle = base.replace("touches +=", "touches += 1 +");
+        let deleted_middle = base.replace("llSay(PUBLIC_CHANNEL, \"hi\"); ", "");
+        let replaced_same_len = base.replace("touches += total", "touches += count");
+        let edited_string = base.replace("\"hi\"", "\"hello\"");
+        // Spliced jobs may keep adjacent same-format sections split at
+        // the splice boundaries; merging those back must match exactly.
+        let normalize = |sections: &[LayoutSection]| {
+            let mut merged: Vec<LayoutSection> = Vec::new();
+            for section in sections {
+                if let Some(last) = merged
+                    .last_mut()
+                    .filter(|last| last.format == section.format && section.leading_space == 0.0)
+                {
+                    last.byte_range.end = section.byte_range.end;
+                } else {
+                    merged.push(section.clone());
+                }
+            }
+            merged
+        };
+        for edited in [
+            &inserted_start,
+            &inserted_middle,
+            &deleted_middle,
+            &replaced_same_len,
+            &edited_string,
+        ] {
+            let incremental = build(&[base, edited]);
+            let fresh = build(&[edited]);
+            assert_eq!(incremental.text, fresh.text, "job text after editing to {edited:?}");
+            assert_eq!(
+                normalize(&incremental.sections),
+                normalize(&fresh.sections),
+                "sections after editing to {edited:?}"
+            );
+        }
+        // Sequential edits keep splicing against the previous job.
+        let sequential = build(&[base, &inserted_middle, &edited_string]);
+        let fresh = build(&[&edited_string]);
+        assert_eq!(
+            normalize(&sequential.sections),
+            normalize(&fresh.sections),
+            "sections after sequential edits"
+        );
+        // A colour literal anywhere keeps its spacing (full build).
+        let coloured = "vector a = <0, 1, .5>;\ninteger touches = 0;\n";
+        let coloured_edited = format!("{coloured}touches = 2;\n");
+        let incremental = build(&[coloured, &coloured_edited]);
+        let fresh = build(&[&coloured_edited]);
+        assert_eq!(incremental.sections, fresh.sections, "sections with a colour literal");
     }
 
     #[test]
