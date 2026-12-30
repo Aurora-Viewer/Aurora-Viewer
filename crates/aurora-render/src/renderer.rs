@@ -25994,6 +25994,103 @@ mod tests {
         assert!(!cards_give_motion(true, true, true, true));
     }
 
+    // Feed the post pass fixed samples and compare to the former linear
+    // intermediate after each operation, on both kinds of output target.
+    #[test]
+    fn post_keeps_display_and_linear_operations_in_order_on_gpu() {
+        use crate::blend_tests::{evaluate, shader_function};
+        use crate::light_skip_tests::shader_struct;
+
+        let shader = include_str!("shaders/post.wgsl");
+        let mut source = shader_struct(shader, "PostParams") + &shader_struct(shader, "Out");
+        source.push_str(
+            r#"
+var<private> post: PostParams;
+var<private> color: vec3<f32>;
+const hdr = 0u;
+const glow_tex = 1u;
+const hdr_sampler = 0u;
+fn sample_test(tex: u32, s: u32, uv: vec2<f32>, level: f32) -> vec4<f32> {
+    return vec4<f32>(0.12, 0.03, 0.2, 0.08);
+}
+fn rippled(uv: vec2<f32>) -> vec3<f32> { return vec3<f32>(uv, post.ripple.w); }
+fn fxaa(uv: vec2<f32>) -> vec3<f32> { return legacy_gamma(color.brg); }
+fn cas(uv: vec2<f32>) -> vec3<f32> { return linear_to_srgb(color.gbr); }
+fn tap_linear(uv: vec2<f32>) -> vec3<f32> { return color; }
+fn cutout_cover(uv: vec2<f32>) -> f32 { return 0.375; }
+"#,
+        );
+        for name in [
+            "linear_to_srgb",
+            "srgb_to_linear_post",
+            "legacy_gamma_srgb",
+            "legacy_gamma",
+            "post_noise",
+            "triangular",
+            "dithered",
+            "fs_post",
+        ] {
+            // Call the fragment entry point as an ordinary function in the compute harness.
+            let function = shader_function(shader, name, &[])
+                .replace("-> @location(0) ", "-> ")
+                .replace("textureSampleLevel(", "sample_test(");
+            source.push_str(&function);
+        }
+        source.push_str(
+            r#"
+fn rule(v: vec4<f32>) -> f32 {
+    let bits = u32(v.x);
+    color = vec3<f32>(v.y, 0.18, 0.75);
+    post.fxaa = f32(bits & 1u);
+    post.sharpen = f32((bits >> 1u) & 1u);
+    post.legacy_gamma = select(1.0, 1.6, (bits & 4u) != 0u);
+    post.glow = f32((bits >> 3u) & 1u);
+    post.ripple.w = f32((bits >> 4u) & 1u);
+    post.debug_glow = f32((bits >> 5u) & 1u);
+    post.cutout = f32((bits >> 6u) & 3u);
+    post.cutout_key = vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    post.dither = f32((bits >> 8u) & 1u) / 255.0;
+    post.output_srgb = f32((bits >> 9u) & 1u);
+    let at = vec2<f32>(5.5, 6.5);
+    let got = fs_post(Out(vec4<f32>(at, 0.0, 1.0), vec2<f32>(0.5)));
+    var m = select(color, srgb_to_linear_post(linear_to_srgb(color.gbr)), post.sharpen > 0.0);
+    m = select(m, color.brg, post.fxaa > 0.0);
+    if (post.legacy_gamma != 1.0) {
+        let c = vec3<f32>(1.0) - clamp(linear_to_srgb(m), vec3<f32>(0.0), vec3<f32>(1.0));
+        m = srgb_to_linear_post(vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma)));
+    }
+    if (post.glow > 0.5) {
+        m = srgb_to_linear_post(min(linear_to_srgb(m) + vec3<f32>(0.12, 0.03, 0.2), vec3<f32>(1.0)));
+    }
+    m += (vec3<f32>(1.0) - m) * m * post.ripple.w * 0.16;
+    if (post.debug_glow > 0.5) {
+        m = vec3<f32>(0.8, 0.16, dot(m, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.5);
+    }
+    if (post.cutout > 1.5) {
+        // The fixed pixel is in the first, light square of the checkerboard.
+        m = mix(select(vec3<f32>(0.32), post.cutout_key.rgb, post.cutout > 2.5), m, 0.375);
+    }
+    var display = linear_to_srgb(m);
+    if (post.debug_glow < 0.5) {
+        display = dithered(display, at);
+    }
+    let shown = select(got.rgb, linear_to_srgb(got.rgb), post.output_srgb > 0.5);
+    return distance(shown, display) + abs(got.a - select(1.0, 0.375, post.cutout == 1.0));
+}
+"#,
+        );
+        let cases: Vec<_> = (0..1024)
+            .flat_map(|flags| [0.0, 0.003, 0.8, 1.0].map(move |red| [flags as f32, red, 0.0, 0.0]))
+            .collect();
+        let Some(errors) = evaluate(&source, &cases) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        for (case, error) in cases.iter().zip(errors) {
+            assert!(error < 0.5 / 255.0, "{case:?} differs by {error}");
+        }
+    }
+
     /// post.wgsl `post_noise`.
     fn post_noise(x: f32, y: f32) -> f32 {
         (52.982_918_f32 * (x * 0.067_110_56 + y * 0.005_837_15).fract()).fract()
