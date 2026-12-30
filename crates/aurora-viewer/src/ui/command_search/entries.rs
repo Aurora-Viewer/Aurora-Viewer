@@ -349,32 +349,37 @@ impl Stock {
     }
 }
 
-/// The entries of the main menus, with the sub-menus they are in.
+/// The entries of the main menus, with the sub-menus they are in: the other
+/// names of those find what they hold, as in the menus' own search.
 fn menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, status: &StatusInfo<'_>) -> Vec<Entry> {
     let mut child = hidden(ui);
     let mut action = BarAction::None;
     let catalogue = commands::scope(&mut child, None, |ui| {
         bars::main_menus(ui, p, panels, status, &mut action, true);
     });
-    let mut paths: HashMap<&str, String> = HashMap::new();
+    // where each sub-menu is, with its other names and those of the ones above
+    let mut paths: HashMap<&str, (String, Vec<String>)> = HashMap::new();
     let mut out = Vec::new();
     for entry in catalogue.entries.iter().filter(|e| !e.info && !e.separator) {
         let name = toolbar::label(&entry.button);
         // (a sub-menu is listed before what it holds)
-        let above = paths.get(entry.parent.as_str()).cloned().unwrap_or_default();
+        let (above, mut around) = paths.get(entry.parent.as_str()).cloned().unwrap_or_default();
+        let names = search_words::keywords("menu-keywords", commands::key(&entry.button.command));
         if entry.group {
             let path = if above.is_empty() {
                 name.to_owned()
             } else {
                 format!("{above} › {name}")
             };
-            paths.insert(&entry.button.command, path);
+            around.extend(names);
+            paths.insert(&entry.button.command, (path, around));
             continue;
         }
         out.push(Entry {
             text: Text::new(name, &above, &entry.keys)
                 .called(called(name))
-                .also(search_words::keywords("menu-keywords", commands::key(&entry.button.command))),
+                .also(names)
+                .within(&around),
             key: entry.button.command.clone(),
             name: name.to_owned(),
             place: above,

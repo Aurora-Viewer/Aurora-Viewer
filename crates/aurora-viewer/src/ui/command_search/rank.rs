@@ -27,8 +27,8 @@ pub(crate) enum Tier {
     Inside,
     /// Every word is in the name or in where the entry lives.
     Place,
-    /// Every word starts one of the name, the place, the help, the choices
-    /// or the keys.
+    /// Every word starts one of the name, the place, the help, the choices,
+    /// the keys or the other names of the sub-menus it is in.
     More,
     /// The letters typed come in this order in the name ("drdist": Draw
     /// distance).
@@ -54,6 +54,8 @@ pub(crate) struct Text {
     more: String,
     /// Its other names, as written and folded.
     others: Vec<(String, String)>,
+    /// The other names of the sub-menus it is in.
+    around: String,
 }
 
 impl Text {
@@ -64,6 +66,7 @@ impl Text {
             place: fold(place),
             more: fold(more),
             others: Vec::new(),
+            around: String::new(),
         }
     }
 
@@ -76,6 +79,12 @@ impl Text {
                 (name, folded)
             })
             .collect();
+        self
+    }
+
+    /// The entry is in sub-menus found by these names.
+    pub(super) fn within(mut self, names: &[String]) -> Self {
+        self.around = fold(&names.join("\n"));
         self
     }
 
@@ -174,7 +183,7 @@ impl Query {
             return None;
         }
         let every = |test: &dyn Fn(&str) -> bool| self.words.iter().all(|w| test(w));
-        let other = |w: &str| text.others.iter().any(|(_, name)| name.contains(w));
+        let other = |w: &str| text.around.contains(w) || text.others.iter().any(|(_, name)| name.contains(w));
         // most entries end here
         if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w) || other(w)) {
             return None;
@@ -189,7 +198,11 @@ impl Query {
             Some(Tier::Inside)
         } else if every(&|w| text.name.contains(w) || text.place.contains(w)) {
             Some(Tier::Place)
-        } else if every(&|w| starts_word(&text.name, w) || starts_word(&text.place, w) || starts_word(&text.more, w)) {
+        } else if every(&|w| {
+            [&text.name, &text.place, &text.more, &text.around]
+                .iter()
+                .any(|part| starts_word(part, w))
+        }) {
             Some(Tier::More)
         } else {
             None

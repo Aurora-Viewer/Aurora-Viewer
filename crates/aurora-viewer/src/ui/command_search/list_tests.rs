@@ -1154,6 +1154,16 @@ fn a_row_found_by_another_name_says_which() {
     assert!(b.text_at(controller).is_some(), "found by its name, it needs no other");
 }
 
+/// A sub-menu is no row here: its other names find what it holds.
+#[test]
+fn the_other_names_of_a_sub_menu_find_what_it_holds() {
+    let mut b = Bench::new();
+    b.type_in("stuck avatar");
+    let listed = b.search.list.listed_keys();
+    assert!(!listed.is_empty());
+    assert!(listed.iter().all(|key| key.contains("/avatar-health-menu/")), "{listed:?}");
+}
+
 #[test]
 fn a_command_is_called_without_what_its_menu_writes_behind_it() {
     for (label, called) in [
