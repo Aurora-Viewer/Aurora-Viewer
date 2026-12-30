@@ -6044,11 +6044,17 @@ fn water_caustic_light(pos:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
     let extinction=exp(-depth*(0.13+frame.water_fog.w*0.025));
     return frame.sun_color.rgb*energy*extinction*max(dot(normal,light),0.0)*frame.sun_dir.w*smoothstep(0.03,0.3,depth);
 }
-fn water_caustics(pos:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
+fn water_caustics(pos:vec3<f32>,normal:vec3<f32>,frag:vec2<f32>,blended:bool)->vec3<f32> {
     let focused=water_caustic_light(pos,normal);
     // no focused light here, or a face turned away from the sun: nothing for
     // the shadow to dim, it is not looked up
     if(max(focused.r,max(focused.g,focused.b))<=0.0){return vec3<f32>(0.0);}
+    // Opaque objects are in the traced mask even when the water surface is
+    // outside the view and no cascades were drawn. A translucent layer or
+    // a reflection can be at a different depth from the mask's receiver.
+    if (TRACE_PATH && !blended && frame_contact().z > 0.5 && frame_params_z() > 0.5 && !in_reflection_pass()) {
+        return focused * shadow_lift(contact_visibility(frag));
+    }
     return focused*shadow_lift(shadow_factor(pos,normal,distance(pos,frame.camera_pos.xyz)));
 }
 
