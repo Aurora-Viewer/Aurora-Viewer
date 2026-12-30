@@ -630,6 +630,30 @@ fn a_file_that_cannot_be_read_is_not_written_over() {
     assert_eq!(w.kept_friend_offers(), kept);
 }
 
+/// An offer delivered again and declined while the file could not be read
+/// does not come back once it reads; a newer one of the file does.
+#[test]
+fn an_offer_declined_before_the_file_reads_does_not_come_back() {
+    for (tx, comes_back) in [(0x10, false), (0x20, true)] {
+        let mut other = world();
+        offer(&mut other, tx);
+        let kept = other.kept_friend_offers();
+        let mut w = world();
+        let path = w.root.join("account").join(file_name("agni"));
+        std::fs::create_dir_all(&path).expect("folder");
+        let loaded = load(&path);
+        w.carry_friend_offers(&path, loaded);
+        offer(&mut w, 0x10);
+        let card = cards(&w)[0];
+        w.answer_friendship_card(card, false);
+        std::fs::remove_dir(&path).expect("remove");
+        save(&path, kept);
+        crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
+        assert!(w.friend_offers_file_read(&path));
+        assert_eq!(!w.kept_friend_offers().is_empty(), comes_back);
+    }
+}
+
 /// A damaged file that cannot be set aside is not taken for no file.
 #[test]
 fn a_damaged_file_that_cannot_be_set_aside_is_an_error() {

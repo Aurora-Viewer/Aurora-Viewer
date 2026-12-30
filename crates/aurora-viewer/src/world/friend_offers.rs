@@ -134,13 +134,16 @@ fn same_offer(tx: Uuid, sent: u32, received: u32, im: &InstantMessage) -> bool {
     if !im.session_id.is_nil() {
         return tx == im.session_id;
     }
-    // the grid's clock, as the offline copy's date
-    let latest = if received != 0 {
+    im.offline && (im.timestamp == 0 || im.timestamp <= latest_copy(sent, received))
+}
+
+/// The latest date, on the grid's clock, of another copy of a kept offer.
+fn latest_copy(sent: u32, received: u32) -> u32 {
+    if received != 0 {
         received.saturating_add(SAME_OFFER_MARGIN_SECS)
     } else {
         sent
-    };
-    im.offline && (im.timestamp == 0 || im.timestamp <= latest)
+    }
 }
 
 fn unix_now() -> u64 {
@@ -152,9 +155,14 @@ fn unix_now() -> u64 {
 /// file is there and cannot be read, or cannot be set aside once found
 /// damaged: it must not be replaced then.
 pub fn load(path: &Path) -> std::io::Result<Vec<Kept>> {
-    use crate::atomic_file::Published;
     crate::saves::wait_for(path, crate::saves::BEFORE_READ);
-    let kept = match crate::atomic_file::read_published(path) {
+    parse(path, crate::atomic_file::read_published(path))
+}
+
+/// [`load`]'s result from what reading `path` gave.
+fn parse(path: &Path, read: crate::atomic_file::Published) -> std::io::Result<Vec<Kept>> {
+    use crate::atomic_file::Published;
+    let kept = match read {
         Published::Bytes(bytes) => match serde_json::from_slice::<Vec<Kept>>(&bytes) {
             Ok(kept) => kept,
             Err(e) => {
@@ -274,12 +282,31 @@ impl World {
         if self.friend_offers.unread.as_deref() != Some(path) {
             return true;
         }
-        let Ok(kept) = load(path) else {
+        // one attempt, no wait: this runs in the frame pass, and a file
+        // still held is tried again later
+        let Ok(kept) = parse(path, crate::atomic_file::read_published_once(path)) else {
             return false;
         };
+        // not the ones delivered again meanwhile: their card waits, or was
+        // answered
+        let kept: Vec<Kept> = kept.into_iter().filter(|k| !self.friend_offer_has_card(k)).collect();
         self.friend_offers.carried.extend(kept);
         self.friend_offers.unread = None;
         true
+    }
+
+    /// The offer `k` already has its card in this session, answered or not:
+    /// the same transaction, or, when one of the two has none, not made after
+    /// it.
+    fn friend_offer_has_card(&self, k: &Kept) -> bool {
+        self.teleport_invites.list.iter().any(|v| {
+            v.from == k.from
+                && match &v.kind {
+                    InviteKind::Friendship { tx, stamp, .. } if !tx.is_nil() && !k.tx.is_nil() => *tx == k.tx,
+                    InviteKind::Friendship { stamp, .. } => made_at(stamp.sent, stamp.received) <= latest_copy(k.sent, k.received),
+                    _ => false,
+                }
+        })
     }
 
     /// IM_FRIENDSHIP_OFFERED (process_improved_im): the entry, the card, and

@@ -925,8 +925,9 @@ impl Notifications {
                         older.iter().position(|n| !matches!(n.data, Data::Friend { .. })).unwrap_or(0)
                     }
                 });
-            // one the history has not collected yet still reaches it
-            if !script(&self.list[i]) {
+            // one the history has not collected yet still reaches it, but
+            // not a toast only, not yet marked transient by its caller
+            if !script(&self.list[i]) && !passing(&self.list[i]) {
                 let evicted = self.list[i].id;
                 self.snapshot_unseen(evicted);
             }
@@ -1834,6 +1835,14 @@ mod tests {
         let gone = n.take_departures();
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].title, "Join Aurora Builders");
+        // a toast only, dropped as it arrives, leaves no history
+        n.list.retain(|e| e.interactive());
+        for tx in n.list.len()..MAX {
+            n.push(Kind::Friendship, "", "", friend(1000 + tx as u128));
+        }
+        n.take_departures();
+        n.push_presence(from, "Violet Wolf is online", true);
+        assert!(n.take_departures().is_empty());
     }
 
     #[test]
