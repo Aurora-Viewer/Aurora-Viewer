@@ -29985,6 +29985,9 @@ impl ApplicationHandler for App {
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        // a webcam still tracked gets its own exposure setting back
+        self.vtuber.close();
+        aurora_vtuber::capture::wait_closed(Duration::from_millis(500));
         self.scene.leave_places();
         // The background jobs end before the process does: a texture decode
         // still running holds the renderer's staging memory, and the last

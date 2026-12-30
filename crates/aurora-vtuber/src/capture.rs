@@ -3,7 +3,11 @@
 //! camera sends to RGB32 itself. Other systems have no capture yet.
 
 use crate::frame::Frame;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -67,6 +71,41 @@ fn format_cost(width: u32, height: u32, fps: u32, h264: bool) -> u32 {
     (out_of_range + slow) * 1_000_000 + away * 2 + u32::from(h264)
 }
 
+/// The one webcam open at a time: the last one closes, its own settings put
+/// back, before the next one reads them.
+static OPEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Waits for the webcam to be closed, `longest` at most.
+pub fn wait_closed(longest: Duration) -> bool {
+    let open = OPEN.0.lock().unwrap_or_else(|e| e.into_inner());
+    !*OPEN
+        .1
+        .wait_timeout_while(open, longest, |open| *open)
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+}
+
+/// Holds `OPEN` while a webcam is read.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Turn;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Turn {
+    fn take() -> Self {
+        // a driver that never lets go does not hold the next webcam back
+        wait_closed(Duration::from_secs(2));
+        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        OPEN.1.notify_all();
+    }
+}
+
 #[cfg(windows)]
 pub use self::windows_capture::{Reader, devices};
 
@@ -83,22 +122,25 @@ impl Reader {
     pub fn open(_source: &Source) -> Result<Self, String> {
         Err("webcam capture is only built on Windows for now".into())
     }
-    pub fn read(&mut self) -> Result<Option<(Frame, std::time::Duration)>, String> {
+    pub fn read(&mut self) -> Result<Option<(Frame, Duration)>, String> {
         Ok(None)
     }
     pub fn size(&self) -> (u32, u32) {
         (0, 0)
     }
+    pub fn set_full_speed(&mut self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
 mod windows_capture {
-    use super::{Device, Source, bgrx_to_frame, format_cost};
+    use super::{Device, Source, Turn, bgrx_to_frame, format_cost};
     use crate::frame::Frame;
     use std::time::Duration;
     use windows::{
         Win32::{
-            Media::MediaFoundation::*,
+            Media::{KernelStreaming::*, MediaFoundation::*},
             System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree},
         },
         core::{GUID, HSTRING, Interface, PWSTR},
@@ -171,6 +213,20 @@ mod windows_capture {
         height: u32,
         stride: i32,
         source: Source,
+        /// The webcam's own controls; None for a file.
+        controls: Option<IKsControl>,
+        /// Its exposure priority as it was before `set_full_speed`.
+        priority: Option<i32>,
+        /// (last: the next webcam opens once the rest is let go)
+        _turn: Option<Turn>,
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            if let Err(e) = self.set_full_speed(false) {
+                log::warn!("vtuber: the webcam's exposure was not put back: {e}");
+            }
+        }
     }
 
     impl Reader {
@@ -187,6 +243,8 @@ mod windows_capture {
                     .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
                     .map_err(|e| e.to_string())?;
                 let mut formats = Vec::new();
+                let mut controls = None;
+                let turn = matches!(source, Source::Camera(_)).then(Turn::take);
                 let reader = match source {
                     Source::Camera(id) => {
                         let link = if id.is_empty() {
@@ -204,6 +262,7 @@ mod windows_capture {
                         let media = MFCreateDeviceSource(&device).map_err(|e| format!("the webcam would not open: {e}"))?;
                         let reader = MFCreateSourceReaderFromMediaSource(&media, &attributes).map_err(|e| e.to_string())?;
                         formats = camera_formats(&reader);
+                        controls = media.cast::<IKsControl>().ok();
                         reader
                     }
                     Source::File(path) => MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
@@ -228,12 +287,39 @@ mod windows_capture {
                     height,
                     stride,
                     source: source.clone(),
+                    controls,
+                    priority: None,
+                    _turn: turn,
                 })
             }
         }
 
         pub fn size(&self) -> (u32, u32) {
             (self.width, self.height)
+        }
+
+        /// On: the webcam keeps its rate in dim light, for a darker picture,
+        /// where it would expose each picture for longer (its exposure
+        /// priority, which many webcams have on). Off: what it had before.
+        pub fn set_full_speed(&mut self, on: bool) -> Result<(), String> {
+            let Some(controls) = &self.controls else { return Ok(()) };
+            if on == self.priority.is_some() {
+                return Ok(());
+            }
+            if on {
+                let before = exposure_priority(controls, None).map_err(|e| e.to_string())?;
+                if before != 0 {
+                    exposure_priority(controls, Some(0)).map_err(|e| e.to_string())?;
+                }
+                log::info!("vtuber: the webcam keeps its rate in dim light (exposure priority {before} to 0)");
+                self.priority = Some(before);
+            } else if let Some(before) = self.priority.take()
+                && before != 0
+            {
+                exposure_priority(controls, Some(before)).map_err(|e| e.to_string())?;
+                log::info!("vtuber: the webcam's exposure priority is back to {before}");
+            }
+            Ok(())
         }
 
         /// The next picture and its time in the stream; None at the end of
@@ -302,6 +388,34 @@ mod windows_capture {
         pub fn source(&self) -> &Source {
             &self.source
         }
+    }
+
+    /// Reads the webcam's exposure priority (1: it may slow down to expose
+    /// for longer, 0: never), or sets it.
+    fn exposure_priority(controls: &IKsControl, set: Option<i32>) -> windows::core::Result<i32> {
+        let mut data = KSPROPERTY_CAMERACONTROL_S {
+            Property: KSIDENTIFIER {
+                Anonymous: KSIDENTIFIER_0 {
+                    Anonymous: KSIDENTIFIER_0_0 {
+                        Set: PROPSETID_VIDCAP_CAMERACONTROL,
+                        Id: KSPROPERTY_CAMERACONTROL_AUTO_EXPOSURE_PRIORITY.0 as u32,
+                        Flags: if set.is_some() { KSPROPERTY_TYPE_SET } else { KSPROPERTY_TYPE_GET },
+                    },
+                },
+            },
+            Value: set.unwrap_or_default(),
+            Flags: KSPROPERTY_CAMERACONTROL_FLAGS_MANUAL as u32,
+            Capabilities: 0,
+        };
+        let size = std::mem::size_of_val(&data) as u32;
+        let request = data;
+        let mut returned = 0;
+        // SAFETY: the request and its answer are two locals of the size
+        // given, in the layout this property set asks for.
+        unsafe {
+            controls.KsProperty(&request.Property, size, (&raw mut data).cast(), size, &mut returned)?;
+        }
+        Ok(data.Value)
     }
 
     /// A format's size and rate, 30 pictures a second when it names none.
@@ -414,5 +528,20 @@ mod tests {
         let hd = (1280, 720, 30, false);
         assert_eq!(best(&[(320, 240, 60, false), hd]), hd);
         assert_eq!(best(&[(3840, 2160, 60, false), hd]), hd);
+    }
+
+    #[test]
+    fn the_next_webcam_waits_for_the_last_one_to_close() {
+        let turn = Turn::take();
+        assert!(!wait_closed(Duration::from_millis(5)));
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(turn);
+        });
+        let next = Turn::take();
+        closing.join().expect("closed");
+        assert!(*OPEN.0.lock().expect("lock"));
+        drop(next);
+        assert!(wait_closed(Duration::ZERO));
     }
 }

@@ -19,7 +19,7 @@ fn a_video_reads_upright_and_its_face_is_tracked() {
     let l = &found.landmarks;
     assert!(l[aurora_vtuber::face::point::FOREHEAD].y < l[aurora_vtuber::face::point::CHIN].y);
 
-    let tracker = aurora_vtuber::Tracker::start(source, aurora_vtuber::Parts::default(), true);
+    let tracker = aurora_vtuber::Tracker::start(source, aurora_vtuber::Parts::default(), true, false);
     let start = std::time::Instant::now();
     let mut tracked = tracker.latest();
     while start.elapsed() < std::time::Duration::from_secs(8) && (tracked.face.is_none() || tracked.body.is_none()) {
@@ -68,7 +68,12 @@ fn each_part_keeps_up_with_the_pictures() {
         eprintln!("AURORA_VTUBER_TEST_VIDEO not set: skipped");
         return;
     };
-    let tracker = aurora_vtuber::Tracker::start(aurora_vtuber::Source::File(path.into()), aurora_vtuber::Parts::default(), true);
+    let tracker = aurora_vtuber::Tracker::start(
+        aurora_vtuber::Source::File(path.into()),
+        aurora_vtuber::Parts::default(),
+        true,
+        false,
+    );
     for _ in 0..4 {
         std::thread::sleep(std::time::Duration::from_secs(3));
         println!("camera, face, body, hands: {:.1?}", tracker.latest().rates);

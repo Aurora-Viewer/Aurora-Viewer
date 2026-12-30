@@ -106,6 +106,9 @@ struct Shared {
     stop: AtomicBool,
     status: Mutex<Status>,
     mirror: AtomicBool,
+    full_speed: AtomicBool,
+    /// The webcam would not take the full speed.
+    refused: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,13 +121,16 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn start(source: Source, parts: Parts, mirror: bool) -> Self {
+    /// `full_speed`: the webcam's (`set_full_speed`).
+    pub fn start(source: Source, parts: Parts, mirror: bool, full_speed: bool) -> Self {
         let shared = Arc::new(Shared {
             slots: Mutex::new(Slots::default()),
             new_frame: Condvar::new(),
             stop: AtomicBool::new(false),
             status: Mutex::new(Status::Starting),
             mirror: AtomicBool::new(mirror),
+            full_speed: AtomicBool::new(full_speed),
+            refused: AtomicBool::new(false),
         });
         let mut threads = Vec::new();
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(format!("vtuber {name}")).spawn(f);
@@ -151,6 +157,17 @@ impl Tracker {
 
     pub fn set_mirror(&self, mirror: bool) {
         self.shared.mirror.store(mirror, Ordering::Relaxed);
+    }
+
+    /// The webcam keeps its rate in dim light, for a darker picture; it gets
+    /// its own setting back when this is turned off or the tracking stops.
+    pub fn set_full_speed(&self, on: bool) {
+        self.shared.full_speed.store(on, Ordering::Relaxed);
+    }
+
+    /// The webcam has no such setting.
+    pub fn full_speed_refused(&self) -> bool {
+        self.shared.refused.load(Ordering::Relaxed)
     }
 
     pub fn latest(&self) -> Tracked {
@@ -187,9 +204,19 @@ fn capture(shared: &Shared, source: Source) {
     };
     *lock(&shared.status) = Status::Running;
     let mut sequence = 0;
+    let mut full_speed = false;
     // a file plays at its own pace, from when it (re)started
     let mut started = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
+        let wanted = shared.full_speed.load(Ordering::Relaxed);
+        if wanted != full_speed {
+            full_speed = wanted;
+            let result = reader.set_full_speed(wanted);
+            if let Err(e) = &result {
+                log::warn!("vtuber: the webcam's rate in dim light: {e}");
+            }
+            shared.refused.store(wanted && result.is_err(), Ordering::Relaxed);
+        }
         match reader.read() {
             Ok(Some((mut frame, at))) => {
                 if let Source::File(_) = source {

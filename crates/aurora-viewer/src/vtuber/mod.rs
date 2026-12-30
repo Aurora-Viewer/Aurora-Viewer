@@ -148,6 +148,8 @@ pub struct Settings {
     pub vmc_network: bool,
     /// The webcam's id (`Device::id`); empty for the first one.
     pub camera: String,
+    /// The webcam keeps its rate in dim light, for a darker picture.
+    pub camera_full_speed: bool,
     /// Move like a mirror: raise the right hand, the avatar raises the hand
     /// on that side of the screen.
     pub mirror: bool,
@@ -184,6 +186,7 @@ impl Default for Settings {
             vmc_port: vmc::DEFAULT_PORT,
             vmc_network: false,
             camera: String::new(),
+            camera_full_speed: false,
             mirror: true,
             face: true,
             hands: true,
@@ -362,7 +365,7 @@ impl Vtuber {
             hands: settings.hands,
         };
         log::info!("vtuber: tracking started ({parts:?}, mirror {})", settings.mirror);
-        self.tracker = Some(Tracker::start(source, parts, settings.mirror));
+        self.tracker = Some(Tracker::start(source, parts, settings.mirror, settings.camera_full_speed));
         self.recenter_at = Some(Instant::now() + Duration::from_millis(1200));
         self.recenter_auto = true;
     }
@@ -413,6 +416,17 @@ impl Vtuber {
         if let Some(t) = &self.tracker {
             t.set_mirror(mirror);
         }
+    }
+
+    pub fn set_full_speed(&self, on: bool) {
+        if let Some(t) = &self.tracker {
+            t.set_full_speed(on);
+        }
+    }
+
+    /// The webcam being read cannot keep its rate in dim light.
+    pub fn full_speed_refused(&self) -> bool {
+        self.tracker.as_ref().is_some_and(Tracker::full_speed_refused)
     }
 
     pub fn tracked(&self) -> Option<Tracked> {

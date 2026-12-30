@@ -268,6 +268,18 @@ fn tracking_page(
     }
     card(ui, p, "video-filled", aurora_i18n::tr!("vtuber-camera"), &mut |ui| {
         camera(v, settings, ui, p, actions);
+        if switch(
+            ui,
+            p,
+            &mut settings.camera_full_speed,
+            aurora_i18n::tr!("vtuber-full-speed"),
+            Some(aurora_i18n::tr!("vtuber-full-speed-tip")),
+        ) {
+            v.set_full_speed(settings.camera_full_speed);
+        }
+        if v.full_speed_refused() {
+            note(ui, p, aurora_i18n::tr!("vtuber-full-speed-none"));
+        }
         switch(ui, p, &mut settings.preview, aurora_i18n::tr!("vtuber-preview"), None);
         if settings.preview
             && let Some(tracked) = tracked

@@ -564,7 +564,8 @@ simulator's physics.
 - <img src="readme/pill-experimental.svg" alt="Experimental" height="18" align="absmiddle"> **VTuber mode**: in Avatar Studio, your webcam moves your avatar's face,
   head, arms, hands and mouth, and on Windows its picture goes to OBS,
   Discord and others as a webcam of its own (through OBS Studio's virtual
-  camera). The webcam is read on your PC and its picture is sent nowhere;
+  camera). A webcam that slows down in dim light can be kept at full speed.
+  The webcam is read on your PC and its picture is sent nowhere;
   other residents don't see the movement. A tracking app or a phone can
   drive the avatar instead (VMC protocol).
 - **Instruments for your vehicles**: the wolf menu's Vehicles entry puts
