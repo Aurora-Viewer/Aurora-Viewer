@@ -750,6 +750,7 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
     frame(vec![press(from + delta, false)]);
     let moved = frame(vec![]);
     assert!((moved.min - before.min - delta).length() < 2.0, "{before:?} -> {moved:?}");
+    assert!((moved.width() - before.width()).abs() < 2.0);
     for _ in 0..40 {
         frame(vec![]);
     }
@@ -771,8 +772,31 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
     assert!(!ctx.data_mut(|d| d.get_temp::<bool>(window.with("minimized"))).unwrap());
     assert!((restored.min - moved.min).length() < 2.0);
     assert!((restored.height() - moved.height()).abs() < 2.0);
+    assert!((restored.width() - moved.width()).abs() < 2.0);
+    let edge = egui::pos2(restored.right() - 2.0, restored.center().y);
+    frame(vec![egui::Event::PointerMoved(edge)]);
+    frame(vec![press(edge, true)]);
+    frame(vec![egui::Event::PointerMoved(edge + egui::vec2(60.0, 0.0))]);
+    frame(vec![press(edge + egui::vec2(60.0, 0.0), false)]);
+    let after_edge = frame(vec![]);
+    assert!((after_edge.width() - restored.width()).abs() < 2.0, "edge drag must not resize");
 }
 
+#[test]
+fn script_dialog_width_grows_for_text_and_respects_the_screen() {
+    let mut frames = super::super::widgets::elide_tests::Frames::new();
+    frames.run(vec![], |ui| {
+        let ctx = ui.ctx();
+        let short = script_dialog_auto_width(ctx, 360.0, "Choose", 1000.0);
+        let medium = script_dialog_auto_width(ctx, 360.0, &"W".repeat(36), 1000.0);
+        let long = script_dialog_auto_width(ctx, 360.0, &"W".repeat(300), 1000.0);
+        assert_eq!(short, 360.0);
+        assert!(medium > short && medium <= long);
+        assert_eq!(long, 560.0);
+        assert_eq!(script_dialog_auto_width(ctx, 360.0, &"W".repeat(300), 420.0), 420.0);
+        assert_eq!(script_dialog_auto_width(ctx, 360.0, "Choose", 200.0), 200.0);
+    });
+}
 #[test]
 fn new_script_dialog_starts_on_the_inward_side_of_the_bell() {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));

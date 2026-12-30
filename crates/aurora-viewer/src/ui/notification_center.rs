@@ -650,6 +650,20 @@ fn floats_script_dialog(n: &Notification, hidden: bool) -> bool {
     !hidden && matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. })
 }
 
+/// Keep the usual dialog width for short messages; grow for the longest
+/// text line, but keep a modest cap and let the existing body wrap beyond it.
+fn script_dialog_auto_width(ctx: &egui::Context, base: f32, text: &str, room: f32) -> f32 {
+    let room = room.max(1.0);
+    let base = base.max(250.0).min(room);
+    let cap = base.max(560.0).min(room);
+    let sample: String = text.chars().take(1024).collect();
+    let text_width = ctx.fonts_mut(|f| {
+        f.layout_no_wrap(sample, egui::FontId::proportional(12.0), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
+    (text_width + 64.0).clamp(base, cap)
+}
 /// The opened script dialogs have the usual viewer window controls; collapsing
 /// or moving them is presentation only and never sends an answer to the script.
 #[allow(clippy::too_many_arguments)]
@@ -677,7 +691,15 @@ fn show_script_dialogs(
             continue;
         };
         let id = egui::Id::unique(format!("script_dialog_{}", n.id));
-        let default_pos = pos + Vec2::new(cascade_x * slot as f32, 24.0 * slot as f32);
+        let screen = ctx.content_rect();
+        let room = if cascade_x > 0.0 {
+            screen.right() - SCREEN_INSET - (pos.x - width).max(screen.left() + SCREEN_INSET)
+        } else {
+            screen.width() - 2.0 * SCREEN_INSET
+        };
+        let local_width = script_dialog_auto_width(ctx, width, &world.notification_body(n), room);
+        let x = if cascade_x > 0.0 { pos.x + local_width - width } else { pos.x };
+        let default_pos = egui::pos2(x, pos.y) + Vec2::new(cascade_x * slot as f32, 24.0 * slot as f32);
         slot += 1;
         let fresh = nui.center.script_floater_ids.insert(n.id);
         let mut minimized = if fresh {
@@ -685,12 +707,6 @@ fn show_script_dialogs(
         } else {
             ctx.data_mut(|d| d.get_temp::<bool>(id.with("minimized"))).unwrap_or(false)
         };
-        let mut local_width = if fresh {
-            width
-        } else {
-            ctx.data_mut(|d| d.get_temp::<f32>(id.with("width"))).unwrap_or(width)
-        };
-        local_width = local_width.clamp(250.0, ctx.content_rect().width().max(250.0));
         let mut area = egui::Area::new(id)
             .order(egui::Order::Foreground)
             .fade_in(false)
@@ -732,26 +748,10 @@ fn show_script_dialogs(
                 }
                 inner.inner
             });
-            let panel = overlay.response.rect;
-            let grip = Rect::from_min_max(
-                egui::pos2(panel.right() - GRIP, panel.top() + 6.0),
-                egui::pos2(panel.right(), panel.bottom() - 6.0),
-            );
-            let handle = ui.interact(grip, id.with("width_grip"), egui::Sense::click_and_drag());
-            if handle.hovered() || handle.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            if handle.dragged() {
-                local_width = (panel.width() + handle.drag_delta().x).clamp(250.0, ctx.content_rect().width().max(250.0));
-            }
-            if handle.double_clicked() {
-                local_width = width;
-            }
             overlay.inner
         });
         ctx.data_mut(|d| {
             d.insert_temp(id.with("minimized"), minimized);
-            d.insert_temp(id.with("width"), local_width);
         });
         if let Some(response) = shown.inner {
             answers.push((n.id, response));
