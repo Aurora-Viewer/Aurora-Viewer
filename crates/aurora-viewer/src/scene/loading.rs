@@ -673,7 +673,7 @@ impl Scene {
                         .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
                 let unavailable = pending
                     && matches!(g.wanted_geom, Some(GeomKey::Sculpt { .. }))
-                    && g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t));
+                    && g.sculpt_wait.is_some_and(|t| self.textures.sculpt_unavailable(&t));
                 let wait = geom_wait(pending, unavailable, given_up);
                 if wait == GeomWait::Pending {
                     missing.push(Missing::Geometry(p));
@@ -2265,7 +2265,15 @@ mod tests {
             bar.progress(scene, 0).0
         };
         assert!(progress(&scene) < 1.0);
-        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder { hash: 123, lod: 2 });
+        // (its rest alone, whatever the card shows of it)
+        scene.textures.test_used(map, 1, Some(3));
+        assert!(scene.textures.demo_missing(&map));
+        assert!(progress(&scene) < 1.0);
+        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder {
+            hash: 123,
+            lod: 2,
+            part: 0,
+        });
         assert_eq!(progress(&scene), 1.0);
     }
 

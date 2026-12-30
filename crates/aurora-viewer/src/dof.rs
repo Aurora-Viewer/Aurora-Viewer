@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer, Firestorm and Black Dragon sources (indra/):
+// Second Life viewer, Firestorm, Alchemy and Black Dragon sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/cofF.glsl,
 //   newview/llviewercamera.cpp, newview/llviewercamera.h, newview/pipeline.cpp
 //     Copyright (C) 2007-2010, Linden Research, Inc.
@@ -7,12 +7,17 @@
 //     with changes by Beq Janus (FS:Beq, focus lock and focus point), NiranV
 //     Dean (the focus lock feature Beq's follows) and Hecklezz (crosshair
 //     hidden without depth of field)
+//   [Alchemy] newview/app_settings/settings_alchemy.xml, the bokeh's options
+//     no copyright line in its header
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zanibar (the bokeh's settings and their defaults)
 //   [Black Dragon] newview/skins/default/xui/en/panel_machinima.xml (its
 //   release 5.6.4), the range of the photo's aperture
 //     no copyright line in its header: by NiranV Dean, after its history
 //     no licence in its header: originally Black Dragon's LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -130,6 +135,47 @@ pub enum PhotoFocus {
     Manual,
 }
 
+/// What the photo's lens makes of the small lights out of focus: Alchemy's
+/// options (RenderBokehHighlightGain, RenderBokehApertureBlades,
+/// RenderBokehSphericalAberration), as there neutral by default, which is the
+/// lens of the Second Life viewer and Firestorm. Its other ones (the cat's eye,
+/// the anamorphic squeeze, the colour fringes...) are not here. In whole steps,
+/// what the sliders show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bokeh {
+    /// How strongly small bright points become discs of light (%).
+    pub highlights: u32,
+    /// The sides of the lens's opening ([`Bokeh::SIDES`]); 0, round.
+    pub sides: u32,
+    /// The discs' rim (%): under 0 a soft edge, over it a bright ring.
+    pub rim: i32,
+}
+
+impl Bokeh {
+    pub const HIGHLIGHTS: RangeInclusive<u32> = 0..=100;
+    pub const SIDES: RangeInclusive<u32> = 5..=9;
+    pub const RIM: RangeInclusive<i32> = -100..=100;
+
+    pub fn sanitize(&mut self) {
+        self.highlights = self.highlights.min(*Self::HIGHLIGHTS.end());
+        if !Self::SIDES.contains(&self.sides) {
+            self.sides = 0;
+        }
+        self.rim = self.rim.clamp(*Self::RIM.start(), *Self::RIM.end());
+    }
+
+    /// `lens` with this opening and these discs.
+    pub fn on(&self, lens: aurora_render::DepthOfField) -> aurora_render::DepthOfField {
+        aurora_render::DepthOfField {
+            highlights: self.highlights as f32 / 100.0,
+            blades: self.sides,
+            rim: self.rim as f32 / 100.0,
+            ..lens
+        }
+    }
+}
+
 /// The photo window's depth of field: its own aperture and focus, applied
 /// to the view only while the window is open, so the preview, the photos
 /// and the view agree. Its switch off ("All sharp") is sharp: the
@@ -150,6 +196,7 @@ pub struct PhotoDof {
     /// The blur's quality (`Settings::quality`) of the photo; None: the
     /// Preferences' own.
     pub quality: Option<f32>,
+    pub bokeh: Bokeh,
 }
 
 impl Default for PhotoDof {
@@ -163,6 +210,7 @@ impl Default for PhotoDof {
             distance: 5.0,
             max_coc: None,
             quality: None,
+            bokeh: Bokeh::default(),
         }
     }
 }
@@ -183,6 +231,7 @@ impl PhotoDof {
         let own = |v: Option<f32>, range: RangeInclusive<f32>| v.filter(|v| v.is_finite()).map(|v| v.clamp(*range.start(), *range.end()));
         self.max_coc = own(self.max_coc, MAX_COC);
         self.quality = own(self.quality, QUALITY);
+        self.bokeh.sanitize();
     }
 
     /// The Preferences' lens with the photo's aperture and focus, and its
@@ -417,6 +466,10 @@ pub fn lens(s: &Settings, focus: f32, view: View, debug: bool) -> aurora_render:
         samples: s.samples(),
         debug,
         peaking: None,
+        // (the photo's own: `Bokeh::on`)
+        highlights: 0.0,
+        blades: 0,
+        rim: 0.0,
     }
 }
 
@@ -570,6 +623,44 @@ mod tests {
         assert_eq!(g.update(f32::NAN, 0.016, 0.5), 16.0);
     }
 
+    /// The plain lens until the bokeh is asked for, with the settings and the
+    /// camera presets of before it too; a damaged value is brought back.
+    #[test]
+    fn the_bokeh_is_neutral_until_asked_for() {
+        let old: PhotoDof = serde_json::from_str(r#"{ "enabled": true, "f_number": 1.4 }"#).expect("an older photo lens");
+        assert_eq!(old.bokeh, Bokeh::default());
+        let plain = lens(&Settings::default(), 5.0, View::window(1.0, 1080), false);
+        assert_eq!(old.bokeh.on(plain), plain);
+        let mut asked = Bokeh {
+            highlights: 60,
+            sides: 6,
+            rim: -40,
+        };
+        asked.sanitize();
+        let l = asked.on(plain);
+        assert_eq!((l.highlights, l.blades, l.rim), (0.6, 6, -0.4));
+        assert_eq!((l.max_coc, l.coc_scale), (plain.max_coc, plain.coc_scale));
+        let mut damaged = PhotoDof {
+            bokeh: Bokeh {
+                highlights: 4_000_000_000,
+                sides: 3,
+                rim: i32::MIN,
+            },
+            ..PhotoDof::default()
+        };
+        damaged.sanitize();
+        assert_eq!(
+            damaged.bokeh,
+            Bokeh {
+                highlights: 100,
+                sides: 0,
+                rim: -100
+            }
+        );
+        let kept: PhotoDof = serde_json::from_str(&serde_json::to_string(&damaged).unwrap()).unwrap();
+        assert_eq!(kept, damaged);
+    }
+
     #[test]
     fn distances_are_along_the_view_axis() {
         let eye = glam::Vec3::ZERO;
@@ -587,6 +678,7 @@ mod tests {
             distance: 3.0,
             max_coc: None,
             quality: None,
+            bokeh: Bokeh::default(),
         };
         let (s, distance) = photo.applied(&global);
         assert!(s.enabled && s.in_edit);

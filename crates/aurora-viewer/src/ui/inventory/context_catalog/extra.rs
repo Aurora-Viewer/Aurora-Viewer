@@ -30,6 +30,10 @@ pub(in crate::ui::inventory) struct FolderCache {
     /// gathered for: the menu is built at every frame while it is open.
     outfits_key: Option<(Vec<Uuid>, u64)>,
     outfits: Vec<Result<Vec<Uuid>, ()>>,
+    /// The folder and the inventory's generation `wearables` was gathered
+    /// for.
+    wearables_key: Option<(Uuid, u64)>,
+    wearables: Option<HashSet<Uuid>>,
 }
 
 impl FolderCache {
@@ -77,6 +81,22 @@ impl FolderCache {
                 .collect();
         }
         &self.outfits
+    }
+
+    /// The originals `folder` and its subfolders would put on
+    /// (`wearable_contents`), or `None` while they cannot be told yet, walked
+    /// again only once the inventory changes: under a folder of thousands
+    /// the walk takes longer than all the rest of the frame. Only what the
+    /// inventory says is kept: what is worn is asked at every frame.
+    pub(in crate::ui::inventory) fn wearables(&mut self, inv: &Inventory, folder: Uuid) -> Option<&HashSet<Uuid>> {
+        let key = (folder, inv.generation);
+        if self.wearables_key != Some(key) {
+            self.wearables_key = Some(key);
+            self.wearables = crate::world::appearance::wearable_contents(inv, folder)
+                .ok()
+                .map(|links| links.into_iter().map(|l| l.target).collect());
+        }
+        self.wearables.as_ref()
     }
 }
 

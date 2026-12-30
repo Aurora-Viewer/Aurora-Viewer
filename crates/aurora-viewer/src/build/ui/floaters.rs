@@ -236,10 +236,28 @@ pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
     tool.ui.wanted_images.extend(w);
 }
 
+/// The length of a slider beside `caption`, its number after it (four digits,
+/// as egui writes both): up to 170, shorter where the caption is long.
+fn slider_width(ui: &egui::Ui, caption: &str) -> f32 {
+    let text = |text: RichText, style: egui::TextStyle| {
+        egui::WidgetText::from(text)
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+            .size()
+            .x
+    };
+    let number = text(RichText::new(aurora_i18n::number_text("0.000")), egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
+    let beside = text(RichText::new(caption).size(12.0), egui::TextStyle::Body)
+        + number.max(ui.spacing().interact_size.x)
+        + 2.0 * ui.spacing().item_spacing.x;
+    (ui.available_width() - 80.0)
+        .clamp(40.0, 170.0)
+        .min((ui.available_width() - beside).max(40.0))
+}
+
 /// floater_build_options.xml, shared by the inline construction settings.
 pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
     let label_width = (ui.available_width() - 80.0).max(30.0);
-    ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(40.0, 170.0);
+    ui.spacing_mut().slider_width = slider_width(ui, aurora_i18n::tr!("build-ui-floaters-opacity"));
     row(ui, p, aurora_i18n::tr!("build-ui-floaters-unit-meters"), label_width, |ui| {
         spin(ui, &mut s.grid_resolution, 0.01, 0.01..=5.0, 3, 70.0, false);
     });
@@ -284,7 +302,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
 /// Aurora: the size of the edit handles, in percent of the Legacy Viewer's
 /// fixed screen sizes (#1328).
 pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
-    ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(40.0, 170.0);
+    ui.spacing_mut().slider_width = slider_width(ui, aurora_i18n::tr!("build-ui-floaters-handle-size"));
     let range = crate::build::GIZMO_SCALE_RANGE;
     ui.horizontal(|ui| {
         label(ui, p, aurora_i18n::tr!("build-ui-floaters-handle-size"));
@@ -885,17 +903,17 @@ pub(super) fn confirm_answer(ctx: &egui::Context, p: &Palette, c: &Confirm, id: 
             aurora_i18n::tr!("build-ui-floaters-if-you-deed-this-object-the-group-will-receive"),
             aurora_i18n::tr!("common-deed"),
         ),
-        Confirm::Divide => (
+        Confirm::Divide(_) => (
             aurora_i18n::tr!("common-subdivide"),
             aurora_i18n::tr!("build-ui-floaters-divide-land-the-selection-will-become-a-new-parcel"),
             aurora_i18n::tr!("build-ui-floaters-divide"),
         ),
-        Confirm::Join => (
+        Confirm::Join(_) => (
             aurora_i18n::tr!("common-join"),
             aurora_i18n::tr!("build-ui-floaters-join-the-selected-parcels-into-one"),
             aurora_i18n::tr!("common-join"),
         ),
-        Confirm::Release => (
+        Confirm::Release(..) => (
             aurora_i18n::tr!("common-abandon-land"),
             aurora_i18n::tr!("build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region"),
             aurora_i18n::tr!("build-ui-floaters-abandon"),
@@ -1082,9 +1100,27 @@ fn save_material(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
     });
 }
 
+/// The land a question asks about is no longer the one selected, or no
+/// longer theirs to abandon: the question closes. Aurora's own rule, compared
+/// with LLViewerParcelMgr::startDivideLand and startJoinLand of the Second
+/// Life viewer (indra/newview/llviewerparcelmgr.cpp), whose questions divide
+/// and join the land they were asked for whatever is selected since; nothing
+/// is ported from them here.
+pub(super) fn land_question_ended(tool: &BuildTool, world: &World, question: &Confirm) -> bool {
+    match question {
+        Confirm::Divide(land) | Confirm::Join(land) => tool.land.selection_local(world) != Some(*land),
+        Confirm::Release(handle, local_id) => super::tools::release_target(tool, world) != Some((*handle, *local_id)),
+        _ => false,
+    }
+}
+
 /// The confirmations, as modal dialogs.
 fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env) {
     let Some(c) = tool.ui.confirm.clone() else { return };
+    if land_question_ended(tool, world, &c) {
+        tool.ui.confirm = None;
+        return;
+    }
     let Some(ok) = confirm_answer(ctx, p, &c, egui::Id::unique("build_confirm")) else {
         return;
     };
@@ -1098,8 +1134,8 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
                 tool.deed(world, group);
             }
         }
-        Confirm::Divide => {
-            if let Some((handle, west, south, east, north)) = tool.land.selection_local(world) {
+        Confirm::Divide((handle, west, south, east, north)) => {
+            if super::tools::parcel_rights(tool, world).0 {
                 tool.send(BuildCmd::ParcelDivide {
                     handle,
                     west,
@@ -1109,23 +1145,16 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
                 });
             }
         }
-        Confirm::Join => {
+        Confirm::Join(_) => {
             if let Some(cmd) = tool.land.join_command(world) {
                 tool.send(cmd);
             }
         }
-        Confirm::Release => {
-            let target = tool.land.parcel.clone().or_else(|| {
-                let h = world.regions.values().find(|r| r.info.as_ref().is_some_and(|i| i.is_main))?.handle;
-                world.parcel.clone().map(|pi| (h, pi))
-            });
-            if let Some((handle, pi)) = target {
-                tool.send(BuildCmd::ParcelRelease {
-                    handle,
-                    local_id: pi.local_id,
-                });
-                tool.land.selection = None;
-            }
+        Confirm::Release(handle, local_id) => {
+            // (still the parcel shown, and still theirs to abandon: above)
+            tool.send(BuildCmd::ParcelRelease { handle, local_id });
+            tool.land.selection = None;
+            tool.land.parcel = None;
         }
         Confirm::DeleteMedia => tool.delete_media(world, env),
         Confirm::HideWater => {

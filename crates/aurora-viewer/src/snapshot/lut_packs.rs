@@ -47,6 +47,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "Nanner Pudding",
         include_bytes!("../../../../assets/photo-luts/nanner-pudding.bin"),
     ),
+    (
+        "sable-sunset",
+        "Sable Sunset",
+        include_bytes!("../../../../assets/photo-luts/sable-sunset.bin"),
+    ),
 ];
 
 const MAGIC: &[u8] = b"AURLUTS2";
@@ -167,6 +172,12 @@ mod tests {
         let juicy = packs.iter().find(|p| p.id == "juicybomb").expect("JuicyBomb's pack");
         assert_eq!(juicy.creator, "JuicyBomb");
         assert_eq!(juicy.tables.len(), 30);
+        let sable = packs.iter().find(|p| p.id == "sable-sunset").expect("Sable Sunset's pack");
+        assert_eq!(sable.creator, "Sable Sunset");
+        for set in ["Anderson - ", "Silverscreen - ", "Snowbound - "] {
+            assert_eq!(sable.tables.iter().filter(|t| t.name.starts_with(set)).count(), 10, "{set}");
+        }
+        assert_eq!(sable.tables.len(), 30);
         for pack in packs {
             assert!(!pack.tables.is_empty());
             for t in &pack.tables {
@@ -183,6 +194,7 @@ mod tests {
         assert!(find("nanner-pudding/Flip Phone").is_some());
         assert_eq!(find("nanner-pudding/Tis Autumn").map(|(_, t)| t.size), Some(65));
         assert!(find("juicybomb/Muse - Velvet").is_some());
+        assert!(find("sable-sunset/Silverscreen - Two-Shot").is_some());
         assert!(find("nobody/Film look").is_none());
     }
 

@@ -5,7 +5,7 @@
 use super::World;
 use super::landmarks::Resolved;
 use super::teleport_invites::InviteKind;
-use aurora_net::{NetCommand, RegionHandle, origin_to_handle};
+use aurora_net::{NetCommand, RegionHandle, handle_to_origin, origin_to_handle};
 
 /// The region at a place of the grid, in metres.
 fn region_at(x: f64, y: f64) -> Option<RegionHandle> {
@@ -16,11 +16,24 @@ fn region_at(x: f64, y: f64) -> Option<RegionHandle> {
 impl World {
     /// None: another command, or a place known by its name alone or not at all.
     pub fn teleport_region(&self, command: &NetCommand) -> Option<RegionHandle> {
+        let cell = self.teleport_cell(command)?;
+        // (a region of OpenSim may span several cells: the map knows its corner)
+        let (x, y) = handle_to_origin(cell);
+        let region = self.map.sim_at(x / 256, y / 256);
+        Some(region.map_or(cell, |((x, y), _)| origin_to_handle(x * 256, y * 256)))
+    }
+
+    /// The cell of the map, 256 m wide, that it leads to.
+    fn teleport_cell(&self, command: &NetCommand) -> Option<RegionHandle> {
         match command {
             NetCommand::TeleportTo { handle, .. } => Some(*handle),
             NetCommand::TeleportHome => self.map.home.and_then(|(x, y, _)| region_at(x, y)),
             NetCommand::TeleportLandmark(asset) => match self.landmarks.peek(*asset) {
-                Resolved::Ready { global, .. } => region_at(global.x, global.y),
+                // (the corner of its region, which the map may not have yet)
+                Resolved::Ready { region_pos, global, .. } => {
+                    let corner = |at: f64, inside: f32| (at - f64::from(inside)).round();
+                    region_at(corner(global.x, region_pos.x), corner(global.y, region_pos.y))
+                }
                 _ => None,
             },
             NetCommand::AcceptLure { lure_id, .. } => {
@@ -81,6 +94,37 @@ mod tests {
         assert_eq!(w.teleport_region(&NetCommand::TeleportLandmark(landmark)), Some(REGION));
 
         assert_eq!(w.teleport_region(&NetCommand::TeleportCancel), None);
+    }
+
+    /// A region of OpenSim may be larger than a cell of the map.
+    #[test]
+    fn a_place_far_inside_a_large_region_leads_to_its_corner() {
+        let mut w = world();
+        let region = Uuid::from_u128(8);
+        let [newer, older] = [9, 10].map(Uuid::from_u128);
+        let text = format!("Landmark version 2\nregion_id {region}\nlocal_pos 300.4 511.9 30\n");
+        w.landmarks.on_data(newer, Some(text.as_bytes()));
+        w.landmarks.on_region_handle(region, REGION);
+        w.landmarks.on_data(older, Some(b"Landmark version 1\nposition 256300 257023 30\n"));
+        w.map.home = Some((256_300.0, 256_600.0, 29.0));
+        let on_the_map = NetCommand::TeleportTo {
+            handle: origin_to_handle(256_256, 256_512),
+            position: Vec3::ZERO,
+            look_at: Vec3::X,
+        };
+        let places = [NetCommand::TeleportLandmark(older), NetCommand::TeleportHome, on_the_map];
+        assert_eq!(w.teleport_region(&NetCommand::TeleportLandmark(newer)), Some(REGION));
+        assert!(places.iter().all(|to| w.teleport_region(to) != Some(REGION)), "not on the map yet");
+        let large = crate::world::worldmap::SimInfo {
+            name: "Large".into(),
+            access: 13,
+            flags: 0,
+            image: Uuid::nil(),
+            size_x: 512,
+            size_y: 512,
+        };
+        w.map.sims.insert((1000, 1002), large);
+        assert!(places.iter().all(|to| w.teleport_region(to) == Some(REGION)));
     }
 
     #[test]

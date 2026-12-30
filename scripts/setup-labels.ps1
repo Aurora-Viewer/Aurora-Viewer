@@ -1,8 +1,8 @@
 ﻿<#
 .SYNOPSIS
     Creates (or updates) the labels on GitHub: types, for PRs only, areas,
-    for PRs and issues, on-hold, needs-description and waiting-for-slot
-    (set by their workflows), for PRs only, and crash-triaged, set on
+    for PRs and issues, on-hold, needs-description, needs-viewer-test and
+    waiting-for-slot (set by their workflows), for PRs only, and crash-triaged, set on
     issues by the Crash triage workflow. The nature of an issue is its issue type (Bug,
     Feature, Task, Epic; AGENTS.md section 15). Keeps the other labels and
     their history. A
@@ -55,6 +55,8 @@ $labels = @(
     # scripts/pr-slots.ps1, which creates it if missing)
     @{ Name = 'waiting-for-slot'; Color = '94A3B8'; Desc = 'Outside contributor over 10 PRs in review: draft until a review slot frees up' },
     @{ Name = 'needs-description'; Color = '94A3B8'; Desc = 'PR description incomplete: not reviewed until it follows the template' },
+    # PR whose author has not tried it in a viewer (same workflow and script)
+    @{ Name = 'needs-viewer-test'; Color = '94A3B8'; Desc = 'Not tried in a viewer by its author yet: not reviewed until the description says so' },
     # crash report signed by the Crash triage workflow (docs/BUG_REPORTING.md)
     @{ Name = 'crash-triaged'; Color = '94A3B8'; Desc = 'Crash report signed by the Crash triage workflow (set by the workflow)' }
 )

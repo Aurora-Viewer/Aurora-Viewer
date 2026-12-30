@@ -63,7 +63,7 @@ pub fn drawing_update(object: &Object) -> ObjectUpdate {
         text_color: [0; 4],
         media_url: String::new(),
         tree_species: object.tree_species,
-        texture_anim: object.tex_anim,
+        texture_anim: object.copied_tex_anim(),
         foot_plane: None,
         particles: ParticleUpdate::Clear,
         sound: Default::default(),
