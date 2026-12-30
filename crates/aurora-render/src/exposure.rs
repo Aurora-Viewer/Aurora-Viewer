@@ -763,7 +763,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn subgroup_exposure_matches_portable_on_gpu() {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
