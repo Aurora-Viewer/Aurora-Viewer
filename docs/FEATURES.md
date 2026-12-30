@@ -504,7 +504,8 @@ simulator's physics.
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
   setting of Preferences, and change it right there. A few letters in order
   are enough (`drdist`), other words people use find it too (`hotkeys`), and
-  what you use often comes first. Change
+  what you use often comes first. It calculates too: type `1+1` or
+  `sqrt(2)*3`, and Enter copies the result. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard

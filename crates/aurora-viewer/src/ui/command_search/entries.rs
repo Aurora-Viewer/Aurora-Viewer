@@ -43,7 +43,7 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(key: String, icon: &str, name: &str, place: &str, run: Run) -> Self {
+    pub(super) fn new(key: String, icon: &str, name: &str, place: &str, run: Run) -> Self {
         Self {
             text: Text::new(name, place, ""),
             key,

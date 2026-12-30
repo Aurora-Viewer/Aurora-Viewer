@@ -23224,6 +23224,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                ui::command_search::copied(&ctx, &p);
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
                 // itself (a bar always shown has it back by its id, caret

@@ -64,6 +64,7 @@ impl App {
                 self.settings.command_search_menus = on;
                 self.settings.save();
             }
+            Action::Copy { text, shown } => crate::ui::command_search::copy(&self.egui_ctx, text, &shown),
             // the exit dialog, where Enter then logs out as was chosen
             Action::LogOut => {
                 self.request_exit();

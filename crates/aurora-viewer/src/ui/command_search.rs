@@ -2,10 +2,12 @@
 //! commands, the settings, the landmarks and the environments are found by a
 //! few letters. The rows are ranked in `rank.rs`, those used often first
 //! (`usage.rs`); `entries.rs` lists what is found besides the settings, and
-//! `list.rs` draws the list, a setting with its own control.
+//! `list.rs` draws the list, a setting with its own control. What reads as
+//! math has its result first (`calc.rs`).
 //! The user sees it as "Quick Find"; the code and the settings call it
 //! Command Search.
 
+mod calc;
 mod entries;
 mod list;
 #[cfg(test)]
@@ -41,6 +43,11 @@ pub(crate) enum Action {
     Environment(super::environment::EnvAction),
     /// The toggle of its field: `Settings::command_search_menus`.
     ShowMenus(bool),
+    /// A result to the clipboard: as it is pasted, and as it was shown.
+    Copy {
+        text: String,
+        shown: String,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -151,6 +158,27 @@ fn scrolled(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
             .min_scrolled_height(room)
             .show(ui, body);
     }
+}
+
+/// Where the palette's corner is in the window. A fifth from the top: the
+/// list grows downwards, and the box stays in place as it does.
+fn place(screen: egui::Rect) -> egui::Pos2 {
+    let width = WIDTH.min(screen.width());
+    egui::pos2(screen.center().x - width / 2.0, (screen.top() + screen.height() * 0.2).round())
+}
+
+/// `text` goes to the clipboard, and "Copied" with the result shows for a
+/// moment where the palette was.
+pub(crate) fn copy(ctx: &egui::Context, text: String, shown: &str) {
+    ctx.copy_text(text);
+    let at = egui::pos2(ctx.content_rect().center().x, place(ctx.content_rect()).y);
+    let said = tr!("command-search-copied", text = shown.to_owned());
+    super::widgets::show_copied(ctx, popup_id(), egui::Rect::from_min_size(at, egui::Vec2::ZERO), said);
+}
+
+/// Draws what [`copy`] says, while it lasts.
+pub(crate) fn copied(ctx: &egui::Context, p: &Palette) {
+    super::widgets::copied_feedback(ctx, p, popup_id(), ctx.content_rect());
 }
 
 impl CommandSearch {
@@ -305,9 +333,7 @@ impl CommandSearch {
         let shown = menus;
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
-        // a fifth from the top: the list grows downwards, and the box stays
-        // in place as it does
-        let pos = egui::pos2(screen.center().x - width / 2.0, (screen.top() + screen.height() * 0.2).round());
+        let pos = place(screen);
         let room = (screen.bottom() - pos.y - BELOW).max(120.0);
         let (list, saved, usage) = (&mut self.list, &mut self.saved, &mut self.usage);
         list.take_escape(ctx);

@@ -2918,6 +2918,10 @@ edits no saved setting and is not marked at all leads to its page.
 Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
 (`ui/command_search.rs`, `asks_first`), not in the wolf menu.
+`ui/command_search/calc.rs` answers what reads as math with its result, a row
+in front of the ranked ones (`List::answers`) that is never counted as used:
+the grammar is the chat command's (`cmdline/calc.rs`), which computes in `f32`
+for the chat and Build and in `f64` here.
 `ui/command_search/usage.rs` counts what is chosen (at most 64 short ids, a use
 fading by half in two weeks, never what was typed) in
 `command_search_usage.json` in the account's folder, loaded at its login, for the
