@@ -517,9 +517,14 @@ pub fn environment_reply(c: &LandCommand) -> Option<Vec<NetEvent>> {
         _ => return None,
     }
     out.retain(|e| !matches!(e, NetEvent::Land(LandEvent::Environment { .. })));
+    let request = match c {
+        LandCommand::EnvironmentApply { request, .. } | LandCommand::EnvironmentApplyDay { request, .. } => *request,
+        _ => None,
+    };
     out.push(NetEvent::Land(LandEvent::Environment {
         handle: super::HANDLE,
         local_id: REGION_PARCEL_ID,
+        request,
         result: Ok(environment()),
     }));
     Some(out)

@@ -154,6 +154,7 @@ fn modules() -> Vec<Module> {
     let scene_files: &[&str] = &[
         "common.wgsl",
         "shadow_plane.wgsl",
+        "softbox_shadow.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",
@@ -221,17 +222,21 @@ fn modules() -> Vec<Module> {
             crate::soft_shadows::source().to_owned()
         }),
         plain!("shadow_merge.wgsl"),
+        plain!("shadow_occlusion.wgsl"),
+        plain!("shadow_occlusion_check.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
         plain!("taa.wgsl"),
         plain!("post.wgsl"),
         plain!("glow.wgsl"),
         plain!("bloom.wgsl"),
-        plain!("dof.wgsl"),
+        module("depth of field", &["iris.wgsl", "dof.wgsl"], |_| crate::dof::source()),
+        module("bokeh", &["iris.wgsl", "bokeh.wgsl"], |_| crate::bokeh::source()),
         plain!("motion_blur.wgsl"),
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
+        plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),
         plain!("looks.wgsl"),
@@ -297,6 +302,7 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("pick_bounds.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
             crate::contact_shadows::variant_source(crate::contact_shadows::Variant::Bend)
@@ -427,19 +433,17 @@ fn parse_and_validate(src: &str, caps: naga::valid::Capabilities) -> Result<(nag
     Ok((module, info))
 }
 
-/// The overrides of one entry point resolved (the pipeline constants wgpu
-/// passes are the defaults here), then its MSL, as the Metal backend makes a
-/// pipeline's function.
+/// One entry point translated to MSL with the constants of its pipeline.
 fn entry_to_msl(
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
     stage: naga::ShaderStage,
     name: &str,
     lang_version: (u8, u8),
+    constants: &naga::back::PipelineConstants,
 ) -> Result<String, String> {
-    let (resolved, resolved_info) =
-        naga::back::pipeline_constants::process_overrides(module, info, Some((stage, name)), &naga::back::PipelineConstants::default())
-            .map_err(|e| format!("overrides: {e:?}"))?;
+    let (resolved, resolved_info) = naga::back::pipeline_constants::process_overrides(module, info, Some((stage, name)), constants)
+        .map_err(|e| format!("overrides: {e:?}"))?;
     let (msl, _) = naga::back::msl::write_string(
         &resolved,
         &resolved_info,
@@ -456,6 +460,28 @@ fn entry_to_msl(
     Ok(msl)
 }
 
+/// The split pair uses a fragment module of its own. Exercise both
+/// overrides with the lamp walks and device capabilities of Metal.
+pub(crate) fn check_split_pair(specialize: fn(String) -> Option<String>, constants: &[(&str, f64)]) {
+    let source = crate::renderer::scene_shader_source(metal(), ShaderPaths::ALL);
+    let source = specialize(crate::two_lamp_walks(&source)).expect("split fragment inputs on Metal");
+    let caps = capabilities(metal());
+    let (mut module, _) = parse_and_validate(&source, caps).unwrap();
+    crate::shader_prune::prune(&mut module);
+    crate::shader_prune::prune_given(&mut module, constants);
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps)
+        .validate(&module)
+        .unwrap();
+    let mut values: naga::back::PipelineConstants = constants.iter().map(|&(name, value)| (name.to_owned(), value)).collect();
+    values.insert("WATER_CLIP".into(), 1.);
+    values.insert("BLEND_EARLY_DISCARD".into(), 1.);
+    for part in [1., 2.] {
+        values.insert("BLEND_SPLIT".into(), part);
+        let msl = entry_to_msl(&module, &info, naga::ShaderStage::Fragment, "fs_blend", MSL_VERSION, &values).unwrap();
+        assert!(msl.contains("fs_blend"));
+    }
+}
+
 /// Validates `src` with `caps`, then writes every entry point as MSL; the
 /// entry points written, or what refused.
 fn check(src: &str, caps: naga::valid::Capabilities) -> Result<usize, Vec<String>> {
@@ -469,13 +495,16 @@ fn check_for(src: &str, caps: naga::valid::Capabilities, lang_version: (u8, u8))
     if entries.is_empty() {
         return Err(vec!["no entry point".to_owned()]);
     }
+    let defaults = naga::back::PipelineConstants::default();
     let failures: Vec<String> = entries
         .par_iter()
-        .filter_map(|(stage, name)| match entry_to_msl(&module, &info, *stage, name, lang_version) {
-            Ok(msl) if msl.contains(name.as_str()) => None,
-            Ok(_) => Some(format!("{stage:?} {name}: MSL without the entry point")),
-            Err(e) => Some(format!("{stage:?} {name}: {e}")),
-        })
+        .filter_map(
+            |(stage, name)| match entry_to_msl(&module, &info, *stage, name, lang_version, &defaults) {
+                Ok(msl) if msl.contains(name.as_str()) => None,
+                Ok(_) => Some(format!("{stage:?} {name}: MSL without the entry point")),
+                Err(e) => Some(format!("{stage:?} {name}: {e}")),
+            },
+        )
         .collect();
     if failures.is_empty() { Ok(entries.len()) } else { Err(failures) }
 }
@@ -531,6 +560,19 @@ fn production_shaders_pass_on_a_bare_device() {
 fn production_shaders_pass_on_metal() {
     let (modules, entries) = check_all("metal", metal(), false);
     assert!(modules > 60 && entries > 150, "{modules} modules, {entries} entry points");
+}
+
+/// The scene with one walk of the lamps on a legacy face, and with the two
+/// a Mac keeps (`one_lamp_walk`): this set is checked on every system.
+#[test]
+fn the_scene_passes_on_metal_with_one_walk_of_the_lamps_and_with_two() {
+    let scene = crate::renderer::scene_shader_source(metal(), ShaderPaths::ALL);
+    let two = crate::two_lamp_walks(&scene);
+    let one = two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK);
+    assert!(one != two, "the scene lights its legacy faces with the lamps");
+    for source in [one, two] {
+        check(&source, capabilities(metal())).unwrap_or_else(|failures| panic!("{}", failures.join("\n")));
+    }
 }
 
 #[test]

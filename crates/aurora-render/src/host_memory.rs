@@ -281,9 +281,13 @@ mod tests {
     #[ignore]
     fn the_gpu_reads_what_was_written() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
+        // (the default adapter is DX12 where there is no Vulkan driver)
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
+            eprintln!("no Vulkan adapter: skipped");
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");

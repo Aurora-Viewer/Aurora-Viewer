@@ -84,6 +84,7 @@ pub(super) fn title(item: Item) -> &'static str {
         Item::OwnedOnly => aurora_i18n::tr!("build-compact-owned-only"),
         Item::MovableOnly => aurora_i18n::tr!("build-compact-movable-only"),
         Item::Surrounding => aurora_i18n::tr!("build-compact-surrounding"),
+        Item::SelectInvisible => aurora_i18n::tr!("build-options-invisible"),
         Item::ShowDetailedSelection => aurora_i18n::tr!("build-show-detailed-selection"),
         Item::OccludeSelection => aurora_i18n::tr!("build-occlude-selection"),
         Item::LandGroup => aurora_i18n::tr!("rez-under-land-group"),
@@ -641,19 +642,43 @@ const SNAP_ROWS_HEIGHT: f32 = 84.0;
 fn compact_snap(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
     use crate::build::SnapMode;
     ui.spacing_mut().item_spacing.x = 2.0;
+    let choices = [
+        (SnapMode::Grid, aurora_i18n::tr!("build-snap-grid")),
+        (SnapMode::Objects, aurora_i18n::tr!("build-snap-objects")),
+    ];
+    const SIGNS: [&str; 2] = ["-", "/"];
     let mut enabled = s.snap_mode() != SnapMode::Off;
-    if widgets::checkbox(ui, p, &mut enabled, RichText::new(title(Item::Snap)).size(common::BODY)).changed() {
+    // a title longer than the choices stands in the room they leave
+    let width = |text: &str| {
+        egui::WidgetText::from(RichText::new(text).size(common::BODY))
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+            .size()
+            .x
+            + ui.spacing().item_spacing.x
+    };
+    let beside: f32 = choices.iter().map(|(_, label)| width(label)).chain(SIGNS.map(width)).sum();
+    let room = (ui.available_width() - beside).max(0.0);
+    let own = width(title(Item::Snap));
+    let longest = choices.iter().all(|(_, label)| own > width(label));
+    let label = RichText::new(title(Item::Snap)).size(common::BODY);
+    let changed = if longest && own + ui.spacing().icon_width + ui.spacing().icon_spacing > room {
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            widgets::checkbox(ui, p, &mut enabled, label)
+        })
+        .inner
+        .on_hover_text(title(Item::Snap))
+        .changed()
+    } else {
+        widgets::checkbox(ui, p, &mut enabled, label).changed()
+    };
+    if changed {
         s.set_snap_enabled(enabled);
     }
     let preferred = s.snap_choice();
-    for (index, (mode, label)) in [
-        (SnapMode::Grid, aurora_i18n::tr!("build-snap-grid")),
-        (SnapMode::Objects, aurora_i18n::tr!("build-snap-objects")),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        ui.label(RichText::new(if index == 0 { "-" } else { "/" }).size(common::BODY).color(p.muted));
+    for (index, (mode, label)) in choices.into_iter().enumerate() {
+        ui.label(RichText::new(SIGNS[index]).size(common::BODY).color(p.muted));
         let selected = enabled && preferred == mode;
         let text = RichText::new(label).size(common::BODY);
         let text = if selected {
@@ -821,6 +846,7 @@ pub(super) fn control(
         Item::OwnedOnly => s.select_owned_only,
         Item::MovableOnly => s.select_movable_only,
         Item::Surrounding => s.select_surrounding,
+        Item::SelectInvisible => s.select_invisible,
         Item::ShowDetailedSelection => s.show_detailed_selection && tool.wireframe_supported,
         Item::OccludeSelection => s.occlude_selection,
         Item::LandGroup => s.rez_under_land_group,
@@ -858,6 +884,7 @@ pub(super) fn control(
             }
             Item::ShowDetailedSelection => response.on_hover_text(aurora_i18n::tr!("build-show-detailed-selection-tip")),
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
+            Item::SelectInvisible => response.on_hover_text(aurora_i18n::tr!("build-options-invisible-tip")),
             _ => response,
         };
         if let Some(number) = link {
@@ -899,6 +926,7 @@ pub(super) fn control(
                 Item::OwnedOnly => s.select_owned_only = value,
                 Item::MovableOnly => s.select_movable_only = value,
                 Item::Surrounding => s.select_surrounding = value,
+                Item::SelectInvisible => s.select_invisible = value,
                 Item::ShowDetailedSelection => s.show_detailed_selection = value,
                 Item::OccludeSelection => s.occlude_selection = value,
                 Item::LandGroup => s.rez_under_land_group = value,
@@ -1269,7 +1297,7 @@ pub(super) fn settings(
         ),
     };
     let area = egui::Area::new(egui::Id::unique("construction-settings"))
-        .order(egui::Order::Middle)
+        .order(widgets::window_order(ctx))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(x, bottom))
         .movable(false);
@@ -1303,6 +1331,7 @@ pub(super) fn settings(
                             Item::OwnedOnly,
                             Item::MovableOnly,
                             Item::Surrounding,
+                            Item::SelectInvisible,
                             Item::ShowDetailedSelection,
                             Item::OccludeSelection,
                             Item::LandGroup,

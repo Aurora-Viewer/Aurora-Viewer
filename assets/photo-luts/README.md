@@ -71,6 +71,28 @@ Changes: the "JB " prefix of the file names is left out (each name keeps
 its set, "Muse - Velvet"); the colours are stored as for the packs above
 (33³ tables).
 
+## Sable Sunset
+
+`sable-sunset.bin`: 30 looks by **Sable Sunset**, in three sets of ten:
+Silverscreen, monochromes of various styles, Anderson, for colour images in
+the style of Wes Anderson's films, and Snowbound, for snow and mountains
+(Anderson - Copper Grove, Gale Force 5, Junior Aeronaut, Ochre Survey,
+Platform Rendezvous, Prism Room, Rosewood Seat, Sea Glass, Sunroom Blue,
+The Mustard Club; Silverscreen - Archive Print, Flashbulb, Last Reel,
+Midnight Showing, Newsreel, Recital, Ridgemont, Silent Flight, Two-Shot,
+Violet Hour; Snowbound - Ashen Mist, Bootpack, Chalet Blue, Flarelight,
+Glacier Flash, Ice Halo, Storm Track, Timberline, Verdigris Works, Winter
+Garden).
+
+Sable Sunset built them for their own photos, and agreed on 2026-12-26
+that the viewer includes them, credited under the avatar name Sable
+Sunset. The reference pictures that the notes in some of the files speak
+of (Bootpack, Storm Track) are their own (confirmed on 2026-12-27). The
+looks remain Sable Sunset's work.
+
+Changes: none to the names (each keeps its set, "Silverscreen - Newsreel");
+the colours are stored as for the packs above (33³ tables).
+
 ## Rebuilding a pack
 
 From the creator's folder of .cube files (for Czar Fenris' pack, with
@@ -80,7 +102,11 @@ their "Old Newspaper" replaced by the version they sent):
 python scripts/generate-photo-luts.py "<folder>" assets/photo-luts/czar-fenris.bin --prefix "Czar - "
 python scripts/generate-photo-luts.py "<folder>" assets/photo-luts/nanner-pudding.bin --prefix "NP - "
 python scripts/generate-photo-luts.py "<folder>" assets/photo-luts/juicybomb.bin --prefix "JB "
+python scripts/generate-photo-luts.py "<folder>" assets/photo-luts/sable-sunset.bin
 ```
+
+(Sable Sunset's archive has a folder for each set: their files go together in
+one first.)
 
 The script also converts a pack of the older 16-bit format: give it that
 file in place of the folder.

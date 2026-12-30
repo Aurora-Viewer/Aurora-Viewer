@@ -39,6 +39,7 @@
 //! window the sign-up page's commands instead (`join_requests`).
 //! A right click on the page opens its menu (`PageMenu`).
 
+use crate::media::Failure;
 use crate::media::pack::PackState;
 use crate::media::private_profile::PrivateProfile;
 use aurora_media::{BrowserSettings, Cookie, EditCommand, MediaEvent, MediaPlugin, Modifiers, MouseEvent, PluginPaths};
@@ -129,6 +130,67 @@ pub fn plugins_notice(ui: &mut egui::Ui, pal: &crate::theme::Palette) {
     }
 }
 
+fn unavailable(why: String) -> Failure {
+    aurora_i18n::tr!("ui-web-view-web-page-unavailable", e = why).into()
+}
+
+/// Where a page without a browser would show: why, the guide that helps if
+/// there is one, and the button that opens its address in the resident's own
+/// browser.
+fn failed_page(ui: &mut egui::Ui, pal: &crate::theme::Palette, rect: egui::Rect, failure: &Failure, url: &str) {
+    let room = rect.shrink(16.0);
+    let width = room.width().min(360.0);
+    let block = egui::Rect::from_center_size(
+        room.center(),
+        Vec2::new(width, room.height().min(if failure.guide.is_some() { 128.0 } else { 96.0 })),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(block)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&failure.why).size(12.0).color(pal.muted)).wrap());
+            if let Some(guide) = failure.guide {
+                guide_button(ui, pal, guide);
+            }
+            if crate::media::opens_outside(url) {
+                open_outside_button(ui, pal, url);
+            }
+        },
+    );
+}
+
+/// "How to turn them on", for web pages the system keeps off. The guide opens
+/// in the resident's own browser: Aurora's shows nothing then.
+pub fn guide_button(ui: &mut egui::Ui, pal: &crate::theme::Palette, guide: &'static str) {
+    let open = super::widgets::action_button(
+        ui,
+        pal,
+        "help-circle-filled",
+        aurora_i18n::tr!("media-page-guide"),
+        super::widgets::ActionKind::Flat,
+        Vec2::new(0.0, 26.0),
+    );
+    if open.clicked() {
+        super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(guide.to_owned()));
+    }
+}
+
+/// "Open in your own browser", for a page Aurora does not show.
+pub fn open_outside_button(ui: &mut egui::Ui, pal: &crate::theme::Palette, url: &str) {
+    let open = super::widgets::action_button(
+        ui,
+        pal,
+        "external-link-filled",
+        aurora_i18n::tr!("media-page-open-outside"),
+        super::widgets::ActionKind::Flat,
+        Vec2::new(0.0, 26.0),
+    );
+    if open.clicked() {
+        super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(url.to_owned()));
+    }
+}
+
 #[derive(Default)]
 pub struct WebView {
     // dropped first: the browser stops before its profile is removed
@@ -143,7 +205,7 @@ pub struct WebView {
     url: String,
     nav_pending: bool,
     size: (i32, i32),
-    failed: Option<String>,
+    failed: Option<Failure>,
     /// The page has the keyboard (clicked; a click elsewhere releases it).
     pub focused: bool,
     /// The window of the viewer that had the system's focus at the last
@@ -274,14 +336,14 @@ impl WebView {
 
     pub fn navigate(&mut self, url: &str) {
         if self.url != url {
-            self.url = url.to_owned();
-            self.nav_pending = true;
+            self.navigate_again(url);
         }
     }
 
     /// Stop the browser (window closed).
     pub fn close(&mut self) {
         self.plugin = None;
+        self.failed = None;
         // after the browser: the profile is removed once it lets go
         self.profile = None;
         self.texture = None;
@@ -375,6 +437,8 @@ impl WebView {
     pub fn navigate_again(&mut self, url: &str) {
         self.url = url.to_owned();
         self.nav_pending = true;
+        // a page asked after one that failed gets a browser of its own
+        self.failed = None;
     }
 
     /// The viewer's media volume, for the page: LLViewerMedia::setVolume gives
@@ -454,7 +518,7 @@ impl WebView {
                 (Err(e), _) => Some(Err(std::io::Error::new(e.kind(), e.to_string()))),
                 (Ok(settings), Some(paths)) => Some(MediaPlugin::launch(
                     paths,
-                    "media_plugin_cef",
+                    aurora_media::MediaHost::Browser,
                     px.0,
                     px.1,
                     settings.as_ref().unwrap_or(browser),
@@ -476,21 +540,36 @@ impl WebView {
                     }
                     Err(e) => {
                         log::warn!("web view: cannot start the browser: {e}");
-                        self.failed = Some(e.to_string());
+                        self.failed = Some(match crate::media::page_stop(&e) {
+                            Some(stop) => stop.into(),
+                            None => unavailable(e.to_string()),
+                        });
                     }
                 },
-                None => self.failed = Some(aurora_i18n::tr!("extra-browser-unavailable-slplugin-cef-plugins").into()),
+                None => {
+                    self.failed = Some(unavailable(
+                        aurora_i18n::tr!("extra-browser-unavailable-slplugin-cef-plugins").into(),
+                    ))
+                }
             }
             // no browser, no profile to keep
             if self.plugin.is_none() {
                 self.profile = None;
+                self.loading = false;
             }
         }
         let Some(p) = self.plugin.as_mut() else {
-            let text = match &self.failed {
-                Some(e) => aurora_i18n::tr!("ui-web-view-web-page-unavailable", e = e.to_string()),
-                None => aurora_i18n::tr!("common-loading-2").to_owned(),
-            };
+            if let Some(failure) = &self.failed {
+                // the page shown last, or the one that could not even start
+                let asked = if self.nav_pending || self.location.is_empty() {
+                    &self.url
+                } else {
+                    &self.location
+                };
+                failed_page(ui, pal, rect, failure, &handed_over(asked, self.redact_session));
+                return resp;
+            }
+            let text = aurora_i18n::tr!("common-loading-2").to_owned();
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -589,7 +668,11 @@ impl WebView {
                 MediaEvent::Progress(percent) => self.progress = percent,
                 MediaEvent::PluginFailed(e) => {
                     log::warn!("web view: browser stopped: {e}");
-                    self.failed = Some(e);
+                    self.failed = Some(unavailable(e));
+                }
+                MediaEvent::PageStopped(stop) => {
+                    log::warn!("web view: page ended: {stop}");
+                    self.failed = Some(Failure::ended(p, stop));
                 }
                 _ => {}
             }
@@ -597,6 +680,8 @@ impl WebView {
         if self.failed.is_some() {
             self.plugin = None;
             self.profile = None;
+            // nothing is on its way any more
+            self.loading = false;
             return resp;
         }
         // pixels: whole page when it changed (small windows)
@@ -1693,6 +1778,60 @@ mod tests {
             page.key_sent(code, pressed, repeat, sent);
         }
         reaches
+    }
+
+    /// Where a refused page would show, every address its buttons open.
+    fn refused_page_opens(failure: &Failure, size: Vec2) -> Vec<String> {
+        use crate::ui::context::{CtxAction, take_requests};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut opened = Vec::new();
+        // a click every few points down the middle, where the buttons are
+        for y in (0..size.y as i32).step_by(8) {
+            let pos = egui::pos2(size.x / 2.0, y as f32);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                let input = egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |ui| failed_page(ui, &p, rect, failure, "https://example.org/page")));
+            }
+            for action in take_requests(&ctx) {
+                let CtxAction::OpenUrlExternal(url) = action else {
+                    panic!("only the resident's own browser: {action:?}");
+                };
+                if opened.last() != Some(&url) {
+                    opened.push(url);
+                }
+            }
+        }
+        opened
+    }
+
+    #[test]
+    fn a_refused_page_offers_its_guide_and_the_residents_own_browser() {
+        // the smallest page of the windows, and a large one
+        for size in [Vec2::new(260.0, 200.0), Vec2::new(900.0, 700.0)] {
+            let refused = Failure {
+                why: aurora_i18n::tr!("media-video-no-protection").to_string(),
+                guide: Some(crate::links::LINUX_WEB_PAGES),
+            };
+            assert_eq!(
+                refused_page_opens(&refused, size),
+                [crate::links::LINUX_WEB_PAGES, "https://example.org/page"],
+                "{size}"
+            );
+            let other = Failure { guide: None, ..refused };
+            assert_eq!(refused_page_opens(&other, size), ["https://example.org/page"], "{size}");
+        }
     }
 
     /// Review of PR #5705: a modal dialog takes the keyboard even with no

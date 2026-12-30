@@ -133,6 +133,7 @@ mod proxy;
 mod raw_mouse;
 mod recorder;
 mod report_abuse;
+mod room_setting;
 mod save_retry;
 mod saves;
 mod scene;
@@ -254,11 +255,18 @@ fn main() -> anyhow::Result<()> {
     // before the first window (the splash) maps; logged once the log is up
     #[cfg(target_os = "linux")]
     let desktop_entry = desktop_entry::install();
+    // Linux: the thread that starts every other program (the splash, the
+    // media plugins, ffmpeg…), before the renderer opens the graphics card,
+    // whose file it must not hold (aurora-child)
+    let child_starter = aurora_child::start();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    if let Err(error) = child_starter {
+        log::warn!("no thread of their own to start programs: {error}; on a busy AMD graphics card they may not start");
+    }
     // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
     // source checkout: development builds alone. After the log starts, so
     // that the folder it found reaches the log
