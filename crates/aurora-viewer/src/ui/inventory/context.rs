@@ -426,11 +426,20 @@ fn show_catalog(
     }
     let editing = (!profile.locked).then(|| super::context_catalog::editing_entries(&catalog.entries, facts));
     let entries = editing.as_deref().unwrap_or(&catalog.entries);
-    if let Some(index) = super::context_customize::show(ui, p, id, &scope, entries, profile, &mut st.menu_editor)
-        && let Some(command) = catalog.commands.get_mut(index).and_then(Option::take)
-    {
+    // what was chosen in the folder color sub-menu, which has the colors
+    // alone: the menu's layout is being changed beside them
+    st.folder_color_menu
+        .menu_open(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    let mut picked = None;
+    let chosen = super::context_customize::show_with(ui, p, id, &scope, entries, profile, &mut st.menu_editor, &mut |ui, index| {
+        if let Some(Some(super::context_catalog::Command::FolderColor(ids, _))) = catalog.commands.get(index) {
+            picked = super::folder_colors::submenu(ui, p, inv, ids, &mut prefs.folder_colors, &mut st.folder_color_menu);
+        }
+    });
+    if let Some(command) = picked.or_else(|| catalog.commands.get_mut(chosen?).and_then(Option::take)) {
         super::context_catalog::execute(command, ui, inv, st, prefs, facts, actions);
         ui.close();
+        st.folder_color_menu.menu_closed();
     }
 }
 #[cfg(test)]

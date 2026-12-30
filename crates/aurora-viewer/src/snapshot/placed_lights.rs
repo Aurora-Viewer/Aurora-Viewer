@@ -17,10 +17,19 @@
 //! white colour is the brightest prim light, and `reach` is a prim light's
 //! radius, so the values known from the Build window give the same light.
 //!
-//! "Only studio lights" ([`PlacedLights::only`]) follows an idea of
-//! kiss-spicoli, the "Only My Lights" of KStorm and K-Aurora (issue #7289),
-//! written anew here, and so do the lights that stay on and follow the
-//! avatar ("My Lights"; NOTICE.md).
+//! Below 0 a light takes light away where it would give it, down to as much as
+//! that prim light gives: the photographer deepens a shadow, or calms what is
+//! too bright. It dims what is there and leaves its hue, where K-Aurora's
+//! takes its own colour from it: a new light's daylight is a warm white, and
+//! its shade would be blue. The renderer leaves the highlights out of it and
+//! stops at black (common.wgsl `lamp_glint`, `darkened`).
+//!
+//! Three ideas come from other viewers, written anew here (NOTICE.md). Lights
+//! that follow the avatar, shine at any time and are saved for the account are
+//! chanayane's, the "My Lights" of AyaneStorm; kiss-spicoli's KStorm extended
+//! it with lights that stay in a place. "Only studio lights"
+//! ([`PlacedLights::only`]) is kiss-spicoli's, the "Only My Lights" of KStorm
+//! and K-Aurora (issue #7289), and so is a light below 0.
 
 pub mod cloud;
 
@@ -41,8 +50,9 @@ pub const MAX_KEPT: usize = 64;
 /// in it: those kept while it could not be read came on top of its own.
 pub const MOST_READ: usize = 2 * MAX_KEPT;
 const _: () = assert!(MAX <= aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS);
-/// 1: the brightest prim light (white, intensity 1).
-pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
+/// 1: the brightest prim light (white, intensity 1). Below 0 the light takes
+/// as much away, but for a cloud ([`PlacedLight::strength`]).
+pub const BRIGHTNESS: RangeInclusive<f32> = -1.0..=4.0;
 /// Colour temperature (K).
 pub const KELVIN: RangeInclusive<f32> = 2000.0..=10000.0;
 /// A prim light's radius (m).
@@ -90,6 +100,9 @@ const FALLOFF: f32 = 0.75 * 0.5;
 /// traced shadows compare with the faces' objects (rt_shadows.rs
 /// `emitter_key`), still followed from a frame to the next as it is moved.
 const SOURCE_ID: u32 = 1 << 24;
+/// Added to it for the lights of a Director's track (`director::lights`): past
+/// any slot, so that none is followed as the user's own of the same number.
+pub const TRACK_IDS: u32 = 1 << 8;
 
 /// What a light shines like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -461,9 +474,36 @@ impl PlacedLight {
         }
     }
 
-    /// Whether it shines: it is on, and neither dark nor black.
+    /// Its brightness, never below 0 for a cloud, which is only seen: the lamp
+    /// it was, or will be again, keeps its own.
+    pub fn strength(&self) -> f32 {
+        if self.kind == Kind::Bokeh {
+            self.brightness.max(0.0)
+        } else {
+            self.brightness
+        }
+    }
+
+    /// Whether it takes light away.
+    pub fn darkens(&self) -> bool {
+        self.strength() < 0.0
+    }
+
+    /// The light it gives, 1 the brightest prim light's; below 0 what it takes,
+    /// of every colour alike.
+    fn emitted(&self) -> Vec3 {
+        let strength = self.strength();
+        if strength < 0.0 {
+            Vec3::splat(strength)
+        } else {
+            tint_linear(self.tint) * strength
+        }
+    }
+
+    /// Whether it shines: it is on, and neither dark nor black. One that
+    /// darkens does.
     pub fn shines(&self) -> bool {
-        self.on && (tint_linear(self.tint) * self.brightness).max_element() >= 0.001
+        self.on && self.emitted().abs().max_element() >= 0.001
     }
 
     /// Whether what is around it has light of it: a cloud is only seen.
@@ -644,7 +684,7 @@ impl PlacedLight {
         if !self.gives_light() {
             return None;
         }
-        let color = tint_linear(self.tint) * self.brightness;
+        let color = self.emitted();
         let position = space.render(self.position);
         let radius = self.radius();
         let texture = texture.filter(|_| self.kind == Kind::Spot);
@@ -724,6 +764,16 @@ pub struct PlacedLights {
 }
 
 impl PlacedLights {
+    /// Lights of the world to be shown or edited apart from the user's own (a
+    /// Director's track, `director::lights`), the one of slot `selected` open.
+    pub fn of(lights: Vec<PlacedLight>, selected: Option<u8>) -> Self {
+        Self {
+            lights,
+            selected,
+            ..Self::default()
+        }
+    }
+
     /// The stage on screen, the Avatar Studio or the world: the page shows
     /// its own light and its own switch. True when it was the other.
     pub fn show(&mut self, studio: bool) -> bool {
@@ -986,8 +1036,7 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
 /// further than anything can be put from there ([`HELD_REACH`]) is damaged.
 pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     mend(lights);
-    let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
-    lights.retain(|l| l.stays == Stays::Place || near(&l.position) && near(&l.target));
+    lights.retain(within_reach);
     lights.truncate(MOST_READ);
     for l in lights {
         l.keep = true;
@@ -995,16 +1044,53 @@ pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     }
 }
 
+/// The lights of a Director's track, as read from its file
+/// (`director::lights`): as those kept, but none of the Avatar Studio, and by
+/// their slots, one each, of the [`MAX`] first.
+pub fn mend_track(lights: &mut Vec<PlacedLight>) {
+    mend(lights);
+    lights.retain(|l| usize::from(l.slot) < MAX && l.stays != Stays::Studio && within_reach(l));
+    lights.sort_by_key(|l| l.slot);
+    lights.dedup_by_key(|l| l.slot);
+    for l in lights {
+        l.keep = false;
+        l.name();
+    }
+}
+
+/// A light measured from the avatar or the podium is where something can be put
+/// from there.
+fn within_reach(light: &PlacedLight) -> bool {
+    let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
+    light.stays == Stays::Place || near(&light.position) && near(&light.target)
+}
+
+/// `v` in `range`, or `or` for what is no number.
+fn within(v: f32, range: RangeInclusive<f32>, or: f32) -> f32 {
+    if v.is_finite() { v.clamp(*range.start(), *range.end()) } else { or }
+}
+
+/// A brightness read from a file.
+pub fn mend_brightness(brightness: f32) -> f32 {
+    within(brightness, BRIGHTNESS, PlacedLight::default().brightness)
+}
+
+/// A colour read from a file.
+pub fn mend_tint(tint: Tint) -> Tint {
+    match tint {
+        Tint::Kelvin(k) => Tint::Kelvin(within(k, KELVIN, DAYLIGHT)),
+        Tint::Rgb(_) => tint,
+    }
+}
+
 /// Lights read from a file: the values in their ranges, those without a
 /// place dropped.
 fn mend(lights: &mut Vec<PlacedLight>) {
-    let within = |v: f32, range: RangeInclusive<f32>, or: f32| {
-        if v.is_finite() { v.clamp(*range.start(), *range.end()) } else { or }
-    };
     lights.retain(|l| l.position.iter().chain(&l.target).all(|v| v.is_finite()));
     let fresh = PlacedLight::default();
     for l in lights {
-        l.brightness = within(l.brightness, BRIGHTNESS, fresh.brightness);
+        l.brightness = mend_brightness(l.brightness);
+        l.tint = mend_tint(l.tint);
         l.reach = within(l.reach, REACH, fresh.reach);
         l.beam = within(l.beam, BEAM, fresh.beam);
         l.softbox_beam = within(l.softbox_beam, BEAM, fresh.softbox_beam);
@@ -1015,9 +1101,6 @@ fn mend(lights: &mut Vec<PlacedLight>) {
         l.blur = within(l.blur, BLUR, fresh.blur);
         l.cloud.mend();
         l.texture = l.texture.filter(LightTexture::lasts);
-        if let Tint::Kelvin(k) = &mut l.tint {
-            *k = within(*k, KELVIN, DAYLIGHT);
-        }
     }
 }
 
@@ -1029,6 +1112,11 @@ pub fn tint_linear(tint: Tint) -> Vec3 {
         Tint::Kelvin(k) => kelvin_linear(k),
         Tint::Rgb(c) => Vec3::from(c.map(egui::ecolor::linear_f32_from_gamma_u8)),
     }
+}
+
+/// The colour nearest to `linear` there is ([`tint_linear`]).
+pub fn tint_of(linear: Vec3) -> Tint {
+    Tint::Rgb(linear.to_array().map(egui::ecolor::gamma_u8_from_linear_f32))
 }
 
 /// The sRGB swatch of a colour ([`tint_linear`]).
@@ -1864,6 +1952,52 @@ mod tests {
         assert!(drawn(&l).is_none());
         (l.on, l.brightness) = (true, 0.0);
         assert!(drawn(&l).is_none(), "black takes no place in the list");
+    }
+
+    /// Below zero a light takes light away, every colour alike whatever its
+    /// own, and is a light like another for all the rest.
+    #[test]
+    fn a_light_below_zero_takes_every_colour_alike() {
+        let texture = Uuid::from_u128(9);
+        for tint in [Tint::Kelvin(2000.0), Tint::Rgb([255, 0, 0]), Tint::Rgb([0; 3])] {
+            let mut l = PlacedLight {
+                tint,
+                brightness: -0.5,
+                kind: Kind::Spot,
+                ..one()
+            };
+            assert!(l.shines() && l.gives_light() && l.darkens(), "{tint:?}");
+            let frame = l.frame_light(&WORLD, 7, Some(texture)).expect("on");
+            assert_eq!(frame.light.color, Vec3::splat(-0.5 * 3.25), "{tint:?}");
+            assert!(frame.light.takes_light() && frame.light.projector.is_some());
+            assert_eq!(frame.texture, Some(texture));
+            l.brightness = -0.0005;
+            assert!(!l.shines(), "too little to see, as above zero");
+            l.on = false;
+            assert!(drawn(&l).is_none());
+        }
+        assert!(!one().darkens());
+    }
+
+    /// A cloud is only seen: there is nothing of it below zero. The lamp it was
+    /// keeps its brightness.
+    #[test]
+    fn a_cloud_is_never_below_zero() {
+        let mut l = PlacedLight { brightness: -0.5, ..one() };
+        l.become_kind(Kind::Bokeh, EYE);
+        assert!(!l.shines() && !l.darkens());
+        assert_eq!(l.strength(), 0.0);
+        assert!(PlacedLights::of(vec![l], None).glows(&STAGE, false).is_empty());
+        l.become_kind(Kind::Bulb, EYE);
+        assert_eq!((l.brightness, l.strength()), (-0.5, -0.5));
+        assert!(l.shines() && l.darkens());
+    }
+
+    #[test]
+    fn a_brightness_read_from_a_file_is_mended() {
+        for (read, mended) in [(-9.0, -1.0), (-0.4, -0.4), (0.0, 0.0), (0.8, 0.8), (70.0, 4.0), (f32::NAN, 0.5)] {
+            assert_eq!(mend_brightness(read), mended, "{read}");
+        }
     }
 
     #[test]

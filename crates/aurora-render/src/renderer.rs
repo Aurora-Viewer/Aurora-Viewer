@@ -50,13 +50,13 @@
 
 use crate::curvature::Curvature;
 use crate::gpu_cull::{
-    BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT, BIN_WATER_EXCLUSION, COUNT_PRE1,
-    COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
+    BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT, BIN_WATER_EXCLUSION, BIN_WEATHER,
+    COUNT_PRE1, COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
 };
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
-use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
+use crate::packet::{AvatarMarks, Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
@@ -1706,20 +1706,44 @@ fn st_additive() -> wgpu::BlendState {
     wgpu::BlendState { color: add, alpha: add }
 }
 
-/// Consecutive sidedness runs, without reordering the sorted blend list.
-fn blend_runs(sided: &[bool], range: std::ops::Range<u32>) -> impl Iterator<Item = (std::ops::Range<u32>, bool)> + '_ {
+/// What draws a run of blended faces: the pipelines of most of them, and
+/// those of the faces of an avatar with water or snow (`blend_weather`).
+type WornPipelines<'a> = [&'a SidedPipelines; 2];
+
+/// The pipelines `pick` finds in each of the folded sets, or the generic
+/// ones.
+fn worn_pipelines<'a>(
+    sets: [Option<&'a pipeline_fold::Blended>; 2],
+    generic: &'a SidedPipelines,
+    pick: impl Fn(&'a pipeline_fold::Blended) -> Option<&'a SidedPipelines>,
+) -> WornPipelines<'a> {
+    sets.map(|set| set.and_then(&pick).unwrap_or(generic))
+}
+
+/// Consecutive runs of the same sidedness, and of the same `weather` where it
+/// is given (a face it does not hold has some), without reordering the sorted
+/// blend list.
+fn blend_runs<'a>(
+    sided: &'a [bool],
+    weather: Option<&'a [bool]>,
+    range: std::ops::Range<u32>,
+) -> impl Iterator<Item = (std::ops::Range<u32>, bool, bool)> + 'a {
+    let kind = move |i: u32| {
+        let at = |list: &[bool]| list.get(i as usize).copied();
+        (at(sided).unwrap_or(false), weather.is_some_and(|w| at(w).unwrap_or(true)))
+    };
     let mut start = range.start;
     std::iter::from_fn(move || {
         if start >= range.end {
             return None;
         }
-        let double_sided = sided.get(start as usize).copied().unwrap_or(false);
         let from = start;
+        let of = kind(from);
         start += 1;
-        while start < range.end && sided.get(start as usize).copied().unwrap_or(false) == double_sided {
+        while start < range.end && kind(start) == of {
             start += 1;
         }
-        Some((from..start, double_sided))
+        Some((from..start, of.0, of.1))
     })
 }
 
@@ -3010,17 +3034,21 @@ const THIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The planes of the faces beside them (`ThinNormalOut::c`).
 const THIN_PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
-/// The targets of the shade-once pass, and the group it reads them by.
+/// The targets of the shade-once pass, and the groups it reads them by.
 struct Thin {
     views: [wgpu::TextureView; 3],
+    /// Without deep snow in the prepass.
     group: wgpu::BindGroup,
+    /// With it: its mark beside them (`Targets::snow_mask`), once it is made.
+    snowy: Option<wgpu::BindGroup>,
     /// The third one has the window's size: the prepass writes the mesh
     /// normals too (one texel otherwise, nothing reads it).
     planes: bool,
 }
 
 impl Thin {
-    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool) -> Self {
+    /// `bare`: the one black texel read where deep snow leaves no mark.
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool, bare: &wgpu::TextureView) -> Self {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let (w, h) = (size.width, size.height);
         let plane = if planes { (w, h) } else { (1, 1) };
@@ -3030,12 +3058,21 @@ impl Thin {
             ("thin planes", THIN_PLANE_FORMAT, plane),
         ]
         .map(|(label, format, (w, h))| make_view(device, label, w, h, format, 1, usage).1);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = Self::group(device, &views, bare);
+        Self {
+            views,
+            group,
+            snowy: None,
+            planes,
+        }
+    }
+
+    fn group(device: &wgpu::Device, views: &[wgpu::TextureView; 3], snow: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shade once"),
             layout: &thin_layout(device),
-            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2])],
-        });
-        Self { views, group, planes }
+            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2]), tex(43, snow)],
+        })
     }
 
     /// Whether a prepass that writes the mesh normals, or not, can use them:
@@ -3052,6 +3089,7 @@ fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             tex_entry(40, wgpu::TextureSampleType::Uint),
             tex_entry(41, wgpu::TextureSampleType::Uint),
             tex_entry(42, wgpu::TextureSampleType::Uint),
+            tex_entry(43, wgpu::TextureSampleType::Float { filterable: false }),
         ],
     })
 }
@@ -4986,6 +5024,13 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
     }
 }
 
+/// Whether the vertex shaders may read the culling's masks beside the other
+/// storage buffers of the scene's groups: any desktop card. Without them the
+/// shade-once pass keeps to the scenes with no water nor snow on an avatar.
+fn weather_vertices(limits: &wgpu::Limits) -> bool {
+    limits.max_storage_buffers_per_shader_stage >= 12
+}
+
 /// The scene's module (`Backend::make_pipelines`): common, object and env
 /// without the stochastic transparency's passes, the debris (baked, a reload
 /// does not read it again), and the selection's wires
@@ -6876,7 +6921,9 @@ impl Impostors {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                // Only cleared and discarded within the single capture pass:
+                // stays memoryless in tile memory on Apple Silicon TBDR.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -8017,9 +8064,14 @@ impl Backend {
                 count: None,
             },
             // each face's fade at the draw distance (the culling's masks)
+            // (and what they show, for the shade-once prepass's vertices)
             wgpu::BindGroupLayoutEntry {
                 binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: if weather_vertices(&device.limits()) {
+                    wgpu::ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    wgpu::ShaderStages::FRAGMENT
+                },
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
@@ -10491,18 +10543,23 @@ impl Backend {
             thin("thin none", "vs_depth", "fs_thin_none", back, false),
             thin("thin none normals", "vs_depth_normal", "fs_thin_none_n", back, true),
         ];
+        let (thin_vs, thin_normal_vs) = if weather_vertices(&device.limits()) {
+            ("vs_thin_weather", "vs_thin_n_weather")
+        } else {
+            ("vs_thin", "vs_thin_n")
+        };
         let thin = [
             [
-                thin("thin", "vs_thin", "fs_thin", back, false),
-                thin("thin 2s", "vs_thin", "fs_thin", None, false),
-                thin("thin mask", "vs_thin", "fs_thin_mask", back, false),
-                thin("thin mask 2s", "vs_thin", "fs_thin_mask", None, false),
+                thin("thin", thin_vs, "fs_thin", back, false),
+                thin("thin 2s", thin_vs, "fs_thin", None, false),
+                thin("thin mask", thin_vs, "fs_thin_mask", back, false),
+                thin("thin mask 2s", thin_vs, "fs_thin_mask", None, false),
             ],
             [
-                thin("thin normals", "vs_thin_n", "fs_thin_n", back, true),
-                thin("thin normals 2s", "vs_thin_n", "fs_thin_n", None, true),
-                thin("thin mask normals", "vs_thin_n", "fs_thin_mask_n", back, true),
-                thin("thin mask normals 2s", "vs_thin_n", "fs_thin_mask_n", None, true),
+                thin("thin normals", thin_normal_vs, "fs_thin_n", back, true),
+                thin("thin normals 2s", thin_normal_vs, "fs_thin_n", None, true),
+                thin("thin mask normals", thin_normal_vs, "fs_thin_mask_n", back, true),
+                thin("thin mask normals 2s", thin_normal_vs, "fs_thin_mask_n", None, true),
             ],
         ];
         let once_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -10521,7 +10578,9 @@ impl Backend {
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Less,
             constants,
-            ..base(label, "vs_once", "fs_once")
+            gbuf,
+            albedo,
+            ..base(label, "vs_once", g("fs_once", "fs_once_g"))
         };
         const PLANES: &[(&str, f64)] = &[("ONCE_PLANES", 1.0)];
         fold.note(pipeline_fold::Slot::Once, &module, &once_pl, once_desc("shade once", &[]));
@@ -11204,6 +11263,10 @@ impl Backend {
     ) -> (Targets, bool) {
         let (w, h) = (width.max(1), height.max(1));
         let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        // Attachments cleared and discarded within a single pass stay
+        // memoryless in tile memory on Apple Silicon TBDR (and lazily
+        // allocated on Vulkan TBDR).
+        let transient = att | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
         let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         // (AURORA_GPU_OOM_TARGETS)
         let hdr_usage = if refuse {
@@ -11253,7 +11316,7 @@ impl Backend {
         // (of the format the pipelines in use were compiled for)
         let gbuffer = |format: wgpu::TextureFormat| {
             (
-                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, att).1),
+                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, transient).1),
                 Some(make_view(device, "gbuffer", w, h, format, 1, sampled).1),
             )
         };
@@ -11284,7 +11347,7 @@ impl Backend {
                     };
                 (
                     gbuf.is_none().then(|| gbuffer(GBUF_STANDARD)),
-                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, att).1),
+                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, transient).1),
                     Some(make_view(device, "albedo", w, h, ALBEDO_FORMAT, 1, sampled).1),
                     Some(RrInputs {
                         depth: make_view(device, "dlss rr depth", w, h, DEPTH_FORMAT, 1, copied),
@@ -11331,7 +11394,16 @@ impl Backend {
                 let rh = ((h as f32 * scale.min(1.0)) as u32).max(16);
                 ReflTarget {
                     color: make_view(device, label, rw, rh, HDR_FORMAT, 1, sampled).1,
-                    depth: make_view(device, label, rw, rh, DEPTH_FORMAT, 1, if sample_depth { sampled } else { att }).1,
+                    depth: make_view(
+                        device,
+                        label,
+                        rw,
+                        rh,
+                        DEPTH_FORMAT,
+                        1,
+                        if sample_depth { sampled } else { transient },
+                    )
+                    .1,
                     width: rw,
                     height: rh,
                 }
@@ -17715,7 +17787,16 @@ impl Backend {
             let size = self.targets.depth_ss_tex.size();
             let planes = self.motion_now;
             let lost = self.lost.get();
-            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| Thin::new(d, size, planes));
+            let bare = &self.dummies.black;
+            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| {
+                Thin::new(d, size, planes, bare)
+            });
+        }
+        // (the mark is made anew with the other targets only, as `thin`)
+        if let (Some(thin), Some((_, mark))) = (&mut self.targets.thin, &self.targets.snow_mask)
+            && thin.snowy.is_none()
+        {
+            thin.snowy = Some(Thin::group(&self.device, &thin.views, mark));
         }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
         self.follow_shelter(f.camera_pos);
@@ -17808,7 +17889,7 @@ impl Backend {
         if self.traces_lamps() {
             let most = crate::rt_shadows::traced_count(self.settings.rt_tuning);
             if (snapshot.is_some() || f.photo_tile != Mat4::IDENTITY) && f.film_job.is_none() {
-                self.lamp_casters.still(f.lights.len(), most);
+                self.lamp_casters.still(&f.lights, most);
             } else {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
                 self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
@@ -17846,6 +17927,16 @@ impl Backend {
         // GPU culls them, which says how much of each goes
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
             main.tex_lod[1] = 1.0;
+        }
+        // the faces with water or snow on them, drawn apart
+        let apart = match pipeline_fold::Apart::from_env() {
+            _ if lists.gpu.is_none() || !self.gpu_cull => pipeline_fold::Apart::No,
+            pipeline_fold::Apart::Yes if !scene.avatar_marks.any() => pipeline_fold::Apart::No,
+            asked => asked,
+        };
+        let weather_apart = apart != pipeline_fold::Apart::No;
+        if weather_apart {
+            main.tex_lod[1] += 2.0;
         }
         // (the objects are placed from `main.eye`, and drawn through the
         // rotation alone where they are placed from the eye at all)
@@ -18278,7 +18369,7 @@ impl Backend {
         };
         let mut fold_words = pipeline_fold::Words {
             blend,
-            dry_avatars: scene.dry_avatars,
+            avatars: if weather_apart { AvatarMarks::DRY } else { scene.avatar_marks },
             light_mode_w: main.light_sets.mode[3],
             sky_ll: main.sky_ll,
             contact: main.contact,
@@ -18470,6 +18561,21 @@ impl Backend {
             .fold
             .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
+        let weather_words = pipeline_fold::Words {
+            avatars: if scene.avatar_marks.any() {
+                scene.avatar_marks
+            } else {
+                AvatarMarks::BOTH
+            },
+            ..fold_words
+        };
+        let folded_weather = self.pipelines.fold.frame_weather(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            weather_apart.then_some(&weather_words),
+            pipelines_settled,
+        );
         // the water's own set (the pass that draws it reads this buffer too)
         let water_words = pipeline_fold::WaterWords {
             level: main.cam_up[3],
@@ -18581,17 +18687,13 @@ impl Backend {
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
-        // the far terrain's survey: straight down, without light nor haze
-        let survey_now = f
-            .far_terrain
-            .as_ref()
-            .and_then(|far| far.survey.clone())
-            .filter(|_| f.photo_job.is_none())
-            .filter(|survey| {
-                self.far_survey
-                    .as_mut()
-                    .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
-            });
+        // a survey (the far terrain, the maps): straight down, without light
+        // nor haze
+        let survey_now = f.survey.clone().filter(|_| f.surveying && f.photo_job.is_none()).filter(|survey| {
+            self.far_survey
+                .as_mut()
+                .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
+        });
         if let Some(survey) = &survey_now {
             let half = survey.size * 0.5;
             let top = survey.range[1] + 2.0;
@@ -19084,6 +19186,11 @@ impl Backend {
                 flags,
             );
             frame.groups[3] = self.shelter_slot as u32;
+            frame.edge[2] = match apart {
+                pipeline_fold::Apart::No => 0.0,
+                pipeline_fold::Apart::Yes => 1.0,
+                pipeline_fold::Apart::All => 2.0,
+            };
             if let Some((planes, limits)) = receivers {
                 frame.shadow_cone = planes;
                 frame.shadow_reach = limits;
@@ -19404,6 +19511,7 @@ impl Backend {
                     palettes: &scene.palettes,
                     skin_binds: &scene.skin_binds,
                     boxes: &scene.joint_boxes,
+                    wet_memory: scene.skin_products.wet_binding(),
                 },
                 self.occlusion.visibility(),
                 ts,
@@ -19476,33 +19584,46 @@ impl Backend {
         } else {
             &[]
         };
+        // the faces to draw apart, where the two pairs differ
+        let worn_faces = |pipes: WornPipelines<'_>| (!std::ptr::eq(pipes[0], pipes[1])).then_some(lists.blend_weather.as_slice());
         let draw_sided_list = |pass: &mut wgpu::RenderPass,
-                               pipes: &SidedPipelines,
+                               pipes: WornPipelines<'_>,
                                r: (u64, u32),
                                first: u32,
                                sided: &[bool],
                                test,
                                buffer: &wgpu::Buffer| {
             let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
-            for (run, double_sided) in blend_runs(sided, first..first + r.1) {
+            for (run, double_sided, wet) in blend_runs(sided, worn_faces(pipes), first..first + r.1) {
                 for part in covered_runs(run, coverage, test, &lists.blend) {
                     draw_from(
                         pass,
-                        &pipes[usize::from(double_sided)],
+                        &pipes[usize::from(wet)][usize::from(double_sided)],
                         buffer,
                         (r.0 + u64::from(part.start - first) * stride, part.end - part.start),
                     );
                 }
             }
         };
-        let draw_covered = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first, test| {
+        let draw_worn = |pass: &mut wgpu::RenderPass, pipes: WornPipelines<'_>, r, first, test| {
             draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided, test, &self.indirect);
+        };
+        let draw_covered = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first, test| {
+            draw_worn(pass, [pipes; 2], r, first, test);
         };
         let draw_sided = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first| {
             draw_covered(pass, pipes, r, first, Coverage::All);
         };
         let draw_under = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r| {
-            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided, Coverage::All, &self.indirect);
+            draw_sided_list(
+                pass,
+                [pipes; 2],
+                r,
+                0,
+                &lists.blend_under_double_sided,
+                Coverage::All,
+                &self.indirect,
+            );
         };
         // a GPU bin (argument `region`, count of `bin`); nothing on the CPU lists
         let cull = &self.cull;
@@ -19519,6 +19640,15 @@ impl Backend {
                     GpuCull::count_offset(bin),
                     cull.cap(),
                 );
+            }
+        };
+
+        // a main bin whole, for what does not tell apart the faces with water
+        // or snow on them
+        let draw_main = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, b: usize| {
+            draw_bin(pass, Some(pipe), b, b);
+            if weather_apart {
+                draw_bin(pass, Some(pipe), BIN_WEATHER + b, BIN_WEATHER + b);
             }
         };
 
@@ -19627,20 +19757,24 @@ impl Backend {
                             draw(&mut pass, pipe, *range);
                         }
                         if let Some(b) = bin {
-                            calls.set(calls.get() + 1);
                             pass.set_pipeline(pipe);
-                            pass.multi_draw_indexed_indirect_count(
-                                &filtered.buffer,
-                                filtered.bin(*b),
-                                cull.counts(),
-                                GpuCull::count_offset(*b),
-                                filtered.cap,
-                            );
+                            for (at, count) in [(*b, *b), (MAIN_BINS + b, BIN_WEATHER + b)] {
+                                if at < MAIN_BINS || weather_apart {
+                                    calls.set(calls.get() + 1);
+                                    pass.multi_draw_indexed_indirect_count(
+                                        &filtered.buffer,
+                                        filtered.bin(at),
+                                        cull.counts(),
+                                        GpuCull::count_offset(count),
+                                        filtered.cap,
+                                    );
+                                }
+                            }
                         }
                     } else {
                         draw(&mut pass, pipe, *range);
                         if let Some(b) = bin {
-                            draw_bin(&mut pass, Some(pipe), *b, *b);
+                            draw_main(&mut pass, pipe, *b);
                         }
                     }
                 }
@@ -20291,10 +20425,10 @@ impl Backend {
         // each pixel lit once (`shade_once`): the prepass writes what the
         // full-screen pass of scene pass A lights
         let limits = crate::shade_once::Limits {
-            other_targets: self.targets.color_msaa.is_some() || self.targets.gbuf.is_some(),
+            multisampled: self.targets.color_msaa.is_some(),
             shadows_alone: normals.is_none() && main.params[2] >= 0.5,
-            other_prepass: draw_lists.portal_clipping || snow_in_prepass,
-            wet_avatars: !scene.dry_avatars,
+            portal: draw_lists.portal_clipping,
+            wet_avatars: scene.avatar_marks.any() && !(weather_apart && weather_vertices(&self.device.limits())),
             terrain_mask: rg.terrain_mask.1 != 0,
             mip_bias: main.tex_lod[0] != 0.0,
             derived_tangents: main.light_sets.mode[2] & 0x800 == 0,
@@ -20386,7 +20520,7 @@ impl Backend {
                 if occl {
                     draw_bin(&mut pass, Some(pipe), REGION_PRE1 + b, COUNT_PRE1 + b);
                 } else {
-                    draw_bin(&mut pass, Some(pipe), b, b);
+                    draw_main(&mut pass, pipe, b);
                 }
             }
         }
@@ -20616,10 +20750,10 @@ impl Backend {
                 });
             let depth_draws = if filtered { &self.occlusion.pre1 } else { &self.indirect };
             let draw_receivers = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines| {
-                draw_sided_list(pass, pipes, rg.blend, 0, &lists.blend_double_sided, Coverage::All, depth_draws);
+                draw_sided_list(pass, [pipes; 2], rg.blend, 0, &lists.blend_double_sided, Coverage::All, depth_draws);
                 draw_sided_list(
                     pass,
-                    pipes,
+                    [pipes; 2],
                     rg.blend_under,
                     0,
                     &lists.blend_under_double_sided,
@@ -21584,7 +21718,7 @@ impl Backend {
                 draw(&mut pass, &pipes[0], rg.terrain_pbr);
                 for (b, (pipe, r)) in [(&pipes[0], rg.opaque), (&pipes[1], rg.opaque_2s)].into_iter().enumerate() {
                     draw(&mut pass, pipe, r);
-                    draw_bin(&mut pass, Some(pipe), b, b);
+                    draw_main(&mut pass, pipe, b);
                 }
                 true
             }
@@ -21888,13 +22022,13 @@ impl Backend {
                         f.photo_job.is_some(),
                     );
             }
-            None => {
-                self.far_terrain = None;
-                self.far_survey = None;
-            }
+            None => self.far_terrain = None,
+        }
+        if !f.surveying {
+            self.far_survey = None;
         }
         // ---- a square of the land around, from above (not on a photo)
-        if f.far_terrain.is_some() && f.photo_job.is_none() {
+        if f.surveying && f.photo_job.is_none() {
             let surveyor = self
                 .far_survey
                 .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));
@@ -22044,19 +22178,29 @@ impl Backend {
                 (mask, rg.mask),
                 (mask_2s, rg.mask_2s),
             ];
-            if let Some(Thin { group, .. }) = once {
+            if let Some(Thin { group, snowy, .. }) = once {
                 let (generic, folded) = if normals.is_some() {
                     (&p.once_planes, folded.map(|s| &s.once_planes))
                 } else {
                     (&p.once, folded.map(|s| &s.once))
                 };
                 pass.set_pipeline(folded.unwrap_or(generic));
-                pass.set_bind_group(3, group, &[]);
+                pass.set_bind_group(3, snowy.as_ref().filter(|_| snow_in_prepass).unwrap_or(group), &[]);
                 pass.draw(0..3, 0..1);
             } else {
                 for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
                     draw(&mut pass, pipe, r);
                     draw_bin(&mut pass, Some(pipe), b, b);
+                }
+            }
+            // the faces with water or snow on them, by what knows both until
+            // their own set is made: the others never wait for it
+            if weather_apart {
+                bind_mesh(&mut pass, &self.groups.a);
+                let generic = [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s];
+                let pipes = folded_weather.as_ref().map_or(generic, |s| s.solid.each_ref());
+                for (b, pipe) in pipes.into_iter().enumerate() {
+                    draw_bin(&mut pass, Some(pipe), BIN_WEATHER + b, BIN_WEATHER + b);
                 }
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
@@ -22563,58 +22707,58 @@ impl Backend {
         let split = (n_depth > 0 || exact.is_some()) && !st_on;
         // the first blended face the last part still draws over the others
         let rest_from = if exact.is_some() { bn } else { n_depth };
-        let folded_blend = folded.map(|s| &s.blend);
-        let (colour, solid, fringe, color_only) = match folded_blend {
-            Some(pipeline_fold::Blended::Sorted {
-                colour,
-                solid,
-                fringe,
-                color_only,
-            }) => (colour, solid, fringe, color_only.as_deref()),
-            _ => (
-                &self.pipelines.blend_depth_color,
-                &self.pipelines.blend_depth_solid,
-                &self.pipelines.blend_depth_fringe,
-                None,
-            ),
+        // (one list, whose order stays: the faces of an avatar with water or
+        // snow on it draw with the set that knows them, run by run)
+        let usual = folded.map(|s| &s.blend);
+        let folded_blend = match apart {
+            pipeline_fold::Apart::No => [usual; 2],
+            _ => {
+                let weather = folded_weather.as_ref().map(|s| &s.blend);
+                [if apart == pipeline_fold::Apart::All { weather } else { usual }, weather]
+            }
         };
+        let colour = worn_pipelines(folded_blend, &self.pipelines.blend_depth_color, pipeline_fold::Blended::colour);
+        let solid = worn_pipelines(folded_blend, &self.pipelines.blend_depth_solid, |b| match b {
+            pipeline_fold::Blended::Sorted { solid, .. } => Some(solid),
+            _ => None,
+        });
+        let fringe = worn_pipelines(folded_blend, &self.pipelines.blend_depth_fringe, |b| match b {
+            pipeline_fold::Blended::Sorted { fringe, .. } => Some(fringe),
+            _ => None,
+        });
         // The early static pass and the rigged colour pass have the same
         // descriptor. Leave the late-discard diagnostic on its own pipeline.
-        let blend_pipe = if stats.blend_early_discard && matches!(folded_blend, Some(pipeline_fold::Blended::Sorted { .. })) {
-            colour
+        let late = self.pipelines.blend_late.as_ref().filter(|_| f.blend_late_discard);
+        let generic = late.unwrap_or(&self.pipelines.blend);
+        let blend_pipe = if stats.blend_early_discard {
+            worn_pipelines(folded_blend, generic, pipeline_fold::Blended::colour)
         } else {
-            self.pipelines
-                .blend_late
-                .as_ref()
-                .filter(|_| f.blend_late_discard)
-                .unwrap_or(&self.pipelines.blend)
+            [generic; 2]
         };
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
         let turned = exact_mode && exact.is_none();
         let glows = |i: u32| glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false);
-        let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
+        let blended = |pass: &mut wgpu::RenderPass, pipes: WornPipelines<'_>, from: u32, to: u32, test| {
             blend_calls(from, to, turned, glows, |first, count, glow| {
-                draw_covered(pass, pipe, (b0 + first as u64 * stride, count), first, test);
+                draw_worn(pass, pipes, (b0 + first as u64 * stride, count), first, test);
                 if glow {
                     let last = first + count - 1;
                     draw(pass, &self.pipelines.glow_water, (b0 + last as u64 * stride, 1));
                 }
             });
         };
+        // (each of the two sets has its own, once compiled)
+        let color_only = folded_blend.map(|set| set.and_then(pipeline_fold::Blended::color_only));
         let split_object = |pass: &mut wgpu::RenderPass, from: u32, end: u32| {
-            let Some([plain_solid, plain_fringe]) = color_only else {
-                blended(pass, solid, from, end, Coverage::Half);
-                draw_covered(pass, fringe, (b0 + u64::from(from) * stride, end - from), from, fringe_test);
-                return;
-            };
             // Choose the shader only after glow, culling and coverage have
             // fixed each indirect call. Keep every solid draw before the
             // first fringe, even when a material changes within an object.
-            let issue = |pass: &mut wgpu::RenderPass, full: &SidedPipelines, plain: &SidedPipelines, range, test| {
-                for (run, side) in blend_runs(&lists.blend_double_sided, range) {
+            let issue = |pass: &mut wgpu::RenderPass, full: WornPipelines<'_>, plain: [Option<&SidedPipelines>; 2], range, test| {
+                for (run, side, wet) in blend_runs(&lists.blend_double_sided, worn_faces(full), range) {
                     for part in covered_runs(run, coverage, test, &lists.blend) {
-                        let pipes = if lists.color_only_run(part.clone()) { plain } else { full };
+                        let wet = usize::from(wet);
+                        let pipes = plain[wet].filter(|_| lists.color_only_run(part.clone())).unwrap_or(full[wet]);
                         draw(
                             pass,
                             &pipes[usize::from(side)],
@@ -22623,6 +22767,7 @@ impl Backend {
                     }
                 }
             };
+            let [plain_solid, plain_fringe] = [0, 1].map(|i| color_only.map(|set| set.map(|pair| &pair[i])));
             blend_calls(from, end, turned, glows, |first, count, glow| {
                 issue(pass, solid, plain_solid, first..first + count, Coverage::Half);
                 if glow {
@@ -22680,7 +22825,7 @@ impl Backend {
                     draw(pass, wire, r);
                 }
                 for b in 0..MAIN_BINS {
-                    draw_bin(pass, Some(wire), b, b);
+                    draw_main(pass, wire, b);
                 }
             }
             pass_mark(pass, MARK_BLEND_END);
@@ -22995,8 +23140,8 @@ impl Backend {
                 // The stochastic module includes every optional path. Keep
                 // its accumulation during a settings change or partial
                 // shader reload, and until all paths in use are back.
-                let accum = match folded_blend {
-                    Some(pipeline_fold::Blended::Stochastic(samples, accum))
+                let accum = worn_pipelines(folded_blend, &pipes.accum, |b| match b {
+                    pipeline_fold::Blended::Stochastic(samples, accum)
                         if *samples == st_pipes.pass_samples
                             && st_pipes.scene_matches
                             && !remade
@@ -23005,11 +23150,11 @@ impl Backend {
                                 .shader_paths
                                 .contains(paths.with(ShaderPaths::WATER_FX, water_settings.flags() != 0)) =>
                     {
-                        accum
+                        Some(accum)
                     }
-                    _ => &pipes.accum,
-                };
-                draw_sided(&mut pass, accum, (b0, bn), 0);
+                    _ => None,
+                });
+                draw_worn(&mut pass, accum, (b0, bn), 0, Coverage::All);
             }
             if !st_glow.is_empty()
                 && let Some(mut pass) = st.begin_glow(&mut encoder)
@@ -23097,6 +23242,10 @@ impl Backend {
                 // of each pixel goes into the depth, and what lies under it
                 // in the next runs is left out before its shader
                 let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                let once = worn_pipelines(folded_blend, &self.pipelines.blend_once, |b| match b {
+                    pipeline_fold::Blended::Exact(once) => Some(once),
+                    _ => None,
+                });
                 let mut from = 0u32;
                 for to in crate::blend_exact::runs(bn) {
                     if from > 0 {
@@ -23104,15 +23253,7 @@ impl Backend {
                         pass.draw(0..3, 0..1);
                         calls.set(calls.get() + 1);
                     }
-                    draw_sided(
-                        &mut pass,
-                        match folded_blend {
-                            Some(pipeline_fold::Blended::Exact(once)) => once,
-                            _ => &self.pipelines.blend_once,
-                        },
-                        (b0 + u64::from(from) * stride, to - from),
-                        from,
-                    );
+                    draw_worn(&mut pass, once, (b0 + u64::from(from) * stride, to - from), from, Coverage::All);
                     from = to;
                 }
             }
@@ -23133,7 +23274,7 @@ impl Backend {
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
+                    blended(&mut pass, [&self.pipelines.blend_depth; 2], 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::HalfCovered => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
@@ -23152,7 +23293,7 @@ impl Backend {
                         let mut pass =
                             begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
                         bind_mesh(&mut pass, &self.groups.blend);
-                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
+                        blended(&mut pass, [&self.pipelines.blend_depth; 2], 0, n_depth, Coverage::All);
                     }
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
@@ -27318,7 +27459,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             for to in from..=8 {
                 for test in [Coverage::All, Coverage::Half, Coverage::Opaque, Coverage::Fringe] {
                     let mut visible = Vec::new();
-                    for (run, side) in blend_runs(&sides, from..to) {
+                    for (run, side, _) in blend_runs(&sides, None, from..to) {
                         for part in covered_runs(run.clone(), &limits, test, &draws) {
                             assert!(part.start >= run.start && part.end <= run.end && !part.is_empty());
                             for i in part {
@@ -27339,18 +27480,34 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     fn blend_runs_preserve_order_and_subranges_and_keep_single_sided_faces_culled() {
         assert_eq!(blend_cull(false), Some(wgpu::Face::Back));
         assert_eq!(blend_cull(true), None);
+        let runs = |sides: &[bool], range| blend_runs(sides, None, range).map(|(run, side, _)| (run, side)).collect::<Vec<_>>();
         let sides = [false, false, true, true, false, true];
-        assert_eq!(
-            blend_runs(&sides, 0..6).collect::<Vec<_>>(),
-            [(0..2, false), (2..4, true), (4..5, false), (5..6, true)]
-        );
+        assert_eq!(runs(&sides, 0..6), [(0..2, false), (2..4, true), (4..5, false), (5..6, true)]);
         // A rigged object or glowing face can split a run at either end.
-        assert_eq!(blend_runs(&sides, 1..3).collect::<Vec<_>>(), [(1..2, false), (2..3, true)]);
-        assert_eq!(blend_runs(&sides, 3..5).collect::<Vec<_>>(), [(3..4, true), (4..5, false)]);
-        assert_eq!(blend_runs(&[false; 5], 1..5).collect::<Vec<_>>(), [(1..5, false)]);
-        assert_eq!(blend_runs(&[true; 5], 0..5).collect::<Vec<_>>(), [(0..5, true)]);
-        assert_eq!(blend_runs(&[], 0..2).collect::<Vec<_>>(), [(0..2, false)]);
-        assert_eq!(blend_runs(&sides, 2..2).count(), 0);
+        assert_eq!(runs(&sides, 1..3), [(1..2, false), (2..3, true)]);
+        assert_eq!(runs(&sides, 3..5), [(3..4, true), (4..5, false)]);
+        assert_eq!(runs(&[false; 5], 1..5), [(1..5, false)]);
+        assert_eq!(runs(&[true; 5], 0..5), [(0..5, true)]);
+        assert_eq!(runs(&[], 0..2), [(0..2, false)]);
+        assert_eq!(runs(&sides, 2..2).len(), 0);
+    }
+
+    #[test]
+    fn blended_faces_with_water_or_snow_draw_apart_in_the_order_of_the_list() {
+        let sides = [false, false, true, true, true];
+        let weather = [false, true, true, false];
+        assert_eq!(
+            blend_runs(&sides, Some(&weather), 0..5).collect::<Vec<_>>(),
+            [
+                (0..1, false, false),
+                (1..2, false, true),
+                (2..3, true, true),
+                (3..4, true, false),
+                // a face nothing is known of
+                (4..5, true, true),
+            ]
+        );
+        assert_eq!(blend_runs(&sides, None, 0..2).collect::<Vec<_>>(), [(0..2, false, false)]);
     }
 
     /// The impostors' module on a device without the early depth test, as
@@ -28234,10 +28391,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             "if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
             "let texels = max(length(across * map_size), length(down * map_size));",
             "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
-            "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
+            "let still = uv + across * frame_jitter().x + down * frame_jitter().y;",
             "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
             "let grain = toksvig_variance(length(wide)) * share;",
-            "m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));",
+            "return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));",
+            "m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));",
         ] {
             assert!(object.contains(line), "object.wgsl lacks `{line}`");
         }
@@ -28246,7 +28404,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (the reflections' roughness is set before the highlights' widens
         // the material's)
         let own = object
-            .find("m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));")
+            .find("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));")
             .expect("the grain's line");
         let highlights = object
             .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")

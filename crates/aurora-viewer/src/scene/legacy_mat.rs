@@ -237,6 +237,21 @@ fn materials_of(list: &Llsd) -> Vec<(Uuid, LegacyMaterial)> {
         .collect()
 }
 
+/// The answer to a PUT (`put_body`): the new material id of each (local id,
+/// face), nil without a material (LLMaterialMgr::onPutResponse, which only
+/// checks it). A face the answer does not name is left out.
+pub fn stored_ids(resp: &Llsd) -> HashMap<(u32, u8), Uuid> {
+    let list = unzip_llsd(resp.get("Zipped").as_binary()).unwrap_or(Llsd::Undef);
+    list.as_array()
+        .iter()
+        .filter(|e| e.has("MaterialID") && e.has("ID"))
+        .filter_map(|e| {
+            let face = u8::try_from(e.get("Face").as_i32()).ok()?;
+            Some(((e.get("ID").as_i32() as u32, face), e.get("MaterialID").as_uuid()))
+        })
+        .collect()
+}
+
 pub fn request_body(ids: &[Uuid]) -> Llsd {
     let list = Llsd::Array(ids.iter().map(|id| Llsd::Binary(id.as_bytes().to_vec())).collect());
     let mut m = aurora_llsd::Map::new();

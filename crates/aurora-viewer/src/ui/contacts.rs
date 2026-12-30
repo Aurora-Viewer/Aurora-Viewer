@@ -1,5 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//     Copyright (C) 2012 Katharine Berry
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FIRE-7455, muted group chats kept in the
+//     block list)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -1410,7 +1415,15 @@ fn friend_menu(
     ) {
         context::request(ui.ctx(), CtxAction::PayResident(id));
     }
-    menu::todo(ui, p, "current-location-filled", aurora_i18n::tr!("common-follow"));
+    // where menu_fs_contacts_friends.xml has "Track Friend" (enabled for a
+    // friend the radar has): the Follow of Aurora's other friend menus
+    context::follow_row(
+        ui,
+        p,
+        id,
+        named_around && context::can_walk_to(world, id),
+        named_around && world.following_avatar == Some(id),
+    );
     if menu::item(ui, p, "user-minus", aurora_i18n::tr!("common-remove-this-friend")) {
         st.dialog = Some(Dialog::RemoveFriends(ids.clone()));
     }
@@ -2639,6 +2652,30 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// Follow, then "Stop following", for a friend drawn around us; nothing
+    /// points at them while RLVa hides who is around.
+    #[test]
+    fn the_friend_menu_follows_a_friend_around_us() {
+        let friend = id(7);
+        let mut world = context::world_with_avatar(friend);
+        let p = crate::theme::Theme::default().palette();
+        let click = |world: &World, who: Uuid, key: &'static str| {
+            let (mut st, mut settings) = (ContactsUi::default(), ContactsSettings::default());
+            context::click_row(aurora_i18n::text(key), &mut |ui| {
+                friend_menu(ui, &p, world, &mut st, &mut settings, who, &mut Vec::new());
+            })
+        };
+        let asked = click(&world, friend, "common-follow");
+        assert!(matches!(&asked[..], [CtxAction::FollowAvatar(i)] if *i == friend), "{asked:?}");
+        assert!(click(&world, id(8), "common-follow").is_empty(), "a friend who is elsewhere");
+        world.following_avatar = Some(friend);
+        let asked = click(&world, friend, "ui-context-stop-following");
+        assert!(matches!(&asked[..], [CtxAction::StopFollowing]), "{asked:?}");
+        world.rlva_configure(true);
+        world.rlva_console_input("@shownames=n");
+        assert!(click(&world, friend, "common-follow").is_empty(), "greyed under @shownames");
     }
 
     #[test]

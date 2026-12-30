@@ -504,6 +504,23 @@ mod tests {
         }
     }
 
+    /// The Resource monitor's frame rate has the bars' colour: the frames
+    /// shown under frame generation, against the rate they are held to.
+    #[test]
+    fn the_frame_rate_has_the_colour_of_the_bars() {
+        let p = crate::theme::Theme::default().palette();
+        let color = |fps, shown, target| {
+            let mut s = snapshot(SceneInfo::default());
+            (s.fps, s.fg_shown_fps, s.parts.fps_target) = (fps, shown, target);
+            super::super::fps_color(&p, &s)
+        };
+        assert_eq!(color(30.0, None, Some(30.0)), p.teal, "held to 30 on purpose");
+        assert_eq!(color(30.0, None, None), p.amber);
+        assert_eq!(color(75.0, Some(150.0), Some(165.0)), p.teal, "a fast screen asks for nothing more");
+        assert_eq!(color(24.0, Some(48.0), Some(165.0)), p.amber);
+        assert_eq!(color(12.0, Some(24.0), Some(165.0)), p.danger);
+    }
+
     fn snapshot(scene: SceneInfo) -> Snapshot {
         Snapshot {
             attribution: Attribution::default(),

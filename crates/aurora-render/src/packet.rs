@@ -168,6 +168,25 @@ pub(crate) struct SurfaceState {
     pub minimised: bool,
 }
 
+/// What the avatars of a scene may show, from the marks in their palettes
+/// (types.rs `AVATAR_SNOW_MARK`): the code of each effect is left out of
+/// what draws a scene without it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct AvatarMarks {
+    /// Enhanced water: a water line, or a wet memory.
+    pub water: bool,
+    pub snow: bool,
+}
+
+impl AvatarMarks {
+    pub const DRY: Self = Self { water: false, snow: false };
+    pub const BOTH: Self = Self { water: true, snow: true };
+
+    pub fn any(self) -> bool {
+        self.water || self.snow
+    }
+}
+
 /// The scene's data on the GPU for one frame: handles (reference counted)
 /// taken when the frame is handed over.
 #[derive(Clone)]
@@ -175,8 +194,8 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
-    /// No skeleton in these palettes has a wet or snowy surface.
-    pub dry_avatars: bool,
+    /// What some skeleton of these palettes is marked with.
+    pub avatar_marks: AvatarMarks,
     pub skin_binds: wgpu::Buffer,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last

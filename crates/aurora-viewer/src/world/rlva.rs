@@ -45,6 +45,7 @@ use uuid::Uuid;
 pub const VERSION: &str = version::VERSION_NEW;
 
 mod boundary;
+pub(crate) mod burst_demo;
 pub mod camera;
 mod chat;
 mod collection;
@@ -672,6 +673,7 @@ pub struct Rlva {
     pub open_profiles: std::collections::HashSet<Uuid>,
     pub(crate) locked_folders: inventory::LockedFoldersCache,
     pub(crate) wear_locks: wear_locks::WearLocksCache,
+    pub(crate) shared: inventory::SharedCache,
     pub recovery: Vec<NetCommand>,
     /// The ENV_EDIT instance RlvEnvironment works on while `@setenv=n` is
     /// held (getTargetEnvironment, rlvenvironment.cpp): its holder and
@@ -1647,6 +1649,14 @@ mod tests;
 #[cfg(test)]
 #[path = "rlva/link_lock_tests.rs"]
 pub(crate) mod link_lock_tests;
+
+#[cfg(test)]
+#[path = "rlva/burst_tests.rs"]
+mod burst_tests;
+
+#[cfg(test)]
+#[path = "rlva/burst_timing_tests.rs"]
+mod burst_timing_tests;
 
 #[cfg(test)]
 #[path = "rlva/outfit_swap_tests.rs"]
