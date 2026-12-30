@@ -2985,6 +2985,38 @@ mod tests {
         }
     }
 
+    /// A resize right after an edit changes the repeats of the material just
+    /// sent: its new id is on the face before it is loaded, or the face still
+    /// shows the first of two edits.
+    #[test]
+    fn a_resize_starts_from_the_last_edit() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for (edits, loaded) in [(1, false), (1, true), (2, false), (2, true)] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                let mut tags = Vec::new();
+                for n in 1..=edits {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(4.0 + n as f32)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                material_changed(world, prims[0], first);
+                if loaded {
+                    env.scene.legacy_mats.insert(first, repeated(5.0));
+                }
+                let mut resized = repeated(4.0 + edits as f32);
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                resized.normal_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                resized.specular_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                assert_eq!(materials_sent(tool), [Some(resized)], "{edits} edits, loaded: {loaded}");
+                assert!(tool.status.is_empty(), "{edits} edits, loaded: {loaded}: {}", tool.status);
+            });
+        }
+    }
+
     /// Two quick edits, and the region answers the first one before the
     /// second: the face shows the first one's material for a moment. The next
     /// edit starts from the second.

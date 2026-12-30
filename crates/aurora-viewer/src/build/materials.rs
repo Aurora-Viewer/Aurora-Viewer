@@ -239,14 +239,9 @@ impl BuildTool {
                 self.say_material_left();
                 continue;
             }
-            // (one sent for a material the face had before is not the face's
-            // own, also when the region does not know the one it has now)
-            let sent = self.ui.legacy_pending.get(&(id, face)).filter(|(old, _)| *old == tf.material_id);
-            let current = match sent {
-                Some((_, m)) => m.clone(),
-                None => scene.and_then(|s| s.legacy_mats.peek(&tf.material_id)).map(|m| (*m).clone()),
+            let Some(mut m) = self.material_to_resize(scene, id, face, tf.material_id) else {
+                continue;
             };
-            let Some(mut m) = current else { continue };
             let st = [tf.scale_s, tf.scale_t];
             if m.normal_st[..2] == st && m.specular_st[..2] == st {
                 continue;

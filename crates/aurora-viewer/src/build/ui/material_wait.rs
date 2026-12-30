@@ -117,6 +117,30 @@ impl BuildTool {
         self.ui.legacy_pending.get(&key).map(|(_, sent)| sent)
     }
 
+    /// The material a resize starts from: the last one sent from here while it
+    /// counts, else the region's. One that only may be sent from here does not
+    /// count, also when the region does not know the one the face has now.
+    pub(in crate::build) fn material_to_resize(
+        &self,
+        scene: Option<&Scene>,
+        object: Uuid,
+        face: u8,
+        material: Uuid,
+    ) -> Option<LegacyMaterial> {
+        let sent = self.ui.legacy_pending.get(&(object, face));
+        if let Some((_, sent)) = sent.filter(|(sent_for, _)| *sent_for == material) {
+            return sent.clone();
+        }
+        if let Some(sent) = self.newer_than_loaded(object, face, material) {
+            return sent.clone();
+        }
+        if let Some(loaded) = scene.and_then(|scene| scene.legacy_mats.peek(&material)) {
+            return Some((*loaded).clone());
+        }
+        let own = self.sent_here(object, face, material) == SentHere::Yes;
+        sent.filter(|_| own).and_then(|(_, sent)| sent.clone())
+    }
+
     /// The face's own material is not known yet: it is neither loaded nor
     /// sent from here. One the region does not know, or cannot give, does not
     /// count: there is nothing to wait for.
