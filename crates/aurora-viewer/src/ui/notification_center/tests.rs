@@ -816,6 +816,19 @@ fn script_dialog_body_makes_room_for_all_four_response_rows() {
 }
 
 #[test]
+fn text_box_scroll_layout_stays_stable_at_the_room_height() {
+    let data = Data::TextBox {
+        sender: ([127, 0, 0, 1], 13000).into(),
+        object: Uuid::from_u128(99),
+        channel: -7,
+    };
+    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(360.0), 300.0));
+    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(300.0), 300.0));
+    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(299.0), 300.0));
+    assert!(!script_dialog_scroll_card(&data, true, 200.0, Some(300.0), 300.0));
+}
+
+#[test]
 fn new_script_dialog_stays_inside_toolbar_free_room_from_every_edge() {
     let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
     let size = egui::vec2(360.0, 220.0);
