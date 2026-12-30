@@ -4640,8 +4640,8 @@ and hands their rectangles back for the layer's own hit test.
 `touch_raw_input` adds a test's insets (`AURORA_SAFE_AREA`) to egui's
 safe area, and `draw_ui` is given a child of the root inside
 `Context::content_rect`, so the bars and the work area stay clear of them
-(`widgets::pointer_over_ui` then counts the bars itself: egui's root no
-longer knows them). The same function hands the interface the right click
+(`widgets::record_root_room` then records the child's room, so the bars stay
+the interface's for `widgets::pointer_over_ui`). The same function hands the interface the right click
 of a finger held still (`touch::interface_long_press`): the finger's own
 press is released first and egui's click delay is shortened to the long
 press's while a finger is on the interface, so the hold never also clicks.
