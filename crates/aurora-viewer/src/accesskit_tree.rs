@@ -5,8 +5,8 @@
 //! therefore remembers the first request and only enables the tree while a
 //! reader is present (or the Preferences setting says Always). Linux still
 //! follows enable / deactivate events. Splash and crash keep enabling as
-//! soon as they are asked: they are short-lived and use their own egui
-//! contexts.
+//! soon as they are asked: they are short-lived, use their own egui
+//! contexts, and do not follow the Preferences setting.
 
 use crate::settings::ScreenReader;
 use std::time::{Duration, Instant};
@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 pub(crate) const POLL: Duration = Duration::from_secs(2);
 
 /// Remembers the first AccessKit tree request and whether the tree is on.
-#[derive(Debug)]
 pub(crate) struct Tree {
     /// A screen reader (or Always) asked for the tree at least once.
     requested: bool,
     /// Whether we last called `enable_accesskit` (for log lines).
     active: bool,
     last_poll: Instant,
+    /// Windows: SPI + Narrator walk runs off the main thread.
+    #[cfg(windows)]
+    detector: Option<WinReader>,
 }
 
 impl Default for Tree {
@@ -29,8 +31,9 @@ impl Default for Tree {
         Self {
             requested: false,
             active: false,
-            // so the first frame's poll can apply Always / Never at once
             last_poll: Instant::now().checked_sub(POLL).unwrap_or_else(Instant::now),
+            #[cfg(windows)]
+            detector: None,
         }
     }
 }
@@ -59,17 +62,47 @@ impl Tree {
         cfg!(any(windows, target_os = "macos"))
     }
 
-    /// `InitialTreeRequested`: remember it, then sync to the setting.
-    pub(crate) fn on_requested(&mut self, mode: ScreenReader, ctx: &egui::Context) -> bool {
+    /// Whether Automatic mode should re-check for a live screen reader.
+    ///
+    /// No check before a request, and none in Always or Never.
+    pub(crate) fn needs_reader_poll(mode: ScreenReader, requested: bool) -> bool {
+        mode == ScreenReader::Automatic && requested && Self::uses_detection()
+    }
+
+    /// Remember that AccessKit asked for the tree (before reading whether a
+    /// reader is running, so the Windows detector can start).
+    pub(crate) fn mark_requested(&mut self) {
         self.requested = true;
-        self.apply(mode, ctx, reader_running())
+    }
+
+    /// `InitialTreeRequested`: remember it, then sync to the setting.
+    ///
+    /// `reader_running` is injected so tests behave the same on every OS.
+    pub(crate) fn on_requested(&mut self, mode: ScreenReader, ctx: &egui::Context, reader_running: bool) -> bool {
+        self.requested = true;
+        if Self::needs_reader_poll(mode, true) {
+            self.ensure_detector();
+        }
+        self.apply(mode, ctx, reader_running)
     }
 
     /// `AccessibilityDeactivated` from the platform.
     pub(crate) fn on_deactivated(&mut self, mode: ScreenReader, ctx: &egui::Context) -> bool {
         match mode {
-            ScreenReader::Always => false,
-            ScreenReader::Never => self.set_active(ctx, false),
+            ScreenReader::Always => {
+                // keep the tree on; on Linux forget the request so Automatic
+                // later does not turn on with no reader
+                if !Self::uses_detection() {
+                    self.requested = false;
+                }
+                false
+            }
+            ScreenReader::Never => {
+                if !Self::uses_detection() {
+                    self.requested = false;
+                }
+                self.set_active(ctx, false)
+            }
             ScreenReader::Automatic => {
                 if Self::uses_detection() {
                     // keep the request: the poll re-enables when a reader returns
@@ -82,19 +115,73 @@ impl Tree {
         }
     }
 
-    /// Re-check about every two seconds (and when the setting may have changed).
-    pub(crate) fn poll(&mut self, mode: ScreenReader, ctx: &egui::Context, now: Instant) -> bool {
-        if now.duration_since(self.last_poll) < POLL {
+    /// Sync Always / Never, and on detect platforms re-check about every two
+    /// seconds while Automatic has a remembered request.
+    ///
+    /// `reader_running` is only used when [`needs_reader_poll`] is true; pass
+    /// the cached Windows result or the macOS VoiceOver flag from the caller.
+    pub(crate) fn poll(&mut self, mode: ScreenReader, ctx: &egui::Context, now: Instant, reader_running: bool) -> bool {
+        match mode {
+            ScreenReader::Always => {
+                self.idle_detector();
+                self.apply(mode, ctx, reader_running)
+            }
+            ScreenReader::Never => {
+                self.idle_detector();
+                if !Self::uses_detection() {
+                    self.requested = false;
+                }
+                self.apply(mode, ctx, reader_running)
+            }
+            ScreenReader::Automatic => {
+                if !self.requested {
+                    self.idle_detector();
+                    // was Always: turn the tree off until a request returns
+                    return self.set_active(ctx, false);
+                }
+                if !Self::uses_detection() {
+                    // Linux: activate / deactivate events own the state
+                    return false;
+                }
+                if now.duration_since(self.last_poll) < POLL {
+                    return false;
+                }
+                self.last_poll = now;
+                self.ensure_detector();
+                self.apply(mode, ctx, reader_running)
+            }
+        }
+    }
+
+    /// Latest Windows detector result, or a direct macOS VoiceOver check.
+    ///
+    /// Starts the Windows background thread when Automatic has a request.
+    /// Returns false when no reader poll is needed.
+    pub(crate) fn refresh_reader(&mut self, mode: ScreenReader) -> bool {
+        if !Self::needs_reader_poll(mode, self.requested) {
+            self.idle_detector();
             return false;
         }
-        self.last_poll = now;
-        self.apply(mode, ctx, reader_running())
+        self.ensure_detector();
+        #[cfg(windows)]
+        {
+            self.detector.as_ref().is_some_and(|d| d.running())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            voice_over_enabled()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
+        }
     }
 
     /// After a GPU recovery: the new adapter has not been asked yet, but the
     /// shared egui context can keep the tree on.
     pub(crate) fn after_gpu_recovery(&mut self, ctx: &egui::Context) {
         self.requested = false;
+        self.idle_detector();
         let _ = self.set_active(ctx, false);
         // egui may still think the tree is on if our flag was already false
         ctx.disable_accesskit();
@@ -102,6 +189,9 @@ impl Tree {
 
     fn apply(&mut self, mode: ScreenReader, ctx: &egui::Context, reader: bool) -> bool {
         let want = Self::should_build(mode, self.requested, reader, Self::uses_detection());
+        if !want && !Self::uses_detection() && matches!(mode, ScreenReader::Never | ScreenReader::Always) {
+            self.requested = false;
+        }
         self.set_active(ctx, want)
     }
 
@@ -119,21 +209,65 @@ impl Tree {
         }
         true
     }
+
+    fn ensure_detector(&mut self) {
+        #[cfg(windows)]
+        {
+            let d = self.detector.get_or_insert_with(WinReader::start);
+            d.set_needed(true);
+        }
+    }
+
+    fn idle_detector(&mut self) {
+        #[cfg(windows)]
+        if let Some(d) = &self.detector {
+            d.set_needed(false);
+        }
+    }
 }
 
-/// Whether a screen reader appears to be running on this system.
-pub(crate) fn reader_running() -> bool {
-    #[cfg(windows)]
-    {
-        spi_screen_reader() || narrator_running()
+/// Narrator / SPI check on a background thread (main thread must not walk
+/// processes or call SystemParametersInfo every poll).
+#[cfg(windows)]
+struct WinReader {
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    needed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(windows)]
+impl WinReader {
+    fn start() -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let running = Arc::new(AtomicBool::new(false));
+        let needed = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (running_t, needed_t, stop_t) = (Arc::clone(&running), Arc::clone(&needed), Arc::clone(&stop));
+        let _ = std::thread::Builder::new().name("aurora-screen-reader".into()).spawn(move || {
+            while !stop_t.load(Ordering::Relaxed) {
+                if needed_t.load(Ordering::Relaxed) {
+                    running_t.store(spi_screen_reader() || narrator_running(), Ordering::Relaxed);
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+        Self { running, needed, stop }
     }
-    #[cfg(target_os = "macos")]
-    {
-        voice_over_enabled()
+
+    fn set_needed(&self, on: bool) {
+        self.needed.store(on, std::sync::atomic::Ordering::Relaxed);
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        false
+
+    fn running(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinReader {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -213,9 +347,46 @@ mod tests {
     }
 
     #[test]
-    fn automatic_on_detect_platforms_needs_a_reader() {
-        assert!(!Tree::should_build(ScreenReader::Automatic, true, false, true));
+    fn automatic_with_request_and_reader_turns_on() {
         assert!(Tree::should_build(ScreenReader::Automatic, true, true, true));
+        let mut tree = Tree::default();
+        let ctx = egui::Context::default();
+        assert!(tree.on_requested(ScreenReader::Automatic, &ctx, true));
+        assert!(tree.requested);
+        assert!(tree.active);
+    }
+
+    #[test]
+    fn automatic_with_request_and_no_reader_stays_off() {
+        assert!(!Tree::should_build(ScreenReader::Automatic, true, false, true));
+        let mut tree = Tree::default();
+        let ctx = egui::Context::default();
+        // detect platforms: request alone is not enough
+        let changed = tree.on_requested(ScreenReader::Automatic, &ctx, false);
+        assert!(tree.requested);
+        if Tree::uses_detection() {
+            assert!(!changed);
+            assert!(!tree.active);
+        } else {
+            // Linux: request alone turns the tree on
+            assert!(changed);
+            assert!(tree.active);
+        }
+    }
+
+    #[test]
+    fn no_request_means_no_polling() {
+        assert!(!Tree::needs_reader_poll(ScreenReader::Automatic, false));
+        assert!(!Tree::needs_reader_poll(ScreenReader::Always, true));
+        assert!(!Tree::needs_reader_poll(ScreenReader::Never, true));
+        assert_eq!(Tree::needs_reader_poll(ScreenReader::Automatic, true), Tree::uses_detection());
+        let mut tree = Tree::default();
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        // Automatic without a request must not look for a reader; it only
+        // turns the tree off if Always had left it on.
+        assert!(!tree.poll(ScreenReader::Automatic, &ctx, now, true));
+        assert!(!tree.active);
     }
 
     #[test]
@@ -227,7 +398,7 @@ mod tests {
     fn request_then_deactivate_on_event_platforms() {
         let mut tree = Tree::default();
         let ctx = egui::Context::default();
-        assert!(tree.on_requested(ScreenReader::Automatic, &ctx));
+        assert!(tree.on_requested(ScreenReader::Automatic, &ctx, true));
         assert!(tree.requested);
         assert!(tree.active);
         // simulate Linux: no detection, deactivate clears the request
@@ -238,12 +409,38 @@ mod tests {
         }
     }
 
+    fn tree_on() -> Tree {
+        Tree {
+            requested: true,
+            active: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn linux_never_or_always_forget_the_request_when_disabled() {
+        if Tree::uses_detection() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut never = tree_on();
+        ctx.enable_accesskit();
+        assert!(never.on_deactivated(ScreenReader::Never, &ctx));
+        assert!(!never.requested);
+        assert!(!never.active);
+
+        let mut always = tree_on();
+        ctx.enable_accesskit();
+        // Always keeps the tree on, but forgets the request
+        assert!(!always.on_deactivated(ScreenReader::Always, &ctx));
+        assert!(!always.requested);
+        assert!(always.active);
+    }
+
     #[test]
     fn gpu_recovery_forgets_the_request() {
-        let mut tree = Tree::default();
+        let mut tree = tree_on();
         let ctx = egui::Context::default();
-        tree.requested = true;
-        tree.active = true;
         ctx.enable_accesskit();
         tree.after_gpu_recovery(&ctx);
         assert!(!tree.requested);
@@ -251,13 +448,16 @@ mod tests {
     }
 
     #[test]
-    fn always_ignores_deactivate() {
+    fn always_ignores_deactivate_on_detect_platforms() {
         let mut tree = Tree::default();
         let ctx = egui::Context::default();
-        assert!(tree.on_requested(ScreenReader::Always, &ctx));
+        assert!(tree.on_requested(ScreenReader::Always, &ctx, false));
         assert!(tree.active);
         assert!(!tree.on_deactivated(ScreenReader::Always, &ctx));
         assert!(tree.active);
+        if Tree::uses_detection() {
+            assert!(tree.requested);
+        }
     }
 
     #[test]
@@ -265,10 +465,8 @@ mod tests {
         if !Tree::uses_detection() {
             return;
         }
-        let mut tree = Tree::default();
+        let mut tree = tree_on();
         let ctx = egui::Context::default();
-        tree.requested = true;
-        tree.active = true;
         ctx.enable_accesskit();
         assert!(tree.on_deactivated(ScreenReader::Automatic, &ctx));
         assert!(tree.requested);
@@ -277,10 +475,8 @@ mod tests {
 
     #[test]
     fn never_turns_the_tree_off() {
-        let mut tree = Tree::default();
+        let mut tree = tree_on();
         let ctx = egui::Context::default();
-        tree.requested = true;
-        tree.active = true;
         ctx.enable_accesskit();
         assert!(tree.on_deactivated(ScreenReader::Never, &ctx));
         assert!(!tree.active);

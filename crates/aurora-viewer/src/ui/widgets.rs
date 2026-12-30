@@ -4697,13 +4697,20 @@ pub fn segmented_size(ui: &egui::Ui, options: &[(&str, bool)]) -> Vec2 {
 /// the segment chosen before, as the poser's tracks do (`tracks::icon_track`;
 /// none under Reduce animations). Returns true when the selection changed.
 pub fn segmented(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> bool {
-    segmented_track(ui, p, selected, options, &[], SEGMENT_H)
+    segmented_named(ui, p, selected, None, options)
+}
+
+/// `segmented` with a setting name for AccessKit: each segment is announced
+/// as "`setting`: `option`" (Preferences rows), while the painted label stays
+/// the option word alone.
+pub fn segmented_named(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, setting: Option<&str>, options: &[(&str, bool)]) -> bool {
+    segmented_track(ui, p, selected, setting, options, &[], SEGMENT_H)
 }
 
 /// `segmented` with a track `height` tall, to line it up with the fields
 /// and buttons of a taller row.
 pub fn segmented_tall(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)], height: f32) -> bool {
-    segmented_track(ui, p, selected, options, &[], height)
+    segmented_track(ui, p, selected, None, options, &[], height)
 }
 
 /// `segmented` with some options out of reach: `disabled[i]` is the tooltip
@@ -4716,18 +4723,19 @@ pub fn segmented_with_disabled(
     options: &[(&str, bool)],
     disabled: &[Option<&str>],
 ) -> bool {
-    segmented_track(ui, p, selected, options, disabled, SEGMENT_H)
+    segmented_track(ui, p, selected, None, options, disabled, SEGMENT_H)
 }
 
 fn segmented_track(
     ui: &mut egui::Ui,
     p: &Palette,
     selected: &mut usize,
+    setting: Option<&str>,
     options: &[(&str, bool)],
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
-    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+    segmented_pressed_track(ui, p, selected, setting, options, disabled, height).0
 }
 
 /// `segmented` that also says which segment was activated this frame (by
@@ -4735,13 +4743,14 @@ fn segmented_track(
 /// whose second press reopens its settings (the import window's Custom
 /// collision quality). Returns (selection changed, segment activated).
 pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
-    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+    segmented_pressed_track(ui, p, selected, None, options, &[], SEGMENT_H)
 }
 
 fn segmented_pressed_track(
     ui: &mut egui::Ui,
     p: &Palette,
     selected: &mut usize,
+    setting: Option<&str>,
     options: &[(&str, bool)],
     disabled: &[Option<&str>],
     height: f32,
@@ -4802,7 +4811,13 @@ fn segmented_pressed_track(
         }
         let at = letters_in_middle(ui.painter(), &galley, rect);
         ui.painter().galley(at, galley, text);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, off.is_none(), sel, *label));
+        // AccessKit: include the setting name when Preferences passed one, so
+        // a screen reader hears what the control is, not only "Automatic"
+        let spoken = match setting {
+            Some(name) if !name.is_empty() => format!("{name}: {label}"),
+            _ => (*label).to_owned(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, off.is_none(), sel, spoken.clone()));
         if let Some(tip) = off {
             resp.on_hover_text(tip);
         } else if resp.clicked() {

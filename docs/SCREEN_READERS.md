@@ -8,7 +8,9 @@ main window, the splash window and the crash window.
 
 ## When the tree is built
 
-Preferences › Accessibility › Screen reader controls the main window:
+Preferences › Accessibility › Screen reader covers the main window only.
+Splash and crash windows do not follow this setting: they enable as soon
+as they are asked (short-lived windows with their own egui contexts).
 
 | Setting | Behaviour |
 |---|---|
@@ -18,22 +20,24 @@ Preferences › Accessibility › Screen reader controls the main window:
 
 On Windows and macOS, other programs can ask for the tree and the
 platform may never say it left. Automatic therefore does not enable at
-the first request alone: about every two seconds the viewer checks
-whether a reader is present, enables while it is, and disables when it
-goes away.
+the first request alone: only after a request, and only while the
+setting is Automatic, the viewer checks about every two seconds whether
+a reader is present, enables while it is, and disables when it goes
+away. Always and Never do not run that check, and there is no check
+before any request. Up to about two seconds can pass before the tree
+turns on after a reader appears.
 
 - **Windows:** `SystemParametersInfo` `SPI_GETSCREENREADER`, plus a check
   for a running `Narrator.exe` process (Microsoft notes that Narrator
-  does not set that flag).
-- **macOS:** `NSWorkspace` `isVoiceOverEnabled`.
+  does not set that flag). Both run on a background thread so the main
+  thread is not blocked.
+- **macOS:** `NSWorkspace` `isVoiceOverEnabled` (cheap enough on the main
+  thread).
 - **Linux:** the platform already sends deactivate when the reader
   leaves; Automatic follows those activate / deactivate events.
 
 The log records one line when the tree turns on (`AccessKit tree on`)
 and one when it turns off (`AccessKit tree off`).
-
-Splash and crash windows still enable as soon as they are asked: they
-are short-lived and use their own egui contexts.
 
 ## Known limits
 

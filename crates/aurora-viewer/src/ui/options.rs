@@ -1280,10 +1280,11 @@ pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: 
 
 /// A choice among a few options side by side: `widgets::segmented` over a
 /// setting of any type; the options marked are lit in Aurora's accent.
-fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, p: &Palette, value: &mut T, choices: &[(T, &str, bool)]) -> bool {
+/// `setting` is the row label announced with each option by AccessKit.
+fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, p: &Palette, setting: &str, value: &mut T, choices: &[(T, &str, bool)]) -> bool {
     let options: Vec<(&str, bool)> = choices.iter().map(|(_, l, accent)| (*l, *accent)).collect();
     let mut i = choices.iter().position(|(v, _, _)| v == value).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented(ui, p, &mut i, &options);
+    let changed = super::widgets::segmented_named(ui, p, &mut i, Some(setting), &options);
     if changed && let Some((v, _, _)) = choices.get(i) {
         *value = *v;
     }
@@ -1383,7 +1384,13 @@ fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
         *order = method.order(precision);
     }
     if method == BlendMethod::Exact {
-        segmented(ui, p, order, &blend_precisions().map(|(v, label)| (v, label, true)));
+        segmented(
+            ui,
+            p,
+            tr!("ui-options-blend-order-exact"),
+            order,
+            &blend_precisions().map(|(v, label)| (v, label, true)),
+        );
     }
     *order != before
 }

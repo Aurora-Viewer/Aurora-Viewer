@@ -2724,7 +2724,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 61;
+const SETTINGS_VERSION: u32 = 62;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4660,6 +4660,10 @@ impl Settings {
             // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
+        // version 62 (Preferences › Accessibility › Screen reader:
+        // `screen_reader`) migrates nothing: its number tells an earlier
+        // Aurora, which reads the file as newer, to keep this choice when
+        // it saves
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }

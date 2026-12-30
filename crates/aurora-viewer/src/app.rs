@@ -12919,13 +12919,16 @@ impl App {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         // AccessKit tree: Automatic polls for a live screen reader on Windows
-        // and macOS; Always / Never follow the setting (`accesskit_tree.rs`).
-        if self
-            .accesskit_tree
-            .poll(self.settings.screen_reader, &self.egui_ctx, Instant::now())
-            && let Some(g) = &self.gfx
+        // and macOS only after a request; Always / Never follow the setting
+        // (`accesskit_tree.rs`).
         {
-            g.window.request_redraw();
+            let mode = self.settings.screen_reader;
+            let reader = self.accesskit_tree.refresh_reader(mode);
+            if self.accesskit_tree.poll(mode, &self.egui_ctx, Instant::now(), reader)
+                && let Some(g) = &self.gfx
+            {
+                g.window.request_redraw();
+            }
         }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
@@ -26270,7 +26273,13 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         };
         let redraw = match route {
-            crate::accesskit_events::Route::Enable => self.accesskit_tree.on_requested(mode, &ctx),
+            crate::accesskit_events::Route::Enable => {
+                // remember the request first so refresh_reader can start the
+                // Windows detector; up to ~2 s before the tree turns on is fine
+                self.accesskit_tree.mark_requested();
+                let reader = self.accesskit_tree.refresh_reader(mode);
+                self.accesskit_tree.on_requested(mode, &ctx, reader)
+            }
             crate::accesskit_events::Route::Action(request) => {
                 gfx.egui_state.on_accesskit_action_request(request);
                 true
