@@ -181,15 +181,7 @@ fn geometry_stops(n: h3, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> h2 {
     if (g.z <= 0.0) {
         return h2(0.0);
     }
-    // `NORMAL_POWER` is 64 (2^6): six squarings avoid `pow` SFU latency and
-    // stay NaN-free in `f16` when the dot product clamps to zero.
-    var w_n = max(dot(n, unpack_normal(h2(g.xy))), h1(0.0));
-    w_n *= w_n;
-    w_n *= w_n;
-    w_n *= w_n;
-    w_n *= w_n;
-    w_n *= w_n;
-    w_n *= w_n;
+    let w_n = h1(pow(max(f32(dot(n, unpack_normal(h2(g.xy)))), 0.0), NORMAL_POWER));
     let w_z = h1(exp(-abs(g.z - d) / (slope * pixels + 0.002 * d + 1e-3)));
     return h2(w_n, w_z);
 }

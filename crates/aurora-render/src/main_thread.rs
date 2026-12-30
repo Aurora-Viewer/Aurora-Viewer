@@ -3232,9 +3232,7 @@ fn open_device(
     if afeat.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY) {
         features |= wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY;
     }
-    // Native 16-bit floats in hot compute/post shaders (gtao.wgsl,
-    // rt_denoise.wgsl, glow.wgsl, post.wgsl): cuts register pressure and
-    // unlocks dual-issue half ALU on Apple Silicon and modern GPUs.
+    // Let compatible filters use half precision where the adapter supports it.
     if afeat.contains(wgpu::Features::SHADER_F16) {
         features |= wgpu::Features::SHADER_F16;
     }
