@@ -4937,6 +4937,8 @@ impl Settings {
         // button comes from here
         if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
             changed |= selection.migrate_command_search_button(bars);
+            // (a renewed icon is no edit of the interface)
+            changed |= selection.baseline.toolbar.migrate_build_icons();
         }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
@@ -4947,6 +4949,7 @@ impl Settings {
         // the bars kept for "Previous interface"
         if let Some(previous) = &mut self.toolbar_previous {
             changed |= previous.toolbar.migrate_command_search_button();
+            changed |= previous.toolbar.migrate_build_icons();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();

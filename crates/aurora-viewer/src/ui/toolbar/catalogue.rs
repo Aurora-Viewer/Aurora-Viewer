@@ -69,7 +69,7 @@ pub const COMMANDS: &[Command] = commands![
     "report_bug", "bug-filled", "bug-title", true;
     // Command Search on a button, where no keyboard brings it up (a touch
     // screen): `BarAction::CommandSearch`, ui/command_search.rs
-    "command_search", "keyboard-filled", "command-search-title", true;
+    "command_search", "bolt-filled", "command-search-title", true;
     "import_texture", "photo-filled", "toolbar-import-textures", true;
     "import_sound", "file-music-filled", "toolbar-import-sounds", true;
     "import_animation", "run", "toolbar-import-animations", true;
