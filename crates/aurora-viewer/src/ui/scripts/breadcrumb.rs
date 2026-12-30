@@ -61,7 +61,7 @@ pub(super) struct Cache {
     functions: Vec<LuaFunction>,
     /// The lexing the masks were built from, so a refresh can tell
     /// whether the suffix tokenization still matches the cache's.
-    lexed: Vec<super::syntax::Lexed>,
+    lexed: std::sync::Arc<[super::syntax::Lexed]>,
 }
 
 /// FNV-1a over the text bytes: deterministic across calls, unlike the
@@ -131,16 +131,16 @@ impl Cache {
     #[cfg(test)]
     pub(super) fn build(source: &str, processed: bool, lua: bool) -> Self {
         let lexed = crate::ui::scripts::syntax::lexed(source, lua);
-        Self::build_lexed(source, processed, lua, &lexed)
+        Self::build_lexed(source, processed, lua, std::sync::Arc::from(lexed))
     }
 
     /// Build from an already-lexed text (the view's shared token cache),
     /// so an edit is tokenized once, not once per consumer.
-    pub(super) fn build_lexed(source: &str, processed: bool, lua: bool, lexed: &[super::syntax::Lexed]) -> Self {
+    pub(super) fn build_lexed(source: &str, processed: bool, lua: bool, lexed: std::sync::Arc<[super::syntax::Lexed]>) -> Self {
         let chars: Vec<char> = source.chars().collect();
         let mut code = vec![false; chars.len()];
         let mut strings = vec![false; chars.len()];
-        fill_masks(source, lexed, &mut code, &mut strings);
+        fill_masks(source, &lexed, &mut code, &mut strings);
         let mut line_starts = vec![0usize];
         for (index, c) in chars.iter().enumerate() {
             if *c == '\n' {
@@ -158,10 +158,10 @@ impl Cache {
             line_starts,
             blocks: Vec::new(),
             functions: Vec::new(),
-            lexed: lexed.to_vec(),
+            lexed: lexed.clone(),
         };
         if lua {
-            cache.functions = lua_functions(&cache, lexed);
+            cache.functions = lua_functions(&cache, &lexed);
         } else {
             cache.blocks = lsl_blocks(&cache);
         }
@@ -180,7 +180,7 @@ impl Cache {
     /// the whole text per keystroke, then re-derive the blocks or
     /// functions from the spliced tables. Returns false when the
     /// view or language changed (the caller builds afresh).
-    pub(super) fn refresh(&mut self, source: &str, processed: bool, lua: bool, lexed: &[super::syntax::Lexed]) -> bool {
+    pub(super) fn refresh(&mut self, source: &str, processed: bool, lua: bool, lexed: &std::sync::Arc<[super::syntax::Lexed]>) -> bool {
         if self.processed != processed || self.lua != lua {
             return false;
         }
@@ -196,12 +196,12 @@ impl Cache {
         // `//` reclassifies the first slash too, but it sits in the
         // unchanged bytes and would keep its old punctuation flag,
         // letting a comment's text read as code. Pull the splice
-        // start back to that token's start in both lexings (the
-        // block reuse below keys off the same boundary).
+        // start back to that token's start (the block reuse below
+        // keys off the same boundary).
         if let Some(at) = self
             .lexed
             .iter()
-            .zip(lexed)
+            .zip(lexed.iter())
             .position(|(old, new)| old.bytes != new.bytes || old.kind != new.kind)
         {
             prefix = prefix.min(self.lexed[at].bytes.start.min(lexed[at].bytes.start));
@@ -224,7 +224,7 @@ impl Cache {
         let mut mid_strings = vec![false; new_mid_len];
         let mut cur_byte = prefix;
         let mut cur_char = 0usize;
-        for token in lexed {
+        for token in lexed.iter() {
             if token.bytes.end <= prefix {
                 continue;
             }
@@ -283,7 +283,7 @@ impl Cache {
         if !trust_suffix {
             fill_masks(source, lexed, &mut self.code, &mut self.strings);
         }
-        self.lexed = lexed.to_vec();
+        self.lexed = lexed.clone();
         let char_delta = new_mid_len as isize - old_mid_len as isize;
         let mut starts: Vec<usize> = self.line_starts.iter().copied().filter(|&s| s <= prefix_chars).collect();
         for (i, c) in self.chars[prefix_chars..new_mid_end_char].iter().enumerate() {
@@ -733,7 +733,7 @@ mod tests {
         ];
         for edited in &edits {
             let mut cache = Cache::build(base, false, false);
-            let lexed = crate::ui::scripts::syntax::lexed(edited, false);
+            let lexed: std::sync::Arc<[_]> = crate::ui::scripts::syntax::lexed(edited, false).into();
             assert!(cache.refresh(edited, false, false, &lexed), "same view and language");
             let fresh = Cache::build(edited, false, false);
             for line in 0..edited.lines().count() + 1 {
@@ -753,7 +753,7 @@ mod tests {
         let slash_old = "/\ndefault {\n    touch_start(integer total) {\n        llSay(PUBLIC_CHANNEL, \"hi\");\n    }\n}\n";
         let slash_new = slash_old.replacen('/', "//", 1);
         let mut cache = Cache::build(slash_old, false, false);
-        let lexed = crate::ui::scripts::syntax::lexed(&slash_new, false);
+        let lexed: std::sync::Arc<[_]> = crate::ui::scripts::syntax::lexed(&slash_new, false).into();
         assert!(cache.refresh(&slash_new, false, false, &lexed));
         let fresh = Cache::build(&slash_new, false, false);
         for line in 0..slash_new.lines().count() + 1 {
@@ -769,7 +769,7 @@ mod tests {
         let lua_base = "local function greet(name: string)\n    ll.Say(0, name)\nend\nll.Say(0, \"x\")\n";
         let lua_edited = lua_base.replace("greet(name", "greet(who").replace("\"x\"", "\"longer\"");
         let mut cache = Cache::build(lua_base, false, true);
-        let lexed = crate::ui::scripts::syntax::lexed(&lua_edited, true);
+        let lexed: std::sync::Arc<[_]> = crate::ui::scripts::syntax::lexed(&lua_edited, true).into();
         assert!(cache.refresh(&lua_edited, false, true, &lexed));
         let fresh = Cache::build(&lua_edited, false, true);
         for line in 0..lua_edited.lines().count() + 1 {
@@ -777,7 +777,7 @@ mod tests {
         }
         // A view or language switch refuses the splice.
         let mut cache = Cache::build(base, false, false);
-        let lexed = crate::ui::scripts::syntax::lexed(base, false);
+        let lexed: std::sync::Arc<[_]> = crate::ui::scripts::syntax::lexed(base, false).into();
         assert!(!cache.refresh(base, true, false, &lexed));
     }
 
@@ -942,8 +942,8 @@ mod tests {
         assert_eq!(names, vec!["default", "state_entry()"]);
         // The view builds from the shared tokenization instead.
         let tokens = crate::ui::scripts::syntax::tokenize(source, false);
-        let lexed = crate::ui::scripts::syntax::lexed_tokens(&tokens, source);
-        let cache = Cache::build_lexed(source, false, false, &lexed);
+        let lexed: std::sync::Arc<[_]> = crate::ui::scripts::syntax::lexed_tokens(&tokens, source).into();
+        let cache = Cache::build_lexed(source, false, false, lexed.clone());
         let names: Vec<_> = cache.path_at(5, 12).into_iter().map(|step| step.text).collect();
         assert_eq!(names, vec!["default", "state_entry()"]);
     }

@@ -1552,13 +1552,13 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         // Reuse the shared tokenization of the shown text instead of
         // lexing it a second time for the path analysis.
         let tokens = shared_tokens(&mut e.tools.lex_cache, shown, lua);
-        let lexed = super::syntax::lexed_tokens(&tokens, shown);
+        let lexed: std::sync::Arc<[super::syntax::Lexed]> = std::sync::Arc::from(super::syntax::lexed_tokens(&tokens, shown));
         let mut cache = e.tools.breadcrumb_cache.take();
         let refreshed = cache.as_mut().is_some_and(|c| c.refresh(shown, processed, lua, &lexed));
         e.tools.breadcrumb_cache = Some(if refreshed {
             cache.expect("just refreshed")
         } else {
-            super::breadcrumb::Cache::build_lexed(shown, processed, lua, &lexed)
+            super::breadcrumb::Cache::build_lexed(shown, processed, lua, lexed.clone())
         });
     }
     if let Some(t0) = crumb_t0 {
