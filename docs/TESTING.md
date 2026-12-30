@@ -1718,7 +1718,7 @@ when unfocused") is ignored during a screenshot.
   `AURORA_DEVICE=tablet` or `AURORA_TOUCH=1`. Without them the log says
   `the Fly button is not shown`. The gestures run on the clock and the
   scripts count frames: the 180 frames of `hold` are a long press (0.5 s)
-  up to 360 frames per second; set `AURORA_FPS_LIMIT=60` on a faster
+  up to 300 frames per second, the capture at 775 included; set `AURORA_FPS_LIMIT=60` on a faster
   screen. The touch buttons answer the mouse too:
   `AURORA_DEMO_POINTER="x,y,l"` on one clicks it.
 
