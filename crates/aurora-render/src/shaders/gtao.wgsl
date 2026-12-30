@@ -73,15 +73,6 @@
 // View space here is XeGTAO's: x right, y up, z the distance in front of
 // the camera; screen pixels go down.
 
-// Default portable precision; `gtao.rs::shader_source(true)` switches these
-// aliases to native `f16` (with `enable f16;`) when the device supports
-// `wgpu::Features::SHADER_F16`. Depth, unprojection and reprojection remain
-// `f32` throughout.
-alias h1 = f32;
-alias h2 = vec2<f32>;
-alias h3 = vec3<f32>;
-alias h4 = vec4<f32>;
-
 struct GtaoParams {
     // the projection: P00, P11 (scales), P20, P21 (off-centre terms of a
     // photo tile)
@@ -158,13 +149,11 @@ struct GtaoParams {
 
 const PI: f32 = 3.1415926535897932;
 const PI_HALF: f32 = 1.5707963267948966;
-const H_PI: h1 = h1(3.1415927);
-const H_PI_HALF: h1 = h1(1.5707964);
 // XE_GTAO_DEPTH_MIP_LEVELS
 const MIP_LEVELS: f32 = 5.0;
 // XE_GTAO_OCCLUSION_TERM_SCALE: the main pass stores visibility / 1.5 so
 // that the blur has headroom; the last pass scales it back
-const OCCLUSION_TERM_SCALE: h1 = h1(1.5);
+const OCCLUSION_TERM_SCALE: f32 = 1.5;
 // the sky (depth 0) and anything this far count as no surface
 const FAR: f32 = 100000.0;
 
@@ -326,25 +315,25 @@ fn pixel_noise(px_in: vec2<u32>, t: u32) -> vec2<f32> {
 // XeGTAO_CalculateEdges: how much each neighbour (left, right, top,
 // bottom) lies on the same surface, 1 for yes; a neighbour on the slope the
 // opposite one continues counts as the same surface.
-fn calculate_edges(c: f32, l: f32, r: f32, t: f32, b: f32) -> h4 {
+fn calculate_edges(c: f32, l: f32, r: f32, t: f32, b: f32) -> vec4<f32> {
     var e = vec4<f32>(l, r, t, b) - vec4<f32>(c);
     let slope_lr = (e.y - e.x) * 0.5;
     let slope_tb = (e.w - e.z) * 0.5;
     let adjusted = e + vec4<f32>(slope_lr, -slope_lr, slope_tb, -slope_tb);
     e = min(abs(e), abs(adjusted));
-    return h4(saturate(vec4<f32>(1.25) - e / (c * 0.011)));
+    return saturate(vec4<f32>(1.25) - e / (c * 0.011));
 }
 
 // XeGTAO_CalculateNormal: the normal from the four neighbours, each pair
 // counted as much as both are on the same surface.
-fn calculate_normal(edges: h4, c: vec3<f32>, l: vec3<f32>, r: vec3<f32>, t: vec3<f32>, b: vec3<f32>) -> h3 {
+fn calculate_normal(edges: vec4<f32>, c: vec3<f32>, l: vec3<f32>, r: vec3<f32>, t: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     let accepted = saturate(
-        h4(edges.x * edges.z, edges.z * edges.y, edges.y * edges.w, edges.w * edges.x) + h4(0.01)
+        vec4<f32>(edges.x * edges.z, edges.z * edges.y, edges.y * edges.w, edges.w * edges.x) + vec4<f32>(0.01)
     );
-    let dl = h3(normalize(l - c));
-    let dr = h3(normalize(r - c));
-    let dt = h3(normalize(t - c));
-    let db = h3(normalize(b - c));
+    let dl = normalize(l - c);
+    let dr = normalize(r - c);
+    let dt = normalize(t - c);
+    let db = normalize(b - c);
     let n = accepted.x * cross(dl, dt) + accepted.y * cross(dt, dr) + accepted.z * cross(dr, db)
         + accepted.w * cross(db, dl);
     return normalize(n);
@@ -353,12 +342,12 @@ fn calculate_normal(edges: h4, c: vec3<f32>, l: vec3<f32>, r: vec3<f32>, t: vec3
 // The octahedral normal of the G-buffer (ssr.wgsl). The prepass adds 2 to x
 // on the faces FSR must not trust (NORMAL_COMPOSITION, common.wgsl): taken
 // off here.
-fn oct_decode(e_in: h2) -> h3 {
-    let e = h2(e_in.x - select(h1(0.0), h1(2.0), e_in.x > h1(1.5)), e_in.y) * h1(2.0) - h2(1.0);
-    var n = h3(e, h1(1.0) - abs(e.x) - abs(e.y));
-    if (n.z < h1(0.0)) {
-        let s = select(h2(-1.0), h2(1.0), n.xy >= h2(0.0));
-        n = h3((h2(1.0) - abs(n.yx)) * s, n.z);
+fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
+    let e = vec2<f32>(e_in.x - select(0.0, 2.0, e_in.x > 1.5), e_in.y) * 2.0 - vec2<f32>(1.0);
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
+        n = vec3<f32>((vec2<f32>(1.0) - abs(n.yx)) * s, n.z);
     }
     return normalize(n);
 }
@@ -370,13 +359,11 @@ fn oct_decode(e_in: h2) -> h3 {
 // it is (near a silhouette it may face slightly away, and the slices clamp
 // its angle). Without, the flat triangle's, XeGTAO_CalculateNormal from the
 // depths around it (`z`: left, right, top, bottom) turned towards the camera.
-fn surface_normal(px: vec2<i32>, uv: vec2<f32>, pixel: vec2<f32>, centre: vec3<f32>, edges: h4, z: vec4<f32>) -> h3 {
+fn surface_normal(px: vec2<i32>, uv: vec2<f32>, pixel: vec2<f32>, centre: vec3<f32>, edges: vec4<f32>, z: vec4<f32>) -> vec3<f32> {
     if (g.misc.w > 0.5) {
         let full = vec2<i32>(textureDimensions(normal_tex));
         let src = min(px * i32(g.misc.y), full - vec2<i32>(1));
-        let world_n = oct_decode(h2(textureLoad(normal_tex, src, 0).xy));
-        let view_n = h3(g.normal_view[0]) * world_n.x + h3(g.normal_view[1]) * world_n.y + h3(g.normal_view[2]) * world_n.z;
-        return normalize(view_n);
+        return normalize(g.normal_view * oct_decode(textureLoad(normal_tex, src, 0).xy));
     }
     var n = calculate_normal(
         edges,
@@ -386,7 +373,7 @@ fn surface_normal(px: vec2<i32>, uv: vec2<f32>, pixel: vec2<f32>, centre: vec3<f
         view_position(uv + vec2<f32>(0.0, -pixel.y), z.z),
         view_position(uv + vec2<f32>(0.0, pixel.y), z.w),
     );
-    if (dot(n, h3(normalize(-centre))) < h1(0.0)) {
+    if (dot(n, -centre) < 0.0) {
         n = -n;
     }
     return n;
@@ -408,57 +395,57 @@ fn surface_normal(px: vec2<i32>, uv: vec2<f32>, pixel: vec2<f32>, centre: vec3<f
 // legs) counted more on one triangle than on the next, and showed the
 // facets again in concave folds (#993). What it gives up is the occlusion
 // of the shallowest folds, slightly lighter than before.
-const SURFACE_BIAS_LO: h1 = h1(0.34);
-const SURFACE_BIAS_HI: h1 = h1(0.7);
+const SURFACE_BIAS_LO: f32 = 0.34;
+const SURFACE_BIAS_HI: f32 = 0.7;
 
-fn above_surface(dir: h3, n: h3) -> h1 {
+fn above_surface(dir: vec3<f32>, n: vec3<f32>) -> f32 {
     return smoothstep(SURFACE_BIAS_LO, SURFACE_BIAS_HI, dot(dir, n));
 }
 
 // XeGTAO_FastACos
-fn fast_acos(x_in: h1) -> h1 {
+fn fast_acos(x_in: f32) -> f32 {
     let x = abs(x_in);
-    var res = h1(-0.156583) * x + H_PI_HALF;
-    res *= sqrt(max(h1(1.0) - x, h1(0.0)));
-    return select(H_PI - res, res, x_in >= h1(0.0));
+    var res = -0.156583 * x + PI_HALF;
+    res *= sqrt(max(1.0 - x, 0.0));
+    return select(PI - res, res, x_in >= 0.0);
 }
 
 // XeGTAO_RotFromToMatrix applied to `v`, for its one use: `src` is
 // (0, 0, -1), the slice frame's direction towards the camera, `dst` the
 // view vector of the pixel.
-fn rot_from_to(src: h3, dst: h3, v: h3) -> h3 {
+fn rot_from_to(src: vec3<f32>, dst: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let e = dot(src, dst);
-    if (abs(e) > h1(0.998)) {
+    if (abs(e) > 1.0 - 0.0003) {
         return v;
     }
     let c = cross(src, dst);
-    let h = h1(1.0) / (h1(1.0) + e);
+    let h = 1.0 / (1.0 + e);
     let hvx = h * c.x;
     let hvz = h * c.z;
     let hvxy = hvx * c.y;
     let hvxz = hvx * c.z;
     let hvyz = hvz * c.y;
     // the rows of XeGTAO's matrix
-    let r0 = h3(e + hvx * c.x, hvxy - c.z, hvxz + c.y);
-    let r1 = h3(hvxy + c.z, e + h * c.y * c.y, hvyz - c.x);
-    let r2 = h3(hvxz - c.y, hvyz + c.x, e + hvz * c.z);
-    return h3(dot(r0, v), dot(r1, v), dot(r2, v));
+    let r0 = vec3<f32>(e + hvx * c.x, hvxy - c.z, hvxz + c.y);
+    let r1 = vec3<f32>(hvxy + c.z, e + h * c.y * c.y, hvyz - c.x);
+    let r2 = vec3<f32>(hvxz - c.y, hvyz + c.x, e + hvz * c.z);
+    return vec3<f32>(dot(r0, v), dot(r1, v), dot(r2, v));
 }
 
 // The working target: the visibility / scale twice — `.r` blurred as the
 // occlusion is, `.g` blurred more for the specular occlusion — and the
 // bent normal's x and y in `.ba` (it faces the camera: its z is the
 // negative root, `bent_of`).
-fn working(visibility: h1, bent: h3) -> h4 {
+fn working(visibility: f32, bent: vec3<f32>) -> vec4<f32> {
     let v = saturate(visibility / OCCLUSION_TERM_SCALE);
-    return h4(v, v, bent.xy);
+    return vec4<f32>(v, v, bent.xy);
 }
 
 // The bent normal of a working texel's `.ba`.
-fn bent_of(xy: h2) -> h3 {
+fn bent_of(xy: vec2<f32>) -> vec3<f32> {
     let l = length(xy);
-    let flat = select(xy, xy / l, l > h1(1.0));
-    return h3(flat, -sqrt(max(h1(1.0) - dot(flat, flat), h1(0.0))));
+    let flat = select(xy, xy / l, l > 1.0);
+    return vec3<f32>(flat, -sqrt(max(1.0 - dot(flat, flat), 0.0)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -477,9 +464,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let zt = depth0(px + vec2<i32>(0, -1));
     let zb = depth0(px + vec2<i32>(0, 1));
     let edges = calculate_edges(zc, zl, zr, zt, zb);
-    textureStore(edges_out, px, vec4<f32>(edges));
+    textureStore(edges_out, px, edges);
     if (zc >= FAR * 0.5) {
-        textureStore(ao_out, px, vec4<f32>(working(h1(1.0), h3(0.0, 0.0, -1.0))));
+        textureStore(ao_out, px, working(1.0, vec3<f32>(0.0, 0.0, -1.0)));
         return;
     }
 
@@ -488,7 +475,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let z = zc * 0.99999;
     let centre = view_position(uv, z);
     let n = surface_normal(px, uv, pixel, centre, edges, vec4<f32>(zl, zr, zt, zb));
-    let view_vec = h3(normalize(-centre));
+    let view_vec = normalize(-centre);
 
     let effect_radius = g.radius.x;
     let sample_distribution_power = g.radius.z;
@@ -507,10 +494,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel_view_size = z * 2.0 / (g.proj.x * size.x);
     let screen_radius = effect_radius / pixel_view_size;
     // fade out where the radius covers only a few pixels
-    var visibility = h1(saturate((10.0 - screen_radius) / 100.0) * 0.5);
+    var visibility = saturate((10.0 - screen_radius) / 100.0) * 0.5;
     // the first sample stays clear of the centre pixel
     let min_s = 1.3 / screen_radius;
-    var bent = h3(0.0);
+    var bent = vec3<f32>(0.0);
 
     for (var si = 0; si < i32(slice_count); si++) {
         let slice = f32(si);
@@ -522,18 +509,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // in pixels (screen y goes down)
         let omega = vec2<f32>(cos_phi, -sin_phi) * screen_radius;
         // lines 8 to 10
-        let direction = h3(h1(cos_phi), h1(sin_phi), h1(0.0));
+        let direction = vec3<f32>(cos_phi, sin_phi, 0.0);
         let ortho_direction = direction - dot(direction, view_vec) * view_vec;
         let axis = normalize(cross(ortho_direction, view_vec));
         let projected_normal = n - axis * dot(n, axis);
         // lines 13 to 15
         let sign_norm = sign(dot(ortho_direction, projected_normal));
         var projected_length = length(projected_normal);
-        let cos_norm = saturate(dot(projected_normal, view_vec) / max(projected_length, h1(1e-4)));
+        let cos_norm = saturate(dot(projected_normal, view_vec) / max(projected_length, 1e-6));
         let nn = sign_norm * fast_acos(cos_norm);
         // the lowest horizons: the tangent plane on each side
-        let low_horizon0 = cos(nn + H_PI_HALF);
-        let low_horizon1 = cos(nn - H_PI_HALF);
+        let low_horizon0 = cos(nn + PI_HALF);
+        let low_horizon1 = cos(nn - PI_HALF);
         var horizon0 = low_horizon0;
         var horizon1 = low_horizon1;
 
@@ -561,14 +548,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let dist0 = length(delta0);
             let dist1 = length(delta1);
             // lines 23, 24
-            let horizon_vec0 = h3(delta0 / max(dist0, 1e-6));
-            let horizon_vec1 = h3(delta1 / max(dist1, 1e-6));
+            let horizon_vec0 = delta0 / max(dist0, 1e-6);
+            let horizon_vec1 = delta1 / max(dist1, 1e-6);
             // samples beyond the radius fade out; the thin occluder
             // heuristic lets a sample behind the centre go sooner
             let falloff_base0 = length(vec3<f32>(delta0.xy, delta0.z * (1.0 + thin_occluder_compensation)));
             let falloff_base1 = length(vec3<f32>(delta1.xy, delta1.z * (1.0 + thin_occluder_compensation)));
-            var weight0 = h1(saturate(falloff_base0 * falloff_mul + falloff_add));
-            var weight1 = h1(saturate(falloff_base1 * falloff_mul + falloff_add));
+            var weight0 = saturate(falloff_base0 * falloff_mul + falloff_add);
+            var weight1 = saturate(falloff_base1 * falloff_mul + falloff_add);
             if (g.misc.w > 0.5) {
                 // (the mesh normal: the facets' own samples left out)
                 weight0 *= above_surface(horizon_vec0, n);
@@ -584,31 +571,30 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         // the fudge XeGTAO adds against a slight over-darkening on steep
         // slopes
-        projected_length = mix(projected_length, h1(1.0), h1(0.05));
+        projected_length = mix(projected_length, 1.0, 0.05);
         // line 27: the visible arc between the two horizons, cosine weighted
         // (XeGTAO's clamp: fast_acos is approximate, and the arc must stay
         // within the hemisphere around the normal)
-        let h0 = nn + clamp(-fast_acos(horizon1) - nn, -H_PI_HALF, H_PI_HALF);
-        let h1_ang = nn + clamp(fast_acos(horizon0) - nn, -H_PI_HALF, H_PI_HALF);
-        let sin_nn = sin(nn);
-        let iarc0 = (cos_norm + h1(2.0) * h0 * sin_nn - cos(h1(2.0) * h0 - nn)) * h1(0.25);
-        let iarc1 = (cos_norm + h1(2.0) * h1_ang * sin_nn - cos(h1(2.0) * h1_ang - nn)) * h1(0.25);
+        let h0 = nn + clamp(-fast_acos(horizon1) - nn, -PI_HALF, PI_HALF);
+        let h1 = nn + clamp(fast_acos(horizon0) - nn, -PI_HALF, PI_HALF);
+        let iarc0 = (cos_norm + 2.0 * h0 * sin(nn) - cos(2.0 * h0 - nn)) / 4.0;
+        let iarc1 = (cos_norm + 2.0 * h1 * sin(nn) - cos(2.0 * h1 - nn)) / 4.0;
         visibility += projected_length * (iarc0 + iarc1);
         // the paper's algorithm 2: the slice's bent normal, in a frame whose
         // -z looks at the camera, turned to the view vector
-        let t0 = (h1(6.0) * sin(h0 - nn) - sin(h1(3.0) * h0 - nn) + h1(6.0) * sin(h1_ang - nn) - sin(h1(3.0) * h1_ang - nn) + h1(16.0) * sin_nn
-            - h1(3.0) * (sin(h0 + nn) + sin(h1_ang + nn))) / h1(12.0);
-        let t1 = (-cos(h1(3.0) * h0 - nn) - cos(h1(3.0) * h1_ang - nn) + h1(8.0) * cos(nn) - h1(3.0) * (cos(h0 + nn) + cos(h1_ang + nn))) / h1(12.0);
-        let local_bent = h3(direction.x * t0, direction.y * t0, -t1);
-        bent += rot_from_to(h3(0.0, 0.0, -1.0), view_vec, local_bent) * projected_length;
+        let t0 = (6.0 * sin(h0 - nn) - sin(3.0 * h0 - nn) + 6.0 * sin(h1 - nn) - sin(3.0 * h1 - nn) + 16.0 * sin(nn)
+            - 3.0 * (sin(h0 + nn) + sin(h1 + nn))) / 12.0;
+        let t1 = (-cos(3.0 * h0 - nn) - cos(3.0 * h1 - nn) + 8.0 * cos(nn) - 3.0 * (cos(h0 + nn) + cos(h1 + nn))) / 12.0;
+        let local_bent = vec3<f32>(direction.x * t0, direction.y * t0, -t1);
+        bent += rot_from_to(vec3<f32>(0.0, 0.0, -1.0), view_vec, local_bent) * projected_length;
     }
-    visibility /= h1(slice_count);
-    visibility = pow(max(visibility, h1(1e-4)), h1(g.quality.x));
+    visibility /= slice_count;
+    visibility = pow(max(visibility, 0.0), g.quality.x);
     // a visible pixel is never fully occluded
-    visibility = max(h1(0.03), visibility);
+    visibility = max(0.03, visibility);
     // (no slice: the surface's own normal)
-    let bent_n = select(n, normalize(bent), dot(bent, bent) > h1(1e-4));
-    textureStore(ao_out, px, vec4<f32>(working(visibility, bent_n)));
+    let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
+    textureStore(ao_out, px, working(visibility, bent_n));
 }
 
 // ---- 3 bis: the indirect light, on a visibility bitmask
@@ -617,14 +603,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 // the normal to the other, each covering the same share of the cosine-
 // weighted half disc (uniform in sin of the angle from the normal): their
 // count is the slice's cosine-weighted visibility as is.
-fn sector(angle: h1, nn: h1) -> h1 {
-    return (sin(clamp(angle - nn, -H_PI_HALF, H_PI_HALF)) + h1(1.0)) * h1(0.5);
+fn sector(angle: f32, nn: f32) -> f32 {
+    return (sin(clamp(angle - nn, -PI_HALF, PI_HALF)) + 1.0) * 0.5;
 }
 
 // The sectors between `t0` and `t1` (0..1, either order).
-fn sectors_between(t0: h1, t1: h1) -> u32 {
-    let lo = u32(clamp(floor(min(t0, t1) * h1(32.0)), h1(0.0), h1(32.0)));
-    let hi = u32(clamp(ceil(max(t0, t1) * h1(32.0)), h1(0.0), h1(32.0)));
+fn sectors_between(t0: f32, t1: f32) -> u32 {
+    let lo = u32(clamp(floor(min(t0, t1) * 32.0), 0.0, 32.0));
+    let hi = u32(clamp(ceil(max(t0, t1) * 32.0), 0.0, 32.0));
     if (hi <= lo) {
         return 0u;
     }
@@ -634,20 +620,20 @@ fn sectors_between(t0: h1, t1: h1) -> u32 {
 }
 
 // The lit colour of the previous frame where the view-space point `p` was.
-fn previous_radiance(p: vec3<f32>) -> h4 {
+fn previous_radiance(p: vec3<f32>) -> vec4<f32> {
     let clip = g.reproj * vec4<f32>(p, 1.0);
     if (clip.w <= 1e-4) {
-        return h4(0.0);
+        return vec4<f32>(0.0);
     }
     let ndc = clip.xy / clip.w;
     if (any(abs(ndc) > vec2<f32>(1.0))) {
-        return h4(0.0);
+        return vec4<f32>(0.0);
     }
     let size = vec2<f32>(textureDimensions(scene_tex));
     let c = vec2<i32>(clamp((vec2<f32>(ndc.x, -ndc.y) * 0.5 + vec2<f32>(0.5)) * size, vec2<f32>(0.0), size - vec2<f32>(1.0)));
     let l = textureLoad(scene_tex, c, 0).rgb;
     // (no light from an unlit or broken texel)
-    return h4(h3(clamp(l, vec3<f32>(0.0), vec3<f32>(16.0))), h1(1.0));
+    return vec4<f32>(clamp(l, vec3<f32>(0.0), vec3<f32>(16.0)), 1.0);
 }
 
 // Therrien, Levesque and Gilet, "Screen Space Indirect Lighting with
@@ -683,7 +669,7 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
     let z = zc * 0.99999;
     let centre = view_position(uv, z);
     let n = surface_normal(px, uv, pixel, centre, edges, vec4<f32>(zl, zr, zt, zb));
-    let view_vec = h3(normalize(-centre));
+    let view_vec = normalize(-centre);
 
     let thickness = g.il.x;
     let radius = g.il.y;
@@ -695,8 +681,8 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel_view_size = z * 2.0 / (g.proj.x * size.x);
     let screen_radius = radius / pixel_view_size;
     let min_s = 1.3 / screen_radius;
-    var weight_sum = h1(0.0);
-    var light = h3(0.0);
+    var weight_sum = 0.0;
+    var light = vec3<f32>(0.0);
 
     for (var si = 0; si < i32(slice_count); si++) {
         let slice_k = (f32(si) + noise.x) / slice_count;
@@ -704,16 +690,16 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
         let cos_phi = cos(phi);
         let sin_phi = sin(phi);
         let omega = vec2<f32>(cos_phi, -sin_phi) * screen_radius;
-        let direction = h3(h1(cos_phi), h1(sin_phi), h1(0.0));
+        let direction = vec3<f32>(cos_phi, sin_phi, 0.0);
         let ortho_direction = direction - dot(direction, view_vec) * view_vec;
         let axis = normalize(cross(ortho_direction, view_vec));
         let projected_normal = n - axis * dot(n, axis);
         let sign_norm = sign(dot(ortho_direction, projected_normal));
         let projected_length = length(projected_normal);
-        let cos_norm = saturate(dot(projected_normal, view_vec) / max(projected_length, h1(1e-4)));
+        let cos_norm = saturate(dot(projected_normal, view_vec) / max(projected_length, 1e-6));
         let nn = sign_norm * fast_acos(cos_norm);
         var occluded = 0u;
-        var slice_light = h3(0.0);
+        var slice_light = vec3<f32>(0.0);
 
         for (var st = 0; st < i32(steps_per_slice); st++) {
             let step_noise = fract(noise.y + f32(si + st * i32(steps_per_slice)) * 0.6180339887498948482);
@@ -725,9 +711,8 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
             // side 0 along the slice's direction (positive angles), side 1
             // against it
             for (var side = 0; side < 2; side++) {
-                let sgn_f = select(-1.0, 1.0, side == 0);
-                let sgn = h1(sgn_f);
-                let suv = uv + offset * sgn_f;
+                let sgn = select(-1.0, 1.0, side == 0);
+                let suv = uv + offset * sgn;
                 let zs = depth_at(suv, mip);
                 if (zs >= FAR * 0.5) {
                     continue;
@@ -736,30 +721,30 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (distance(front, centre) > radius) {
                     continue;
                 }
-                let dir = h3(normalize(front - centre));
+                let dir = normalize(front - centre);
                 // the facets' own samples left out, as in `main`: they
                 // would light it with its own colour
-                var facet = h1(1.0);
+                var facet = 1.0;
                 if (g.misc.w > 0.5) {
                     facet = above_surface(dir, n);
-                    if (facet <= h1(0.0)) {
+                    if (facet <= 0.0) {
                         continue;
                     }
                 }
                 let back = front + normalize(front) * thickness;
-                let af = sgn * fast_acos(clamp(dot(dir, view_vec), h1(-1.0), h1(1.0)));
+                let af = sgn * fast_acos(clamp(dot(dir, view_vec), -1.0, 1.0));
                 // a sample on the pixel's own plane (or below it) hides
                 // nothing: without this margin a flat floor occluded itself
                 // by a sector on each side
-                if (sgn * (af - nn) > H_PI_HALF - h1(0.1)) {
+                if (sgn * (af - nn) > PI_HALF - 0.1) {
                     continue;
                 }
-                let ab = sgn * fast_acos(clamp(dot(h3(normalize(back - centre)), view_vec), h1(-1.0), h1(1.0)));
+                let ab = sgn * fast_acos(clamp(dot(normalize(back - centre), view_vec), -1.0, 1.0));
                 let mask = sectors_between(sector(af, nn), sector(ab, nn));
                 let fresh = mask & ~occluded;
                 if (fresh != 0u) {
                     let l = previous_radiance(front);
-                    slice_light += l.rgb * (facet * h1(countOneBits(fresh)) * h1(1.0 / 32.0));
+                    slice_light += l.rgb * (facet * f32(countOneBits(fresh)) / 32.0);
                 }
                 occluded |= mask;
             }
@@ -768,14 +753,14 @@ fn main_bitmask(@builtin(global_invocation_id) id: vec3<u32>) {
         light += projected_length * slice_light;
         weight_sum += projected_length;
     }
-    light /= max(weight_sum, h1(1e-4));
-    textureStore(il_out, px, vec4<f32>(vec3<f32>(light) * g.il.z, 1.0));
+    light /= max(weight_sum, 1e-4);
+    textureStore(il_out, px, vec4<f32>(light * g.il.z, 1.0));
 }
 
 // ---- 3 ter: the temporal accumulation
 
 // `v`, or `fallback` for its components that are NaN.
-fn finite_or(v: h4, fallback: h4) -> h4 {
+fn finite_or(v: vec4<f32>, fallback: vec4<f32>) -> vec4<f32> {
     return select(v, fallback, v != v);
 }
 
@@ -817,9 +802,9 @@ const SURFACE_STRIDE: i32 = 2;
 // the pixel's depth within its slope over the texels between. What it
 // softens is a crease's line by a few levels while its point moves, where
 // the grain was as much and crawled.
-fn surface_occlusion(px: vec2<i32>, cur: h4, zc: f32, slope: f32, lack: f32) -> h4 {
+fn surface_occlusion(px: vec2<i32>, cur: vec4<f32>, zc: f32, slope: f32, lack: f32) -> vec4<f32> {
     let isize = vec2<i32>(target_size());
-    var sum = vec4<f32>(cur);
+    var sum = cur;
     var total = 1.0;
     for (var k = 0; k < 9; k++) {
         let q = px + vec2<i32>(k % 3 - 1, k / 3 - 1) * SURFACE_STRIDE;
@@ -829,10 +814,10 @@ fn surface_occlusion(px: vec2<i32>, cur: h4, zc: f32, slope: f32, lack: f32) -> 
         if (abs(depth0(q) - zc) > 0.01 * zc + slope * f32(SURFACE_STRIDE)) {
             continue;
         }
-        sum += vec4<f32>(finite_or(ao_at(q), cur)) * lack;
+        sum += finite_or(ao_at(q), cur) * lack;
         total += lack;
     }
-    return h4(sum / total);
+    return sum / total;
 }
 
 // One pixel of `main`'s result (`ao_in`) blended with the history where its
@@ -857,26 +842,24 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let px = vec2<i32>(id.xy);
     // (a NaN in the history would stay there: none is let in)
-    let cur = finite_or(ao_at(px), working(h1(1.0), h3(0.0, 0.0, -1.0)));
+    let cur = finite_or(ao_at(px), working(1.0, vec3<f32>(0.0, 0.0, -1.0)));
     let zc = depth0(px);
     if (zc >= FAR * 0.5) {
-        textureStore(hist_out, px, vec4<f32>(cur));
+        textureStore(hist_out, px, cur);
         textureStore(meta_out, px, vec4<u32>(pack2x16float(vec2<f32>(0.0)), 0u, 0u, 0u));
         return;
     }
-    // Centered moments avoid catastrophic cancellation in `f16`.
-    var d1 = h4(0.0);
-    var d2 = h4(0.0);
+    var m1 = vec4<f32>(0.0);
+    var m2 = vec4<f32>(0.0);
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
-            let s = finite_or(ao_at(px + vec2<i32>(dx, dy)), cur) - cur;
-            d1 += s;
-            d2 += s * s;
+            let s = finite_or(ao_at(px + vec2<i32>(dx, dy)), cur);
+            m1 += s;
+            m2 += s * s;
         }
     }
-    let d1_mean = d1 / h1(9.0);
-    let m1 = cur + d1_mean;
-    let sigma = sqrt(max(d2 / h1(9.0) - d1_mean * d1_mean, h4(0.0)));
+    m1 /= 9.0;
+    let sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec4<f32>(0.0)));
 
     var count = 0.0;
     var moved = 0.0;
@@ -938,8 +921,8 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         let slope = 1.5 * (gx + gy);
         let z_lo = select(clip.w, min(clip.w, zc), own);
         let z_hi = select(clip.w, max(clip.w, zc), own);
-        var weight = h1(0.0);
-        var sum = h4(0.0);
+        var weight = 0.0;
+        var sum = vec4<f32>(0.0);
         for (var k = 0; k < 4; k++) {
             let o = vec2<i32>(k & 1, k >> 1u);
             let q = base + o;
@@ -947,28 +930,27 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let m = history_meta(q);
-            let h = h4(textureLoad(hist_in, q, 0));
+            let h = textureLoad(hist_in, q, 0);
             if (m.y < 0.5 || m.x < z_lo - 0.01 * z_lo - slope || m.x > z_hi + 0.01 * z_hi + slope || any(h != h)) {
                 continue;
             }
-            let bw_f = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-            let bw = h1(bw_f);
+            let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
             weight += bw;
             sum += h * bw;
-            count += m.y * bw_f;
+            count += m.y * bw;
         }
         // what moves with the camera (our own avatar, which the camera
         // follows as it walks) is where it was on screen, at its depth: the
         // same pixel, when the camera's motion found nothing
         let m = history_meta(px);
-        let h = h4(textureLoad(hist_in, px, 0));
-        if (weight <= h1(1e-3) && m.y >= 0.5 && abs(m.x - zc) <= 0.01 * zc + slope && all(h == h)) {
-            weight = h1(1.0);
+        let h = textureLoad(hist_in, px, 0);
+        if (weight <= 1e-3 && m.y >= 0.5 && abs(m.x - zc) <= 0.01 * zc + slope && all(h == h)) {
+            weight = 1.0;
             sum = h;
             count = m.y;
         }
-        if (weight > h1(1e-3)) {
-            let gamma = h1(select(g.temporal.w, g.own.y, own));
+        if (weight > 1e-3) {
+            let gamma = select(g.temporal.w, g.own.y, own);
             hist = clamp(sum / weight, m1 - gamma * sigma, m1 + gamma * sigma);
         } else {
             count = 0.0;
@@ -977,27 +959,34 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     // (a shorter history where the point moves: the long one lags behind
     // the camera, and the motion hides the grain it quiets)
     let floor_w = max(mix(g.temporal.z, g.il.w, moved), own_w);
-    let alpha = h1(max(1.0 / (count + 1.0), floor_w));
+    let alpha = max(1.0 / (count + 1.0), floor_w);
     var fresh = cur;
     let lack = history_lack(count, floor_w, g.temporal.z) * g.own.z;
     if (lack > 0.0) {
         fresh = surface_occlusion(px, cur, zc, tilt, lack);
     }
-    textureStore(hist_out, px, vec4<f32>(mix(hist, fresh, alpha)));
+    textureStore(hist_out, px, mix(hist, fresh, alpha));
     let frames = min(count + 1.0, 255.0);
     textureStore(meta_out, px, vec4<u32>(pack2x16float(vec2<f32>(min(zc, 60000.0), frames)), 0u, 0u, 0u));
 }
 
 // ---- 4: the blur
 
+// Only the spatial filters use reduced precision. Sampling, history,
+// bent-normal reconstruction and upsampling keep their f32 inputs.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
 fn edges_at(p: vec2<i32>) -> h4 {
     let size = vec2<i32>(textureDimensions(edges_in));
     return h4(textureLoad(edges_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0));
 }
 
-fn ao_at(p: vec2<i32>) -> h4 {
+fn ao_at(p: vec2<i32>) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(ao_in));
-    return h4(textureLoad(ao_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0));
+    return textureLoad(ao_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0);
 }
 
 fn il_at(p: vec2<i32>) -> h4 {
@@ -1079,15 +1068,15 @@ fn denoise_il_final(@builtin(global_invocation_id) id: vec3<u32>) {
 // XeGTAO_Denoise for one pixel: the visibility and the bent normal.
 fn denoised(px: vec2<i32>, final_apply: bool) -> h4 {
     let w = blur_weights(px, final_apply);
-    var sum = ao_at(px) * w.centre;
-    sum += ao_at(px + vec2<i32>(-1, 0)) * w.sides.x;
-    sum += ao_at(px + vec2<i32>(1, 0)) * w.sides.y;
-    sum += ao_at(px + vec2<i32>(0, -1)) * w.sides.z;
-    sum += ao_at(px + vec2<i32>(0, 1)) * w.sides.w;
-    sum += ao_at(px + vec2<i32>(-1, -1)) * w.diagonals.x;
-    sum += ao_at(px + vec2<i32>(1, -1)) * w.diagonals.y;
-    sum += ao_at(px + vec2<i32>(-1, 1)) * w.diagonals.z;
-    sum += ao_at(px + vec2<i32>(1, 1)) * w.diagonals.w;
+    var sum = h4(ao_at(px)) * w.centre;
+    sum += h4(ao_at(px + vec2<i32>(-1, 0))) * w.sides.x;
+    sum += h4(ao_at(px + vec2<i32>(1, 0))) * w.sides.y;
+    sum += h4(ao_at(px + vec2<i32>(0, -1))) * w.sides.z;
+    sum += h4(ao_at(px + vec2<i32>(0, 1))) * w.sides.w;
+    sum += h4(ao_at(px + vec2<i32>(-1, -1))) * w.diagonals.x;
+    sum += h4(ao_at(px + vec2<i32>(1, -1))) * w.diagonals.y;
+    sum += h4(ao_at(px + vec2<i32>(-1, 1))) * w.diagonals.z;
+    sum += h4(ao_at(px + vec2<i32>(1, 1))) * w.diagonals.w;
     return sum / (w.centre + dot(w.sides, h4(1.0)) + dot(w.diagonals, h4(1.0)));
 }
 
@@ -1102,7 +1091,7 @@ fn denoise_bent(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    textureStore(ao_out, px, vec4<f32>(h4(ao_at(px).r, denoised(px, false).gba)));
+    textureStore(ao_out, px, vec4<f32>(ao_at(px).r, vec3<f32>(denoised(px, false).gba)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1120,10 +1109,10 @@ fn denoise_final(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    let d = denoised(px, true);
+    let d = vec4<f32>(denoised(px, true));
     let v = saturate(d.rg * OCCLUSION_TERM_SCALE);
     let b = bent_of(d.ba);
-    textureStore(final_out, px, vec4<f32>(h4(v, b.xy * h1(0.5) + h2(0.5))));
+    textureStore(final_out, px, vec4<f32>(v, b.xy * 0.5 + vec2<f32>(0.5)));
 }
 
 // ---- 5: back to the scene's resolution
@@ -1134,169 +1123,99 @@ fn denoise_final(@builtin(global_invocation_id) id: vec3<u32>) {
 // surface seen at a grazing angle two pixels apart, by a few percent.
 const UPSAMPLE_DEPTH_FALLOFF: f32 = 30.0;
 
-// Depth-weighted bilinear blend for two half-res samples along an edge
-// (`(2x+1, 2y)` or `(2x, 2y+1)`), with nearest-depth fallback across all four
-// block corners on 1-pixel silhouettes.
-fn upsample_pair(
-    z: f32,
-    da: f32,
-    db: f32,
-    dc: f32,
-    dd: f32,
-    va: h4,
-    vb: h4,
-    vc: h4,
-    vd: h4,
-) -> h4 {
-    let inv_z = 1.0 / max(z, 1e-4);
-    let ra = abs(da - z) * inv_z;
-    let rb = abs(db - z) * inv_z;
-    let wa = 0.5 * exp(-ra * UPSAMPLE_DEPTH_FALLOFF);
-    let wb = 0.5 * exp(-rb * UPSAMPLE_DEPTH_FALLOFF);
-    let sum = wa + wb;
-    if (sum >= 1e-4) {
-        let wn = vec2<f32>(wa, wb) / sum;
-        return va * h1(wn.x) + vb * h1(wn.y);
-    }
-    let rc = abs(dc - z) * inv_z;
-    let rd = abs(dd - z) * inv_z;
-    var best_r = ra;
-    var best_v = va;
-    if (rb < best_r) { best_r = rb; best_v = vb; }
-    if (rc < best_r) { best_r = rc; best_v = vc; }
-    if (rd < best_r) { best_v = vd; }
-    return best_v;
+// (Written out, texel by texel: kept in arrays and gone through in loops,
+// the same work took an Apple GPU more than twice as long, as the world's
+// upscale did (rlva_resolution.wgsl). The operations and their order are
+// the loops'.)
+struct UpsampleTaps {
+    p0: vec2<i32>,
+    p1: vec2<i32>,
+    p2: vec2<i32>,
+    p3: vec2<i32>,
+    w: vec4<f32>,
 }
 
-// Depth-weighted bilinear blend for the interior corner `(2x+1, 2y+1)` of a
-// 2x2 block using four scalar weights (no local array indexing).
-fn upsample_quad_center(
-    z: f32,
-    d00: f32,
-    d10: f32,
-    d01: f32,
-    d11: f32,
-    v00: h4,
-    v10: h4,
-    v01: h4,
-    v11: h4,
-) -> h4 {
-    let inv_z = 1.0 / max(z, 1e-4);
-    let r00 = abs(d00 - z) * inv_z;
-    let r10 = abs(d10 - z) * inv_z;
-    let r01 = abs(d01 - z) * inv_z;
-    let r11 = abs(d11 - z) * inv_z;
-    let w00 = 0.25 * exp(-r00 * UPSAMPLE_DEPTH_FALLOFF);
-    let w10 = 0.25 * exp(-r10 * UPSAMPLE_DEPTH_FALLOFF);
-    let w01 = 0.25 * exp(-r01 * UPSAMPLE_DEPTH_FALLOFF);
-    let w11 = 0.25 * exp(-r11 * UPSAMPLE_DEPTH_FALLOFF);
-    let sum = w00 + w10 + w01 + w11;
-    if (sum >= 1e-4) {
-        let wn = vec4<f32>(w00, w10, w01, w11) / sum;
-        return v00 * h1(wn.x) + v10 * h1(wn.y) + v01 * h1(wn.z) + v11 * h1(wn.w);
+// The four half-resolution texels around full-resolution pixel `px`, and
+// their weights. Texel `i` holds full pixel `2 i` (the top left of its
+// 2 x 2, `prefilter_depth0`), so pixel `2 i + 1` sits halfway to the next.
+// Its depth is level 0 of `depth_mips`, the one the occlusion came from.
+fn upsample_taps(px: vec2<i32>) -> UpsampleTaps {
+    let low = vec2<i32>(textureDimensions(depth_mips, 0));
+    let p = vec2<f32>(px) * 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let full = vec2<i32>(textureDimensions(depth_tex));
+    let z = view_depth(textureLoad(depth_tex, min(px, full - vec2<i32>(1)), 0));
+    let last = low - vec2<i32>(1);
+    var t: UpsampleTaps;
+    t.p0 = clamp(base, vec2<i32>(0), last);
+    t.p1 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last);
+    t.p2 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last);
+    t.p3 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last);
+    let rel0 = abs(textureLoad(depth_mips, t.p0, 0).x - z) / max(z, 1e-4);
+    let rel1 = abs(textureLoad(depth_mips, t.p1, 0).x - z) / max(z, 1e-4);
+    let rel2 = abs(textureLoad(depth_mips, t.p2, 0).x - z) / max(z, 1e-4);
+    let rel3 = abs(textureLoad(depth_mips, t.p3, 0).x - z) / max(z, 1e-4);
+    // (the bilinear weight, then how far the texel's depth is from the pixel's)
+    t.w = vec4<f32>(
+        ((1.0 - f.x) * (1.0 - f.y)) * exp(-rel0 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * (1.0 - f.y)) * exp(-rel1 * UPSAMPLE_DEPTH_FALLOFF),
+        ((1.0 - f.x) * f.y) * exp(-rel2 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * f.y) * exp(-rel3 * UPSAMPLE_DEPTH_FALLOFF),
+    );
+    let sum = dot(t.w, vec4<f32>(1.0));
+    if (sum < 1e-4) {
+        // every texel across an edge (a thin object one pixel wide): the
+        // closest in depth alone, the first of them when several are
+        var nearest = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        var nearest_rel = 1e30;
+        if (rel0 < nearest_rel) {
+            nearest_rel = rel0;
+        }
+        if (rel1 < nearest_rel) {
+            nearest_rel = rel1;
+            nearest = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+        }
+        if (rel2 < nearest_rel) {
+            nearest_rel = rel2;
+            nearest = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+        }
+        if (rel3 < nearest_rel) {
+            nearest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        t.w = nearest;
+    } else {
+        t.w /= sum;
     }
-    var best_r = r00;
-    var best_v = v00;
-    if (r10 < best_r) { best_r = r10; best_v = v10; }
-    if (r01 < best_r) { best_r = r01; best_v = v01; }
-    if (r11 < best_r) { best_v = v11; }
-    return best_v;
+    return t;
 }
 
-// Dispatched at half resolution (`t.size`): each thread reconstructs its 2x2
-// full-resolution block from one shared fetch of the 4 bracketing half-res
-// depths and AO samples, skipping depth/exp work for the exact `(2x, 2y)` pixel
-// and using 2-tap blends on `(2x+1, 2y)` and `(2x, 2y+1)`.
 @compute @workgroup_size(8, 8)
 fn upsample(@builtin(global_invocation_id) id: vec3<u32>) {
-    let low = vec2<i32>(textureDimensions(depth_mips, 0));
-    let c00 = vec2<i32>(id.xy);
-    if (any(c00 >= low)) {
+    if (any(id.xy >= textureDimensions(up_out))) {
         return;
     }
-    let full = vec2<i32>(textureDimensions(up_out));
-    let p00 = c00 * 2;
-    if (any(p00 >= full)) {
-        return;
-    }
-    let lim = low - vec2<i32>(1);
-    let c10 = min(c00 + vec2<i32>(1, 0), lim);
-    let c01 = min(c00 + vec2<i32>(0, 1), lim);
-    let c11 = min(c00 + vec2<i32>(1, 1), lim);
-
-    let d00 = textureLoad(depth_mips, c00, 0).x;
-    let d10 = textureLoad(depth_mips, c10, 0).x;
-    let d01 = textureLoad(depth_mips, c01, 0).x;
-    let d11 = textureLoad(depth_mips, c11, 0).x;
-
-    let v00 = h4(textureLoad(ao_in, c00, 0));
-    let v10 = h4(textureLoad(ao_in, c10, 0));
-    let v01 = h4(textureLoad(ao_in, c01, 0));
-    let v11 = h4(textureLoad(ao_in, c11, 0));
-
-    textureStore(up_out, p00, vec4<f32>(v00));
-    let has_x = p00.x + 1 < full.x;
-    let has_y = p00.y + 1 < full.y;
-    if (has_x) {
-        let p10 = p00 + vec2<i32>(1, 0);
-        let z10 = view_depth(textureLoad(depth_tex, p10, 0));
-        textureStore(up_out, p10, vec4<f32>(upsample_pair(z10, d00, d10, d01, d11, v00, v10, v01, v11)));
-    }
-    if (has_y) {
-        let p01 = p00 + vec2<i32>(0, 1);
-        let z01 = view_depth(textureLoad(depth_tex, p01, 0));
-        textureStore(up_out, p01, vec4<f32>(upsample_pair(z01, d00, d01, d10, d11, v00, v01, v10, v11)));
-    }
-    if (has_x && has_y) {
-        let p11 = p00 + vec2<i32>(1, 1);
-        let z11 = view_depth(textureLoad(depth_tex, p11, 0));
-        textureStore(up_out, p11, vec4<f32>(upsample_quad_center(z11, d00, d10, d01, d11, v00, v10, v01, v11)));
-    }
+    let px = vec2<i32>(id.xy);
+    let t = upsample_taps(px);
+    var v = vec4<f32>(0.0);
+    v += textureLoad(ao_in, t.p0, 0) * t.w.x;
+    v += textureLoad(ao_in, t.p1, 0) * t.w.y;
+    v += textureLoad(ao_in, t.p2, 0) * t.w.z;
+    v += textureLoad(ao_in, t.p3, 0) * t.w.w;
+    textureStore(up_out, px, v);
 }
 
 @compute @workgroup_size(8, 8)
 fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
-    let low = vec2<i32>(textureDimensions(depth_mips, 0));
-    let c00 = vec2<i32>(id.xy);
-    if (any(c00 >= low)) {
+    if (any(id.xy >= textureDimensions(up_il_out))) {
         return;
     }
-    let full = vec2<i32>(textureDimensions(up_il_out));
-    let p00 = c00 * 2;
-    if (any(p00 >= full)) {
-        return;
-    }
-    let lim = low - vec2<i32>(1);
-    let c10 = min(c00 + vec2<i32>(1, 0), lim);
-    let c01 = min(c00 + vec2<i32>(0, 1), lim);
-    let c11 = min(c00 + vec2<i32>(1, 1), lim);
-
-    let d00 = textureLoad(depth_mips, c00, 0).x;
-    let d10 = textureLoad(depth_mips, c10, 0).x;
-    let d01 = textureLoad(depth_mips, c01, 0).x;
-    let d11 = textureLoad(depth_mips, c11, 0).x;
-
-    let v00 = h4(textureLoad(il_in, c00, 0));
-    let v10 = h4(textureLoad(il_in, c10, 0));
-    let v01 = h4(textureLoad(il_in, c01, 0));
-    let v11 = h4(textureLoad(il_in, c11, 0));
-
-    textureStore(up_il_out, p00, vec4<f32>(v00));
-    let has_x = p00.x + 1 < full.x;
-    let has_y = p00.y + 1 < full.y;
-    if (has_x) {
-        let p10 = p00 + vec2<i32>(1, 0);
-        let z10 = view_depth(textureLoad(depth_tex, p10, 0));
-        textureStore(up_il_out, p10, vec4<f32>(upsample_pair(z10, d00, d10, d01, d11, v00, v10, v01, v11)));
-    }
-    if (has_y) {
-        let p01 = p00 + vec2<i32>(0, 1);
-        let z01 = view_depth(textureLoad(depth_tex, p01, 0));
-        textureStore(up_il_out, p01, vec4<f32>(upsample_pair(z01, d00, d01, d10, d11, v00, v01, v10, v11)));
-    }
-    if (has_x && has_y) {
-        let p11 = p00 + vec2<i32>(1, 1);
-        let z11 = view_depth(textureLoad(depth_tex, p11, 0));
-        textureStore(up_il_out, p11, vec4<f32>(upsample_quad_center(z11, d00, d10, d01, d11, v00, v10, v01, v11)));
-    }
+    let px = vec2<i32>(id.xy);
+    let t = upsample_taps(px);
+    var v = vec4<f32>(0.0);
+    v += textureLoad(il_in, t.p0, 0) * t.w.x;
+    v += textureLoad(il_in, t.p1, 0) * t.w.y;
+    v += textureLoad(il_in, t.p2, 0) * t.w.z;
+    v += textureLoad(il_in, t.p3, 0) * t.w.w;
+    textureStore(up_il_out, px, v);
 }
