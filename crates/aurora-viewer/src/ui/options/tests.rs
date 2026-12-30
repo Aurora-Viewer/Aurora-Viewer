@@ -4244,3 +4244,59 @@ fn preferences_search_works_each_row_out_once() {
     assert_eq!(row(&mut st, "qzxwvk"), 1);
     assert_eq!(row(&mut st, "first"), 0);
 }
+
+/// The user's language file may have the code of the catalogue it replaces
+/// (`en`) and change only an entry's other names: the search under way takes
+/// them at the switch. A setting named after the money keeps its other names
+/// on a grid with a money of its own.
+#[test]
+fn preferences_search_follows_the_language_file_and_the_money() {
+    // the catalogue and the money are shared by every test of a run: a
+    // process of its own
+    const ALONE: &str = "AURORA_TEST_SEARCH_CATALOGUE_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::preferences_search_follows_the_language_file_and_the_money");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run on its own failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run on its own ran this test:\n{stdout}");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    // the same window all along: it keeps its answers
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut hits = |query: &str| {
+        let mut hits = 0;
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Count, query);
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            hits = cx.counts.hits.iter().map(|(_, n)| n).sum::<usize>();
+        });
+        hits
+    };
+
+    // `en.ftl`: the language of the bundled catalogue it stands in for
+    aurora_i18n::install_user_catalog("en", "prefs-keywords-common-draw-distance = qzxwvk").expect("a readable file");
+    for file in [false, true, false] {
+        aurora_i18n::select_with("en", file, None);
+        assert_eq!(aurora_i18n::language(), "en");
+        assert_eq!(hits("qzxwvk") > 0, file, "with the language file: {file}");
+    }
+
+    let balance = hits("linden dollars");
+    assert!(balance > 0);
+    aurora_i18n::set_currency("KC");
+    assert_eq!(hits("linden dollars"), balance, "{}", aurora_i18n::tr!("ui-options-show-balance"));
+    aurora_i18n::set_currency("");
+    aurora_i18n::select("default", None);
+}

@@ -66,9 +66,11 @@ pub struct DebugSettingsUi {
     /// Every setting, as of `read_at`.
     entries: Vec<Entry>,
     read_at: Option<Instant>,
-    /// By path, in the language `words_language` (`describe_settings`).
+    /// By path, as the catalogue and the money write them
+    /// (`describe_settings`).
     words: HashMap<String, Words>,
-    words_language: String,
+    /// The `aurora_i18n::changes` the words were read at.
+    words_changes: u64,
     /// The settings the search finds, whatever their values.
     found: Option<Found>,
     /// The warning was answered since the window opened.
@@ -81,7 +83,7 @@ pub struct DebugSettingsUi {
     copied: Option<Instant>,
 }
 
-/// What a search finds, kept until the search, the settings or the language
+/// What a search finds, kept until the search, the settings or their words
 /// change: indices of `entries`.
 struct Found {
     /// The search, folded.
@@ -231,15 +233,16 @@ impl DebugSettingsUi {
     }
 
     /// Reads the values when they may have moved, and the words when the
-    /// interface changed language.
+    /// interface changed catalogue (the user's file may have the bundled
+    /// one's language) or money.
     fn refresh(&mut self, settings: &Settings) {
-        let language = aurora_i18n::language().to_string();
-        if self.words.is_empty() || self.words_language != language {
+        let changes = aurora_i18n::changes();
+        if self.words.is_empty() || self.words_changes != changes {
             self.words = crate::ui::options::describe_settings()
                 .into_iter()
                 .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
                 .collect();
-            self.words_language = language;
+            self.words_changes = changes;
             self.found = None;
         }
         if self.read_at.is_none_or(|at| at.elapsed() >= REFRESH) {
@@ -566,6 +569,54 @@ mod tests {
         st.filter.clear();
         assert_eq!(keys(&mut st, true), ["show_huds"]);
         assert_eq!(keys(&mut st, false).len(), st.entries.len());
+    }
+
+    /// The user's language file may have the code of the catalogue it
+    /// replaces (`en`), and a grid a money of its own: the words, and the
+    /// search kept, are taken again at both.
+    #[test]
+    fn the_words_follow_the_language_file_and_the_money() {
+        // the catalogue and the money are shared by every test of a run: a
+        // process of its own
+        const ALONE: &str = "AURORA_TEST_SEARCH_CATALOGUE_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::the_words_follow_the_language_file_and_the_money");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run on its own failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run on its own ran this test:\n{stdout}");
+            return;
+        }
+        let s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        let mut listed = |query: &str| -> Vec<String> {
+            st.refresh(&s);
+            st.filter = query.to_owned();
+            st.shown(false).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+
+        // `en.ftl`: the language of the bundled catalogue it stands in for
+        aurora_i18n::install_user_catalog("en", "prefs-keywords-common-draw-distance = qzxwvk").expect("a readable file");
+        for file in [false, true, false] {
+            aurora_i18n::select_with("en", file, None);
+            assert_eq!(aurora_i18n::language(), "en");
+            let found = listed("qzxwvk").contains(&"draw_distance".to_owned());
+            assert_eq!(found, file, "with the language file: {file}");
+        }
+
+        assert!(listed("KC balance").is_empty());
+        aurora_i18n::set_currency("KC");
+        let label = tr!("ui-options-show-balance");
+        assert!(label.contains("KC balance"), "{label}");
+        assert_eq!(listed("KC balance").len(), 1, "{label}");
+        aurora_i18n::set_currency("");
+        aurora_i18n::select("default", None);
     }
 
     /// Japanese writes abbreviations full width; they are typed either way.

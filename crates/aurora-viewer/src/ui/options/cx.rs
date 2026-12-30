@@ -484,7 +484,9 @@ impl Answer {
 #[derive(Default)]
 pub(super) struct Answers {
     words: Vec<String>,
-    language: &'static str,
+    /// The catalogue and the money they were worked out with
+    /// (`aurora_i18n::changes`).
+    changes: u64,
     /// By what the answer depends on (`Answers::of`).
     rows: HashMap<egui::Id, Answer>,
     /// The answers worked out so far (the tests check none is twice).
@@ -497,12 +499,13 @@ impl Answers {
     /// (a count, a name) does not pile up.
     const MOST: usize = 10_000;
 
-    /// Ready for a search: another one, or another language, starts over.
+    /// Ready for a search: another one, another catalogue (the user's file
+    /// may have the bundled one's language) or another money starts over.
     fn search(&mut self, words: &[String]) {
-        let language = aurora_i18n::language();
-        if self.words != words || self.language != language {
+        let changes = aurora_i18n::changes();
+        if self.words != words || self.changes != changes {
             self.words = words.to_vec();
-            self.language = language;
+            self.changes = changes;
             self.rows.clear();
         }
     }
