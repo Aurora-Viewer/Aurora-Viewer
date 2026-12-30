@@ -417,7 +417,9 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
         toasts: visible(LayerId::new(egui::Order::Foreground, Id::unique("notification_presence"))),
         system: visible(LayerId::new(egui::Order::Middle, Id::unique(("bars_island", "system")))),
         bell: visible(LayerId::new(egui::Order::Middle, Id::unique(("bars_island", "bell")))),
-        panel: visible(LayerId::new(egui::Order::Foreground, Id::unique("notification_center"))),
+        // the cards among the windows, the open list over them
+        panel: visible(LayerId::new(egui::Order::Middle, Id::unique("notification_center")))
+            .or_else(|| visible(LayerId::new(egui::Order::Foreground, Id::unique("notification_center")))),
     }
 }
 

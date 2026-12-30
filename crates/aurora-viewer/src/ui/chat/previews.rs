@@ -355,8 +355,7 @@ impl Previews {
             && (asked
                 || (ctx.memory(|m| m.top_modal_layer()).is_none()
                     && (crate::ui::close_key::take(ctx, egui::Id::unique("conversations"))
-                        || (ctx
-                            .top_layer_id()
+                        || (crate::ui::notifications::top_window_layer(ctx)
                             .is_none_or(|layer| layer.id == owner || layer.id == owner.with("image_enlargement"))
                             && ctx.input_mut(|i| {
                                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)

@@ -124,6 +124,24 @@ pub struct ToastEnv<'a> {
     pub classic_bars: bool,
 }
 
+/// The areas of the notification cards on screen: Aurora's center, rolled
+/// out, and Firestorm's toasts. They are on the windows' layer (`Middle`): a
+/// card comes to the front when it arrives, and the window clicked after it
+/// covers it (#7371).
+const CARD_AREAS: [&str; 2] = ["notification_center", "notification_toasts"];
+
+/// The front window's layer: `egui::Context::top_layer_id` past the
+/// notification cards, so that one arriving takes neither Escape nor Ctrl+A
+/// from the window in use.
+pub(crate) fn top_window_layer(ctx: &egui::Context) -> Option<egui::LayerId> {
+    ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|layer| layer.order == egui::Order::Middle && m.areas().parent_layer(*layer).is_none())
+            .filter(|layer| !CARD_AREAS.iter().any(|area| layer.id == egui::Id::unique(area)))
+            .last()
+    })
+}
+
 /// Show the Conversations window for a clicked card: opened if closed,
 /// expanded if minimized (#269), brought to the front. Its tab follows
 /// `Social::focus_im`, set by `World::open_from_notification`.
@@ -1137,13 +1155,24 @@ fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Em
 /// until answered, whatever comes after it, and is only kept in while the
 /// list is open, the view must stay clear (the photo's full frame; mouselook
 /// still draws it, `clear_view_shows`) or do not disturb holds it.
-fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_seconds: f64, tip_seconds: f64, hidden: bool, dnd: bool) {
+/// Returns whether a toast came out.
+fn update_toasts(
+    list: &mut Notifications,
+    nui: &mut NotifUi,
+    now: f64,
+    message_seconds: f64,
+    tip_seconds: f64,
+    hidden: bool,
+    dnd: bool,
+) -> bool {
+    let mut arrived = false;
     // new arrivals become toasts (unless the list is open or the view must
     // stay clear, or they were already seen where they arrived: a card in
     // the conversation in sight)
     for n in list.list.iter().filter(|n| n.id > nui.last_seen && !n.stays_until_answered()) {
         if !nui.open && !hidden && !n.read && !n.quiet && (!dnd || super::notification_center::dnd_shows(n)) {
             nui.toasts.push((n.id, now + toast_seconds(n, message_seconds, tip_seconds)));
+            arrived = true;
         }
     }
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
@@ -1165,6 +1194,7 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
     }
     if back {
         nui.toasts.sort_by_key(|(id, _)| *id);
+        arrived = true;
     }
     nui.toasts.retain(|(id, until)| {
         list.list
@@ -1181,6 +1211,7 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
     }
     let toasts = &nui.toasts;
     list.list.retain(|n| !n.transient || toasts.iter().any(|(id, _)| *id == n.id));
+    arrived
 }
 
 /// The toasts drawn (oldest first) and how many wait behind them: the
@@ -1230,7 +1261,7 @@ pub fn show(
     // Firestorm's toasts keep their own place: the islands' column is for
     // Aurora's center only (not kept for a later frame of it)
     nui.column = None;
-    update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
+    let arrived = update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
 
     let listed_now = list.listed().next().is_some();
     if nui.open && list_emptied(nui.was_listed, listed_now, nui.center.tab) {
@@ -1346,9 +1377,10 @@ pub fn show(
         }
     } else if !nui.toasts.is_empty() && (!env.hidden || env.scripts_in_view) {
         let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("notification_toasts"))
+        let area = egui::Area::new(egui::Id::unique("notification_toasts"))
             .fade_in(false)
-            .order(egui::Order::Foreground)
+            // among the windows, not over them (CARD_AREAS)
+            .order(egui::Order::Middle)
             .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-10.0, anchor.y.min(screen.height()) + 6.0))
             .show(ctx, |ui| {
                 // ToastGap between the toasts of the channel
@@ -1402,6 +1434,10 @@ pub fn show(
                     }
                 }
             });
+        // (egui raises an area only when it appears or is clicked)
+        if arrived {
+            ctx.move_to_top(area.response.layer_id);
+        }
         // keep toasts expiring without input
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
@@ -1886,7 +1922,7 @@ mod tests {
                 );
                 out.textures_delta.clear();
             }
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("notification_toasts"));
+            let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("notification_toasts"));
             ctx.memory(|m| m.area_rect(layer.id)).expect("the toasts are shown").height()
         };
         let (none, legacy, widest) = (

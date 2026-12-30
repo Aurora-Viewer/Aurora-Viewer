@@ -109,6 +109,8 @@ pub struct CenterUi {
     unrolled_height: f32,
     /// The width of the panel's content this frame.
     inner_width: f32,
+    /// A card came out at this frame's `update`: the cards come to the front.
+    arrived: bool,
 }
 
 /// What the frame tells the center besides its notifications.
@@ -180,6 +182,7 @@ pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
 pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64) -> bool {
     let dt = c.last_time.map_or(0.0, |t| (m.now - t).max(0.0));
     c.last_time = Some(m.now);
+    c.arrived = false;
     // a friend online: its own small toast, never a card nor a count
     for n in list
         .list
@@ -204,6 +207,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 folding: None,
                 pinned: false,
             });
+            c.arrived = true;
         }
     }
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
@@ -241,6 +245,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     }
     if back {
         c.peek.sort_by_key(|p| p.id);
+        c.arrived = true;
     }
     for p in c.peek.iter_mut() {
         let gone = !list.list.iter().any(|n| n.id == p.id && (p.pinned || !n.read) && card(n));
@@ -414,7 +419,13 @@ pub fn show(
         .center
         .panel
         .zip(ctx.pointer_hover_pos())
-        .is_some_and(|(r, pos)| r.contains(pos));
+        // not on a window in front of the cards
+        .is_some_and(|(r, pos)| {
+            r.contains(pos)
+                && ctx
+                    .layer_id_at(pos)
+                    .is_none_or(|top| top.order != egui::Order::Middle || top.id == egui::Id::unique("notification_center"))
+        });
     let moving = update(
         list,
         &mut nui.center,
@@ -478,9 +489,12 @@ pub fn show(
     let height = Some(nui.center.unrolled_height)
         .filter(|h| *h > 1.0)
         .unwrap_or(screen.height() * 0.5);
+    // the cards are among the windows: the one clicked after they came out
+    // covers them (#7371). The list the user opened stays over everything.
+    let order = if nui.open { egui::Order::Foreground } else { egui::Order::Middle };
     let area = egui::Area::new(egui::Id::unique("notification_center"))
         .fade_in(false)
-        .order(egui::Order::Foreground)
+        .order(order)
         .pivot(if above { egui::Align2::LEFT_BOTTOM } else { egui::Align2::LEFT_TOP })
         .fixed_pos(pos)
         .constrain(false)
@@ -508,6 +522,10 @@ pub fn show(
                 width_grip(ui, panel, base.span(), nui);
             }
         });
+    // (egui raises an area only when it appears or is clicked)
+    if nui.center.arrived && !nui.open {
+        ctx.move_to_top(area.response.layer_id);
+    }
     nui.center.panel = Some(area.response.rect);
     if unroll >= 1.0 {
         nui.center.unrolled_height = area.response.rect.height();
@@ -1224,5 +1242,7 @@ fn hhmm(secs: u64) -> String {
 pub mod aurora;
 pub mod presence;
 
+#[cfg(test)]
+mod layer_tests;
 #[cfg(test)]
 pub(super) mod tests;

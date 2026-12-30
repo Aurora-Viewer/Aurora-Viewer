@@ -332,7 +332,7 @@ pub fn begin(ctx: &egui::Context) {
             // A difference from Firestorm, which closes the frontmost
             // window, a script dialog that came up on its own included
             // (see the module documentation).
-            // With nothing of the user's, as before: a script prompt shows
+            // With nothing of the user's, as before: a script prompt arrives
             // over the windows, the newest first, then the window on top.
             let front = state.last_active(&windows).or_else(|| {
                 state
@@ -652,7 +652,7 @@ mod tests {
         }
     }
 
-    /// A script prompt as a toast paints over the windows: Close Window
+    /// A script prompt as a toast arrives over the windows: Close Window
     /// takes the newest prompt, not the window behind it; Close All takes
     /// the window and every prompt.
     #[test]
