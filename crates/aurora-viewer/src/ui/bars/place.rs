@@ -757,6 +757,7 @@ fn place_menu_content(
 
 /// Parcel permissions have their own popup, independent of the address.
 fn parcel_rights(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo) {
+    let p = &p.window();
     menu::heading(ui, p, aurora_i18n::tr!("ui-bars-parcel-rights"));
     for it in &st.parcel_icons {
         let color = if it.ok { p.ink } else { p.danger };
