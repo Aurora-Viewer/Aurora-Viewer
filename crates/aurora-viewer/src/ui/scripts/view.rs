@@ -786,6 +786,25 @@ pub(super) fn body(
         });
         pick
     } else {
+        // Narrow (or unsplit): only one pane's bar is drawn, so the
+        // other pane's stored bar rects are a previous layout's and
+        // must not answer a drop (the undrawn pane's source rect is
+        // cleared where the other source is drawn, below).
+        match split.as_deref() {
+            Some(s) if s.right_active => {
+                tabs_state.bar_rect = None;
+                tabs_state.rects.clear();
+                tabs_state.close_rects.clear();
+            }
+            Some(_) => {
+                if let Some(s) = split.as_deref_mut() {
+                    s.tabs_state.bar_rect = None;
+                    s.tabs_state.rects.clear();
+                    s.tabs_state.close_rects.clear();
+                }
+            }
+            None => {}
+        }
         match split.as_mut() {
             Some(split_state) if split_state.right_active => {
                 let active_selected = Some(e.target);

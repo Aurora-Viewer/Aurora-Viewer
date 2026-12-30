@@ -1506,6 +1506,7 @@ impl Editors {
             }
             !e.closed
         });
+        let windows_before = self.windows.len();
         if self.single_window {
             for w in &mut self.windows {
                 w.tabs.retain(|t| !closed.contains(t));
@@ -1521,6 +1522,13 @@ impl Editors {
             for wi in 0..self.windows.len() {
                 self.repair_split(wi);
             }
+        }
+        // A reaped window shifts every later window's index, and a
+        // reaped document has no tab to carry: a drag in flight is
+        // dropped instead of resolving against the window that slid
+        // into its place.
+        if self.windows.len() != windows_before || self.drag_tab.as_ref().is_some_and(|d| closed.contains(&d.target)) {
+            self.drag_tab = None;
         }
         self.repair_selection();
     }
@@ -6548,6 +6556,10 @@ print(\"bye\")"
         assert!(editors.windows[0].split.is_some(), "the split record is kept");
         assert!(doc(&editors, alpha).tools.source_rect.is_none(), "the inactive pane is not drawn");
         assert!(
+            editors.windows[0].tabs_state.bar_rect.is_none() && editors.windows[0].tabs_state.rects.is_empty(),
+            "the undrawn pane's bar keeps no stale rects to answer a drop"
+        );
+        assert!(
             doc(&editors, beta).tools.source_rect.expect("Beta's pane").width() > 300.0,
             "the active pane takes the width"
         );
@@ -7220,6 +7232,72 @@ print(\"bye\")"
             "the clean detached tab survived the cancelled exit"
         );
         assert!(doc(&editors, alpha).dirty(), "the prompted draft is still open");
+    }
+
+    #[test]
+    fn reaping_an_earlier_window_mid_drag_drops_the_drag() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(231);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(232),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(233),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.detach_tab(&ctx, beta, None);
+        editors.detach_tab(&ctx, gamma, None);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 3, "three windows: Alpha, Beta, Gamma");
+        // A drag in flight from Beta's window (index 1), as document_tabs left it.
+        editors.drag_tab = Some(view::TabDrag {
+            target: beta,
+            grab_dx: 10.0,
+            grab_dy: 5.0,
+            width: 80.0,
+            from: 0,
+            from_window: 1,
+            from_right: false,
+            insert_at: 0,
+            torn_off: false,
+            over_window: Some(1),
+            name: "Beta".into(),
+            dirty: false,
+            lua: false,
+        });
+        // Alpha's window empties (a background save-close landing):
+        // every later window shifts down an index.
+        editors.request_close(alpha);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.drag_tab.is_none(), "the drag was dropped when its source index went stale");
+        assert_eq!(editors.windows.len(), 2);
+        assert_eq!(editors.windows[0].tabs, [beta], "Beta kept its window");
+        assert_eq!(editors.windows[1].tabs, [gamma], "Gamma kept its window");
+        // Releasing the pointer afterwards detaches nothing.
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200.0, 200.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(200.0, 200.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 2, "the stale drag did not detach Beta on release");
+        assert_eq!(editors.windows[0].tabs, [beta]);
     }
 
     #[test]
