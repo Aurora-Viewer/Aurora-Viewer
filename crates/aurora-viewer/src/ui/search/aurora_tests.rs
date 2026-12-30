@@ -538,8 +538,8 @@ fn all_then_a_chip_rows_toggles_and_the_web() {
     apply(&mut world, requests.into_iter().map(SearchAction::Find).collect());
     let texts = w.settle(&mut world);
     // the sections of All, their first rows, "See all" for the long ones
-    let places = aurora_i18n::text("common-places").to_uppercase();
-    let people = aurora_i18n::text("common-people").to_uppercase();
+    let places = aurora_i18n::upper(aurora_i18n::text("common-places"));
+    let people = aurora_i18n::upper(aurora_i18n::text("common-people"));
     assert!(has(&texts, &places) && has(&texts, &people), "{texts:?}");
     assert!(has(&texts, aurora_i18n::tr!("search-aurora-see-all")));
     // a chip shows the list All searched, without a new search

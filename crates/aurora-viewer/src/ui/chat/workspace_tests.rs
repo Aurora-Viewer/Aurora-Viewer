@@ -706,13 +706,13 @@ fn a_set_shown_apart_has_its_own_section() {
     h.world.contact_sets.add_to_set(&[BOB], "Besties", |_| true);
     let texts = h.settle();
     assert_eq!(tab_order(&h.world, &h.st), [None, Some(JANE), Some(BOB)], "off: with the others");
-    assert!(texts.iter().all(|t| t.source != "BESTIES"));
+    assert!(texts.iter().all(|t| t.source != aurora_i18n::upper("Besties")));
     h.world.contact_sets.set_separate_chats("Besties", true);
     let texts = h.settle();
     assert_eq!(section(&h.world, &BOB), Section::Set(0));
     assert_eq!(tab_order(&h.world, &h.st), [None, Some(BOB), Some(JANE)]);
-    let head = painted(&texts, "BESTIES").rect;
-    let private = painted(&texts, &aurora_i18n::tr!("ui-chat-section-private").to_uppercase()).rect;
+    let head = painted(&texts, &aurora_i18n::upper("Besties")).rect;
+    let private = painted(&texts, &aurora_i18n::upper(aurora_i18n::tr!("ui-chat-section-private"))).rect;
     let (bob, jane) = (h.conversation_rect(BOB), h.conversation_rect(JANE));
     assert!(head.center().y < bob.center().y, "{head:?} {bob:?}");
     assert!(bob.center().y < private.center().y && private.center().y < jane.center().y);
@@ -1361,7 +1361,7 @@ fn the_members_panel_lists_a_conference() {
     h.st.members_open = true;
     crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(960.0, 560.0));
     let texts = h.settle();
-    let title = |name: &str| format!("{} — ", name.to_uppercase());
+    let title = |name: &str| format!("{} — ", aurora_i18n::upper(name));
     let moderators = title(aurora_i18n::tr!("ui-chat-members-moderators"));
     let participants = title(aurora_i18n::tr!("ui-chat-members-participants"));
     let m = texts.iter().find(|t| t.source.starts_with(&moderators)).expect("the moderators");
@@ -1483,7 +1483,7 @@ fn a_conference_lists_its_offline_members() {
     h.st.members_open = true;
     crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(960.0, 560.0));
     let texts = h.settle();
-    let offline = format!("{} — 2", aurora_i18n::tr!("ui-chat-members-offline").to_uppercase());
+    let offline = format!("{} — 2", aurora_i18n::upper(aurora_i18n::tr!("ui-chat-members-offline")));
     assert!(
         texts.iter().any(|t| t.source == offline),
         "the one who left and the one who never came"
@@ -1500,7 +1500,7 @@ fn a_conference_lists_its_offline_members() {
 fn empty_sections_are_not_drawn() {
     let mut h = Harness::new(ChatStyle::Aurora);
     let texts = h.settle();
-    let head = |key: &'static str| aurora_i18n::text(key).to_uppercase();
+    let head = |key: &'static str| aurora_i18n::upper(aurora_i18n::text(key));
     assert!(texts.iter().any(|t| t.source == head("ui-chat-section-private")), "the IMs' head");
     // (the window's title may read the same: Japanese writes 会話 for both)
     let title = aurora_i18n::tr!("common-conversations");
@@ -2722,7 +2722,7 @@ fn the_first_sight_of_unread_lines_paints_the_new_line() {
     assert!(
         texts
             .iter()
-            .any(|t| t.source == aurora_i18n::tr!("ui-chat-new-messages").to_uppercase()),
+            .any(|t| t.source == aurora_i18n::upper(aurora_i18n::tr!("ui-chat-new-messages"))),
         "the New line is painted"
     );
 }
@@ -2751,7 +2751,7 @@ fn the_new_line_moves_no_message_when_it_appears_or_goes() {
     h.frames.focused = false;
     h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "while away"));
     let away = settle(&mut h);
-    let new_line = aurora_i18n::tr!("ui-chat-new-messages").to_uppercase();
+    let new_line = aurora_i18n::upper(aurora_i18n::tr!("ui-chat-new-messages"));
     let placed = last(&away, "old 38").top();
     // looking back shows the line, and moves no message
     h.frames.focused = true;

@@ -153,7 +153,10 @@ impl BuildTool {
                     legacy_mat::put_body(&puts),
                     CapPurpose::LegacyMaterials(faces.clone()),
                 );
-                self.ui.legacy_requests.extend(faces.into_iter().map(|face| (face, tag)));
+                for face in faces {
+                    let request = self.ui.legacy_requests.entry(face).or_default();
+                    (request.tag, request.failed) = (tag, false);
+                }
             }
         }
     }
@@ -165,10 +168,10 @@ impl BuildTool {
     /// of view, an object comes back with what the region has.
     pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
         for face in faces {
-            if self.ui.legacy_requests.get(face) != Some(&tag) {
+            let Some(request) = self.ui.legacy_requests.get_mut(face).filter(|request| request.tag == tag) else {
                 continue;
-            }
-            self.ui.legacy_requests.remove(face);
+            };
+            request.failed = result.is_err();
             let id = world
                 .objects
                 .index_of_uuid(&face.0)
@@ -213,14 +216,15 @@ impl BuildTool {
             if tf.material_id.is_nil() {
                 continue;
             }
-            let pending = self
-                .ui
-                .legacy_pending
-                .get(&(id, face))
-                .filter(|(old, _)| *old == tf.material_id)
-                .map(|(_, m)| m.clone());
-            let current = match pending {
-                Some(m) => m,
+            if scene.is_some_and(|scene| self.material_unsure(scene, world, idx, face, tf)) {
+                self.say_material_left();
+                continue;
+            }
+            // (one sent for a material the face had before is not the face's
+            // own, also when the region does not know the one it has now)
+            let sent = self.ui.legacy_pending.get(&(id, face)).filter(|(old, _)| *old == tf.material_id);
+            let current = match sent {
+                Some((_, m)) => m.clone(),
                 None => scene.and_then(|s| s.legacy_mats.peek(&tf.material_id)).map(|m| (*m).clone()),
             };
             let Some(mut m) = current else { continue };

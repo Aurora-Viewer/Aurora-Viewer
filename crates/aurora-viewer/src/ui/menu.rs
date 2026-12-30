@@ -928,6 +928,19 @@ pub fn picture_row(
     row_lead(ui, p, Lead::Picture(picture, fallback), label, true, End::Keys(detail), selected)
 }
 
+/// An entry whose picture is drawn by `paint` in the icon's place (a
+/// material's ball), with a check at the right end while `checked`.
+pub fn painted_row(ui: &mut Ui, p: &Palette, label: &str, checked: bool, paint: &dyn Fn(&Ui, egui::Rect)) -> egui::Response {
+    let p = &p.window();
+    let resp = row_lead(ui, p, Lead::Picture(None, ""), label, true, End::Check(checked), false);
+    // (a row the search leaves out has no size)
+    if resp.rect.height() >= ICON && ui.is_rect_visible(resp.rect) {
+        let center = resp.rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0);
+        paint(ui, egui::Rect::from_center_size(center, Vec2::splat(ICON + 4.0)));
+    }
+    resp
+}
+
 /// A row of a list holding the place we are in (the arrows' teleport
 /// list): its `detail` muted at the right end; the `current` row is lit
 /// like a hovered entry and takes no click.

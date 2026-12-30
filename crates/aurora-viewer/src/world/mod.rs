@@ -74,7 +74,8 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations, Legacy Bake), Cinder Roxley (FS:CR, offline IM conversations, script
+//     invitations, no flash for a dropped one, Legacy Bake), Cinder
+//     Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
 //     nearby chat, object IMs and friends' online lines after a patch by
@@ -364,6 +365,10 @@ pub struct Region {
     /// SimulatorFeatures' GameControlEnabled: the region reads
     /// GameControlData (LLViewerRegion::gameControlEnabled).
     pub game_control: bool,
+    /// SimulatorFeatures' MaxAgentAttachments, the attachment limit of an
+    /// OpenSim region (`World::attachment_limit`). None until the features
+    /// arrive, and when they name none.
+    pub max_agent_attachments: Option<u32>,
     pub max_link_children: Option<u32>,
     /// OpenRegionInfo (Aurora-Sim based grids): the Region / Estate
     /// window's "Region settings".
@@ -690,6 +695,8 @@ pub struct SkyBodies {
 }
 
 pub struct World {
+    /// Whether the current session is on Second Life rather than OpenSim.
+    pub second_life: bool,
     /// mScreen's Y scale (LLVOAvatarSelf::updateCharacter).
     pub hud_aspect: f32,
     /// Where the HUDs are laid out in the window (left, top, right, bottom
@@ -1460,6 +1467,7 @@ impl World {
 
     pub fn new(avatar_lib: Arc<AvatarLibrary>) -> World {
         World {
+            second_life: false,
             hud_aspect: 1.0,
             hud_area: None,
             hud_zoom: 1.0,
@@ -3380,6 +3388,7 @@ impl World {
             export_supported: false,
             group_chat_post_links: false,
             game_control: false,
+            max_agent_attachments: None,
         });
         if inserted || grew {
             self.dirty_terrain_dependents(h);
@@ -4137,6 +4146,7 @@ impl World {
                 currency_symbol,
                 export_supported,
                 group_chat_post_links,
+                max_agent_attachments,
                 game_control,
             } => {
                 // (any GridURL that is not blank, even one `grids::authority`
@@ -4155,6 +4165,7 @@ impl World {
                 r.currency_symbol = currency_symbol;
                 r.export_supported = export_supported;
                 r.group_chat_post_links = group_chat_post_links;
+                r.max_agent_attachments = max_agent_attachments;
                 r.game_control = game_control;
                 r.voice_server = voice_server_type;
                 r.avatar_hover_height = avatar_hover_height;
@@ -4189,6 +4200,7 @@ impl World {
                     r.voice_server = String::new();
                     r.avatar_hover_height = false;
                     r.materials_limits = Default::default();
+                    r.max_agent_attachments = None;
                 }
                 None
             }
@@ -6689,19 +6701,23 @@ impl World {
                 self.on_inventory_offer_card(im, &from, asset_type, entry);
             }
             // FSShowJoinedGroupInvitations (FIRE-20385): an invitation to a
-            // group we are already in is dropped unless asked for
+            // group we are already in is dropped unless asked for, before the
+            // window flashes, as in Firestorm
             d::GROUP_INVITATION if self.groups.is_member(&im.from_agent_id) && !self.groups.show_joined_invitations => {
                 log::info!("group invitation to a group we are already in: not shown");
+                return true;
             }
             d::GROUP_INVITATION => {
                 // invite_bucket_t: the membership fee, shown with the
                 // invitation and confirmed on Accept (send_join_group_response).
-                // A bucket of another size is dropped there; kept here with
-                // no fee, as before.
-                let fee = notifications::group_invite_fee(&im.binary_bucket).unwrap_or_else(|| {
-                    log::info!("group invitation without its fee ({}-byte bucket)", im.binary_bucket.len());
-                    0
-                });
+                // Without it nothing could name the cost of joining: a bucket
+                // of another size is dropped, as in the reference viewers
+                // (LLIMProcessing::processNewMessage), and before the window
+                // flashes, as in Firestorm.
+                let Some(fee) = notifications::group_invite_fee(&im.binary_bucket) else {
+                    log::warn!("malformed group invitation dropped ({}-byte bucket)", im.binary_bucket.len());
+                    return true;
+                };
                 let body = if fee > 0 {
                     format!("{}\n{}", im.message.trim_end(), notifications::group_fee_line(fee))
                 } else {
@@ -7305,6 +7321,7 @@ impl World {
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.route_script_dialog_replies_with_avatar(&mut out.0);
         self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
@@ -7318,6 +7335,50 @@ impl World {
             self.reveal_kept_offer(object, task);
         }
         out
+    }
+
+    /// After a region crossing, worn attachments and the vehicle we sit on
+    /// live on the current simulator. Clear `ScriptDialogReply.sender` so
+    /// session.rs routes those replies to `self.main` instead of the old
+    /// region's circuit. Stationary neighbour-region objects keep their
+    /// original sender.
+    fn route_script_dialog_replies_with_avatar(&self, commands: &mut [aurora_net::NetCommand]) {
+        for command in commands {
+            let object_id = match command {
+                aurora_net::NetCommand::ScriptDialogReply {
+                    sender: Some(_),
+                    object_id,
+                    ..
+                } => *object_id,
+                _ => continue,
+            };
+            let Some(idx) = self.objects.index_of_uuid(&object_id) else {
+                continue;
+            };
+            if !self.script_dialog_object_travels_with_avatar(idx) {
+                continue;
+            }
+            if let aurora_net::NetCommand::ScriptDialogReply { sender, .. } = command {
+                *sender = None;
+            }
+        }
+    }
+
+    /// Worn by us, or part of the linkset we are sitting on.
+    fn script_dialog_object_travels_with_avatar(&self, idx: usize) -> bool {
+        if crate::ui::context::wearer(self, idx) == Some(self.agent_id) {
+            return true;
+        }
+        let Some(me) = self.objects.index_of_uuid(&self.agent_id) else {
+            return false;
+        };
+        let Some(avatar) = self.objects.get(me) else {
+            return false;
+        };
+        if avatar.parent_id == 0 {
+            return false;
+        }
+        self.objects.linkset_root(me) == self.objects.linkset_root(idx)
     }
 
     /// A refused resident's offer is already in our inventory: it goes to
@@ -11289,6 +11350,113 @@ mod motion_tests {
     }
 
     #[test]
+    fn dialog_reply_after_crossing_uses_the_current_sim_for_worn_and_sat_on_objects() {
+        let sender = ([127, 0, 0, 1], 13001).into();
+        let open = |world: &mut World, object_id: Uuid, text_box: bool| {
+            world.apply(NetEvent::ScriptDialog {
+                sender,
+                object_id,
+                object_name: "Scripted".into(),
+                owner_name: "Example Resident".into(),
+                owner_id: Uuid::nil(),
+                message: if text_box { "Enter text" } else { "Choose" }.into(),
+                channel: -77,
+                buttons: if text_box {
+                    vec!["!!llTextBox!!".into()]
+                } else {
+                    vec!["Yes".into(), "No".into()]
+                },
+            });
+            // Menu can outlive a region crossing: main moves, object may travel.
+            world.main_region = world.main_region.map(|h| h + (256u64 << 32));
+            let id = world.notifications.list.last().expect("dialog").id;
+            if text_box {
+                world.notifications.list.last_mut().expect("text box").text = "typed".into();
+                world.respond_notification(id, notifications::Response::SendText).0
+            } else {
+                world.respond_notification(id, notifications::Response::Button(1)).0
+            }
+        };
+        let assert_cleared = |commands: &[aurora_net::NetCommand], object_id: Uuid, text_box: bool| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: None,
+                        object_id: id,
+                        channel: -77,
+                        index,
+                        label,
+                    }] if *id == object_id
+                        && *index == if text_box { 0 } else { 1 }
+                        && label == if text_box { "typed" } else { "No" }
+                ),
+                "travelling object {object_id} must clear sender: {commands:?}"
+            );
+        };
+        let assert_kept = |commands: &[aurora_net::NetCommand], object_id: Uuid| {
+            assert!(
+                matches!(
+                    commands,
+                    [aurora_net::NetCommand::ScriptDialogReply {
+                        sender: Some(to),
+                        object_id: id,
+                        ..
+                    }] if *to == sender && *id == object_id
+                ),
+                "stationary object {object_id} must keep sender: {commands:?}"
+            );
+        };
+
+        // Worn attachment: reply goes to the current simulator.
+        let (mut world, me, handle) = fixture();
+        let mut worn = me.clone();
+        worn.full_id = Uuid::from_u128(0xA771);
+        worn.local_id = 0xA771;
+        worn.parent_id = me.local_id;
+        worn.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), worn.clone()],
+        });
+        assert_eq!(
+            crate::ui::context::wearer(&world, world.objects.index_of_uuid(&worn.full_id).unwrap()),
+            Some(world.agent_id)
+        );
+        assert_cleared(&open(&mut world, worn.full_id, false), worn.full_id, false);
+        assert_cleared(&open(&mut world, worn.full_id, true), worn.full_id, true);
+
+        // Sat-on vehicle: root and child prim both clear sender.
+        let (mut world, _avatar, _handle, root, linked) = seated_fixture();
+        assert_cleared(&open(&mut world, root, false), root, false);
+        assert_cleared(&open(&mut world, linked, false), linked, false);
+        assert_cleared(&open(&mut world, root, true), root, true);
+        assert_cleared(&open(&mut world, linked, true), linked, true);
+
+        // Stationary neighbour-region object: keep the original circuit.
+        let (mut world, me, handle) = fixture();
+        let mut prop = me.clone();
+        prop.full_id = Uuid::from_u128(0x5701);
+        prop.local_id = 0x5701;
+        prop.parent_id = 0;
+        prop.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me, prop.clone()],
+        });
+        assert!(crate::ui::context::wearer(&world, world.objects.index_of_uuid(&prop.full_id).unwrap()).is_none());
+        assert_kept(&open(&mut world, prop.full_id, false), prop.full_id);
+        assert_kept(&open(&mut world, prop.full_id, true), prop.full_id);
+
+        // Unknown object (not in the scene): keep sender, as before.
+        let (mut world, _, _) = fixture();
+        let missing = Uuid::from_u128(0x4321);
+        assert!(world.objects.index_of_uuid(&missing).is_none());
+        assert_kept(&open(&mut world, missing, false), missing);
+        assert_kept(&open(&mut world, missing, true), missing);
+    }
+
+    #[test]
     fn script_menu_ignore_sends_no_reply_and_block_suppresses_future_menus() {
         let (mut world, _, _) = fixture();
         let object_id = Uuid::from_u128(0x4321);
@@ -12630,8 +12798,10 @@ mod motion_tests {
             export_supported: true,
             group_chat_post_links: true,
             game_control: true,
+            max_agent_attachments: Some(50),
         });
         assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
+        assert_eq!(world.regions[&here].max_agent_attachments, Some(50));
 
         world.apply(NetEvent::SimulatorFeaturesUnknown { handle: here });
 
@@ -12640,6 +12810,7 @@ mod motion_tests {
         assert!(!r.export_supported && !r.group_chat_post_links && !r.game_control);
         assert_eq!(r.lsl_syntax_id, None);
         assert_eq!(r.animated_object_max_tris, 0);
+        assert_eq!(r.max_agent_attachments, None);
         assert!(r.voice_server.is_empty());
     }
 
@@ -12679,6 +12850,7 @@ mod motion_tests {
                 export_supported: false,
                 group_chat_post_links: false,
                 game_control: false,
+                max_agent_attachments: None,
             };
             world.apply(features(true));
             assert!(world.hover_height_available());

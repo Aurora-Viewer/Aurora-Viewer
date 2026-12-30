@@ -131,6 +131,9 @@ impl BuildTool {
     /// the picture chosen just before or shown in the open picker, only by
     /// one chosen after it.
     pub(super) fn set_alpha_mode(&mut self, env: &Env, world: &World, sel: &[Sel], mode: u8) {
+        if self.edit_must_wait(env.scene, world, sel) {
+            return;
+        }
         self.forget_new_pictures(world, sel);
         for s in sel {
             if let Some(object) = world.objects.get(s.idx) {
@@ -199,10 +202,7 @@ impl BuildTool {
             }
             // (a material just sent stands in for the face's own only until
             // the region gives the face another one)
-            let sent = self.ui.legacy_pending.get(&(object, face));
-            let material_loading = !te.material_id.is_nil()
-                && scene.legacy_mats.peek(&te.material_id).is_none()
-                && !sent.is_some_and(|(id, _)| *id == te.material_id);
+            let material_loading = self.material_unsure(scene, world, idx, face, &te);
             let Some(has_alpha) = scene.textures.picture_alpha(&te.texture).filter(|_| !material_loading) else {
                 self.ui.new_pictures.insert((object, face), new);
                 continue;

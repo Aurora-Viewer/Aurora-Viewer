@@ -344,6 +344,11 @@ simulator's physics.
   selection on any surface or on the ground, previewed as a hologram, with
   an offset and the side to put down; a hologram can also show the moving
   object, or where it started. Stretch Textures holds while you resize.
+- **Material variants**: the material editor keeps the versions of a material
+  together (a coat in red, blue, black…). + makes a new one, Duplicate copies
+  the open one with its unsaved changes, and a list with a small ball for each
+  opens any of them in the same window. The families are kept on your PC:
+  another computer shows separate materials.
 - **Area search**: find the objects rezzed around you from World › Area
   search or a toolbar button. Search their name, description, owner,
   creator, group or UUID as you type, keep to the current parcel or reach
@@ -494,7 +499,7 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
-- **Find commands from the keyboard**: Ctrl+Shift+P opens Command Search,
+- **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give

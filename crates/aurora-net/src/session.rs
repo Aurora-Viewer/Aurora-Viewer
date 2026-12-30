@@ -65,7 +65,7 @@
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
-//   newview/llviewermessage.cpp
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llappviewer.cpp
@@ -129,7 +129,7 @@ use crate::agent_update::{AgentUpdateRule, FarStep};
 use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
-use crate::objcache::Taken;
+use crate::objcache::{CacheMiss, Taken};
 use crate::objects;
 use crate::stats::NetStats;
 use crate::terrain;
@@ -1859,15 +1859,23 @@ impl Session<'_> {
         // this answer replaces what World has for the handle: every other
         // circuit on it owes its own again, and its request still running
         // is cancelled, so that it cannot answer after this one
+        let mut shared = false;
         for (other, sim) in self.sims.iter_mut() {
             if *other != addr && sim.handle == handle {
+                shared = true;
                 sim.cancel_features();
                 sim.owe_features();
             }
         }
         let Some(sim) = self.sims.get_mut(&addr) else { return };
-        // World may hold another circuit's: reset if this request fails
-        let replaces = sim.owes_features();
+        // World may hold another circuit's (one on the handle now, or one
+        // that left it): reset now, so that its grid or its attachment limit
+        // does not pass for this one's until the answer comes, and again if
+        // this request fails
+        let replaces = shared || sim.owes_features();
+        if replaces {
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
+        }
         sim.cancel_features();
         // owed until the answer is published
         sim.owe_features();
@@ -1889,6 +1897,9 @@ impl Session<'_> {
                     let lua_scripts = v["LuaScriptsEnabled"].as_bool();
                     let group_chat_post_links = v["GroupChatPostLinksEnabled"].as_bool();
                     let game_control = v["GameControlEnabled"].as_bool();
+                    // OpenSim names MaxAgentAttachments at the top level
+                    // (LLAgentBenefits::getAttachmentLimit); Second Life does not.
+                    let max_agent_attachments = crate::types::max_agent_attachments(&v);
                     // an OpenSim grid's status feed and page
                     // (LFSimFeatureHandler::setSupportedFeatures)
                     let extras = &v["OpenSimExtras"];
@@ -1916,6 +1927,7 @@ impl Session<'_> {
                         export_supported,
                         group_chat_post_links,
                         game_control,
+                        max_agent_attachments,
                     })
                 }
                 Err(_) => {
@@ -2712,12 +2724,12 @@ impl Session<'_> {
             }
             NetCommand::RequestObjects { handle, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
-                    self.request_objects(addr, &local_ids);
+                    self.request_by_id(addr, &local_ids);
                 }
             }
             NetCommand::CheckObjects { handle, check, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
-                    self.request_objects(addr, &local_ids);
+                    self.request_by_id(addr, &local_ids);
                     if let Some(sim) = self.sims.get_mut(&addr) {
                         sim.check = Some((check, local_ids));
                     }
@@ -5287,15 +5299,31 @@ impl Session<'_> {
         }
     }
 
-    fn request_objects(&mut self, addr: SocketAddr, ids: &[u32]) {
-        crate::probe::objects(crate::probe::ObjectKind::Requested, ids.len());
-        for chunk in ids.chunks(255) {
+    /// Objects asked for by id, not because the simulator named them: always
+    /// a total miss, like LLViewerObject::requestObjectUpdate and
+    /// LLViewerRegion::addCacheMissFull (Second Life viewer,
+    /// indra/newview/llviewerobject.cpp, llviewerregion.cpp).
+    fn request_by_id(&mut self, addr: SocketAddr, local_ids: &[u32]) {
+        let objects: Vec<_> = local_ids.iter().map(|&id| (id, CacheMiss::Total)).collect();
+        self.request_objects(addr, &objects);
+    }
+
+    /// Asks a simulator for objects, each with why it is asked for
+    /// (LLViewerRegion::requestCacheMisses, Second Life viewer,
+    /// indra/newview/llviewerregion.cpp: a type per block, 255 blocks per
+    /// message).
+    fn request_objects(&mut self, addr: SocketAddr, objects: &[(u32, CacheMiss)]) {
+        crate::probe::objects(crate::probe::ObjectKind::Requested, objects.len());
+        for chunk in objects.chunks(255) {
             let mut m = RequestMultipleObjects::default();
             m.agent_data.agent_id = self.agent_id();
             m.agent_data.session_id = self.session_id();
             m.object_data = chunk
                 .iter()
-                .map(|&id| request_multiple_objects::ObjectData { cache_miss_type: 0, id })
+                .map(|&(id, miss)| request_multiple_objects::ObjectData {
+                    cache_miss_type: miss as u8,
+                    id,
+                })
                 .collect();
             self.send(addr, &m, true);
         }
@@ -10956,14 +10984,20 @@ mod event_queue_tests {
             "127.0.0.1:13047".parse().expect("B"),
             "127.0.0.1:13048".parse().expect("C"),
         );
-        let (events, _received) = crossbeam_channel::unbounded();
+        let (events, received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = three_circuits(&sh, sock, a, b, c);
         session.main = Some(c);
-        assert!(!session.sims[&a].features_owed);
+        assert!(!session.sims[&a].features_owed && !session.sims[&b].features_owed);
+        received.try_iter().for_each(drop);
 
         let url = session.sims[&b].caps["SimulatorFeatures"].clone();
         session.request_features(b, 10, url);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            matches!(events.as_slice(), [NetEvent::SimulatorFeaturesUnknown { handle: 10 }]),
+            "World forgets A's at once: {events:?}"
+        );
         assert!(session.sims[&a].features_owed, "B's answer replaces A's");
         promote(&mut session, a);
 
@@ -11070,6 +11104,36 @@ mod event_queue_tests {
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
         assert!(published[0].is_main);
+    }
+
+    /// B, with the capability, becomes main on A's handle: World forgets
+    /// A's features at once, not when B's answer comes.
+    #[tokio::test]
+    async fn a_main_that_asks_its_features_resets_those_of_the_circuit_before() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13155".parse().expect("A"),
+            "127.0.0.1:13156".parse().expect("B"),
+            "127.0.0.1:13157".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        received.try_iter().for_each(drop);
+
+        promote(&mut session, b);
+
+        assert!(session.sims[&b].features_task.is_some(), "B asks its own");
+        let resets = |events: &crossbeam_channel::Receiver<_>| {
+            events
+                .try_iter()
+                .filter(|(_, event): &(_, NetEvent)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count()
+        };
+        assert_eq!(resets(&received), 1);
+        // C, alone on its handle, has nothing of another circuit to forget
+        promote(&mut session, c);
+        assert_eq!(resets(&received), 0);
     }
 
     /// A second, larger answer to a neighbour's seed brings the

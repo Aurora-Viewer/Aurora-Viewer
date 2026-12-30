@@ -964,11 +964,12 @@ impl MediaManager {
             if !fresh && p.dirty().is_none() {
                 continue;
             }
-            let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
+            let (mw, mh) = (frame.shown_width.min(tw), frame.shown_height.min(th));
+            let scaled = picture::is_scaled(&frame);
             let stride = frame.texture_width as usize;
             let bottom_up = frame.bottom_up;
             let rect = match (fresh, p.dirty()) {
-                (false, Some(r)) => (
+                (false, Some(r)) if !scaled => (
                     (r.left.max(0) as u32).min(mw),
                     (r.right.max(0) as u32).min(mw),
                     (r.bottom.max(0) as u32).min(mh),
@@ -1017,8 +1018,10 @@ impl MediaManager {
                 let data = frame.data;
                 let need = (w * h * 4) as usize;
                 self.scratch.resize(need, 0);
-                let mut ok = true;
-                for k in 0..h {
+                let mut ok = !scaled || picture::scale(&frame, &mut self.scratch);
+                // (a scaled picture is whole already)
+                let rows = if scaled { 0 } else { h };
+                for k in 0..rows {
                     // scratch row k = our texture row (th - y1 + k) when
                     // bottom-up, i.e. GL row (y1 - 1 - k)
                     let src_row = if bottom_up { y1 - 1 - k } else { y0 + k } as usize;
@@ -1028,12 +1031,7 @@ impl MediaManager {
                         break;
                     };
                     let dst = &mut self.scratch[(k * w * 4) as usize..((k + 1) * w * 4) as usize];
-                    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                        d[0] = s[2];
-                        d[1] = s[1];
-                        d[2] = s[0];
-                        d[3] = 255;
-                    }
+                    picture::copy_row(src, dst, frame.rgba);
                 }
                 if ok {
                     let y = if bottom_up { th - y1 } else { y0 };

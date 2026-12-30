@@ -141,6 +141,7 @@ impl BuildTool {
 
     /// Flush even if the picker disappeared, the selection changed or focus was lost.
     pub fn commit_color_edit(&mut self) {
+        self.ui.color_sent |= !self.color_preview.is_empty();
         self.out.append(&mut self.color_preview);
     }
 
