@@ -1701,6 +1701,10 @@ network and shows no asset id.
 
 `ui/area_search.rs` and `ui/area_search/table.rs` draw the native Area Search
 window and cache its filtered, sorted, virtualized object rows.
+`ui/area_search/beacons.rs` draws session-only world markers and edge
+directions with shared world labels. The app resolves live positions and
+visibility before the nearest-64 cap; explicitly selected markers are
+uncapped. No extra grid requests are made for these markers.
 `ui/area_search/model.rs` counts what the window shows once per result list
 (distance bars and bands, owners, kinds, what is for sale, ranks) and names the
 filters that are on. `chart.rs` is the distance chart with its two handles,

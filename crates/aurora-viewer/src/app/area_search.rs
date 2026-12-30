@@ -465,7 +465,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let markers = self.area_search_ui.beacon_targets().into_iter().filter_map(|(id, name)| {
+        let markers = self.area_search_ui.beacon_targets(|id, name| {
             let idx = world.objects.index_of_uuid(&id)?;
             let object = world.objects.get(idx)?;
             placement(&world.objects, object)?;

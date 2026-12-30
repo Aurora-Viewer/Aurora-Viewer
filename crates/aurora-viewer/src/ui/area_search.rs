@@ -223,22 +223,6 @@ impl AreaSearchUi {
         }
     }
 
-    /// Header mode: the closest 64 of the current filtered results.
-    pub(crate) fn beacon_rows(&self) -> Vec<&Row> {
-        const MOST: usize = 64;
-        if !self.object_beacons {
-            return Vec::new();
-        }
-        let mut rows: Vec<_> = self.table.visible.iter().filter_map(|&i| self.table.rows.get(i)).collect();
-        let order = |a: &&Row, b: &&Row| a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id));
-        if rows.len() > MOST {
-            rows.select_nth_unstable_by(MOST, order);
-            rows.truncate(MOST);
-        }
-        rows.sort_unstable_by(order);
-        rows
-    }
-
     /// There is just one visible mode at a time; the header returns to the
     /// normal bounded search view even if selected-only markers are active.
     pub(crate) fn toggle_header_beacons(&mut self) {
@@ -274,14 +258,34 @@ impl AreaSearchUi {
                 == self.selection.ids.iter().copied().collect::<HashSet<_>>()
     }
 
-    /// Every captured selection is returned (no distance or 64-result cap).
-    /// The app resolves each position from its current local object store,
-    /// dropping only objects that no longer exist or may not be displayed.
-    pub(crate) fn beacon_targets(&self) -> Vec<(Uuid, &str)> {
+    /// Resolve live, displayable targets before counting them towards the cap.
+    /// Search mode visits the closest filtered rows first; explicit selections
+    /// are never capped. An ineligible row (e.g. a HUD) consumes no slot.
+    pub(crate) fn beacon_targets<'a, T>(&'a self, mut resolve: impl FnMut(Uuid, &'a str) -> Option<T>) -> Vec<T> {
+        const MOST: usize = 64;
         if self.object_beacons {
-            self.beacon_rows().into_iter().map(|row| (row.id, row.name.as_str())).collect()
+            let mut rows: Vec<_> = self.table.visible.iter().filter_map(|&i| self.table.rows.get(i)).collect();
+            let order = |a: &&Row, b: &&Row| a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id));
+            // Preserve the cheap nearest-64 path; look farther only when some
+            // of those rows cannot be displayed.
+            if rows.len() > MOST {
+                rows.select_nth_unstable_by(MOST, order);
+            }
+            let split = rows.len().min(MOST);
+            let (nearest, rest) = rows.split_at_mut(split);
+            nearest.sort_unstable_by(order);
+            let mut targets: Vec<_> = nearest.iter().filter_map(|row| resolve(row.id, row.name.as_str())).collect();
+            let remaining = MOST - targets.len();
+            if remaining > 0 {
+                rest.sort_unstable_by(order);
+                targets.extend(rest.iter().filter_map(|row| resolve(row.id, row.name.as_str())).take(remaining));
+            }
+            targets
         } else {
-            self.selected_beacons.iter().map(|(id, name)| (*id, name.as_str())).collect()
+            self.selected_beacons
+                .iter()
+                .filter_map(|(id, name)| resolve(*id, name.as_str()))
+                .collect()
         }
     }
 

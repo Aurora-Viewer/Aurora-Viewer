@@ -357,7 +357,9 @@ simulator's physics.
   creator, group or UUID as you type, keep to the current parcel or reach
   into neighbouring regions, filter by ownership, sale, physical, phantom,
   temporary or distance, sort the results, then inspect an object, zoom to
-  it or copy its UUID.
+  it or copy its UUID. Object Beacons show directions, names and distances in
+  the world view: the closest 64 eligible filtered results, or every eligible
+  explicitly selected object within the viewer's known local object range.
 - **A particle editor**: Build › Edit particles shapes an effect on the
   selected prim, live, then puts the matching script into it or copies it,
   with no `llParticleSystem` written by hand.

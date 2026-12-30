@@ -8792,7 +8792,11 @@ agent's parcel, `sale` to what is for sale, `search` searches the localized
 fountain name, `menu` right-clicks the second row, `filters` opens the filters,
 `regex` a wrong expression, `owners`, `table`, `all-columns`, `distance`,
 `sale-list` and `3d` grow that tile (or show that tab), and `link` round-trips a
-fountain search through the SLapp parser. Capture after frame 740 in English,
+fountain search through the SLapp parser. `beacons` enables the closest 64
+eligible filtered Object Beacons; `selected-beacons` enables the uncapped
+selected-object mode. Check names, distances, off-screen directions, HUD
+exclusion before the cap, and that closing Area Search clears both modes.
+Capture after frame 740 in English,
 French and Japanese, at `AURORA_TEXT_SIZE=1`, `1.5` and `2`, at its first and its least size. Check
 the chart's handles (drag, arrows, Shift + arrows), a drag over the bars, the
 kinds' three states and the chips, the sort of every column, the sideways scroll

@@ -70,14 +70,7 @@ pub(crate) fn draw<'a>(ctx: &egui::Context, p: &Palette, proj: &hud::Projector, 
             continue;
         }
         labels.push(label);
-        let radius = ctx.global_style().visuals.window_corner_radius;
-        painter.rect_filled(label, radius, p.bar.gamma_multiply(0.92));
-        painter.rect_stroke(
-            label,
-            radius,
-            Stroke::new(1.0, color.gamma_multiply(0.75)),
-            egui::StrokeKind::Inside,
-        );
+        crate::ui::widgets::paint_world_label(&painter, p, label);
         painter.galley(label.min + vec2(7.0, 4.0), galley, p.ink);
     }
 }
