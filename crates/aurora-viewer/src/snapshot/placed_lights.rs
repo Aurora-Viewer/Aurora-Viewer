@@ -17,10 +17,12 @@
 //! white colour is the brightest prim light, and `reach` is a prim light's
 //! radius, so the values known from the Build window give the same light.
 //!
-//! "Only studio lights" ([`PlacedLights::only`]) follows an idea of
-//! kiss-spicoli, the "Only My Lights" of KStorm and K-Aurora (issue #7289),
-//! written anew here, and so do the lights that stay on and follow the
-//! avatar ("My Lights"; NOTICE.md).
+//! Two ideas come from other viewers, written anew here (NOTICE.md). Lights
+//! that follow the avatar, shine at any time and are saved for the account are
+//! chanayane's, the "My Lights" of AyaneStorm; kiss-spicoli's KStorm extended
+//! it with lights that stay in a place. "Only studio lights"
+//! ([`PlacedLights::only`]) is kiss-spicoli's, the "Only My Lights" of KStorm
+//! and K-Aurora (issue #7289).
 
 pub mod cloud;
 
