@@ -33,9 +33,7 @@ macro_rules! quality_fields {
 
         impl Default for Saved {
             fn default() -> Self {
-                // Build defaults directly instead of calling Settings::default(),
-                // which constructs a full Settings + KeyBindings on the stack
-                // while serde is already deserializing the outer Settings.
+                // Avoid constructing Settings::default() on the stack during deserialization.
                 Self {
                     quality: super::Values::default(),
                     $($field: $default,)+
