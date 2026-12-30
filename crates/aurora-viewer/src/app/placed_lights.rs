@@ -10,8 +10,13 @@
 //! "Only studio lights" holds in the photo mode and the Avatar Studio, no
 //! longer: the lamps of the place are back as soon as the studio lights would
 //! be out.
+//! With the Director open on a track that has light changes, its lights shine
+//! alone (`director::lights`), as they are at the playhead, and their window
+//! edits those: they are laid in the place of the user's own for as long as it
+//! works on them ([`App::placed_desk`]).
 
 use super::App;
+use crate::director::lights::desk::{clear_away, lay};
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
@@ -19,7 +24,7 @@ use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
 use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::{Lens, PlacedView, ShownTexture, Textures, window};
+use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, window};
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_render::Renderer;
@@ -67,14 +72,42 @@ enum Shine {
     All,
     /// Those kept on alone.
     Kept,
+    /// None of them: those of the Director's track.
+    Track,
 }
 
 /// Which lights shine: with the photo mode, the Avatar Studio or their window
 /// `open`, all of those around, else those kept on. The Director's track and
 /// films (`directed`) show the world as it is: what is open beside them does
-/// not count, and a light put there for a photo stays out.
-fn shine(open: bool, directed: bool) -> Shine {
-    if open && !directed { Shine::All } else { Shine::Kept }
+/// not count, and a light put there for a photo stays out. A track with lights
+/// of its own (`track`, [`track_shines`]) has these and no others.
+fn shine(open: bool, directed: bool, track: bool) -> Shine {
+    if track {
+        Shine::Track
+    } else if open && !directed {
+        Shine::All
+    } else {
+        Shine::Kept
+    }
+}
+
+/// Whether the lights of the Director's track are the ones that shine: the
+/// Director is `open`, its track `has_lights`, and nothing keeps the track from
+/// the view (`restricted`). What is seen then is the film, at rest too. Not
+/// behind the photo mode nor in the Avatar Studio, where a picture is made with
+/// the user's own; but a film made meanwhile (`directed`) is the track's.
+fn track_shines(open: bool, restricted: bool, has_lights: bool, studio: bool, photo: bool, directed: bool) -> bool {
+    open && !restricted && has_lights && !studio && (directed || !photo)
+}
+
+/// What the page and the handles edit: None, the user's own lights; else the
+/// track's, for the light change selected if there is one, after so many steps
+/// undone or done again (`DirectorState::desk_of`).
+pub(super) type Desk = Option<(Option<usize>, u32)>;
+
+/// `now` is what they edit; whether it is what they did.
+fn same_desk(last: &mut Desk, now: Desk) -> bool {
+    std::mem::replace(last, now) == now
 }
 
 impl App {
@@ -100,14 +133,55 @@ impl App {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(shine(open, self.placed_directed()))
+        Some(shine(open, self.placed_directed(), self.track_lights_on()))
+    }
+
+    /// The lights of the Director's track are the ones that shine, unless RLVa
+    /// holds them all, and the ones that their window edits ([`track_shines`]).
+    pub(super) fn track_lights_on(&self) -> bool {
+        track_shines(
+            self.panels.director && self.in_world(),
+            self.director_restricted(),
+            !self.director.d.track.lights.is_empty(),
+            self.avatar_studio.active,
+            self.viewfinder_on(),
+            self.placed_directed(),
+        )
+    }
+
+    /// `f` with the lights it is about in `SnapshotUi::placed`: the user's own,
+    /// or those of the Director's track for as long as it lasts. What it changed
+    /// is then the track's, in the light change selected, and the user's own are
+    /// as they were.
+    pub(super) fn placed_desk<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
+        self.placed_same_desk();
+        if !self.track_lights_on() {
+            return f(self);
+        }
+        let laid = lay(&self.director.d, self.director.light_open, &mut self.snapshots.ui.placed);
+        let result = f(self);
+        let director = &mut self.director;
+        clear_away(laid, &mut director.d, &mut director.light_open, &mut self.snapshots.ui.placed);
+        result
+    }
+
+    /// Other lights are edited than a moment ago: a handle held, or the choice
+    /// of a texture, does not go on from the ones to the others.
+    fn placed_same_desk(&mut self) {
+        let now = self.director.desk_of(self.track_lights_on());
+        if !same_desk(&mut self.director.desk, now) {
+            self.placed_let_go();
+        }
     }
 
     /// What edits them over the scene, the handles and the choice of a
     /// texture, has its place: their page is shown and they shine. Not over
-    /// the Director's track nor a film, which would have it in its picture.
+    /// the Director's track nor a film, which would have it in its picture. The
+    /// track's own lights are edited in a light change, and only looked at
+    /// without one.
     fn placed_editing(&self) -> bool {
-        self.placed_page() && self.placed_shine().is_some() && !self.placed_directed()
+        let change = !self.track_lights_on() || self.director.d.light_change().is_some();
+        self.placed_page() && self.placed_shine().is_some() && !self.placed_directed() && change
     }
 
     /// "Only studio lights" holds: the world's lights, prims' and worn, are
@@ -265,7 +339,13 @@ impl App {
             world_out: stage.podium.is_none() && self.placed_only(),
             photo: self.viewfinder_on(),
             lens: self.placed_lens(),
+            track: None,
         })
+    }
+
+    /// How many of the user's own lights are around.
+    pub(super) fn placed_around(&self) -> usize {
+        self.placed_on().map_or(0, |stage| self.snapshots.ui.placed.here(&stage).count())
     }
 
     /// What the lens makes of the points of a bokeh light now.
@@ -315,6 +395,17 @@ impl App {
     /// handles over the stage and the choice of a texture. In the photo mode,
     /// the viewfinder has all three.
     pub(super) fn studio_lights(&mut self, ctx: &egui::Context, projector: &Projector) {
+        let track = self.director_on_track();
+        let asked = self.placed_desk(|app| app.studio_lights_on(ctx, projector, track));
+        if let Some(ask) = asked {
+            self.director_track_ask(ask);
+        }
+    }
+
+    /// The same, on the lights that are laid there: the `track`'s, or the
+    /// user's own.
+    fn studio_lights_on(&mut self, ctx: &egui::Context, projector: &Projector, track: Option<OnTrack>) -> Option<TrackAsk> {
+        let mut asked_of_track = None;
         let p = self.palette;
         self.placed_handles(ctx, &p, projector);
         // a press that came with the pointer, before a frame had the handle
@@ -325,6 +416,7 @@ impl App {
         if self.placed_page()
             && let Some(view) = self.placed_view()
         {
+            let view = PlacedView { track, ..view };
             let shown = self.placed_texture_shown();
             let ui = &mut self.snapshots.ui;
             let mut textures = Textures {
@@ -332,11 +424,14 @@ impl App {
                 images: &self.ui_images,
                 pick: &mut ui.placed_texture,
             };
-            if window(ctx, &p, &mut self.panels.studio_lights, &mut ui.placed, &view, &mut textures) {
+            let asked = window(ctx, &p, &mut self.panels.studio_lights, &mut ui.placed, &view, &mut textures);
+            if asked.settings {
                 self.light_settings();
             }
+            asked_of_track = asked.track;
         }
         self.placed_texture_window(ctx, &p);
+        asked_of_track
     }
 
     /// The settings of the lights and of their shadows, asked for from the
@@ -414,7 +509,7 @@ impl App {
         // the press is the handles', not the autofocus's nor a walk
         // (as `ui::director_drag::key_gizmo`)
         if owns && let Some(at) = ctx.input(|i| i.pointer.hover_pos()) {
-            let id = egui::Id::unique("vf_placed_handles");
+            let id = egui::Id::unique(HANDLES);
             crate::ui::widgets::solid_background(ctx, id);
             egui::Area::new(id)
                 .order(egui::Order::Background)
@@ -430,14 +525,16 @@ impl App {
     /// Escape while a handle is held: the light goes back where it was, the
     /// photo mode stays. True when taken.
     pub(super) fn placed_escape(&mut self) -> bool {
-        let Some((slot, from)) = self.snapshots.placed_from.take() else {
-            return false;
-        };
-        self.snapshots.placed_gizmo.cancel();
-        if let Some(light) = self.snapshots.ui.placed.light_mut(slot) {
-            light.position = from;
-        }
-        true
+        self.placed_desk(|app| {
+            let Some((slot, from)) = app.snapshots.placed_from.take() else {
+                return false;
+            };
+            app.snapshots.placed_gizmo.cancel();
+            if let Some(light) = app.snapshots.ui.placed.light_mut(slot) {
+                light.position = from;
+            }
+            true
+        })
     }
 
     /// Every frame, before the renderer's settings: how many spots and
@@ -447,6 +544,7 @@ impl App {
     /// saved once they changed.
     pub(super) fn placed_update(&mut self) {
         self.placed_demo();
+        self.placed_same_desk();
         // (a slider or a handle held changes them at every frame)
         if !self.egui_ctx.input(|i| i.pointer.any_down()) {
             let s = &mut self.snapshots;
@@ -492,8 +590,10 @@ impl App {
     /// it hold the light it still gives there. (Made a cloud, it gives none.)
     fn placed_left_behind(&self, source_id: u32) -> bool {
         let kept_only = match self.placed_shine() {
-            Some(shine) => shine == Shine::Kept,
-            None => return false,
+            Some(Shine::All) => false,
+            Some(Shine::Kept) => true,
+            // (a film shows no others, near or far)
+            Some(Shine::Track) | None => return false,
         };
         let lights = self.snapshots.ui.placed.lights.iter();
         let mut same = lights.filter(|l| l.stays != Stays::Studio && l.source_id() == source_id);
@@ -805,7 +905,14 @@ impl App {
             return Vec::new();
         };
         let placed = &self.snapshots.ui.placed;
-        let mut lights = placed.frame_lights(&stage, beam, shine == Shine::Kept, &|texture| texture_now(&self.world, texture));
+        let texture = |texture| texture_now(&self.world, texture);
+        let mut lights = match shine {
+            Shine::Track => {
+                let d = &self.director.d;
+                d.track.lights.frame_lights(d.light_moment(), &stage, beam, &texture)
+            }
+            Shine::All | Shine::Kept => placed.frame_lights(&stage, beam, shine == Shine::Kept, &texture),
+        };
         if !self.placed_soft() {
             lights.iter_mut().filter_map(|l| l.light.projector.as_mut()).for_each(harden);
         }
@@ -819,6 +926,10 @@ impl App {
             return Vec::new();
         }
         match (self.placed_shine(), self.placed_on()) {
+            (Some(Shine::Track), Some(stage)) => {
+                let d = &self.director.d;
+                d.track.lights.glows(d.light_moment(), &stage)
+            }
             (Some(shine), Some(stage)) => self.snapshots.ui.placed.glows(&stage, shine == Shine::Kept),
             _ => Vec::new(),
         }
@@ -844,9 +955,94 @@ mod tests {
     /// its page may be open, and never in a film.
     #[test]
     fn a_film_has_the_lights_kept_on_alone() {
-        assert_eq!(shine(true, false), Shine::All);
+        assert_eq!(shine(true, false, false), Shine::All);
         for (open, directed) in [(false, false), (false, true), (true, true)] {
-            assert_eq!(shine(open, directed), Shine::Kept, "open {open}, directed {directed}");
+            assert_eq!(shine(open, directed, false), Shine::Kept, "open {open}, directed {directed}");
+        }
+    }
+
+    /// The table "What is seen" of the design (AV-5522).
+    #[test]
+    fn which_lights_shine() {
+        #[derive(Clone, Copy)]
+        struct Seen {
+            director: bool,
+            has_lights: bool,
+            studio: bool,
+            photo: bool,
+            window: bool,
+            directed: bool,
+            restricted: bool,
+        }
+        const REST: Seen = Seen {
+            director: true,
+            has_lights: true,
+            studio: false,
+            photo: false,
+            window: false,
+            directed: false,
+            restricted: false,
+        };
+        let shines = |s: Seen| {
+            let track = track_shines(s.director, s.restricted, s.has_lights, s.studio, s.photo, s.directed);
+            shine(s.studio || s.photo || s.window, s.directed, track)
+        };
+        let window = Seen { window: true, ..REST };
+        let playing = Seen { directed: true, ..REST };
+        // the Director open on a track with light changes: the film's lights,
+        // at rest, their window open or not, playing or filmed
+        for seen in [REST, window, playing] {
+            assert_eq!(shines(seen), Shine::Track);
+        }
+        // a film goes on behind the photo mode
+        let filmed = Seen {
+            photo: true,
+            directed: true,
+            ..REST
+        };
+        assert_eq!(shines(filmed), Shine::Track);
+        // a picture is made with one's own
+        for (studio, photo) in [(true, false), (false, true)] {
+            assert_eq!(shines(Seen { studio, photo, ..REST }), Shine::All);
+        }
+        // a track without light changes, a montage's shot too: as before
+        let none = Seen { has_lights: false, ..REST };
+        assert_eq!(shines(none), Shine::Kept);
+        for (window, directed, expected) in [(true, false, Shine::All), (true, true, Shine::Kept), (false, true, Shine::Kept)] {
+            let seen = Seen {
+                has_lights: false,
+                window,
+                directed,
+                ..REST
+            };
+            assert_eq!(shines(seen), expected);
+        }
+        // the Director closed, or kept from the view by RLVa: one's own
+        let closed = Seen { director: false, ..REST };
+        let restricted = Seen {
+            restricted: true,
+            ..window
+        };
+        assert_eq!((shines(closed), shines(restricted)), (Shine::Kept, Shine::All));
+    }
+
+    /// From one's own lights to the track's, from a change to another, by a step
+    /// undone, and back.
+    #[test]
+    fn a_drag_ends_when_the_desk_changes() {
+        let mut desk = None;
+        for (now, same) in [
+            (None, true),
+            (Some((None, 0)), false),
+            (Some((Some(1), 0)), false),
+            (Some((Some(1), 0)), true),
+            (Some((Some(2), 0)), false),
+            (Some((Some(2), 1)), false),
+            (Some((None, 1)), false),
+            (None, false),
+            (None, true),
+        ] {
+            assert_eq!(same_desk(&mut desk, now), same, "{now:?}");
         }
     }
 

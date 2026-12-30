@@ -77,7 +77,8 @@ pub(crate) struct Limits {
     pub shadows_alone: bool,
     /// The prepass cuts the faces at a portal, or holds deep snow.
     pub other_prepass: bool,
-    /// The rain on the avatars and their snow (`eval_material`).
+    /// Water or snow on some avatar (`eval_material`), its faces not drawn
+    /// apart from the others (gpu_cull.rs `BIN_WEATHER`).
     pub wet_avatars: bool,
     /// Terrain drawn through a mask.
     pub terrain_mask: bool,

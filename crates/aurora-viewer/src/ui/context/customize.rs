@@ -213,7 +213,8 @@ impl Catalog {
                 original.label = entry.label.clone();
                 original.enabled = entry.enabled;
                 original.kind = match &entry.kind {
-                    layout::Kind::Lock => return None,
+                    // (no scene menu has a panel)
+                    layout::Kind::Lock | layout::Kind::Panel(_) => return None,
                     layout::Kind::Group { .. } => entries::Kind::Submenu(self.radial(resolved, &layout::children(&entry.id), depth + 1)),
                     layout::Kind::IconBar => {
                         original.icon = "grip-vertical";

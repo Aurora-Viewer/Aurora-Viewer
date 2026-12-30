@@ -226,7 +226,8 @@ pub fn update(
             settings.water_effects.caustics = false;
         }
     }
-    if crate::ao::water_demo::mode().is_none() && camera.free().is_none() {
+    // (`wet-crowd`: the bathers a way off, the view on AURORA_DEMO_CROWD)
+    if crate::ao::water_demo::mode().is_none() && camera.free().is_none() && !mode.contains("wet-crowd") {
         let (eye, target) = if mode.contains("deep-lights") {
             // Looking down at the deep floor of the `deep-lights` set, 48 m
             // under the water line, its lamp in the middle.
@@ -923,7 +924,7 @@ pub fn update(
         let mut avatar = super::action_avatar(false);
         avatar.local_id = id;
         avatar.full_id = Uuid::from_u128(id as u128);
-        avatar.position = pos;
+        avatar.position = pos + held_up(mode);
         if mode.contains("parts-")
             && let Some(te) = avatar.texture_entry.as_mut()
             && let Some(skirt) = Arc::make_mut(te).faces.get_mut(19)
@@ -941,7 +942,8 @@ pub fn update(
         // soak chest deep in the lagoon, walk up the beach and stand drying
         // in the sun, each in another outfit (`WET_OUTFITS`), worn at the
         // pelvis: how each kind of surface takes the water
-        let x = wet_bather(time);
+        // (let down, they start their round in the deep water)
+        let x = wet_bather(since_let_down(mode).map_or(time, |s| s.max(0.0)));
         for (n, outfit) in WET_OUTFITS.iter().enumerate() {
             let id = 99760 + n as u32 * 2;
             let y = 121.0 + 2.0 * n as f32;
@@ -949,7 +951,7 @@ pub fn update(
             avatar.local_id = id;
             avatar.full_id = Uuid::from_u128(u128::from(id));
             let half = avatar.scale.z.abs() * 0.5;
-            avatar.position = Vec3::new(x, y, super::floor_at(x, y) + half);
+            avatar.position = Vec3::new(x, y, super::floor_at(x, y) + half) + held_up(mode);
             avatar.rotation = Quat::from_rotation_z(std::f32::consts::PI);
             avatar.name_values = format!("FirstName STRING RW SV {}\nLastName STRING RW SV Wet", outfit.0);
             objects.push(avatar);
@@ -1089,6 +1091,22 @@ fn wet_outfit(id: u32, wearer: u32, outfit: WetOutfit) -> Option<aurora_net::obj
     o.parent_id = wearer;
     o.state = 10u8.rotate_left(4);
     Some(o)
+}
+
+/// `wet-late`: everyone in the set hangs 30 m over the water, dry, for the
+/// first 40 s: the frames of the session's first splash, once the scene has
+/// settled.
+fn held_up(mode: &str) -> Vec3 {
+    let up = since_let_down(mode).is_some_and(|s| s < 0.0);
+    if up { Vec3::Z * 30.0 } else { Vec3::ZERO }
+}
+
+/// Seconds since `wet-late` let everyone down, negative while they hang;
+/// none in the other sets.
+fn since_let_down(mode: &str) -> Option<f32> {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    mode.contains("wet-late")
+        .then(|| START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() - 40.0)
 }
 
 /// Where the wet look's bather stands along the lagoon at `time` (s), in
