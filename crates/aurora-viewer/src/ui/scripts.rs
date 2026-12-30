@@ -2828,15 +2828,16 @@ impl Editors {
                 // as the topmost at that point, may flip the pane: a
                 // held press keeps its origin for frames, and a covered
                 // window's cached rects must not react to a click that
-                // landed on the window above it.
+                // landed on the window above it — any window, not only
+                // another editor (the topmost layer at the origin is
+                // egui's own answer, as in `build::tool_floaters`).
                 let press_started = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
                 if press_started && self.windows[wi].split.is_some() {
                     let (left_rect, right_rect) = self.pane_rects(wi);
                     if let Some(origin) = ctx.input(|i| i.pointer.press_origin())
-                        && self.windows.iter().rposition(|w| {
-                            ctx.memory(|m| m.area_rect(egui::Id::unique(&w.id)))
-                                .is_some_and(|r| r.contains(origin))
-                        }) == Some(wi)
+                        && ctx
+                            .layer_id_at(origin)
+                            .is_some_and(|layer| layer.id == egui::Id::unique(&self.windows[wi].id))
                     {
                         let to_right = right_rect.is_some_and(|r| r.contains(origin));
                         let to_left = left_rect.is_some_and(|r| r.contains(origin));
@@ -7453,6 +7454,76 @@ print(\"bye\")"
         assert!(
             editors.windows[0].split.as_ref().expect("split").right_active,
             "the covered window stayed put"
+        );
+    }
+
+    #[test]
+    fn a_press_on_an_unrelated_window_in_front_does_not_change_the_pane() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(291);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(292),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        open_loaded(&mut editors, beta, "Beta", "default {}\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        editors.select_tab(alpha);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            !editors.windows[0].split.as_ref().expect("split").right_active,
+            "the left pane is active"
+        );
+        // An unrelated floater stands in front of the right pane.
+        let right_rect = doc(&editors, beta).tools.source_rect.expect("right pane");
+        super::super::widgets::place_floater(
+            &ctx,
+            "cover_win",
+            right_rect.min - Vec2::new(40.0, 40.0),
+            right_rect.size() + Vec2::new(80.0, 80.0),
+        );
+        let mut cover_open = true;
+        for _ in 0..3 {
+            frame_settings_extra(&ctx, &mut editors, &mut settings, vec![], |c, p| {
+                if cover_open {
+                    super::super::widgets::Floater::new("cover_win", "Cover", egui::pos2(0.0, 0.0), Vec2::new(200.0, 150.0))
+                        .allow_partial_outside()
+                        .show(c, p, &mut cover_open, |ui| {
+                            ui.label("cover");
+                        });
+                }
+            });
+        }
+        // Clicking the covering window over the right pane must not
+        // flip the editor behind it to that pane.
+        click_at(&ctx, &mut editors, &mut settings, right_rect.center());
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            !editors.windows[0].split.as_ref().expect("split").right_active,
+            "the covered right pane did not become active"
+        );
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane still shows");
+        // With the covering window gone the same click does flip.
+        cover_open = false;
+        frame_settings_extra(&ctx, &mut editors, &mut settings, vec![], |c, p| {
+            if cover_open {
+                super::super::widgets::Floater::new("cover_win", "Cover", egui::pos2(0.0, 0.0), Vec2::new(200.0, 150.0))
+                    .allow_partial_outside()
+                    .show(c, p, &mut cover_open, |ui| {
+                        ui.label("cover");
+                    });
+            }
+        });
+        settle_settings(&ctx, &mut editors, &mut settings);
+        click_at(&ctx, &mut editors, &mut settings, right_rect.center());
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            editors.windows[0].split.as_ref().expect("split").right_active,
+            "the uncovered right pane took the press"
         );
     }
 
