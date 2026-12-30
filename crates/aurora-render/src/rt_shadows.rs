@@ -5852,7 +5852,7 @@ impl Targets {
                 2 * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
             )
             .1,
             direct: crate::renderer::make_view(
@@ -14487,7 +14487,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
         assert_eq!(all.len(), 2);
         let mut casters = crate::lamp_casters::LampCasters::default();
-        casters.still(2, traced_count(few));
+        casters.still(&[light(None), light(None)], traced_count(few));
         assert!(shadow_casters(&all, &casters) == all[..1]);
         let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
         assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);

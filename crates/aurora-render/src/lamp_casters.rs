@@ -13,6 +13,11 @@
 //! the two together: a lamp at 0 weighs nothing in the share, so it leaves it
 //! without a step, in the history the share is averaged over as well.
 //!
+//! A light that takes light away (`PointLight::takes_light`) casts no traced
+//! shadow, and takes no lamp's place. A pixel has one share for all its lamps:
+//! with such a light in it, their shadows would show in its darkness and its
+//! own in their light. It has the shadow of its map, or goes through walls.
+//!
 //! The Second Life viewer shadows no point light. Its shadowed projectors
 //! fade in and out the same way (pipeline.cpp, RenderShadowDetail).
 
@@ -79,7 +84,7 @@ impl LampCasters {
         if fades() {
             self.step(lamps, most, planes, dt.min(LONGEST_STEP));
         } else {
-            self.still(lamps.len(), most);
+            self.still(lamps, most);
         }
     }
 
@@ -87,11 +92,17 @@ impl LampCasters {
         std::mem::swap(&mut self.held, &mut self.before);
         self.held.clear();
         self.casts = [0.0; MOST];
+        // (the lamps before this one, but those that take light away)
+        let mut before = 0;
         for (i, lamp) in lamps.iter().take(MOST).enumerate() {
             let was = self.before.get(&lamp.source_id).copied().filter(|_| lamp.source_id != 0);
-            let casts = i < most || i < kept(most) && was.is_some_and(|w| w.cast > 0.0);
+            let takes = lamp.takes_light();
+            let casts = !takes && (before < most || before < kept(most) && was.is_some_and(|w| w.cast > 0.0));
+            before += usize::from(!takes);
             let goal = f32::from(u8::from(casts));
             let cast = match was {
+                // (at once: it was at zero on its way there, and gave nothing)
+                _ if takes => 0.0,
                 // a lamp no one saw has nothing to fade from
                 Some(w) if w.shown => w.cast + (goal - w.cast).clamp(-dt / FADE, dt / FADE),
                 _ => goal,
@@ -106,8 +117,10 @@ impl LampCasters {
 
     /// The shares of a still: its first `most` lamps cast, whole. The view's
     /// own are kept for its next frame.
-    pub fn still(&mut self, lamps: usize, most: usize) {
-        self.casts = std::array::from_fn(|i| f32::from(u8::from(i < lamps.min(most))));
+    pub fn still(&mut self, lamps: &[PointLight], most: usize) {
+        self.casts = [0.0; MOST];
+        let giving = self.casts.iter_mut().zip(lamps).filter(|(_, lamp)| !lamp.takes_light());
+        giving.take(most).for_each(|(cast, _)| *cast = 1.0);
     }
 
     /// No lamp is traced.
@@ -233,13 +246,51 @@ mod tests {
         assert_eq!(c.cast(0), 1.0);
     }
 
+    /// `ids`, those below 0 lights that take light away.
+    fn mixed(ids: &[i32]) -> Vec<PointLight> {
+        let color = |id: i32| Vec3::splat(id.signum() as f32);
+        ids.iter()
+            .map(|&id| PointLight {
+                color: color(id),
+                ..lamp(id.unsigned_abs())
+            })
+            .collect()
+    }
+
+    /// Its shadow is no part of the one share that a pixel's lamps have
+    /// (rt_lights.wgsl), and the lamps after it keep theirs.
+    #[test]
+    fn a_light_below_zero_casts_no_traced_shadow_and_takes_no_place() {
+        let lamps = mixed(&[-1, -2, 3, 4, 5]);
+        let mut c = LampCasters::default();
+        c.step(&lamps, 2, &PLANES, 0.0);
+        assert_eq!(c.casts[..5], [0.0, 0.0, 1.0, 1.0, 0.0]);
+        assert_eq!((c.listed(), c.set()), (4, [0b1100, 0]));
+        c.still(&lamps, 2);
+        assert_eq!(c.casts[..5], [0.0, 0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(c.casts[5..], [0.0; MOST - 5]);
+    }
+
+    /// A light that a film takes through zero: nothing of its shadow is left
+    /// in the share once it is below, and it comes back with it by degrees.
+    #[test]
+    fn a_lamp_that_goes_below_zero_leaves_the_share_at_once() {
+        let mut c = LampCasters::default();
+        c.step(&mixed(&[1]), 2, &PLANES, 0.0);
+        assert_eq!(c.cast(0), 1.0);
+        c.step(&mixed(&[-1]), 2, &PLANES, 0.016);
+        assert_eq!(c.cast(0), 0.0);
+        c.step(&mixed(&[1]), 2, &PLANES, 0.25);
+        assert_eq!(c.cast(0), 0.25);
+    }
+
     #[test]
     fn a_still_takes_its_lamps_whole_and_leaves_the_view_its_own() {
         let mut c = LampCasters::default();
         c.step(&list(&[1, 2, 3, 4, 5]), 1, &PLANES, 0.0);
         let next = list(&[5, 2, 3, 4, 1]);
         c.step(&next, 1, &PLANES, 0.25);
-        c.still(5, 1);
+        c.still(&next, 1);
         assert_eq!((c.cast(0), c.listed()), (1.0, 1));
         c.step(&next, 1, &PLANES, 0.25);
         assert_eq!((c.cast(0), c.cast(4)), (0.5, 0.5));
@@ -248,7 +299,7 @@ mod tests {
     #[test]
     fn the_uniform_and_the_set_hold_the_last_lamp() {
         let mut c = LampCasters::default();
-        c.still(64, 64);
+        c.still(&list(&[1; 64]), 64);
         assert_eq!((c.listed(), c.set()), (64, [u32::MAX; 2]));
         assert_eq!(c.uniform()[15][3], 1.0);
         assert_eq!(c.cast(64), 0.0);
