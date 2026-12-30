@@ -1264,8 +1264,10 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let ok = !st.block_name.trim().is_empty();
         if (widgets::flat_button(ui, p, aurora_i18n::tr!("ui-people-block-by-name")).clicked() || enter) && ok {
-            actions.push(PeopleAction::BlockByName(st.block_name.trim().to_owned()));
-            st.block_name.clear();
+            // as typed (LLPanelBlockedList::callbackBlockByName, Second
+            // Life viewer, indra/newview/llpanelblockedlist.cpp): the
+            // whole name has to match
+            actions.push(PeopleAction::BlockByName(std::mem::take(&mut st.block_name)));
         }
     });
     ui.add_space(4.0);
@@ -1290,7 +1292,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
             {
                 ui.horizontal(|ui| {
                     ui.set_min_height(20.0);
-                    let name = if m.name.is_empty() {
+                    let name = if m.name.trim().is_empty() {
                         aurora_i18n::tr!("common-unnamed")
                     } else {
                         m.name.as_str()

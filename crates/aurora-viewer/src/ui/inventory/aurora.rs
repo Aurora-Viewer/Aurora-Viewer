@@ -1732,15 +1732,14 @@ mod tests {
         let row = h.row(8100);
         h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
         let before = h.st.selected;
-        let name = |h: &Harness| h.st.selected.map(|id| rules::name(&h.inv, id)).unwrap_or_default();
-        h.run(vec![egui::Event::Text("i".into())]);
+        let name = |h: &Harness| h.st.selected.map(|id| rules::name(&h.inv, id).to_lowercase()).unwrap_or_default();
+        // the letter "Instructions" starts with
+        let instructions = aurora_i18n::tr!("world-inventory-demo-instructions").to_lowercase();
+        let letter = instructions.chars().next().expect("a name");
+        assert!(!name(&h).starts_with(letter), "another name than {}", name(&h));
+        h.run(vec![egui::Event::Text(letter.into())]);
         h.frames(2);
-        assert!(
-            name(&h).to_lowercase().starts_with('i'),
-            "typed i: {} (before {:?})",
-            name(&h),
-            before
-        );
+        assert!(name(&h).starts_with(letter), "typed {letter}: {} (before {:?})", name(&h), before);
     }
 
     #[test]

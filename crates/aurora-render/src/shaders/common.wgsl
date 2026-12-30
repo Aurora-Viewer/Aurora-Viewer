@@ -375,7 +375,8 @@ const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
 // No water or snow marked in any of this frame's joint palettes.
-const FOLD_AVATAR_DRY: bool = false;
+const FOLD_AVATAR_NO_WATER: bool = false;
+const FOLD_AVATAR_NO_SNOW: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;
@@ -3519,8 +3520,16 @@ var<private> shaded_in_water: bool = false;
 // the fog's) is the sky's too. After the shading, before `capture_alpha`.
 fn capture_sky_through(world_pos: vec3<f32>) {
     if (CAPTURE_SKY_ALPHA) {
-        capture_sky = apply_fog_known(capture_sky * water_scene_light(world_pos), world_pos, shaded_in_water);
+        capture_sky = capture_fog_noinline(capture_sky, world_pos, shaded_in_water);
     }
+}
+
+// (`_noinline`: our naga keeps it a call on Metal. The face's own shading has
+// the fog's code already, and with a second copy of it Apple's shader compiler
+// gave up on the terrain, "Internal compiler error" on an M4: every frame that
+// drew the capture with the pipeline it had not made was lost whole.)
+fn capture_fog_noinline(sky: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    return apply_fog_known(sky * water_scene_light(world_pos), world_pos, in_water);
 }
 
 fn capture_alpha(alpha: f32) -> f32 {
