@@ -11,7 +11,9 @@
 //   newview/llfloaterimnearbychathandler.h, llui/llfloaterreg.cpp,
 //   llui/llfloaterreg.h, newview/llgesturemgr.cpp, newview/llgesturemgr.h,
 //   newview/llimprocessing.cpp, llui/llmultifloater.cpp,
-//   llui/llmultifloater.h, llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   llui/llmultifloater.h, llui/llscrollbar.cpp, llui/llscrollbar.h,
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
 //   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
 //   llui/lltexteditor.h, newview/lltoastnotifypanel.cpp,
 //   newview/lltoastnotifypanel.h, llui/llurlentry.cpp, llui/llurlregistry.cpp,
@@ -4117,7 +4119,11 @@ fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
     }
 }
 
-/// Page Up / Down and Home / End from the lines or the message field. The
+/// Page Up / Down and Home / End from the lines or the message field. Home
+/// and End go to the ends like LLScrollbar::handleKeyHere, reached from a
+/// read-only LLTextEditor through LLScrollContainer (Firestorm,
+/// indra/llui/llscrollbar.cpp); a page keeps the overlap of
+/// LLTextBase::changePage (indra/llui/lltextbase.cpp). The
 /// field keeps a key bound to one of its chat shortcuts, and Home and End
 /// while it holds a draft (`drafting`), for its caret. A Home or End after
 /// something the field has yet to do in this pass (an edit, or taking the
