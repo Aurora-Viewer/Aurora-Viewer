@@ -979,15 +979,17 @@ impl Editors {
                     } else {
                         w.split = Some(view::SplitState::new(target));
                     }
+                } else if w.tabs.is_empty() {
+                    // The left list emptied (this was its last tab,
+                    // dragged onto the right): the panes merge back
+                    // into one, the right list becoming the window's
+                    // tabs with the dragged tab at its drop place.
+                    let mut split = w.split.take().expect("checked above");
+                    let at = index.min(split.tabs.len());
+                    split.tabs.insert(at, target);
+                    w.tabs = split.tabs;
+                    w.selected = Some(target);
                 } else if let Some(split) = w.split.as_mut() {
-                    if w.selected.is_none() {
-                        // The left list emptied: the right pane's shown
-                        // document swaps back to the left.
-                        let old_right = split.right;
-                        split.tabs.retain(|t| *t != old_right);
-                        w.tabs.push(old_right);
-                        w.selected = Some(old_right);
-                    }
                     let at = index.min(split.tabs.len());
                     split.tabs.insert(at, target);
                 }
@@ -1223,11 +1225,20 @@ impl Editors {
             return;
         }
         // Over its own window's source: the tab takes the pane it
-        // lands on (splitting the window if it was whole), swapping
-        // if it is the other pane's document.
+        // lands on (splitting the window if it was whole). Dragging
+        // the left pane's last tab onto the right merges the panes
+        // back into one instead (see `move_tab_to_pane`); the menu's
+        // "split to the right" keeps `load_into_right_pane`'s swap.
         if let Some(right_half) = self.pane_drop_side(d.from_window, pointer) {
             if right_half {
-                self.load_into_right_pane(d.from_window, d.target);
+                let w = &self.windows[d.from_window];
+                let last_left = w.split.is_some() && w.tabs == [d.target];
+                if last_left {
+                    let at = w.split.as_ref().expect("checked above").tabs.len();
+                    self.move_tab_to_pane(d.target, d.from_window, true, at);
+                } else {
+                    self.load_into_right_pane(d.from_window, d.target);
+                }
             } else {
                 self.load_into_left_pane(d.from_window, d.target);
             }
@@ -1403,7 +1414,9 @@ impl Editors {
     /// if needed and making the right pane active. A target from the
     /// left pane's list moves there; if it was the left list's only
     /// document, the right pane's shown document swaps back to keep
-    /// both panes alive. A document is never in both lists.
+    /// both panes alive (the drag path merges the panes into one
+    /// instead: see `resolve_tab_drop`). A document is never in both
+    /// lists.
     fn load_into_right_pane(&mut self, wi: usize, target: ScriptTarget) {
         if wi >= self.windows.len() {
             return;
@@ -6644,7 +6657,7 @@ print(\"bye\")"
     }
 
     #[test]
-    fn dropping_the_left_pane_tab_on_the_right_swaps_the_panes() {
+    fn dropping_the_last_left_pane_tab_on_the_right_merges_the_panes() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();
         let mut settings = settings::ScriptSettings::default();
@@ -6666,17 +6679,52 @@ print(\"bye\")"
         let drop = egui::pos2(right_rect.center().x, right_rect.center().y);
         drag_tab_to(&ctx, &mut editors, &mut settings, alpha, drop);
         settle_settings(&ctx, &mut editors, &mut settings);
-        assert_eq!(editors.windows[0].selected, Some(beta), "Beta took the left pane");
+        assert!(editors.windows[0].split.is_none(), "the panes merged back into one");
+        assert_eq!(editors.windows[0].tabs, [beta, alpha], "one list, the dragged tab last");
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the dragged tab is shown");
+    }
+
+    #[test]
+    fn dropping_the_last_left_pane_tab_on_the_right_bar_merges_the_panes() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(197);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(198),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(199),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        editors.load_into_right_pane(0, gamma);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[0].tabs, [alpha], "Alpha is the left pane's last tab");
+        // Drag Alpha onto the right pane's bar, at its left end.
+        let right_bar = editors.windows[0]
+            .split
+            .as_ref()
+            .expect("split")
+            .tabs_state
+            .bar_rect
+            .expect("right bar");
+        let drop = egui::pos2(right_bar.left() + 4.0, right_bar.center().y);
+        drag_tab_to(&ctx, &mut editors, &mut settings, alpha, drop);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.windows[0].split.is_none(), "the panes merged back into one");
         assert_eq!(
-            editors.windows[0].split.as_ref().expect("split").right,
-            alpha,
-            "Alpha took the right pane"
+            editors.windows[0].tabs,
+            [alpha, beta, gamma],
+            "one list, the dragged tab at its drop place"
         );
-        assert_ne!(
-            editors.windows[0].selected,
-            editors.windows[0].split.as_ref().map(|s| s.right),
-            "never both panes"
-        );
+        assert_eq!(editors.windows[0].selected, Some(alpha), "the dragged tab is shown");
     }
 
     #[test]
