@@ -277,6 +277,16 @@ fn whereabouts(places: &[SavedPlace]) -> (usize, usize) {
     (places.as_ptr() as usize, places.len())
 }
 
+/// The key of something kept in the inventory. The usage writes the keys to
+/// a file, where no asset id may stand: this one is always the same for an
+/// asset and does not lead back to it.
+fn kept_key(what: &str, asset: uuid::Uuid) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("{what}:{asset}").as_bytes());
+    let short: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{what}:{short}")
+}
+
 /// The same number, the same landmarks and environments.
 fn mark(places: &[SavedPlace], environments: Option<&SettingsCatalog>) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -302,7 +312,7 @@ impl Stock {
         ] {
             for choice in self.environments.list(kind) {
                 let run = Run::Act(Action::Environment(EnvAction::Pick(kind, choice.asset)));
-                out.push(Entry::new(format!("environment:{}", choice.asset), icon, &choice.name, place, run));
+                out.push(Entry::new(kept_key("environment", choice.asset), icon, &choice.name, place, run));
             }
         }
         self.places(&mut out);
@@ -328,7 +338,7 @@ impl Stock {
                 name: place.name.clone(),
             };
             let mut entry = Entry::new(
-                format!("place:{}", place.asset),
+                kept_key("place", place.asset),
                 icon,
                 &place.name,
                 &under(head, &place.folders),
@@ -338,7 +348,7 @@ impl Stock {
             out.push(entry);
             if self.can_show_map {
                 out.push(Entry::new(
-                    format!("map:{}", place.asset),
+                    kept_key("map", place.asset),
                     "map",
                     &place.name,
                     &under(tr!("common-show-on-map"), &place.folders),

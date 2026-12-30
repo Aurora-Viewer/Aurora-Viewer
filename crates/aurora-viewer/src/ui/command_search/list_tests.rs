@@ -1964,3 +1964,73 @@ fn a_row_of_another_state_comes_back_with_what_is_used_often() {
         assert_eq!(b.search.list.names() == [name], listed, "{state:?}: {:?}", b.search.list.names());
     }
 }
+
+/// The file of what is used holds no asset id, and what was used is known
+/// again when it is read back.
+#[test]
+fn no_asset_id_is_kept_with_what_is_used() {
+    use crate::world::env_select::SettingsChoice;
+    let folder = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
+    let ids = [1, 2, 3].map(|n: u128| uuid::Uuid::from_u128(0x5085_7636_aaaa_bbbb_cccc_dddd_eeee_0000 + n));
+    let mut b = Bench::new();
+    b.search.account(Some(&folder));
+    b.places = vec![crate::world::landmarks::SavedPlace {
+        name: "Qxzharbour".into(),
+        asset: ids[0],
+        favorite: false,
+        folders: String::new(),
+    }];
+    let choice = |n: usize, name: &str| SettingsChoice {
+        item: uuid::Uuid::from_u128(n as u128),
+        asset: ids[n],
+        name: name.into(),
+    };
+    b.environments.sky = vec![choice(1, "Qxzsky"), choice(2, "Qxzother")];
+    b.idle(60);
+    // the landmark, its row of the map and one of the two skies
+    let mut chosen = Vec::new();
+    for (name, down) in [("Qxzharbour", 0), ("Qxzharbour", 1), ("Qxzother", 0)] {
+        if !b.search.is_open() {
+            b.search.toggle(&b.ctx.clone(), false);
+            b.idle(60);
+        }
+        b.clear();
+        b.type_in(name);
+        for _ in 0..down {
+            b.press(Key::ArrowDown);
+        }
+        b.press(Key::Enter);
+        chosen.push(b.action.take().expect("it is done"));
+    }
+    let teleport = Action::Teleport {
+        asset: ids[0],
+        name: "Qxzharbour".into(),
+    };
+    assert!(
+        chosen.contains(&teleport) && chosen.contains(&Action::ShowOnMap(ids[0])),
+        "{chosen:?}"
+    );
+    assert!(matches!(&chosen[2], Action::Environment(crate::ui::environment::EnvAction::Pick(_, id)) if *id == ids[2]));
+
+    let file = folder.join("command_search_usage.json");
+    assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
+    let kept = std::fs::read_to_string(&file).unwrap().to_lowercase();
+    assert_eq!(kept.matches("\"key\"").count(), 3, "{kept}");
+    for id in ids {
+        assert!(
+            !kept.contains(&id.to_string()) && !kept.contains(&id.simple().to_string()),
+            "{kept}"
+        );
+    }
+
+    // read back: the sky used comes before its namesake
+    b.search.account(None);
+    b.search.account(Some(&folder));
+    b.search.toggle(&b.ctx.clone(), false);
+    b.idle(60);
+    b.type_in("qxz");
+    let names = b.search.list.names();
+    let at = |name: &str| names.iter().position(|n| n == name).expect("listed");
+    assert!(at("Qxzother") < at("Qxzsky"), "{names:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+}

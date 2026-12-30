@@ -2920,8 +2920,9 @@ Log Out comes after everything else until its whole name is typed (`entries.rs`,
 (`ui/command_search.rs`, `asks_first`), not in the wolf menu.
 `ui/command_search/usage.rs` counts what is chosen (at most 64 short ids, a use
 fading by half in two weeks, never what was typed) in
-`command_search_usage.json` in the account's folder, loaded at its login, for the
-order of the rows (`order.rs`) and the few shown above the menus;
+`command_search_usage.json` in the account's folder (a landmark or an environment
+by a one-way hash, never its asset id: `entries.rs`, `kept_key`), loaded at its
+login, for the order of the rows (`order.rs`) and the few shown above the menus;
 Preferences › Shortcuts › Windows switches it off, or empties that account's.
 The settings are the rows of Preferences themselves: the thread that builds its
 link table keeps each row's name, help, choices and place
