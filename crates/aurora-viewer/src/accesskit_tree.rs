@@ -24,6 +24,9 @@ pub(crate) struct Tree {
     /// Windows: SPI + Narrator walk runs off the main thread.
     #[cfg(windows)]
     detector: Option<WinReader>,
+    /// Windows: we already logged that the detector thread failed to start.
+    #[cfg(windows)]
+    detector_spawn_warned: bool,
 }
 
 impl Default for Tree {
@@ -34,6 +37,8 @@ impl Default for Tree {
             last_poll: Instant::now().checked_sub(POLL).unwrap_or_else(Instant::now),
             #[cfg(windows)]
             detector: None,
+            #[cfg(windows)]
+            detector_spawn_warned: false,
         }
     }
 }
@@ -87,6 +92,10 @@ impl Tree {
     }
 
     /// `AccessibilityDeactivated` from the platform.
+    ///
+    /// On Linux, a deactivate while Never or Always also forgets the
+    /// remembered request. Merely choosing Never or Always in Preferences
+    /// does not: Automatic can bring the tree back without a new request.
     pub(crate) fn on_deactivated(&mut self, mode: ScreenReader, ctx: &egui::Context) -> bool {
         match mode {
             ScreenReader::Always => {
@@ -128,9 +137,7 @@ impl Tree {
             }
             ScreenReader::Never => {
                 self.idle_detector();
-                if !Self::uses_detection() {
-                    self.requested = false;
-                }
+                // keep the remembered request: only a deactivate forgets it
                 self.apply(mode, ctx, reader_running)
             }
             ScreenReader::Automatic => {
@@ -140,8 +147,8 @@ impl Tree {
                     return self.set_active(ctx, false);
                 }
                 if !Self::uses_detection() {
-                    // Linux: activate / deactivate events own the state
-                    return false;
+                    // Linux: re-apply so Automatic after Never restores the tree
+                    return self.apply(mode, ctx, reader_running);
                 }
                 if now.duration_since(self.last_poll) < POLL {
                     return false;
@@ -189,9 +196,6 @@ impl Tree {
 
     fn apply(&mut self, mode: ScreenReader, ctx: &egui::Context, reader: bool) -> bool {
         let want = Self::should_build(mode, self.requested, reader, Self::uses_detection());
-        if !want && !Self::uses_detection() && matches!(mode, ScreenReader::Never | ScreenReader::Always) {
-            self.requested = false;
-        }
         self.set_active(ctx, want)
     }
 
@@ -213,8 +217,15 @@ impl Tree {
     fn ensure_detector(&mut self) {
         #[cfg(windows)]
         {
-            let d = self.detector.get_or_insert_with(WinReader::start);
-            d.set_needed(true);
+            let already_warned = self.detector_spawn_warned;
+            let installed = install_detector_slot(&mut self.detector, &mut self.detector_spawn_warned, WinReader::try_start);
+            if installed {
+                if let Some(d) = &self.detector {
+                    d.set_needed(true);
+                }
+            } else if !already_warned {
+                log::warn!("AccessKit screen reader checker thread failed to start; will retry");
+            }
         }
     }
 
@@ -237,22 +248,25 @@ struct WinReader {
 
 #[cfg(windows)]
 impl WinReader {
-    fn start() -> Self {
+    /// `None` when the thread could not be spawned; the caller retries later.
+    fn try_start() -> Option<Self> {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let running = Arc::new(AtomicBool::new(false));
         let needed = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
         let (running_t, needed_t, stop_t) = (Arc::clone(&running), Arc::clone(&needed), Arc::clone(&stop));
-        let _ = std::thread::Builder::new().name("aurora-screen-reader".into()).spawn(move || {
+        match std::thread::Builder::new().name("aurora-screen-reader".into()).spawn(move || {
             while !stop_t.load(Ordering::Relaxed) {
                 if needed_t.load(Ordering::Relaxed) {
                     running_t.store(spi_screen_reader() || narrator_running(), Ordering::Relaxed);
                 }
                 std::thread::sleep(POLL);
             }
-        });
-        Self { running, needed, stop }
+        }) {
+            Ok(_) => Some(Self { running, needed, stop }),
+            Err(_) => None,
+        }
     }
 
     fn set_needed(&self, on: bool) {
@@ -322,6 +336,26 @@ fn exe_is_narrator(exe: &[u16]) -> bool {
 fn voice_over_enabled() -> bool {
     use objc2_app_kit::NSWorkspace;
     NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
+/// Pure helper for the Windows detector slot: start, or keep retrying after a
+/// failed spawn. Returns whether a detector is installed.
+#[cfg(any(test, windows))]
+fn install_detector_slot<T>(slot: &mut Option<T>, warned: &mut bool, try_spawn: impl FnOnce() -> Option<T>) -> bool {
+    if slot.is_some() {
+        return true;
+    }
+    match try_spawn() {
+        Some(d) => {
+            *slot = Some(d);
+            *warned = false;
+            true
+        }
+        None => {
+            *warned = true;
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -418,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_never_or_always_forget_the_request_when_disabled() {
+    fn linux_deactivate_while_never_or_always_forgets_the_request() {
         if Tree::uses_detection() {
             return;
         }
@@ -435,6 +469,27 @@ mod tests {
         assert!(!always.on_deactivated(ScreenReader::Always, &ctx));
         assert!(!always.requested);
         assert!(always.active);
+    }
+
+    #[test]
+    fn linux_automatic_never_automatic_keeps_the_request() {
+        if Tree::uses_detection() {
+            return;
+        }
+        let mut tree = Tree::default();
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        assert!(tree.on_requested(ScreenReader::Automatic, &ctx, true));
+        assert!(tree.requested);
+        assert!(tree.active);
+        // choosing Never only turns the tree off; the request stays
+        assert!(tree.poll(ScreenReader::Never, &ctx, now, false));
+        assert!(!tree.active);
+        assert!(tree.requested);
+        // Automatic again restores the tree without a new request
+        assert!(tree.poll(ScreenReader::Automatic, &ctx, now, false));
+        assert!(tree.active);
+        assert!(tree.requested);
     }
 
     #[test]
@@ -480,5 +535,31 @@ mod tests {
         ctx.enable_accesskit();
         assert!(tree.on_deactivated(ScreenReader::Never, &ctx));
         assert!(!tree.active);
+    }
+
+    #[test]
+    fn detector_slot_retries_after_a_failed_spawn() {
+        let mut slot = None;
+        let mut warned = false;
+        let mut attempts = 0;
+        assert!(!install_detector_slot(&mut slot, &mut warned, || {
+            attempts += 1;
+            None
+        }));
+        assert!(warned);
+        assert_eq!(attempts, 1);
+        assert!(install_detector_slot(&mut slot, &mut warned, || {
+            attempts += 1;
+            Some(7)
+        }));
+        assert_eq!(slot, Some(7));
+        assert!(!warned);
+        assert_eq!(attempts, 2);
+        // already installed: spawn is not called again
+        assert!(install_detector_slot(&mut slot, &mut warned, || {
+            attempts += 1;
+            panic!("must not spawn again");
+        }));
+        assert_eq!(attempts, 2);
     }
 }
